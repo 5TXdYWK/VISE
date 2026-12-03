@@ -30,3 +30,26 @@ ctest --test-dir build --output-on-failure --no-tests=error
 
 The Linux host uses shared modules built for Linux. Use the Windows commands
 to exercise native Windows fixture loading.
+
+## Optional Luau fixture
+
+Enable `VISE_BUILD_LUAU_TESTS` with the offline hosts and CTest enabled.
+CMake downloads Luau 0.748 at a fixed commit and checks the archive SHA-256.
+The test links the Luau compiler and VM.
+
+```powershell
+cmake -S . -B build/luau -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_LUAU_TESTS=ON
+cmake --build build/luau --config Debug
+ctest --test-dir build/luau -C Debug --output-on-failure --no-tests=error
+```
+
+The first-party `tick.luau` fixture uses `vise.log(message)` and registers one
+`vise.on_tick(function(dt_seconds) ... end)` handler during init. Each
+handler returns control to the host after one call. The VM starts without
+standard libraries, and the host supplies only those two bindings.
+
+The test stages edits as source strings. The host tick compiles and
+initializes each candidate in a fresh VM before replacing the active script.
+Syntax and init errors leave the previous VM and its counter running. A tick
+error disables that handler while leaving the host available for another
+reload. This fixture runs trusted scripts and has no execution time budget.

@@ -17,6 +17,11 @@ endif()
 option(VISE_BUILD_CORE    "Build the standalone offline core" OFF)
 option(VISE_BUILD_HOSTS   "Build offline test hosts" OFF)
 option(VISE_BUILD_PLUGINS "Build example plugins" OFF)
+option(VISE_BUILD_LUAU_TESTS "Build the optional first-party Luau offline fixture" OFF)
+
+if(VISE_BUILD_LUAU_TESTS AND NOT VISE_BUILD_HOSTS)
+    message(FATAL_ERROR "VISE_BUILD_LUAU_TESTS requires VISE_BUILD_HOSTS")
+endif()
 
 add_library(vise_sdk INTERFACE)
 add_library(vise::sdk ALIAS vise_sdk)
