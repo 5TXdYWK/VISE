@@ -1,4 +1,7 @@
-#include <vise.h>
+#include <vise/offline_core.hpp>
+#include <vise.hpp>
+
+#include "fixtures.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -14,76 +17,30 @@
 
 namespace {
 
-// This host deliberately supports one trusted fixture and one tick slot.
-// It is a test for the ABI, not the production plugin manager.
-struct FixtureHost {
-    vise_tick_fn tick = nullptr;
-    void* user = nullptr;
-    uint32_t generation = 0;
-    unsigned init_messages = 0;
-    unsigned tick_messages = 0;
+using vise::offline::Core;
+
+struct FixtureLogs {
+    unsigned hello_init = 0;
+    unsigned hello_ticks = 0;
+    unsigned rejected_init = 0;
+    unsigned rejected_ticks = 0;
 };
 
-bool equals(vise_str_view_t view, std::string_view value) noexcept
+void log(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
 {
-    return view.data && std::string_view(view.data, view.len) == value;
-}
-
-void VISE_CALL log(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
-{
-    auto& host = *static_cast<FixtureHost*>(ctx);
-    if (equals(message, "hello-asi loaded"))
-        ++host.init_messages;
-    if (equals(message, "hello-asi tick"))
-        ++host.tick_messages;
-    if (message.data && message.len)
-        std::fwrite(message.data, 1, message.len, stdout);
+    auto& logs = *static_cast<FixtureLogs*>(ctx);
+    const auto text = message.data ? vise::view(message) : std::string_view{};
+    if (text == "hello-asi loaded")
+        ++logs.hello_init;
+    if (text == "hello-asi tick")
+        ++logs.hello_ticks;
+    if (text == "rejected fixture registered")
+        ++logs.rejected_init;
+    if (text == "rejected fixture tick")
+        ++logs.rejected_ticks;
+    if (!text.empty())
+        std::fwrite(text.data(), 1, text.size(), stdout);
     std::fputc('\n', stdout);
-}
-
-vise_status_t VISE_CALL register_tick(void* ctx, vise_tick_fn fn, void* user,
-                                      vise_handle_t* out) noexcept
-{
-    if (!fn || !out)
-        return VISE_ERR_INVALID_ARG;
-    auto& host = *static_cast<FixtureHost*>(ctx);
-    if (host.tick)
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (++host.generation == 0)
-        ++host.generation;
-    host.tick = fn;
-    host.user = user;
-    *out = {1, host.generation};
-    return VISE_OK;
-}
-
-vise_status_t VISE_CALL unregister_tick(void* ctx, vise_handle_t handle) noexcept
-{
-    auto& host = *static_cast<FixtureHost*>(ctx);
-    if (handle.id != 1 || handle.generation != host.generation || !host.tick)
-        return VISE_ERR_NOT_FOUND;
-    host.tick = nullptr;
-    host.user = nullptr;
-    return VISE_OK;
-}
-
-vise_status_t VISE_CALL query(void*, vise_str_view_t name, int32_t* out) noexcept
-{
-    if (!out || (!name.data && name.len))
-        return VISE_ERR_INVALID_ARG;
-    *out = equals(name, "script_tick") ? 1 : 0;
-    return VISE_OK;
-}
-
-vise_status_t VISE_CALL register_ui(void*, vise_str_view_t, vise_ui_fn, void*,
-                                    vise_handle_t*) noexcept
-{
-    return VISE_ERR_NOT_SUPPORTED;
-}
-
-vise_status_t VISE_CALL unregister_ui(void*, vise_handle_t) noexcept
-{
-    return VISE_ERR_NOT_SUPPORTED;
 }
 
 class FixtureModule {
@@ -142,61 +99,65 @@ int fail(const char* reason)
     return 1;
 }
 
-int run(const std::filesystem::path& fixture)
+int run()
 {
-    if (!fixture.is_absolute() || fixture.filename() != "hello.asi")
-        return fail("expected the absolute path to the built hello.asi fixture");
+    FixtureLogs logs;
+    Core core(log, &logs);
+    {
+        // Declare the session after the module so it is stopped before unload
+        // even if a check returns early.
+        FixtureModule module(hello_fixture);
+        const auto init = module.entry();
+        if (!init)
+            return fail("could not resolve hello fixture entry");
 
-    FixtureHost host;
-    vise_host_api_v1 api{sizeof(vise_host_api_v1), VISE_ABI_MAJOR, VISE_ABI_MINOR,
-                         &host, log, register_tick, unregister_tick, query,
-                         register_ui, unregister_ui};
-    FixtureModule module(fixture);
-    const auto init = module.entry();
-    if (!init)
-        return fail("could not resolve vise_plugin_init");
+        vise_host_api_v1 incompatible{};
+        incompatible.size = sizeof(incompatible);
+        incompatible.abi_major = VISE_ABI_MAJOR + 1;
+        vise_plugin_info_v1 rejected{};
+        if (init(&incompatible, &rejected) != VISE_ERR_ABI_MISMATCH)
+            return fail("hello fixture accepted an incompatible host ABI");
 
-    auto incompatible = api;
-    ++incompatible.abi_major;
-    vise_plugin_info_v1 rejected{};
-    if (init(&incompatible, &rejected) != VISE_ERR_ABI_MISMATCH ||
-        host.tick || host.init_messages != 0)
-        return fail("plugin did not reject incompatible ABI before registration");
+        Core::Plugin hello(core);
+        const auto status = hello.start(init);
+        if (status != VISE_OK) {
+            std::fprintf(stderr, "hello init returned %s\n", vise_status_name(status));
+            return fail("hello fixture init failed");
+        }
+        const auto* info = hello.info();
+        if (!info || !info->name.data || vise::view(info->name) != "hello-asi" ||
+            logs.hello_init != 1 || logs.hello_ticks != 0)
+            return fail("unexpected hello metadata or init log");
 
-    vise_plugin_info_v1 info{};
-    const auto status = init(&api, &info);
-    if (status != VISE_OK) {
-        std::fprintf(stderr, "init returned %s\n", vise_status_name(status));
-        return fail("plugin init failed");
+        if (core.dispatch(0.016) != VISE_OK || logs.hello_ticks != 1)
+            return fail("hello callback did not execute exactly once");
+        hello.stop();
+        if (core.dispatch(0.016) != VISE_OK || logs.hello_ticks != 1)
+            return fail("hello callback executed after stop");
     }
-    if (info.size != sizeof(info) || info.abi_major != api.abi_major ||
-        info.abi_minor > api.abi_minor || !equals(info.name, "hello-asi"))
-        return fail("plugin returned unexpected ABI metadata");
-    if (!host.tick || host.init_messages != 1 || host.tick_messages != 0)
-        return fail("expected one init log and a registered tick");
+    {
+        FixtureModule module(rejected_fixture);
+        const auto init = module.entry();
+        if (!init)
+            return fail("could not resolve rejected fixture entry");
 
-    host.tick(host.user, 0.016);
-    if (host.tick_messages != 1)
-        return fail("registered callback did not execute exactly once");
+        Core::Plugin rejected(core);
+        if (rejected.start(init) != VISE_ERR_INTERNAL || rejected.info() ||
+            logs.rejected_init != 1)
+            return fail("expected rejection after the fixture registered its callback");
+    }
+    if (core.dispatch(0.016) != VISE_OK || logs.hello_ticks != 1 || logs.rejected_ticks != 0)
+        return fail("callback remained after fixture unload");
 
-    const vise_handle_t handle{1, host.generation};
-    if (unregister_tick(&host, handle) != VISE_OK ||
-        unregister_tick(&host, handle) != VISE_ERR_NOT_FOUND || host.tick)
-        return fail("unregistering did not invalidate the callback handle");
-
-    std::puts("VISE smoke: ABI guard, init, tick, and unregister passed");
+    std::puts("VISE smoke: ABI rejection, init, tick, stop, and failed-init cleanup passed");
     return 0;
 }
 
 } // namespace
 
-#ifdef _WIN32
-int wmain(int argc, wchar_t** argv)
-#else
-int main(int argc, char** argv)
-#endif
+int main(int argc, char**)
 {
-    if (argc != 2)
-        return fail("usage: vise_offline_smoke <absolute-path-to-hello.asi>");
-    return run(argv[1]);
+    if (argc != 1)
+        return fail("fixture paths are supplied by the build");
+    return run();
 }

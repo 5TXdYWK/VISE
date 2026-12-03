@@ -1,0 +1,195 @@
+#include <vise/offline_core.hpp>
+
+#include <algorithm>
+#include <limits>
+#include <string_view>
+
+namespace vise::offline {
+
+Core::Core(LogSink sink, void* log_context) noexcept
+    : sink_(sink), log_context_(log_context)
+{
+}
+
+Core::Slot* Core::find(vise_handle_t handle) noexcept
+{
+    if (handle.id == 0 || handle.id > slots_.size())
+        return nullptr;
+
+    auto& slot = slots_[handle.id - 1];
+    if (!slot.owner || slot.generation != handle.generation)
+        return nullptr;
+    return &slot;
+}
+
+void Core::erase(Slot& slot) noexcept
+{
+    const auto id = static_cast<uint32_t>(&slot - slots_.data() + 1);
+    const auto end = order_.begin() + count_;
+    const auto position = std::find_if(order_.begin(), end,
+                                       [id](vise_handle_t handle) { return handle.id == id; });
+    std::move(position + 1, end, position);
+    --count_;
+    slot = Slot{nullptr, nullptr, nullptr, slot.generation};
+}
+
+void Core::clear(Plugin& owner) noexcept
+{
+    for (auto& slot : slots_) {
+        if (slot.owner == &owner)
+            erase(slot);
+    }
+}
+
+vise_status_t Core::add(Plugin& owner, vise_tick_fn callback, void* user,
+                        vise_handle_t& handle) noexcept
+{
+    Slot* available = nullptr;
+    for (auto& slot : slots_) {
+        if (slot.owner == &owner && slot.callback == callback && slot.user == user)
+            return VISE_ERR_ALREADY_REGISTERED;
+
+        // Retire an exhausted slot instead of making an old handle valid again.
+        if (!available && !slot.owner && slot.generation < std::numeric_limits<uint32_t>::max())
+            available = &slot;
+    }
+
+    if (!available)
+        return VISE_ERR_OUT_OF_MEMORY;
+
+    const auto id = static_cast<uint32_t>(available - slots_.data() + 1);
+    const auto generation = available->generation + 1;
+    *available = Slot{&owner, callback, user, generation};
+    handle = {id, generation};
+    order_[count_++] = handle;
+    return VISE_OK;
+}
+
+vise_status_t Core::dispatch(double dt_seconds) noexcept
+{
+    if (initializing_ || dispatching_)
+        return VISE_ERR_UNAVAILABLE;
+
+    dispatching_ = true;
+    const auto pending = order_;
+    const auto count = count_;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (const auto* slot = find(pending[i]))
+            slot->callback(slot->user, dt_seconds);
+    }
+    dispatching_ = false;
+    return VISE_OK;
+}
+
+Core::Plugin::Plugin(Core& core) noexcept
+    : core_(core),
+      api_{sizeof(vise_host_api_v1), VISE_ABI_MAJOR, VISE_ABI_MINOR, this,
+           log, register_tick, unregister_tick, query, register_ui, unregister_ui}
+{
+}
+
+Core::Plugin::~Plugin()
+{
+    stop();
+}
+
+vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry) noexcept
+{
+    if (!entry)
+        return VISE_ERR_INVALID_ARG;
+    if (state_ != State::stopped)
+        return VISE_ERR_ALREADY_REGISTERED;
+    if (core_.initializing_ || core_.dispatching_)
+        return VISE_ERR_UNAVAILABLE;
+
+    state_ = State::starting;
+    core_.initializing_ = true;
+    auto status = entry(&api_, &info_);
+    core_.initializing_ = false;
+    if (status == VISE_OK && (info_.size < sizeof(info_) ||
+        info_.abi_major != api_.abi_major || info_.abi_minor > api_.abi_minor))
+        status = VISE_ERR_ABI_MISMATCH;
+
+    if (status != VISE_OK) {
+        core_.clear(*this);
+        info_ = {};
+        state_ = State::stopped;
+        return status;
+    }
+
+    state_ = State::running;
+    return VISE_OK;
+}
+
+void Core::Plugin::stop() noexcept
+{
+    if (state_ != State::running)
+        return;
+
+    core_.clear(*this);
+    info_ = {};
+    state_ = State::stopped;
+}
+
+const vise_plugin_info_v1* Core::Plugin::info() const noexcept
+{
+    return state_ == State::running ? &info_ : nullptr;
+}
+
+void VISE_CALL Core::Plugin::log(void* ctx, vise_log_level_t level, vise_str_view_t message) noexcept
+{
+    const auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ != State::stopped && plugin.core_.sink_)
+        plugin.core_.sink_(plugin.core_.log_context_, level, message);
+}
+
+vise_status_t VISE_CALL Core::Plugin::register_tick(void* ctx, vise_tick_fn callback, void* user,
+                                                    vise_handle_t* out) noexcept
+{
+    if (!out)
+        return VISE_ERR_INVALID_ARG;
+    *out = {};
+    if (!callback)
+        return VISE_ERR_INVALID_ARG;
+
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ == State::stopped)
+        return VISE_ERR_UNAVAILABLE;
+    return plugin.core_.add(plugin, callback, user, *out);
+}
+
+vise_status_t VISE_CALL Core::Plugin::unregister_tick(void* ctx, vise_handle_t handle) noexcept
+{
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    auto* slot = plugin.core_.find(handle);
+    if (!slot || slot->owner != &plugin)
+        return VISE_ERR_NOT_FOUND;
+
+    plugin.core_.erase(*slot);
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int32_t* out) noexcept
+{
+    if (!out || (!name.data && name.len))
+        return VISE_ERR_INVALID_ARG;
+    const auto& plugin = *static_cast<Plugin*>(ctx);
+    *out = plugin.state_ != State::stopped && name.data &&
+           std::string_view(name.data, name.len) == "script_tick";
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL Core::Plugin::register_ui(void*, vise_str_view_t, vise_ui_fn, void*,
+                                                  vise_handle_t* out) noexcept
+{
+    if (out)
+        *out = {};
+    return VISE_ERR_NOT_SUPPORTED;
+}
+
+vise_status_t VISE_CALL Core::Plugin::unregister_ui(void*, vise_handle_t) noexcept
+{
+    return VISE_ERR_NOT_SUPPORTED;
+}
+
+} // namespace vise::offline

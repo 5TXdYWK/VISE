@@ -1,8 +1,8 @@
 # VISE
 
-*VI Script Extender — an open C/C++ (`.asi`) and Luau modding framework for GTA VI.*
+*VI Script Extender - an open C/C++ (`.asi`) and Luau modding framework for GTA VI.*
 
-Early development. Right now the work is the core SDK, the versioned C ABI, the Luau runtime, and an offline ABI smoke host. The in-game target is GTA VI build `1.0.2.1`, offline single-player, once runner integration is verified.
+Early development. The current build provides the SDK, the versioned C ABI, and an offline core with a fixture host. The in-game target is GTA VI build `1.0.2.1`, offline single-player, once runner integration is verified.
 
 ## Why VISE
 
@@ -54,7 +54,7 @@ vise_plugin_init(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
 ```
 sdk/include/        public C ABI (vise.h) and C++ wrapper (vise.hpp)
 profiles/           per-build JSON profiles and the schema
-core/               runtime: scanner, scheduler, invoker, overlay
+core/               standalone offline lifecycle and tick dispatch
 hosts/              offline test host
 adapters/           proxy DLL and runner adapters
 plugins/hello-asi/  example native plugin
@@ -63,15 +63,15 @@ scripts/examples/   example Luau scripts
 docs/               architecture and ABI notes
 ```
 
-`core/`, `adapters/`, and `plugins/luau/` are stubs. The offline smoke host exercises the SDK and the built-in example without the game.
+`adapters/` and `plugins/luau/` are stubs. The offline smoke host exercises the SDK and the standalone core with first-party fixtures.
 
 ## Roadmap
 
-1. **Test host & core** — an offline host that exercises the C ABI, logging, and tick registration without the game.
-2. **`.asi` loader** — load `plugins/*.asi`, negotiate ABI versions, isolate init failures.
-3. **Luau runtime & hot-reload** — first-party plugin, `on_tick` / `wait`, file-watch reload, isolated script errors.
-4. **Shared DX12 overlay & starter mods** — one `Present` hook, a menu API, a handful of small example mods.
-5. **Verified runner integration** — confirm how the target runner maps the game image and which proxy name it actually imports, then ship the adapter.
+1. **Test host & core** - an offline host that exercises the C ABI, logging, and tick registration without the game.
+2. **`.asi` loader** - load `plugins/*.asi`, negotiate ABI versions, isolate init failures.
+3. **Luau runtime & hot-reload** - first-party plugin, `on_tick` / `wait`, file-watch reload, isolated script errors.
+4. **Shared DX12 overlay & starter mods** - one `Present` hook, a menu API, a handful of small example mods.
+5. **Verified runner integration** - confirm how the target runner maps the game image and which proxy name it actually imports, then ship the adapter.
 
 ## Building
 
@@ -82,7 +82,7 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_PLUGINS=ON
 cmake --build build --config Release
 ```
 
-The SDK is header-only. `VISE_BUILD_PLUGINS` compiles `hello-asi`. `VISE_BUILD_CORE` is reserved. To exercise the built-in plugin, build with both `VISE_BUILD_HOSTS=ON` and `VISE_BUILD_PLUGINS=ON` and run CTest. See [offline smoke host](hosts/README.md).
+The SDK is header-only. `VISE_BUILD_PLUGINS` compiles `hello-asi`. `VISE_BUILD_CORE` builds the static offline core. To exercise the built-in plugin, build with both `VISE_BUILD_HOSTS=ON` and `VISE_BUILD_PLUGINS=ON` and run CTest. See [offline smoke host](hosts/README.md).
 
 ## Legal
 

@@ -1,5 +1,29 @@
-# core
+# Offline core
 
-The runtime DLL. Signature scanner, profile loader, script-thread hook, fiber scheduler, native invoker, and the shared DX12 overlay all live here once they exist.
+Build with `VISE_BUILD_CORE=ON` and link `vise::offline_core` to use the static
+C++ library. `VISE_BUILD_HOSTS=ON` also enables it. The library supplies the
+existing VISE 1.0 C ABI through a separate host table for each plugin session.
 
-`DllMain` should stay trivial — kick a bootstrap thread and return. Everything else waits until a build profile matches the mapped game image (or, for the offline host, until the test harness says go).
+Give each loaded, trusted plugin a `Core::Plugin` that outlives its callbacks.
+The caller supplies the entry function and owns the module. The core and its
+sessions belong to a single host thread. Drive lifecycle and dispatch from
+that thread, wait for dispatch to return, and stop a session before unloading
+its module. Keep the core and any log context alive through session
+destruction. Entry points, callbacks and log sinks must return normally.
+
+The core has 16 shared tick slots. Each session can register a given callback
+and user pointer pair once. Exhaustion returns `VISE_ERR_OUT_OF_MEMORY`.
+Unregister accepts only a current handle from the calling session. A freed
+slot advances its generation on reuse. Rejected registrations clear a
+supplied output handle.
+
+Each dispatch forwards the caller's delta in registration order. A callback
+removed during dispatch is skipped if it has yet to run. A callback added
+during dispatch starts on the next tick. Dispatch during initialization or
+from another dispatch returns `VISE_ERR_UNAVAILABLE`.
+
+Failed init and incompatible plugin metadata roll back that session's
+registrations. Stop clears the session's callbacks and borrowed metadata
+views. A stopped session can be started again. ABI 1.0 has no plugin shutdown
+entry point. The offline host provides `script_tick` and reports UI
+registration as unsupported.
