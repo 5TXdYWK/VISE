@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(VISE VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# The in-game runtime is Windows x64. The SDK headers themselves are portable
+# enough to compile elsewhere, which is useful for the offline test host later.
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(WARNING "VISE targets 64-bit; ${CMAKE_SIZEOF_VOID_P}-byte pointers are untested")
+endif()
+
+option(VISE_BUILD_CORE    "Build core.dll (not implemented yet)" OFF)
+option(VISE_BUILD_HOSTS   "Build offline test hosts (not implemented yet)" OFF)
+option(VISE_BUILD_PLUGINS "Build example plugins" OFF)
+
+add_library(vise_sdk INTERFACE)
+add_library(vise::sdk ALIAS vise_sdk)
+target_include_directories(vise_sdk INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/sdk/include>
+    $<INSTALL_INTERFACE:include>
+)
+
+function(vise_add_subdir flag dir)
+    if(NOT ${flag})
+        return()
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
+        add_subdirectory(${dir})
+    else()
+        message(WARNING "${flag} is ON, but ${dir}/CMakeLists.txt is not there yet")
+    endif()
+endfunction()
+
+vise_add_subdir(VISE_BUILD_CORE    core)
+vise_add_subdir(VISE_BUILD_HOSTS   hosts)
+vise_add_subdir(VISE_BUILD_PLUGINS plugins)

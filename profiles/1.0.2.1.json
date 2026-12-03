@@ -1,0 +1,17 @@
+{
+  "schema": "vise.profile.v1",
+  "build": "1.0.2.1",
+  "executable": "game_scarlett_master.exe",
+  "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+  "pe_image_size": 184995840,
+  "coff_timestamp": "0x6AF783D4",
+  "validation": {
+    "identity": "local_file_verified",
+    "integration": "not_verified"
+  },
+  "host": {
+    "adapter": null,
+    "approved_runner_builds": []
+  },
+  "capabilities": []
+}
