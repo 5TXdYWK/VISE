@@ -35,7 +35,7 @@ On Windows the calling convention is `__cdecl`. On x64 that is the platform defa
 
 `log`, `register_tick` / `unregister_tick`, `query_capability`, and `register_ui` / `unregister_ui` are the 1.0 surface. Tick callbacks run on the script thread once that hook exists; until then the offline host will drive them itself. `query_capability` is how a plugin asks whether `"overlay"`, `"script_tick"`, or later `"natives"` is actually live — unknown names come back as not present, not as an error.
 
-`ctx` is an opaque host pointer. Pass it back as the first argument of every function in the vtable. The C++ `vise::Host` wrapper does this for you.
+`ctx` is an opaque host pointer. Pass it back as the first argument of every function in the vtable. The C++ `vise::Host` wrapper does this for you. The host table and its context stay valid through plugin shutdown and until all registered callbacks have been cleared.
 
 ## What does not belong here
 

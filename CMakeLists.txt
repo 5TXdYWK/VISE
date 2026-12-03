@@ -15,7 +15,7 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 option(VISE_BUILD_CORE    "Build core.dll (not implemented yet)" OFF)
-option(VISE_BUILD_HOSTS   "Build offline test hosts (not implemented yet)" OFF)
+option(VISE_BUILD_HOSTS   "Build offline test hosts" OFF)
 option(VISE_BUILD_PLUGINS "Build example plugins" OFF)
 
 add_library(vise_sdk INTERFACE)
@@ -37,5 +37,8 @@ function(vise_add_subdir flag dir)
 endfunction()
 
 vise_add_subdir(VISE_BUILD_CORE    core)
-vise_add_subdir(VISE_BUILD_HOSTS   hosts)
 vise_add_subdir(VISE_BUILD_PLUGINS plugins)
+if(VISE_BUILD_HOSTS)
+    include(CTest)
+endif()
+vise_add_subdir(VISE_BUILD_HOSTS   hosts)

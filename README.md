@@ -2,7 +2,7 @@
 
 *VI Script Extender — an open C/C++ (`.asi`) and Luau modding framework for GTA VI.*
 
-Early development. Right now the work is the core SDK, the versioned C ABI, the Luau runtime, and an offline test host. The in-game target is GTA VI build `1.0.2.1`, offline single-player, once runner integration is verified.
+Early development. Right now the work is the core SDK, the versioned C ABI, the Luau runtime, and an offline ABI smoke host. The in-game target is GTA VI build `1.0.2.1`, offline single-player, once runner integration is verified.
 
 ## Why VISE
 
@@ -63,7 +63,7 @@ scripts/examples/   example Luau scripts
 docs/               architecture and ABI notes
 ```
 
-`core/`, `hosts/`, `adapters/`, and `plugins/luau/` are stubs. The SDK, profile schema, docs, and examples are what this commit actually contains.
+`core/`, `adapters/`, and `plugins/luau/` are stubs. The offline smoke host exercises the SDK and the built-in example without the game.
 
 ## Roadmap
 
@@ -82,7 +82,7 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_PLUGINS=ON
 cmake --build build --config Release
 ```
 
-The SDK is header-only. `VISE_BUILD_PLUGINS` compiles `hello-asi`. `VISE_BUILD_CORE` and `VISE_BUILD_HOSTS` are reserved until those trees have something to build.
+The SDK is header-only. `VISE_BUILD_PLUGINS` compiles `hello-asi`. `VISE_BUILD_CORE` is reserved. To exercise the built-in plugin, build with both `VISE_BUILD_HOSTS=ON` and `VISE_BUILD_PLUGINS=ON` and run CTest. See [offline smoke host](hosts/README.md).
 
 ## Legal
 
