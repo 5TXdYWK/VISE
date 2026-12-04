@@ -11,7 +11,7 @@ if(BUILD_TESTING)
     target_link_libraries(vise_offline_core_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_offline_core_tests)
 
-    foreach(scenario IN ITEMS registration dispatch lifecycle shutdown deferred_stop diagnostics)
+    foreach(scenario IN ITEMS registration dispatch lifecycle shutdown deferred_stop diagnostics ui_overlay)
         add_test(NAME vise.offline.core.${scenario}
                  COMMAND vise_offline_core_tests ${scenario})
         set_tests_properties(vise.offline.core.${scenario} PROPERTIES TIMEOUT 15)
@@ -60,6 +60,15 @@ if(TARGET hello_asi)
     )
     vise_offline_warnings(vise_incompatible_minor_fixture)
 
+    add_library(vise_ui_fixture SHARED ui_fixture.cpp)
+    target_link_libraries(vise_ui_fixture PRIVATE vise::sdk_cpp)
+    set_target_properties(vise_ui_fixture PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "ui-fixture"
+        SUFFIX ".asi"
+    )
+    vise_offline_warnings(vise_ui_fixture)
+
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/fixtures.hpp" CONTENT [=[
 #pragma once
 constexpr auto hello_fixture = u8R"vise($<TARGET_FILE:hello_asi>)vise";
@@ -68,6 +77,7 @@ constexpr auto c_fixture = u8R"vise($<TARGET_FILE:vise_c_abi_fixture>)vise";
 constexpr auto missing_export_fixture = u8R"vise($<TARGET_FILE:vise_missing_export_fixture>)vise";
 constexpr auto incompatible_abi_fixture = u8R"vise($<TARGET_FILE:vise_incompatible_abi_fixture>)vise";
 constexpr auto incompatible_minor_fixture = u8R"vise($<TARGET_FILE:vise_incompatible_minor_fixture>)vise";
+constexpr auto ui_fixture = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
 ]=])
 
     add_executable(vise_offline_smoke main.cpp)
@@ -80,6 +90,7 @@ constexpr auto incompatible_minor_fixture = u8R"vise($<TARGET_FILE:vise_incompat
         vise_missing_export_fixture
         vise_incompatible_abi_fixture
         vise_incompatible_minor_fixture
+        vise_ui_fixture
     )
     vise_offline_warnings(vise_offline_smoke)
 
@@ -87,10 +98,12 @@ constexpr auto incompatible_minor_fixture = u8R"vise($<TARGET_FILE:vise_incompat
         add_test(NAME vise.offline.hello_asi COMMAND vise_offline_smoke)
         add_test(NAME vise.offline.c_abi COMMAND vise_offline_smoke c_abi)
         add_test(NAME vise.offline.diagnostics COMMAND vise_offline_smoke diagnostics)
+        add_test(NAME vise.offline.ui_fixture COMMAND vise_offline_smoke ui_fixture)
         set_tests_properties(
             vise.offline.hello_asi
             vise.offline.c_abi
             vise.offline.diagnostics
+            vise.offline.ui_fixture
             PROPERTIES TIMEOUT 15
         )
     endif()

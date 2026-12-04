@@ -13,7 +13,10 @@ namespace vise::offline {
 class Core {
 public:
     static constexpr std::size_t tick_capacity = 16;
+    static constexpr std::size_t ui_capacity = 16;
+    static constexpr std::size_t max_ui_tab_name = 64;
     using LogSink = void (*)(void*, vise_log_level_t, vise_str_view_t) noexcept;
+    using UiTabObserver = void (*)(void*, vise_str_view_t) noexcept;
 
     enum class StartFailure {
         none,
@@ -40,13 +43,19 @@ public:
         bool has_reported_abi = false;
     };
 
-    explicit Core(LogSink sink = nullptr, void* log_context = nullptr) noexcept;
+    explicit Core(LogSink sink = nullptr, void* log_context = nullptr,
+                  bool enable_overlay = false) noexcept;
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
+
+    bool overlay_enabled() const noexcept;
+    std::size_t ui_count() const noexcept;
 
     // Each dispatch uses the registration order at its start. Removals take
     // effect immediately, and new registrations begin on the next dispatch.
     vise_status_t dispatch(double dt_seconds) noexcept;
+    vise_status_t dispatch_ui(UiTabObserver observer = nullptr,
+                              void* observer_context = nullptr) noexcept;
 
     class Plugin {
     public:
@@ -59,7 +68,7 @@ public:
         // Keep the session and its module alive until dispatch returns.
         vise_status_t start(vise_plugin_entry_fn entry,
                             vise_plugin_shutdown_fn shutdown = nullptr) noexcept;
-        // A stop from the session's own tick finishes after that callback returns.
+        // A stop from the session's own tick or UI callback finishes after that callback returns.
         void stop() noexcept;
         const vise_plugin_info_v1* info() const noexcept;
         const StartDiagnostic& start_diagnostic() const noexcept;
@@ -95,17 +104,34 @@ private:
         uint32_t generation = 0;
     };
 
+    struct UiSlot {
+        Plugin* owner = nullptr;
+        vise_ui_fn callback = nullptr;
+        void* user = nullptr;
+        uint32_t generation = 0;
+        std::array<char, max_ui_tab_name> tab_name{};
+        std::size_t tab_name_len = 0;
+    };
+
     Slot* find(vise_handle_t handle) noexcept;
     void erase(Slot& slot) noexcept;
+    UiSlot* find_ui(vise_handle_t handle) noexcept;
+    void erase_ui(UiSlot& slot) noexcept;
     void clear(Plugin& owner) noexcept;
     vise_status_t add(Plugin& owner, vise_tick_fn callback, void* user,
                       vise_handle_t& handle) noexcept;
+    vise_status_t add_ui(Plugin& owner, vise_str_view_t tab_name, vise_ui_fn callback,
+                         void* user, vise_handle_t& handle) noexcept;
 
     std::array<Slot, tick_capacity> slots_{};
     std::array<vise_handle_t, tick_capacity> order_{};
     std::size_t count_ = 0;
+    std::array<UiSlot, ui_capacity> ui_slots_{};
+    std::array<vise_handle_t, ui_capacity> ui_order_{};
+    std::size_t ui_count_ = 0;
     LogSink sink_;
     void* log_context_;
+    bool overlay_enabled_ = false;
     bool lifecycle_active_ = false;
     bool dispatching_ = false;
     Plugin* active_callback_owner_ = nullptr;

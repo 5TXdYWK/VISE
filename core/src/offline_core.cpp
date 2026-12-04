@@ -8,9 +8,19 @@
 
 namespace vise::offline {
 
-Core::Core(LogSink sink, void* log_context) noexcept
-    : sink_(sink), log_context_(log_context)
+Core::Core(LogSink sink, void* log_context, bool enable_overlay) noexcept
+    : sink_(sink), log_context_(log_context), overlay_enabled_(enable_overlay)
 {
+}
+
+bool Core::overlay_enabled() const noexcept
+{
+    return overlay_enabled_;
+}
+
+std::size_t Core::ui_count() const noexcept
+{
+    return ui_count_;
 }
 
 Core::Slot* Core::find(vise_handle_t handle) noexcept
@@ -35,11 +45,42 @@ void Core::erase(Slot& slot) noexcept
     slot = Slot{nullptr, nullptr, nullptr, slot.generation};
 }
 
+Core::UiSlot* Core::find_ui(vise_handle_t handle) noexcept
+{
+    constexpr auto first_ui_id = static_cast<uint32_t>(tick_capacity + 1);
+    constexpr auto last_ui_id = static_cast<uint32_t>(tick_capacity + ui_capacity);
+    if (handle.id < first_ui_id || handle.id > last_ui_id)
+        return nullptr;
+
+    auto& slot = ui_slots_[handle.id - first_ui_id];
+    if (!slot.owner || slot.generation != handle.generation)
+        return nullptr;
+    return &slot;
+}
+
+void Core::erase_ui(UiSlot& slot) noexcept
+{
+    const auto index = static_cast<std::size_t>(&slot - ui_slots_.data());
+    const auto id = static_cast<uint32_t>(tick_capacity + 1 + index);
+    const auto end = ui_order_.begin() + ui_count_;
+    const auto position = std::find_if(ui_order_.begin(), end,
+                                       [id](vise_handle_t handle) { return handle.id == id; });
+    std::move(position + 1, end, position);
+    --ui_count_;
+    const auto generation = slot.generation;
+    slot = UiSlot{};
+    slot.generation = generation;
+}
+
 void Core::clear(Plugin& owner) noexcept
 {
     for (auto& slot : slots_) {
         if (slot.owner == &owner)
             erase(slot);
+    }
+    for (auto& slot : ui_slots_) {
+        if (slot.owner == &owner)
+            erase_ui(slot);
     }
 }
 
@@ -67,6 +108,37 @@ vise_status_t Core::add(Plugin& owner, vise_tick_fn callback, void* user,
     return VISE_OK;
 }
 
+vise_status_t Core::add_ui(Plugin& owner, vise_str_view_t tab_name, vise_ui_fn callback,
+                           void* user, vise_handle_t& handle) noexcept
+{
+    UiSlot* available = nullptr;
+    for (auto& slot : ui_slots_) {
+        if (slot.owner == &owner && slot.callback == callback && slot.user == user)
+            return VISE_ERR_ALREADY_REGISTERED;
+
+        // Retire an exhausted slot instead of making an old handle valid again.
+        if (!available && !slot.owner && slot.generation < std::numeric_limits<uint32_t>::max())
+            available = &slot;
+    }
+
+    if (!available)
+        return VISE_ERR_OUT_OF_MEMORY;
+
+    const auto index = static_cast<std::size_t>(available - ui_slots_.data());
+    const auto id = static_cast<uint32_t>(tick_capacity + 1 + index);
+    const auto generation = available->generation + 1;
+    *available = UiSlot{};
+    available->owner = &owner;
+    available->callback = callback;
+    available->user = user;
+    available->generation = generation;
+    std::copy_n(tab_name.data, tab_name.len, available->tab_name.data());
+    available->tab_name_len = tab_name.len;
+    handle = {id, generation};
+    ui_order_[ui_count_++] = handle;
+    return VISE_OK;
+}
+
 vise_status_t Core::dispatch(double dt_seconds) noexcept
 {
     if (lifecycle_active_ || dispatching_)
@@ -80,6 +152,32 @@ vise_status_t Core::dispatch(double dt_seconds) noexcept
             auto* owner = slot->owner;
             active_callback_owner_ = owner;
             slot->callback(slot->user, dt_seconds);
+            active_callback_owner_ = nullptr;
+            if (owner->state_ == Plugin::State::stop_requested)
+                owner->stop();
+        }
+    }
+    dispatching_ = false;
+    return VISE_OK;
+}
+
+vise_status_t Core::dispatch_ui(UiTabObserver observer, void* observer_context) noexcept
+{
+    if (!overlay_enabled_)
+        return VISE_ERR_NOT_SUPPORTED;
+    if (lifecycle_active_ || dispatching_)
+        return VISE_ERR_UNAVAILABLE;
+
+    dispatching_ = true;
+    const auto pending = ui_order_;
+    const auto count = ui_count_;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (const auto* slot = find_ui(pending[i])) {
+            auto* owner = slot->owner;
+            active_callback_owner_ = owner;
+            if (observer)
+                observer(observer_context, {slot->tab_name.data(), slot->tab_name_len});
+            slot->callback(slot->user);
             active_callback_owner_ = nullptr;
             if (owner->state_ == Plugin::State::stop_requested)
                 owner->stop();
@@ -255,22 +353,44 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
     if (!out || (!name.data && name.len))
         return VISE_ERR_INVALID_ARG;
     const auto& plugin = *static_cast<Plugin*>(ctx);
-    *out = (plugin.state_ == State::starting || plugin.state_ == State::running) && name.data &&
-           std::string_view(name.data, name.len) == "script_tick";
+    const bool active = plugin.state_ == State::starting || plugin.state_ == State::running;
+    const std::string_view capability =
+        name.data ? std::string_view(name.data, name.len) : std::string_view{};
+    *out = active && (capability == "script_tick" ||
+                      (plugin.core_.overlay_enabled_ && capability == "overlay"));
     return VISE_OK;
 }
 
-vise_status_t VISE_CALL Core::Plugin::register_ui(void*, vise_str_view_t, vise_ui_fn, void*,
+vise_status_t VISE_CALL Core::Plugin::register_ui(void* ctx, vise_str_view_t tab_name,
+                                                  vise_ui_fn callback, void* user,
                                                   vise_handle_t* out) noexcept
 {
     if (out)
         *out = {};
-    return VISE_ERR_NOT_SUPPORTED;
+
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (!plugin.core_.overlay_enabled_)
+        return VISE_ERR_NOT_SUPPORTED;
+    if (!out || !callback || !tab_name.data || tab_name.len == 0 ||
+        tab_name.len > max_ui_tab_name)
+        return VISE_ERR_INVALID_ARG;
+    if (plugin.state_ != State::starting && plugin.state_ != State::running)
+        return VISE_ERR_UNAVAILABLE;
+    return plugin.core_.add_ui(plugin, tab_name, callback, user, *out);
 }
 
-vise_status_t VISE_CALL Core::Plugin::unregister_ui(void*, vise_handle_t) noexcept
+vise_status_t VISE_CALL Core::Plugin::unregister_ui(void* ctx, vise_handle_t handle) noexcept
 {
-    return VISE_ERR_NOT_SUPPORTED;
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (!plugin.core_.overlay_enabled_)
+        return VISE_ERR_NOT_SUPPORTED;
+
+    auto* slot = plugin.core_.find_ui(handle);
+    if (!slot || slot->owner != &plugin)
+        return VISE_ERR_NOT_FOUND;
+
+    plugin.core_.erase_ui(*slot);
+    return VISE_OK;
 }
 
 } // namespace vise::offline

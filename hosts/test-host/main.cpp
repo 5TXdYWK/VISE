@@ -25,7 +25,24 @@ struct FixtureLogs {
     unsigned incompatible_abi_init = 0;
     unsigned incompatible_abi_ticks = 0;
     unsigned incompatible_abi_stops = 0;
+    unsigned ui_unavailable = 0;
+    unsigned ui_loaded = 0;
+    unsigned ui_frames = 0;
+    unsigned ui_stops = 0;
 };
+
+struct UiObservation {
+    unsigned calls = 0;
+    unsigned matching_tabs = 0;
+};
+
+void observe_ui_tab(void* ctx, vise_str_view_t tab_name) noexcept
+{
+    auto& obs = *static_cast<UiObservation*>(ctx);
+    ++obs.calls;
+    if (tab_name.data && vise::view(tab_name) == "Offline UI")
+        ++obs.matching_tabs;
+}
 
 void log(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
 {
@@ -49,6 +66,14 @@ void log(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
         ++logs.incompatible_abi_ticks;
     if (text == "incompatible ABI fixture shutdown")
         ++logs.incompatible_abi_stops;
+    if (text == "ui fixture overlay unavailable")
+        ++logs.ui_unavailable;
+    if (text == "ui fixture loaded")
+        ++logs.ui_loaded;
+    if (text == "ui fixture frame")
+        ++logs.ui_frames;
+    if (text == "ui fixture shutdown")
+        ++logs.ui_stops;
     if (!text.empty())
         std::fwrite(text.data(), 1, text.size(), stdout);
     std::fputc('\n', stdout);
@@ -307,6 +332,87 @@ int run_diagnostics()
     return 0;
 }
 
+int run_ui_fixture()
+{
+    {
+        FixtureLogs disabled_logs;
+        Core disabled_core(log, &disabled_logs);
+        if (disabled_core.overlay_enabled() || disabled_core.ui_count() != 0)
+            return fail("default core unexpectedly enabled overlay");
+
+        OfflineModule module(ui_fixture);
+        Core::Plugin session(disabled_core);
+        const auto diag = vise::offline::start_offline_plugin(module, session);
+        if (diag.error != PluginLoadError::init_failed ||
+            diag.status != VISE_ERR_NOT_SUPPORTED ||
+            session.info() != nullptr ||
+            disabled_core.ui_count() != 0 ||
+            disabled_logs.ui_unavailable != 1 ||
+            disabled_logs.ui_loaded != 0) {
+            std::fprintf(stderr, "unexpected disabled-overlay diagnostic: %s\n",
+                         diag.message.c_str());
+            return fail("UI fixture did not reject overlay-disabled host");
+        }
+    }
+
+    FixtureLogs logs;
+    Core core(log, &logs, true);
+    if (!core.overlay_enabled() || core.ui_count() != 0)
+        return fail("overlay-enabled core reported unexpected initial state");
+
+    UiObservation obs;
+    {
+        OfflineModule module(ui_fixture);
+        if (!module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown"))
+            return fail("missing UI fixture shutdown export");
+
+        Core::Plugin session(core);
+        for (unsigned cycle = 1; cycle <= 2; ++cycle) {
+            const auto diag = vise::offline::start_offline_plugin(module, session);
+            if (diag.error != PluginLoadError::none || diag.status != VISE_OK) {
+                std::fprintf(stderr, "UI fixture init failed: %s\n", diag.message.c_str());
+                return fail("UI fixture init failed");
+            }
+            const auto* info = session.info();
+            if (!info || !info->name.data || vise::view(info->name) != "ui-fixture" ||
+                !info->version.data || vise::view(info->version) != "0.1.0" ||
+                !info->author.data || vise::view(info->author) != "VISE")
+                return fail("unexpected UI fixture metadata");
+            if (logs.ui_loaded != cycle || core.ui_count() != 1)
+                return fail("unexpected UI fixture load state");
+
+            for (unsigned frame = 0; frame < 2; ++frame) {
+                const unsigned expected_frames = (cycle - 1) * 2 + frame + 1;
+                if (core.dispatch_ui(observe_ui_tab, &obs) != VISE_OK ||
+                    obs.calls != expected_frames ||
+                    obs.matching_tabs != expected_frames ||
+                    logs.ui_frames != expected_frames)
+                    return fail("UI fixture did not execute expected frame");
+            }
+
+            session.stop();
+            if (logs.ui_stops != cycle || core.ui_count() != 0)
+                return fail("UI fixture did not unregister during shutdown");
+
+            const unsigned calls_before = obs.calls;
+            const unsigned frames_before = logs.ui_frames;
+            if (core.dispatch_ui(observe_ui_tab, &obs) != VISE_OK ||
+                obs.calls != calls_before ||
+                logs.ui_frames != frames_before)
+                return fail("UI fixture callback executed after stop");
+        }
+    }
+
+    if (core.ui_count() != 0 ||
+        core.dispatch_ui(observe_ui_tab, &obs) != VISE_OK ||
+        obs.calls != 4 || obs.matching_tabs != 4 ||
+        logs.ui_frames != 4 || logs.ui_stops != 2)
+        return fail("UI fixture remained active after unload");
+
+    std::puts("VISE smoke: UI overlay capability, dispatch, shutdown, and restart passed");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -315,6 +421,8 @@ int main(int argc, char** argv)
         return run_c_abi();
     if (argc == 2 && std::string_view(argv[1]) == "diagnostics")
         return run_diagnostics();
+    if (argc == 2 && std::string_view(argv[1]) == "ui_fixture")
+        return run_ui_fixture();
     if (argc != 1)
         return fail("fixture paths are supplied by the build");
     return run();

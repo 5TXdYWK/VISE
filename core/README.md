@@ -30,5 +30,11 @@ views. The optional shutdown export runs before callback cleanup. When a callbac
 requests its own session stop through the host, the core finishes shutdown
 after that callback returns and skips that session's remaining callbacks.
 Keep the session and loaded module alive until dispatch returns. A stopped
-session can start again. The offline host provides `script_tick` and reports
-UI registration as unsupported.
+session can start again.
+
+The offline host always provides `script_tick` and leaves UI registration
+disabled by default. Constructing `Core` with `enable_overlay = true` enables
+the opt-in `overlay` capability with 16 shared UI slots (copying tab names up
+to 64 bytes), supporting `register_ui`, `unregister_ui`, and
+`Core::dispatch_ui()` with the same ordering, cleanup, and deferred-stop rules
+as tick dispatch.

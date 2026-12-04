@@ -2,9 +2,9 @@ name: Windows offline smoke
 
 on:
   push:
-    branches: [offline-smoke-host]
+    branches: [main, offline-smoke-host]
   pull_request:
-    branches: [offline-smoke-host]
+    branches: [main, offline-smoke-host]
 
 permissions:
   contents: read
