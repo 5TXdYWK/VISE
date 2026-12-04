@@ -87,6 +87,10 @@ inline constexpr uint64_t SET_VEHICLE_ENGINE_HEALTH          = 0x74B9AB107423A46
 inline constexpr uint64_t SET_VEHICLE_DOORS_LOCKED           = 0xF8A2AA2669087595ULL; // (Vehicle, i32) -> void (3 -> 0)
 inline constexpr uint64_t SET_VEHICLE_GRAVITY                = 0x588ADBCC60B33179ULL; // (Vehicle, b) -> void (3 -> 0)
 inline constexpr uint64_t MODIFY_VEHICLE_TOP_SPEED           = 0x8B353295CA526C73ULL; // (Vehicle, f32) -> void (3 -> 0)
+inline constexpr uint64_t HAS_NITROUS                        = 0xCAC43A3DF62352DDULL; // (Vehicle) -> b (2 -> 1)
+inline constexpr uint64_t IS_NITROUS_ACTIVE                  = 0x6A3A984C13B3B0E7ULL; // (Vehicle) -> b (2 -> 1)
+inline constexpr uint64_t OVERRIDE_NITROUS_CAPACITY          = 0x20040CD6E8318D64ULL; // (Vehicle, f32) -> void (3 -> 0)
+inline constexpr uint64_t SET_NITROUS_LEVEL                  = 0xF8608BD96BB7A1E7ULL; // (Vehicle, f32) -> void (3 -> 0)
 
 // Weapons & Fire
 inline constexpr uint64_t GIVE_WEAPON_TO_PED                 = 0xF6B90B9A3B4F8493ULL; // (10 cells) -> u64 (10 -> 1)
@@ -133,6 +137,21 @@ inline constexpr uint64_t CLEAR_TIMECYCLE_MODIFIER           = 0x29CB6E04F1C0B50
 inline constexpr uint64_t SET_HUD_ENABLED                    = 0xE51744387071BD00ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t SET_SHOW_MINIMAP_OVERRIDE          = 0xA1EA197B49682366ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t SKIP_RADIO_FORWARD                 = 0x71D163DA92244226ULL; // () -> void (0 -> 0)
+
+// Water (13/13 binary-verified WATER:: natives)
+inline constexpr uint64_t OVERRIDE_OCEAN_BEAUFORT_SCALE      = 0x077EC09603F21411ULL; // (i32, b) -> void (2 -> 0)
+inline constexpr uint64_t GET_WATER_HEIGHT                   = 0xD77EC09603574DC0ULL; // (Vec3, f32*) -> b (3 -> 1)
+inline constexpr uint64_t SET_GLOBAL_WATER_HEIGHT_OFFSET     = 0x0E6AB09603F21411ULL; // (f32) -> void (1 -> 0)
+inline constexpr uint64_t GET_WATER_HEIGHT_NO_WAVES          = 0x5D9D3FC0230C96F5ULL; // (Vec3, f32*) -> b (3 -> 1)
+inline constexpr uint64_t TEST_VERTICAL_PROBE_ALL_WATER      = 0xE1CEBD1DD4CBAE05ULL; // (Vec3, i32, f32*) -> u32 (4 -> 1)
+inline constexpr uint64_t SET_CALMED_WAVE_HEIGHT_SCALER      = 0x72311B09CC69CACFULL; // (f32) -> void (1 -> 0)
+inline constexpr uint64_t SET_WATER_GRID_CENTRE_COORDS       = 0x0FFFC09603F21411ULL; // (u64) -> void (1 -> 0)
+inline constexpr uint64_t SET_WATER_GRID_CENTRE_ENTITY       = 0x0FFFD09603F21411ULL; // (Entity) -> void (2 -> 0)
+inline constexpr uint64_t RESET_WATER_GRID_CENTRE            = 0x0FFFB09603F21411ULL; // () -> void (0 -> 0)
+inline constexpr uint64_t CLEAR_WATER_EFFECT_AREAS           = 0x0FFFA09603F21411ULL; // () -> void (0 -> 0)
+inline constexpr uint64_t ADD_FISHING_HOTSPOT                = 0x0DFE90FD03F21411ULL; // (7x u64) -> u32 (7 -> 1)
+inline constexpr uint64_t REMOVE_FISHING_HOTSPOT             = 0x0DFE70EE03F21411ULL; // (i32) -> void (1 -> 0)
+inline constexpr uint64_t RESET_FISHING_HOTSPOTS             = 0x0E67C0FE03F21411ULL; // () -> void (0 -> 0)
 
 } // namespace hash
 

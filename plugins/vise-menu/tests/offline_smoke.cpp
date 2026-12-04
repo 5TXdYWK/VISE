@@ -57,26 +57,47 @@ bool verify_hashes() {
     using vise_menu::natives::joaat32;
     using vise_menu::natives::model_hash64;
 
-    // Standard case-insensitive JOAAT32 vectors.
+    // Standard case-insensitive JOAAT32 vectors (verified weaponspec_* & weather keys).
     if (joaat32("") != 0x00000000u) return false;
     if (joaat32("chassis") != 0xD418625Eu) return false;
     if (joaat32("CHASSIS") != 0xD418625Eu) return false;
     if (joaat32("player") != 0x6F0783F5u) return false;
     if (joaat32("extrasunny") != joaat32("EXTRASUNNY")) return false;
-    if (joaat32("weaponspec_pistol_polymer_default") == 0u) return false;
+    if (joaat32("weaponspec_pistol_polymer_default") != 0x5875B5DCu) return false;
+    if (joaat32("weaponspec_autorifle_carbine_default") != 0x298D4E30u) return false;
+    if (joaat32("weaponspec_launched_rpg_default") != 0x1FEF3CBDu) return false;
+    if (joaat32("weaponspec_melee_machete_default") != 0xED6E6008u) return false;
 
-    // Standard case-insensitive MurmurHash3_x64_128 (seed 0, low 64 bits) vectors.
+    // Standard case-insensitive MurmurHash3_x64_128 (seed 0, low 64 bits) vectors
+    // cross-checked against re_vehicles_deep.json and re_ped_world_deep.json.
     if (model_hash64("") != 0x0000000000000000ULL) return false;
     if (model_hash64("banshee") != model_hash64("BANSHEE")) return false;
     if (model_hash64("banshee") != 0x4892BE1F9E76DE37ULL) return false;
     if (model_hash64("cheetah2") != 0xA7F6AF9F0637077CULL) return false;
     if (model_hash64("cheetah2") != model_hash64("Cheetah2")) return false;
     if (model_hash64("rhino") != 0x833F7939ECB6A4E3ULL) return false;
+    if (model_hash64("akane") != 0x81C17FD1616D25F4ULL) return false;
+    if (model_hash64("airgator") != 0x10880FEC5B245C35ULL) return false;
+    if (model_hash64("hydra") != 0xE056CAF6ED883052ULL) return false;
+    if (model_hash64("sandking_4dr") != 0x5414B212485DF7C9ULL) return false;
+    if (model_hash64("trailergooseneck") != 0x524EE43F28963650ULL) return false;
+    if (model_hash64("player_zero") != 0xC2EF4E3028B7EF11ULL) return false;
+    if (model_hash64("player_one") != 0x0D55AC9A19F4487AULL) return false;
+    if (model_hash64("a_c_alligator_01") != 0xE16499EB1B7A6734ULL) return false;
+    if (model_hash64("a_c_sharktiger") != 0xD5F0871D393437EFULL) return false;
+    if (model_hash64("a_m_y_skater_01") != 0x4BEC7AD8E68C98D3ULL) return false;
 
     // Exercise 16-byte block loop + tail switch (> 16 bytes).
     const uint64_t long_lo = model_hash64("weaponspec_pistol_polymer_default");
     const uint64_t long_hi = model_hash64("WEAPONSPEC_PISTOL_POLYMER_DEFAULT");
     if (long_lo != 0xD4088950DC370E89ULL || long_lo != long_hi) return false;
+
+    // Compile-time check key newly added 1.0.2.1 native hashes.
+    using namespace vise_menu::natives::hash;
+    static_assert(SET_NITROUS_LEVEL == 0xF8608BD96BB7A1E7ULL);
+    static_assert(OVERRIDE_OCEAN_BEAUFORT_SCALE == 0x077EC09603F21411ULL);
+    static_assert(SET_GLOBAL_WATER_HEIGHT_OFFSET == 0x0E6AB09603F21411ULL);
+    static_assert(SET_PLAYER_MODEL == 0x895CEAF912BFC7FFULL);
 
     return true;
 }

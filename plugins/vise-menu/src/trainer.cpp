@@ -36,65 +36,261 @@ struct VehicleEntry {
     const char* category;
 };
 
-// All 25 verified GTA VI 1.0.2.1 vehicle models from spawner_models.json.
-constexpr std::array<VehicleEntry, 25> kVehicleCatalog = {{
-    // Super (7)
-    {"cheetah2",   "Cheetah Classic", "veh_cat_super"},
-    {"infernus2",  "Infernus Classic","veh_cat_super"},
-    {"tempesta",   "Tempesta",        "veh_cat_super"},
-    {"furia",      "Furia",           "veh_cat_super"},
-    {"italirsx",   "Itali RSX",       "veh_cat_super"},
-    {"zorrusso",   "Zorrusso",        "veh_cat_super"},
-    {"thrax",      "Thrax",           "veh_cat_super"},
-    // Sports (8)
-    {"banshee",    "Banshee",         "veh_cat_sports"},
-    {"coquette4",  "Coquette D10",    "veh_cat_sports"},
-    {"comet7",     "Comet S2",        "veh_cat_sports"},
-    {"cometretro", "Comet Retro",     "veh_cat_sports"},
-    {"elegy",      "Elegy Retro",     "veh_cat_sports"},
-    {"sultan",     "Sultan",          "veh_cat_sports"},
-    {"futo",       "Futo",            "veh_cat_sports"},
-    {"growler",    "Growler",         "veh_cat_sports"},
-    // Muscle (3)
-    {"gauntlet4",  "Gauntlet Hellfire", "veh_cat_muscle"},
-    {"dominator7", "Dominator ASP",     "veh_cat_muscle"},
-    {"buffalo6",   "Buffalo",           "veh_cat_muscle"},
-    // SUV & Off-Road (1)
-    {"baller8",    "Baller ST-D",     "veh_cat_suv"},
-    // Bikes (1)
-    {"sanchez",    "Sanchez",         "veh_cat_bikes"},
-    // Emergency & Military (2)
-    {"ambulance",  "Ambulance",       "veh_cat_emergency"},
-    {"rhino",      "Rhino Tank",      "veh_cat_emergency"},
-    // Helicopters & Planes (3)
-    {"buzzard",    "Buzzard",         "veh_cat_air"},
-    {"maverick",   "Maverick",        "veh_cat_air"},
-    {"lazer",      "P-996 Lazer",     "veh_cat_air"},
+// All 110 binary-verified GTA VI 1.0.2.1 vehicle models across 14 categories
+// (from re_vehicles_deep.json -> verified_vehicles).
+constexpr std::array<VehicleEntry, 110> kVehicleCatalog = {{
+    // Super (4)
+    {"tempesta",         "Pegassi Tempesta",                    "veh_cat_super"},
+    {"furia",            "Piccia Furia",                        "veh_cat_super"},
+    {"zorrusso",         "Granforma Zorrusso",                  "veh_cat_super"},
+    {"thrax",            "Truffade Thrax",                      "veh_cat_super"},
+    // Sports (10)
+    {"banshee",          "Bravado Banshee",                     "veh_cat_sports"},
+    {"coquette4",        "Invetero Coquette D10",               "veh_cat_sports"},
+    {"comet7",           "Pfister Comet S2",                    "veh_cat_sports"},
+    {"italirsx",         "Grotti Itali RSX",                    "veh_cat_sports"},
+    {"elegy",            "'90 Annis Elegy",                     "veh_cat_sports"},
+    {"sultan",           "Emperor Sultan",                      "veh_cat_sports"},
+    {"futo",             "'85 Karin Futo",                      "veh_cat_sports"},
+    {"growler",          "Pfister Growler",                     "veh_cat_sports"},
+    {"buffalo6",         "'19 Bravado Buffalo",                 "veh_cat_sports"},
+    {"akane",            "Declasse Akane",                      "veh_cat_sports"},
+    // Sports Classics (5)
+    {"cheetah2",         "'95 Grotti Cheetah",                  "veh_cat_sports_classics"},
+    {"infernus2",        "'96 Pegassi Infernus",                "veh_cat_sports_classics"},
+    {"cometretro",       "'88 Pfister Comet",                   "veh_cat_sports_classics"},
+    {"tornado4",         "Declasse Tornado (Variant)",          "veh_cat_sports_classics"},
+    {"moocher",          "'83 Willard Moocher",                 "veh_cat_sports_classics"},
+    // Muscle (7)
+    {"gauntlet",         "Bravado Gauntlet",                    "veh_cat_muscle"},
+    {"gauntlet4",        "Bravado Gauntlet Hellfire",           "veh_cat_muscle"},
+    {"dominator7",       "Vapid Dominator ASP",                 "veh_cat_muscle"},
+    {"peyote2",          "Vapid Peyote Gasser",                 "veh_cat_muscle"},
+    {"picador",          "'72 Declasse Picador",                "veh_cat_muscle"},
+    {"yosemite",         "'67 Declasse Yosemite",               "veh_cat_muscle"},
+    {"blast",            "Mer-Can Blast",                       "veh_cat_muscle"},
+    // SUVs (5)
+    {"baller8",          "Gallivanter Baller ST-D",             "veh_cat_suvs"},
+    {"contender",        "Karin Contender",                     "veh_cat_suvs"},
+    {"hemming",          "Rugger Hemming",                      "veh_cat_suvs"},
+    {"reclaimer",        "Vapid Reclaimer",                     "veh_cat_suvs"},
+    {"reclaimerclassic", "'70 Vapid Reclaimer",                 "veh_cat_suvs"},
+    // Off-Road (15)
+    {"bison",            "Bravado Bison",                       "veh_cat_offroad"},
+    {"bison900",         "'95 Bravado Bison 900",               "veh_cat_offroad"},
+    {"bison1800",        "Bravado Bison 1800",                  "veh_cat_offroad"},
+    {"bobcatxl",         "'84 Declasse Bobcat XL",              "veh_cat_offroad"},
+    {"kamacho",          "Canis Kamacho",                       "veh_cat_offroad"},
+    {"montagnepu",       "Vapid Montagne Pickup",               "veh_cat_offroad"},
+    {"rebel",            "'84 Karin Rebel",                     "veh_cat_offroad"},
+    {"riata",            "Vapid Riata",                         "veh_cat_offroad"},
+    {"sandking_4dr",     "Vapid Sandking XL",                   "veh_cat_offroad"},
+    {"sandkingxt",       "Vapid Sandking XT",                   "veh_cat_offroad"},
+    {"walton",           "'81 Declasse Walton",                 "veh_cat_offroad"},
+    {"swamp",            "Bravado Swamp Blaster",               "veh_cat_offroad"},
+    {"insurgent",        "HVY Insurgent Pick-Up",               "veh_cat_offroad"},
+    {"insurgent2",       "HVY Insurgent",                       "veh_cat_offroad"},
+    {"dzy80",            "DZY 80",                              "veh_cat_offroad"},
+    // Coupes & Sedans (4)
+    {"cognoscenti",      "Enus Cognoscenti",                    "veh_cat_coupes_sedans"},
+    {"stanierg2",        "Vapid Stanier G2",                    "veh_cat_coupes_sedans"},
+    {"fortune",          "Rugger Fortune",                      "veh_cat_coupes_sedans"},
+    {"cretacean",        "Rugger Cretacean",                    "veh_cat_coupes_sedans"},
+    // Motorcycles (5)
+    {"sanchez",          "Maibatsu Sanchez",                    "veh_cat_motorcycles"},
+    {"eboost",           "Shift-E FAN-E",                       "veh_cat_motorcycles"},
+    {"mobilityscooter",  "Boomazoom",                           "veh_cat_motorcycles"},
+    {"double",           "Dinka Double-T",                      "veh_cat_motorcycles"},
+    {"manchez",          "Maibatsu Manchez",                    "veh_cat_motorcycles"},
+    // Boats (7)
+    {"airgator",         "Airgator Airboat 09",                 "veh_cat_boats"},
+    {"coastguard",       "Dingus Garda",                        "veh_cat_boats"},
+    {"jetmax",           "Shitzu Jetmax",                       "veh_cat_boats"},
+    {"kayak",            "Crest Kayak",                         "veh_cat_boats"},
+    {"nepa",             "Dingus Nepa",                         "veh_cat_boats"},
+    {"pontoon",          "Hulls Pontoon",                       "veh_cat_boats"},
+    {"seacab",           "Hulls Seacab",                        "veh_cat_boats"},
+    // Helicopters (4)
+    {"annihilator",      "Western Annihilator",                 "veh_cat_helicopters"},
+    {"buzzard",          "Bottcher Buzzard",                    "veh_cat_helicopters"},
+    {"maverick",         "Buckingham Maverick",                 "veh_cat_helicopters"},
+    {"cargobob",         "Hauners Cargobob",                    "veh_cat_helicopters"},
+    // Planes (9)
+    {"216cstreamer",     "Streamer 216-C",                      "veh_cat_planes"},
+    {"dodo",             "Mammoth Dodo",                        "veh_cat_planes"},
+    {"duster",           "Bottcher Duster",                     "veh_cat_planes"},
+    {"jet",              "Bottcher 020",                        "veh_cat_planes"},
+    {"jet2",             "Bottcher 015A",                       "veh_cat_planes"},
+    {"mammatus",         "Lapwing Mammatus",                    "veh_cat_planes"},
+    {"nimbus",           "Lapwing Nimbus",                      "veh_cat_planes"},
+    {"shamal",           "Buckingham Shamal",                   "veh_cat_planes"},
+    {"sprayer",          "Sprayer",                             "veh_cat_planes"},
+    // Emergency (4)
+    {"ambulance",        "Declasse Ambulance",                  "veh_cat_emergency"},
+    {"fbi",              "FIB Buffalo",                         "veh_cat_emergency"},
+    {"stockade",         "'99 Interstate Stockade",             "veh_cat_emergency"},
+    {"brigade",          "Hauners Brigade",                     "veh_cat_emergency"},
+    // Military (4)
+    {"apc",              "Hauners APC",                         "veh_cat_military"},
+    {"hydra",            "Mammoth Hydra",                       "veh_cat_military"},
+    {"lazer",            "Hauners P-996 LAZER",                 "veh_cat_military"},
+    {"rhino",            "Hauners Rhino Tank",                  "veh_cat_military"},
+    // Utility / Vans / Trains (27)
+    {"airbus",           "Whiffler Airport Bus",                "veh_cat_utility"},
+    {"airmule",          "Airmule",                             "veh_cat_utility"},
+    {"airtug",           "HVY Airtug",                          "veh_cat_utility"},
+    {"bulldozer",        "HVY Bulldozer",                       "veh_cat_utility"},
+    {"bus2",             "Whiffler Bus",                        "veh_cat_utility"},
+    {"bus2_dmg",         "Whiffler Bus (Damaged)",              "veh_cat_utility"},
+    {"bus2_frag",        "Whiffler Bus (Fragment)",             "veh_cat_utility"},
+    {"coach",            "Whiffler Dashound",                   "veh_cat_utility"},
+    {"crane",            "MTL CR5013",                          "veh_cat_utility"},
+    {"dibnah",           "Calder Dibnah",                       "veh_cat_utility"},
+    {"dump",             "Dump",                                "veh_cat_utility"},
+    {"forklift",         "Lifta",                               "veh_cat_utility"},
+    {"freighttrailer",   "Freight Trailer",                     "veh_cat_utility"},
+    {"hauler",           "Cartright Hauler",                    "veh_cat_utility"},
+    {"metromule",        "Metromule",                           "veh_cat_utility"},
+    {"metrotrain2",      "Metrotrain",                          "veh_cat_utility"},
+    {"mower",            "Jacksheepe Lawn Mower",               "veh_cat_utility"},
+    {"packer",           "MTL Packer",                          "veh_cat_utility"},
+    {"phantom3",         "'81 JoBuilt Phantom Custom",          "veh_cat_utility"},
+    {"rentalbus",        "Brute Rental Bus",                    "veh_cat_utility"},
+    {"telehandler",      "TH42 Telehandler",                    "veh_cat_utility"},
+    {"trailergooseneck", "Gooseneck Trailer",                   "veh_cat_utility"},
+    {"trailers",         "Trailers",                            "veh_cat_utility"},
+    {"traileruld1",      "ULD Trailer",                         "veh_cat_utility"},
+    {"train",            "AML 205",                             "veh_cat_utility"},
+    {"traincar2",        "AML C2",                              "veh_cat_utility"},
+    {"yakuruna",         "Calder Yakuruna",                     "veh_cat_utility"},
 }};
 
 struct WeaponEntry {
     const char* spec;
     const char* display;
+    const char* category;
 };
 
-// All 15 verified GTA VI 1.0.2.1 weaponspec_* entries from spawner_models.json.
-constexpr std::array<WeaponEntry, 15> kWeaponCatalog = {{
-    {"weaponspec_pistol_polymer_default",     "Polymer Pistol"},
-    {"weaponspec_pistol_service_default",     "Service Pistol"},
-    {"weaponspec_pistol_military_default",    "Military Pistol"},
-    {"weaponspec_pistol_fiftycal_default",    ".50 Cal Pistol"},
-    {"weaponspec_revolver_magnum_default",    "Magnum Revolver"},
-    {"weaponspec_smg_micro_default",          "Micro SMG"},
-    {"weaponspec_smg_tactical_default",       "Tactical SMG"},
-    {"weaponspec_shotgun_pumpaction_default", "Pump-Action Shotgun"},
-    {"weaponspec_shotgun_assault_default",    "Assault Shotgun"},
-    {"weaponspec_autorifle_carbine_default",  "Carbine Rifle"},
-    {"weaponspec_autorifle_assault_default",  "Assault Rifle"},
-    {"weaponspec_sniper_heavy_default",       "Heavy Sniper"},
-    {"weaponspec_heavy_combatmg_default",     "Combat MG"},
-    {"weaponspec_launched_rpg_default",       "RPG Launcher"},
-    {"weaponspec_thrown_grenade_default",     "Frag Grenade"},
+// All 68 binary-verified GTA VI 1.0.2.1 weaponspec_* entries
+// (from re_combat_law_deep.json -> binary_constants.verified_weaponspecs).
+constexpr std::array<WeaponEntry, 68> kWeaponCatalog = {{
+    // Pistols (7)
+    {"weaponspec_pistol_polymer_default",      "Klose K17",                 "weap_cat_pistols"},
+    {"weaponspec_pistol_polymer_auto",         "Klose K17 MCD",             "weap_cat_pistols"},
+    {"weaponspec_pistol_service_default",      "Duke 1922",                 "weap_cat_pistols"},
+    {"weaponspec_pistol_military_default",     "Girardi ES9",               "weap_cat_pistols"},
+    {"weaponspec_pistol_military_burst",       "Girardi ES18",              "weap_cat_pistols"},
+    {"weaponspec_pistol_fiftycal_default",     "Fairview Kalinga .50",      "weap_cat_pistols"},
+    {"weaponspec_pistol_tactical_default",     "Schlamm DRX",               "weap_cat_pistols"},
+    // Revolvers (4)
+    {"weaponspec_revolver_magnum_default",     "Duke Mustang .357",         "weap_cat_revolvers"},
+    {"weaponspec_revolver_long_default",       "Hawk & Little Morgan",      "weap_cat_revolvers"},
+    {"weaponspec_revolver_heavy_default",      "Scorpio Akulus",            "weap_cat_revolvers"},
+    {"weaponspec_revolver_compact_default",    "Wortham WCR1",              "weap_cat_revolvers"},
+    // SMGs (7)
+    {"weaponspec_smg_micro_default",           "Wortham W-10",              "weap_cat_smgs"},
+    {"weaponspec_smg_tactical_default",        "Deever Tech DSG",           "weap_cat_smgs"},
+    {"weaponspec_smg_compact_default",         "Vom Feuer VF5",             "weap_cat_smgs"},
+    {"weaponspec_smg_compact_short",           "Vom Feuer VF5C",            "weap_cat_smgs"},
+    {"weaponspec_smg_assault_default",         "AdB PD-90",                 "weap_cat_smgs"},
+    {"weaponspec_smg_heavy_default",           "BZI Vatra",                 "weap_cat_smgs"},
+    {"weaponspec_smg_machine_default",         "Zhang Wu Type 9",           "weap_cat_smgs"},
+    // Shotguns (8)
+    {"weaponspec_shotgun_pumpaction_default",  "Fortune & Son Moreland 850","weap_cat_shotguns"},
+    {"weaponspec_shotgun_pumpaction_short",    "Fortune & Son Gorse 425",   "weap_cat_shotguns"},
+    {"weaponspec_shotgun_semiauto_default",    "Girardi AZ1200",            "weap_cat_shotguns"},
+    {"weaponspec_shotgun_combat_default",      "Girardi Super400",          "weap_cat_shotguns"},
+    {"weaponspec_shotgun_assault_default",     "Goodwin Comshot 12",        "weap_cat_shotguns"},
+    {"weaponspec_shotgun_auto_default",        "Kozlov KVGA-12",            "weap_cat_shotguns"},
+    {"weaponspec_shotgun_double_default",      "Mason & Keen Longshot",     "weap_cat_shotguns"},
+    {"weaponspec_shotgun_double_short",        "Mason & Keen Shortstraw",   "weap_cat_shotguns"},
+    // Assault & Tactical Rifles (9)
+    {"weaponspec_autorifle_carbine_default",   "Duke 556",                  "weap_cat_rifles"},
+    {"weaponspec_autorifle_assault_default",   "Kozlov KZ-59",              "weap_cat_rifles"},
+    {"weaponspec_autorifle_assault_short",     "Kozlov Hind",               "weap_cat_rifles"},
+    {"weaponspec_autorifle_battle_default",    "AdB FRA",                   "weap_cat_rifles"},
+    {"weaponspec_autorifle_bullpup_default",   "Hillinger Heathen",         "weap_cat_rifles"},
+    {"weaponspec_autorifle_special_default",   "Vom Feuer VF-G1",           "weap_cat_rifles"},
+    {"weaponspec_tacrifle_carbine_default",    "Hawk & Little Mediator",    "weap_cat_rifles"},
+    {"weaponspec_tacrifle_marksman_default",   "Hillinger M306",            "weap_cat_rifles"},
+    {"weaponspec_tacrifle_hunting_default",    "Wortham W-14",              "weap_cat_rifles"},
+    // Snipers (2)
+    {"weaponspec_sniper_heavy_default",        "Fairview FF-50",            "weap_cat_snipers"},
+    {"weaponspec_sniper_service_default",      "Fairview FF-SR",            "weap_cat_snipers"},
+    // Heavy & Launchers (6)
+    {"weaponspec_heavy_combatmg_default",      "AdB M350 Combat MG",        "weap_cat_heavy"},
+    {"weaponspec_launched_rpg_default",        "Hauners H-AT RPG",          "weap_cat_heavy"},
+    {"weaponspec_launched_grenade_default",    "Deever Tech GLR40",         "weap_cat_heavy"},
+    {"weaponspec_launched_compactgl_default",  "Hillinger Boomer",          "weap_cat_heavy"},
+    {"weaponspec_special_flaregun_default",    "Arras Flasher",             "weap_cat_heavy"},
+    {"weaponspec_special_stungun_default",     "Coil Shocker",              "weap_cat_heavy"},
+    // Thrown & Melee (16)
+    {"weaponspec_thrown_grenade_default",      "Frag Grenade",              "weap_cat_thrown_melee"},
+    {"weaponspec_thrown_flashbang_default",    "Flash Grenade",             "weap_cat_thrown_melee"},
+    {"weaponspec_thrown_molotov_default",      "Molotov",                   "weap_cat_thrown_melee"},
+    {"weaponspec_thrown_bomb_default",         "Sticky Bomb",               "weap_cat_thrown_melee"},
+    {"weaponspec_melee_bat_default",           "Baseball Bat",              "weap_cat_thrown_melee"},
+    {"weaponspec_melee_bat_metal",             "Aluminum Bat",              "weap_cat_thrown_melee"},
+    {"weaponspec_melee_baton_default",         "Baton",                     "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knuckle_default",       "Brass Knuckles",            "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knife_default",         "Hunting Knife",             "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knife_combat",          "Combat Knife",              "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knife_edc",             "EDC Knife",                 "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knife_fillet",          "Fillet Knife",              "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knife_survival",        "Survival Knife",            "weap_cat_thrown_melee"},
+    {"weaponspec_melee_knife_switchblade",     "Switchblade",               "weap_cat_thrown_melee"},
+    {"weaponspec_melee_machete_default",       "Machete",                   "weap_cat_thrown_melee"},
+    {"weaponspec_melee_poolcue_default",       "Pool Cue",                  "weap_cat_thrown_melee"},
+    // Tools & Sports (9)
+    {"weaponspec_tool_binoculars_default",     "Binoculars",                "weap_cat_tools_sports"},
+    {"weaponspec_tool_camera_default",         "Camera",                    "weap_cat_tools_sports"},
+    {"weaponspec_sports_fishingrod_default",   "Fishing Rod",               "weap_cat_tools_sports"},
+    {"weaponspec_tool_flashlight_default",     "Flashlight",                "weap_cat_tools_sports"},
+    {"weaponspec_tool_fuelcan_default",        "Gas Can",                   "weap_cat_tools_sports"},
+    {"weaponspec_tool_detector_default",       "Metal Detector",            "weap_cat_tools_sports"},
+    {"weaponspec_sports_basketball_default",   "Basketball",                "weap_cat_tools_sports"},
+    {"weaponspec_sports_tennis_racket_default","Tennis Racket",             "weap_cat_tools_sports"},
+    {"weaponspec_sports_volleyball_default",   "Volleyball",                "weap_cat_tools_sports"},
 }};
+
+struct PedModelEntry {
+    const char* model;
+    const char* display;
+    const char* group;
+};
+
+// Binary-verified GTA VI 1.0.2.1 ped models from re_ped_world_deep.json.
+constexpr std::array<PedModelEntry, 7> kPedModelCatalog = {{
+    {"player_zero",      "Player Zero",       "protagonist"},
+    {"player_one",       "Player One",        "protagonist"},
+    {"player_two",       "Player Two",        "protagonist"},
+    {"player_three",     "Player Three",      "protagonist"},
+    {"a_c_alligator_01", "Leonida Alligator", "wildlife"},
+    {"a_c_sharktiger",   "Tiger Shark",       "wildlife"},
+    {"a_m_y_skater_01",  "Skater Civilian",   "civilian"},
+}};
+
+constexpr std::array<const char*, 14> kBeaufortLabels = {{
+    "Auto",
+    "0 Glass Calm",
+    "1 Light Air",
+    "2 Light Breeze",
+    "3 Gentle",
+    "4 Moderate",
+    "5 Fresh",
+    "6 Strong",
+    "7 Near Gale",
+    "8 Gale",
+    "9 Strong Gale",
+    "10 Storm",
+    "11 Violent",
+    "12 Hurricane",
+}};
+
+[[nodiscard]] const char* beaufort_label(int scale) noexcept {
+    const int idx = std::clamp(scale + 1, 0, static_cast<int>(kBeaufortLabels.size()) - 1);
+    return kBeaufortLabels[static_cast<size_t>(idx)];
+}
 
 struct WeatherPreset {
     const char* name;
@@ -292,11 +488,13 @@ MenuRow make_toggle(std::string label, std::string desc, bool val, std::function
 }
 
 MenuRow make_int_slider(std::string label, std::string desc, int val, int lo, int hi, int step,
-                        std::function<void(int)> fn, std::function<void()> on_act = {}) {
+                        std::function<void(int)> fn, std::function<void()> on_act = {},
+                        std::string right_text = {}) {
     MenuRow r{};
     r.kind = RowKind::IntSlider;
     r.label = std::move(label);
     r.description = std::move(desc);
+    r.right_text = std::move(right_text);
     r.int_val = val;
     r.int_min = lo;
     r.int_max = hi;
@@ -479,6 +677,7 @@ void Trainer::on_script_tick(double dt_seconds) {
         return;
     }
 
+    advance_ped_model_swap(dt);
     advance_waypoint_teleport(ped);
     advance_vehicle_spawn(ped, dt);
     apply_self_tick(ped, dt);
@@ -810,6 +1009,11 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         const float next_speed = std::min(cur_speed + 55.0f * static_cast<float>(dt), vst.boost_speed);
         inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, veh, std::max(next_speed, 18.0f), false);
     }
+
+    // Infinite Nitrous (verified VEHICLE::_SET_NITROUS_LEVEL fraction 1.0f)
+    if (vst.infinite_nitrous) {
+        inv_.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
+    }
 }
 
 bool Trainer::raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const {
@@ -890,10 +1094,11 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
     }
 
     special_ammo_cooldown_ = 0.20;
+    const int32_t exp_tag = static_cast<int32_t>(std::clamp(wst.explosion_type, 0, 67));
 
     if (wst.explosion_gun) {
         inv_.call<void>(natives::hash::ADD_EXPLOSION,
-                        impact, static_cast<int32_t>(2), 1.0f, true, false, 0.35f);
+                        impact, exp_tag, 1.0f, true, false, 0.35f);
     }
 
     if (wst.airstrike_gun) {
@@ -907,7 +1112,7 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         for (const auto& off : kOffsets) {
             const vise::Vec3 pt{impact.x + off.x, impact.y + off.y, impact.z + off.z};
             inv_.call<void>(natives::hash::ADD_EXPLOSION,
-                            pt, static_cast<int32_t>(2), 1.25f, true, false, 0.5f);
+                            pt, exp_tag, 1.25f, true, false, 0.5f);
         }
     }
 
@@ -1063,6 +1268,55 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
             pending_spawn_ = {};
         }
     }
+}
+
+void Trainer::begin_ped_model_swap(const std::string& model_name, const std::string& display_name) {
+    if (!inv_.ready()) {
+        notify("Natives unavailable");
+        return;
+    }
+
+    if (pending_ped_swap_.active && pending_ped_swap_.model_hash != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
+        pending_ped_swap_ = {};
+    }
+
+    const uint64_t mhash = natives::model_hash64(model_name);
+    if (!inv_.call<bool>(natives::hash::IS_MODEL_VALID, mhash)) {
+        notify("Invalid ped model: " + model_name);
+        return;
+    }
+
+    inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
+
+    pending_ped_swap_.active = true;
+    pending_ped_swap_.model_name = model_name;
+    pending_ped_swap_.display_name = display_name;
+    pending_ped_swap_.model_hash = mhash;
+    pending_ped_swap_.elapsed_sec = 0.0;
+    notify("Loading model " + display_name + "...");
+}
+
+void Trainer::advance_ped_model_swap(double dt) {
+    if (!pending_ped_swap_.active) {
+        return;
+    }
+    pending_ped_swap_.elapsed_sec += dt;
+
+    if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_ped_swap_.model_hash)) {
+        if (pending_ped_swap_.elapsed_sec > 5.0) {
+            inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
+            notify("Timed out loading " + pending_ped_swap_.display_name);
+            pending_ped_swap_ = {};
+        }
+        return;
+    }
+
+    const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+    inv_.call<void>(natives::hash::SET_PLAYER_MODEL, pid, pending_ped_swap_.model_hash, false);
+    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
+    notify("Swapped model to " + pending_ped_swap_.display_name);
+    pending_ped_swap_ = {};
 }
 
 void Trainer::give_weapon_spec(vise::NativeHandle ped, const char* weapon_spec) {
@@ -1311,6 +1565,10 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
         pending_spawn_ = {};
     }
+    if (pending_ped_swap_.active && pending_ped_swap_.model_hash != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
+        pending_ped_swap_ = {};
+    }
     if (pending_wp_.active) {
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
         pending_wp_.active = false;
@@ -1354,6 +1612,10 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_HUD_ENABLED, true);
     inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, true);
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
+    inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE, static_cast<int32_t>(-1), false);
+    inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, 0.0f);
+    inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, 1.0f);
+    inv_.call<void>(natives::hash::RESET_WATER_GRID_CENTRE);
 }
 
 // ---------------------------------------------------------------------------
@@ -1578,6 +1840,7 @@ bool Trainer::save_saved_locations() const {
 MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "main")            return build_main_page();
     if (menu_id == "self")            return build_self_page();
+    if (menu_id == "self_models")     return build_self_models_page();
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
     if (menu_id == "veh_spawner")     return build_vehicle_spawner_page();
@@ -1585,10 +1848,12 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id.rfind("veh_cat_", 0) == 0) return build_vehicle_category_page(menu_id);
     if (menu_id == "weapon")          return build_weapon_page();
     if (menu_id == "weap_give")       return build_weapon_give_page();
+    if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
     if (menu_id == "teleport")        return build_teleport_page();
     if (menu_id == "tp_saved")        return build_saved_positions_page();
     if (menu_id == "world")           return build_world_page();
     if (menu_id == "world_weather")   return build_weather_page();
+    if (menu_id == "world_water")     return build_water_page();
     if (menu_id == "world_time")      return build_time_page();
     if (menu_id == "misc")            return build_misc_page();
     if (menu_id == "settings")        return build_settings_page();
@@ -1620,6 +1885,8 @@ MenuPage Trainer::build_self_page() {
     MenuPage p{};
     p.id = "self";
     p.subtitle = "SELF MENU";
+
+    p.rows.push_back(make_submenu("Ped Model Swap", "Swap player model to verified protagonists, wildlife, or civilians.", "self_models"));
 
     p.rows.push_back(make_toggle("God Mode", "Makes your character completely invincible.", st.god_mode,
         [this](bool v) {
@@ -1750,6 +2017,38 @@ MenuPage Trainer::build_self_page() {
     return p;
 }
 
+MenuPage Trainer::build_self_models_page() {
+    MenuPage p{};
+    p.id = "self_models";
+    p.subtitle = "PED MODEL SWAP";
+
+    auto add_group = [&](const char* header, const char* group_key) {
+        p.rows.push_back(make_section(header));
+        for (const auto& entry : kPedModelCatalog) {
+            if (std::string_view(entry.group) != group_key) {
+                continue;
+            }
+            std::string model = entry.model;
+            std::string display = entry.display;
+            p.rows.push_back(make_action(
+                display,
+                "Swap player ped to verified model '" + model + "' via SET_PLAYER_MODEL.",
+                [this, model, display]() {
+                    enqueue([this, model, display]() {
+                        begin_ped_model_swap(model, display);
+                    });
+                },
+                model));
+        }
+    };
+
+    add_group("PROTAGONISTS", "protagonist");
+    add_group("WILDLIFE", "wildlife");
+    add_group("CIVILIANS", "civilian");
+
+    return p;
+}
+
 MenuPage Trainer::build_wanted_page() {
     WantedState wst{};
     {
@@ -1848,7 +2147,7 @@ MenuPage Trainer::build_vehicle_page() {
     p.id = "vehicle";
     p.subtitle = "VEHICLE MENU";
 
-    p.rows.push_back(make_submenu("Vehicle Spawner", "Spawn any of 25 verified GTA VI 1.0.2.1 vehicles.", "veh_spawner"));
+    p.rows.push_back(make_submenu("Vehicle Spawner", "Spawn any of 110 verified GTA VI 1.0.2.1 vehicles across 14 classes.", "veh_spawner"));
     p.rows.push_back(make_submenu("Spawn Options",   "Configure spawn-inside, cleanup, and spawn godmode.", "veh_spawn_opts"));
 
     p.rows.push_back(make_toggle("Vehicle God Mode", "Makes your current vehicle invincible and auto-repaired.", vst.god_mode,
@@ -1902,6 +2201,19 @@ MenuPage Trainer::build_vehicle_page() {
 
     p.rows.push_back(make_toggle("Horn Boost (Hold E)", "Hold E while driving for smooth forward acceleration.", vst.horn_boost,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.horn_boost = v; }));
+
+    p.rows.push_back(make_action("Fill Nitrous Now", "Refills current vehicle nitrous to 100% via _SET_NITROUS_LEVEL.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
+                notify("Nitrous refilled (100%)");
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Infinite Nitrous", "Continuously keeps vehicle nitrous level at 100%.", vst.infinite_nitrous,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.infinite_nitrous = v; }));
 
     p.rows.push_back(make_float_slider("Top Speed Multiplier", "Modifies current vehicle top speed (1.0x to 5.0x).",
         vst.top_speed_mult, 1.0f, 5.0f, 0.25f, "%.2fx",
@@ -1969,27 +2281,41 @@ MenuPage Trainer::build_vehicle_page() {
 MenuPage Trainer::build_vehicle_spawner_page() {
     MenuPage p{};
     p.id = "veh_spawner";
-    p.subtitle = "VEHICLE SPAWNER";
-    p.rows.push_back(make_submenu("Super",                "7 verified supercars.",                     "veh_cat_super"));
-    p.rows.push_back(make_submenu("Sports",               "8 verified sports cars.",                   "veh_cat_sports"));
-    p.rows.push_back(make_submenu("Muscle",               "3 verified muscle cars.",                   "veh_cat_muscle"));
-    p.rows.push_back(make_submenu("SUV & Off-Road",       "Verified SUV models.",                      "veh_cat_suv"));
-    p.rows.push_back(make_submenu("Bikes",                "Verified motorcycle models.",               "veh_cat_bikes"));
-    p.rows.push_back(make_submenu("Emergency & Military", "Ambulance and Rhino Tank.",                 "veh_cat_emergency"));
-    p.rows.push_back(make_submenu("Helicopters & Planes", "Buzzard, Maverick, and P-996 Lazer.",       "veh_cat_air"));
+    p.subtitle = "VEHICLE SPAWNER (110)";
+    p.rows.push_back(make_submenu("Super (4)",              "4 verified supercars.",                          "veh_cat_super"));
+    p.rows.push_back(make_submenu("Sports (10)",            "10 verified sports cars.",                       "veh_cat_sports"));
+    p.rows.push_back(make_submenu("Sports Classics (5)",    "5 verified classic sports cars.",                "veh_cat_sports_classics"));
+    p.rows.push_back(make_submenu("Muscle (7)",             "7 verified muscle cars.",                        "veh_cat_muscle"));
+    p.rows.push_back(make_submenu("SUVs (5)",               "5 verified SUVs.",                               "veh_cat_suvs"));
+    p.rows.push_back(make_submenu("Off-Road (15)",          "15 verified off-road trucks, pickups, and 4x4s.","veh_cat_offroad"));
+    p.rows.push_back(make_submenu("Coupes & Sedans (4)",    "4 verified coupes and sedans.",                  "veh_cat_coupes_sedans"));
+    p.rows.push_back(make_submenu("Motorcycles (5)",        "5 verified bikes and scooters.",                 "veh_cat_motorcycles"));
+    p.rows.push_back(make_submenu("Boats (7)",              "7 verified boats, airboats, and kayaks.",        "veh_cat_boats"));
+    p.rows.push_back(make_submenu("Helicopters (4)",        "4 verified helicopters.",                        "veh_cat_helicopters"));
+    p.rows.push_back(make_submenu("Planes (9)",             "9 verified aircraft and jets.",                  "veh_cat_planes"));
+    p.rows.push_back(make_submenu("Emergency (4)",          "4 verified emergency and law vehicles.",         "veh_cat_emergency"));
+    p.rows.push_back(make_submenu("Military (4)",           "4 verified military armor and jets.",            "veh_cat_military"));
+    p.rows.push_back(make_submenu("Utility & Vans (27)",    "27 verified buses, heavy rigs, trailers, trains.","veh_cat_utility"));
     return p;
 }
 
 MenuPage Trainer::build_vehicle_category_page(const std::string& category_id) {
     MenuPage p{};
     p.id = category_id;
-    if      (category_id == "veh_cat_super")     p.subtitle = "SUPER";
-    else if (category_id == "veh_cat_sports")    p.subtitle = "SPORTS";
-    else if (category_id == "veh_cat_muscle")    p.subtitle = "MUSCLE";
-    else if (category_id == "veh_cat_suv")       p.subtitle = "SUV & OFF-ROAD";
-    else if (category_id == "veh_cat_bikes")     p.subtitle = "BIKES";
-    else if (category_id == "veh_cat_emergency") p.subtitle = "EMERGENCY & MILITARY";
-    else                                         p.subtitle = "HELICOPTERS & PLANES";
+    if      (category_id == "veh_cat_super")           p.subtitle = "SUPER";
+    else if (category_id == "veh_cat_sports")          p.subtitle = "SPORTS";
+    else if (category_id == "veh_cat_sports_classics") p.subtitle = "SPORTS CLASSICS";
+    else if (category_id == "veh_cat_muscle")          p.subtitle = "MUSCLE";
+    else if (category_id == "veh_cat_suvs")            p.subtitle = "SUVS";
+    else if (category_id == "veh_cat_offroad")         p.subtitle = "OFF-ROAD";
+    else if (category_id == "veh_cat_coupes_sedans")   p.subtitle = "COUPES & SEDANS";
+    else if (category_id == "veh_cat_motorcycles")     p.subtitle = "MOTORCYCLES";
+    else if (category_id == "veh_cat_boats")           p.subtitle = "BOATS";
+    else if (category_id == "veh_cat_helicopters")     p.subtitle = "HELICOPTERS";
+    else if (category_id == "veh_cat_planes")          p.subtitle = "PLANES";
+    else if (category_id == "veh_cat_emergency")       p.subtitle = "EMERGENCY";
+    else if (category_id == "veh_cat_military")        p.subtitle = "MILITARY";
+    else                                               p.subtitle = "UTILITY & VANS";
 
     for (const auto& entry : kVehicleCatalog) {
         if (category_id == entry.category) {
@@ -2043,7 +2369,7 @@ MenuPage Trainer::build_weapon_page() {
     p.id = "weapon";
     p.subtitle = "WEAPON MENU";
 
-    p.rows.push_back(make_submenu("Give Weapons", "Grant individual or all 15 verified GTA VI weapons.", "weap_give"));
+    p.rows.push_back(make_submenu("Give Weapons", "Grant individual or all 68 verified GTA VI weapons across 9 classes.", "weap_give"));
 
     p.rows.push_back(make_toggle("Infinite Ammo", "Never run out of reserve ammunition.", wst.infinite_ammo,
         [this](bool v) {
@@ -2081,6 +2407,13 @@ MenuPage Trainer::build_weapon_page() {
     p.rows.push_back(make_toggle("Airstrike Gun", "Drops a 5-blast cluster around your weapon impact point.", wst.airstrike_gun,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.airstrike_gun = v; }));
 
+    p.rows.push_back(make_int_slider("Explosion Type", "Verified eExplosionTag ID (0-67) for Explosion Gun and Airstrike Gun.",
+        wst.explosion_type, 0, 67, 1,
+        [this](int v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            weapon_.explosion_type = std::clamp(v, 0, 67);
+        }));
+
     p.rows.push_back(make_action("Refill Current Ammo", "Refills ammunition in your equipped weapon.",
         [this]() {
             enqueue([this]() {
@@ -2109,9 +2442,9 @@ MenuPage Trainer::build_weapon_page() {
 MenuPage Trainer::build_weapon_give_page() {
     MenuPage p{};
     p.id = "weap_give";
-    p.subtitle = "GIVE WEAPONS";
+    p.subtitle = "GIVE WEAPONS (68)";
 
-    p.rows.push_back(make_action("Give All 15 Verified Weapons", "Grants the complete verified 1.0.2.1 arsenal with max ammo.",
+    p.rows.push_back(make_action("Give All 68 Verified Weapons", "Grants the complete verified 1.0.2.1 weaponspec_* arsenal with max ammo.",
         [this]() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
@@ -2119,13 +2452,60 @@ MenuPage Trainer::build_weapon_give_page() {
                 for (const auto& w : kWeaponCatalog) {
                     give_weapon_spec(ped, w.spec);
                 }
-                notify("Granted all 15 weapons");
+                notify("Granted all 68 verified weapons");
+            });
+        }));
+
+    p.rows.push_back(make_section("CATEGORIES"));
+    p.rows.push_back(make_submenu("Pistols (7)",                   "7 verified pistols.",                        "weap_cat_pistols"));
+    p.rows.push_back(make_submenu("Revolvers (4)",                 "4 verified revolvers.",                      "weap_cat_revolvers"));
+    p.rows.push_back(make_submenu("SMGs (7)",                      "7 verified submachine guns.",                "weap_cat_smgs"));
+    p.rows.push_back(make_submenu("Shotguns (8)",                  "8 verified shotguns.",                       "weap_cat_shotguns"));
+    p.rows.push_back(make_submenu("Assault & Tactical Rifles (9)", "6 assault rifles + 3 tactical rifles.",      "weap_cat_rifles"));
+    p.rows.push_back(make_submenu("Snipers (2)",                   "2 verified sniper rifles.",                  "weap_cat_snipers"));
+    p.rows.push_back(make_submenu("Heavy & Launchers (6)",         "Combat MG, launchers, flare & stun guns.",   "weap_cat_heavy"));
+    p.rows.push_back(make_submenu("Thrown & Melee (16)",           "4 explosives + 12 melee weapons.",           "weap_cat_thrown_melee"));
+    p.rows.push_back(make_submenu("Tools & Sports (9)",            "6 equipment tools + 3 sports items.",        "weap_cat_tools_sports"));
+
+    return p;
+}
+
+MenuPage Trainer::build_weapon_category_page(const std::string& category_id) {
+    MenuPage p{};
+    p.id = category_id;
+    if      (category_id == "weap_cat_pistols")      p.subtitle = "PISTOLS";
+    else if (category_id == "weap_cat_revolvers")    p.subtitle = "REVOLVERS";
+    else if (category_id == "weap_cat_smgs")         p.subtitle = "SMGS";
+    else if (category_id == "weap_cat_shotguns")     p.subtitle = "SHOTGUNS";
+    else if (category_id == "weap_cat_rifles")       p.subtitle = "ASSAULT & TACTICAL";
+    else if (category_id == "weap_cat_snipers")      p.subtitle = "SNIPERS";
+    else if (category_id == "weap_cat_heavy")        p.subtitle = "HEAVY & LAUNCHERS";
+    else if (category_id == "weap_cat_thrown_melee") p.subtitle = "THROWN & MELEE";
+    else                                             p.subtitle = "TOOLS & SPORTS";
+
+    const std::string cat_title = p.subtitle;
+    p.rows.push_back(make_action("Give All in Category", "Grants every verified weapon in this category.",
+        [this, category_id, cat_title]() {
+            enqueue([this, category_id, cat_title]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                int count = 0;
+                for (const auto& w : kWeaponCatalog) {
+                    if (category_id == w.category) {
+                        give_weapon_spec(ped, w.spec);
+                        ++count;
+                    }
+                }
+                notify("Granted " + std::to_string(count) + " weapons (" + cat_title + ")");
             });
         }));
 
     p.rows.push_back(make_section("INDIVIDUAL WEAPONS"));
 
     for (const auto& entry : kWeaponCatalog) {
+        if (category_id != entry.category) {
+            continue;
+        }
         const char* spec = entry.spec;
         std::string display = entry.display;
         p.rows.push_back(make_action(display, std::string("Grant ") + spec,
@@ -2323,8 +2703,9 @@ MenuPage Trainer::build_world_page() {
     p.id = "world";
     p.subtitle = "WORLD & TIME";
 
-    p.rows.push_back(make_submenu("Weather", "Change weather presets, rain, wind, lightning, and freeze.", "world_weather"));
-    p.rows.push_back(make_submenu("Time",    "Jump to time presets, step hours, or freeze the clock.",     "world_time"));
+    p.rows.push_back(make_submenu("Weather",             "Change weather presets, rain, wind, lightning, and freeze.",     "world_weather"));
+    p.rows.push_back(make_submenu("Ocean Waves & Water", "Beaufort wave scale (-1..12), water height offset, wave calm.",  "world_water"));
+    p.rows.push_back(make_submenu("Time",                "Jump to time presets, step hours, or freeze the clock.",         "world_time"));
 
     p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.1x to 2.0x.",
         wst.time_scale, 0.1f, 2.0f, 0.1f, "%.1fx",
@@ -2453,6 +2834,116 @@ MenuPage Trainer::build_weather_page() {
                 inv_.call<void>(natives::hash::SET_RAIN, -1.0f);
                 inv_.call<void>(natives::hash::SET_WIND_SPEED, -1.0f);
                 notify("Weather overrides cleared");
+            });
+        }));
+
+    return p;
+}
+
+MenuPage Trainer::build_water_page() {
+    WorldState wst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        wst = world_;
+    }
+
+    MenuPage p{};
+    p.id = "world_water";
+    p.subtitle = "OCEAN & WATER";
+
+    auto apply_beaufort = [this](int scale) {
+        const int clamped = std::clamp(scale, -1, 12);
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            world_.beaufort_scale = clamped;
+        }
+        enqueue([this, clamped]() {
+            inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE,
+                            static_cast<int32_t>(clamped), clamped >= 0);
+        });
+    };
+
+    p.rows.push_back(make_int_slider(
+        "Beaufort Wave Scale",
+        "Ocean wave spectrum via WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE (-1 Auto, 0 Glass Calm .. 12 Hurricane).",
+        wst.beaufort_scale, -1, 12, 1,
+        apply_beaufort,
+        {},
+        beaufort_label(wst.beaufort_scale)));
+
+    p.rows.push_back(make_section("OCEAN PRESETS"));
+
+    p.rows.push_back(make_action("Glass Calm Ocean (0)", "Sets Beaufort wave scale to 0 (flat mirror water).",
+        [this, apply_beaufort]() {
+            apply_beaufort(0);
+            notify("Ocean: Glass Calm (Beaufort 0)");
+        }));
+
+    p.rows.push_back(make_action("Rough Seas (6)", "Sets Beaufort wave scale to 6 (strong breeze swells).",
+        [this, apply_beaufort]() {
+            apply_beaufort(6);
+            notify("Ocean: Rough Seas (Beaufort 6)");
+        }));
+
+    p.rows.push_back(make_action("Hurricane Waves (12)", "Sets Beaufort wave scale to 12 (maximum storm waves).",
+        [this, apply_beaufort]() {
+            apply_beaufort(12);
+            notify("Ocean: Hurricane Waves (Beaufort 12)");
+        }));
+
+    p.rows.push_back(make_action("Auto Ocean Waves (-1)", "Clears Beaufort wave override and restores dynamic weather waves.",
+        [this, apply_beaufort]() {
+            apply_beaufort(-1);
+            notify("Ocean: Auto waves restored");
+        }));
+
+    p.rows.push_back(make_section("WATER LEVEL & OVERRIDES"));
+
+    p.rows.push_back(make_float_slider(
+        "Water Height Offset",
+        "Global water level offset in meters via WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET (-10m to +30m).",
+        wst.water_height_offset, -10.0f, 30.0f, 1.0f, "%.1f m",
+        [this](float v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.water_height_offset = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, v);
+            });
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Calmed Wave Scaler",
+        "Adjusts calmed-zone wave height multiplier via WATER::SET_CALMED_WAVE_HEIGHT_SCALER (0.0x to 3.0x).",
+        wst.wave_height_scaler, 0.0f, 3.0f, 0.25f, "%.2fx",
+        [this](float v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wave_height_scaler = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, v);
+            });
+        }));
+
+    p.rows.push_back(make_action("Clear Water Effect Areas", "Clears active water effect zones via WATER::_CLEAR_WATER_EFFECT_AREAS.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_WATER_EFFECT_AREAS);
+                notify("Water effect areas cleared");
+            });
+        }));
+
+    p.rows.push_back(make_action("Reset All Water Overrides", "Restores Beaufort Auto, 0m height offset, 1.0x wave scaler, and water grid.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                world_.beaufort_scale = -1;
+                world_.water_height_offset = 0.0f;
+                world_.wave_height_scaler = 1.0f;
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE, static_cast<int32_t>(-1), false);
+                inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, 0.0f);
+                inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, 1.0f);
+                inv_.call<void>(natives::hash::CLEAR_WATER_EFFECT_AREAS);
+                inv_.call<void>(natives::hash::RESET_WATER_GRID_CENTRE);
+                notify("All water overrides reset");
             });
         }));
 

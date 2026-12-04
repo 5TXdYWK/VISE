@@ -102,6 +102,7 @@ private:
         bool auto_flip = false;
         bool no_gravity = false;
         bool horn_boost = false;
+        bool infinite_nitrous = false;
         float boost_speed = 70.0f;
         float top_speed_mult = 1.0f;
         bool engine_on = true;
@@ -116,6 +117,7 @@ private:
         bool teleport_gun = false;
         bool explosion_gun = false;
         bool airstrike_gun = false;
+        int explosion_type = 2; // Verified eExplosionTag range 0..67
     };
 
     struct TeleportState {
@@ -133,6 +135,9 @@ private:
         bool freeze_time = false;
         float time_scale = 1.0f;
         bool blackout = false;
+        int beaufort_scale = -1; // -1 = Auto, 0..12 = Glass Calm .. Hurricane
+        float water_height_offset = 0.0f;
+        float wave_height_scaler = 1.0f;
     };
 
     struct MiscState {
@@ -155,6 +160,14 @@ private:
         vise::Vec3 spawn_pos{};
         float spawn_heading = 0.0f;
         vise::NativeHandle prev_ped_veh{};
+        double elapsed_sec = 0.0;
+    };
+
+    struct AsyncPedModelSwap {
+        bool active = false;
+        std::string model_name;
+        std::string display_name;
+        uint64_t model_hash = 0;
         double elapsed_sec = 0.0;
     };
 
@@ -186,10 +199,12 @@ private:
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
     void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
+    void advance_ped_model_swap(double dt);
     void advance_waypoint_teleport(vise::NativeHandle ped);
     void update_hud_snapshot(vise::NativeHandle ped);
 
     void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name);
+    void begin_ped_model_swap(const std::string& model_name, const std::string& display_name);
     void give_weapon_spec(vise::NativeHandle ped, const char* weapon_spec);
     void begin_waypoint_teleport(vise::NativeHandle ped);
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
@@ -198,6 +213,7 @@ private:
     // Menu page builders.
     MenuPage build_main_page();
     MenuPage build_self_page();
+    MenuPage build_self_models_page();
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
     MenuPage build_vehicle_spawner_page();
@@ -205,10 +221,12 @@ private:
     MenuPage build_vehicle_spawn_opts_page();
     MenuPage build_weapon_page();
     MenuPage build_weapon_give_page();
+    MenuPage build_weapon_category_page(const std::string& category_id);
     MenuPage build_teleport_page();
     MenuPage build_saved_positions_page();
     MenuPage build_world_page();
     MenuPage build_weather_page();
+    MenuPage build_water_page();
     MenuPage build_time_page();
     MenuPage build_misc_page();
     MenuPage build_settings_page();
@@ -277,6 +295,7 @@ private:
     vise::NativeHandle last_spawned_veh_{};
 
     AsyncVehicleSpawn pending_spawn_{};
+    AsyncPedModelSwap pending_ped_swap_{};
     AsyncWaypointTeleport pending_wp_{};
 
     double uptime_seconds_ = 0.0;
