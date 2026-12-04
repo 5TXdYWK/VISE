@@ -1,0 +1,66 @@
+#ifndef VISE_CORE_RUNTIME_H
+#define VISE_CORE_RUNTIME_H
+
+/*
+ * VISE core runtime C entry points for proxy adapters and host harnesses.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+#include <wchar.h>
+
+#include <vise.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#  ifdef VISE_BUILDING_CORE_DLL
+#    define VISE_CORE_API __declspec(dllexport)
+#  else
+#    define VISE_CORE_API __declspec(dllimport)
+#  endif
+#else
+#  if defined(__GNUC__) || defined(__clang__)
+#    define VISE_CORE_API __attribute__((visibility("default")))
+#  else
+#    define VISE_CORE_API
+#  endif
+#endif
+
+typedef enum vise_core_state {
+    VISE_CORE_STOPPED = 0,
+    VISE_CORE_WAITING_FOR_IMAGE = 1,
+    VISE_CORE_ACTIVE = 2,
+    VISE_CORE_FAILED = 3
+} vise_core_state_t;
+
+typedef struct vise_core_status_info {
+    uint32_t size;
+    int32_t state;
+    uint32_t loaded_plugins;
+    uint32_t failed_plugins;
+    uint64_t matched_image_base;
+} vise_core_status_info_t;
+
+/* Starts the core runtime asynchronously using root_dir (or the directory of
+ * vise_core.dll when root_dir is NULL or empty). Idempotent; returns 1 when
+ * started or already running, 0 on error. */
+VISE_CORE_API int VISE_CALL vise_core_bootstrap(const wchar_t* root_dir);
+
+/* Signals shutdown, waits for the worker thread to unload plugins and exit,
+ * resets state to VISE_CORE_STOPPED, and closes the runtime log file.
+ * Safe to call multiple times; must be called outside the OS loader lock. */
+VISE_CORE_API void VISE_CALL vise_core_shutdown(void);
+
+/* Writes a lock-free snapshot of the current runtime state into out_status.
+ * Caller must initialize out_status->size >= sizeof(vise_core_status_info_t).
+ * Returns 1 on success, 0 on invalid argument or insufficient size. */
+VISE_CORE_API int VISE_CALL vise_core_get_status(vise_core_status_info_t* out_status);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VISE_CORE_RUNTIME_H */

@@ -1,0 +1,335 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace {
+
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD dwUserIndex, void* pState);
+using XInputSetStateFn = DWORD(WINAPI*)(DWORD dwUserIndex, void* pVibration);
+using XInputGetCapabilitiesFn = DWORD(WINAPI*)(DWORD dwUserIndex, DWORD dwFlags, void* pCapabilities);
+using XInputEnableFn = void(WINAPI*)(BOOL enable);
+using XInputGetBatteryInformationFn = DWORD(WINAPI*)(DWORD dwUserIndex, BYTE devType, void* pBatteryInformation);
+using XInputGetKeystrokeFn = DWORD(WINAPI*)(DWORD dwUserIndex, DWORD dwReserved, void* pKeystroke);
+using XInputGetAudioDeviceIdsFn = DWORD(WINAPI*)(
+    DWORD dwUserIndex,
+    LPWSTR pRenderDeviceId,
+    UINT* pRenderCount,
+    LPWSTR pCaptureDeviceId,
+    UINT* pCaptureCount);
+
+struct CoreStatusInfo {
+    std::uint32_t size;
+    std::int32_t state;
+    std::uint32_t loaded_plugins;
+    std::uint32_t failed_plugins;
+    std::uint64_t matched_image_base;
+};
+
+static_assert(sizeof(CoreStatusInfo) == 24, "CoreStatusInfo must match vise_core_status_info_t");
+
+constexpr std::int32_t kCoreStateStopped = 0;
+
+using ViseCoreBootstrapFn = int(__cdecl*)(const wchar_t* root_dir);
+using ViseCoreShutdownFn = void(__cdecl*)(void);
+using ViseCoreGetStatusFn = int(__cdecl*)(CoreStatusInfo* out_status);
+
+struct RealXInput {
+    HMODULE module = nullptr;
+    XInputGetStateFn get_state = nullptr;
+    XInputSetStateFn set_state = nullptr;
+    XInputGetCapabilitiesFn get_capabilities = nullptr;
+    XInputEnableFn enable = nullptr;
+    XInputGetBatteryInformationFn get_battery_information = nullptr;
+    XInputGetKeystrokeFn get_keystroke = nullptr;
+    XInputGetAudioDeviceIdsFn get_audio_device_ids = nullptr;
+};
+
+HMODULE g_self_module = nullptr;
+HANDLE g_bootstrap_thread = nullptr;
+
+INIT_ONCE g_real_xinput_once = INIT_ONCE_STATIC_INIT;
+RealXInput g_real_xinput{};
+
+std::atomic<bool> g_detaching{false};
+std::atomic<HMODULE> g_core_module{nullptr};
+std::atomic<ViseCoreShutdownFn> g_core_shutdown{nullptr};
+std::atomic<ViseCoreGetStatusFn> g_core_get_status{nullptr};
+
+template <typename Fn>
+Fn resolve_proc(HMODULE module, const char* name) noexcept
+{
+    if (module == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<Fn>(GetProcAddress(module, name));
+}
+
+BOOL CALLBACK init_real_xinput(PINIT_ONCE, PVOID, PVOID*) noexcept
+{
+    wchar_t sys_dir[MAX_PATH] = {};
+    const UINT dir_len = GetSystemDirectoryW(sys_dir, MAX_PATH);
+    if (dir_len == 0 || dir_len >= MAX_PATH) {
+        return TRUE;
+    }
+
+    constexpr wchar_t kDllName[] = L"xinput1_4.dll";
+    constexpr std::size_t kDllNameLen = (sizeof(kDllName) / sizeof(kDllName[0])) - 1;
+    wchar_t full_path[MAX_PATH + 32] = {};
+
+    std::size_t pos = 0;
+    for (UINT i = 0; i < dir_len; ++i) {
+        full_path[pos++] = sys_dir[i];
+    }
+    if (pos > 0 && full_path[pos - 1] != L'\\' && full_path[pos - 1] != L'/') {
+        full_path[pos++] = L'\\';
+    }
+    for (std::size_t i = 0; i <= kDllNameLen; ++i) {
+        full_path[pos++] = kDllName[i];
+    }
+
+    HMODULE module = LoadLibraryW(full_path);
+    if (module == nullptr) {
+        return TRUE;
+    }
+    if (module == g_self_module) {
+        FreeLibrary(module);
+        return TRUE;
+    }
+
+    g_real_xinput.module = module;
+    g_real_xinput.get_state = resolve_proc<XInputGetStateFn>(module, "XInputGetState");
+    g_real_xinput.set_state = resolve_proc<XInputSetStateFn>(module, "XInputSetState");
+    g_real_xinput.get_capabilities = resolve_proc<XInputGetCapabilitiesFn>(module, "XInputGetCapabilities");
+    g_real_xinput.enable = resolve_proc<XInputEnableFn>(module, "XInputEnable");
+    g_real_xinput.get_battery_information =
+        resolve_proc<XInputGetBatteryInformationFn>(module, "XInputGetBatteryInformation");
+    g_real_xinput.get_keystroke = resolve_proc<XInputGetKeystrokeFn>(module, "XInputGetKeystroke");
+    g_real_xinput.get_audio_device_ids =
+        resolve_proc<XInputGetAudioDeviceIdsFn>(module, "XInputGetAudioDeviceIds");
+    return TRUE;
+}
+
+void ensure_real_xinput_loaded() noexcept
+{
+    InitOnceExecuteOnce(&g_real_xinput_once, &init_real_xinput, nullptr, nullptr);
+}
+
+std::wstring get_module_directory(HMODULE module)
+{
+    std::wstring path(260, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+        if (len == 0) {
+            return {};
+        }
+        if (len < path.size()) {
+            path.resize(len);
+            break;
+        }
+        if (path.size() >= 32768) {
+            return {};
+        }
+        path.resize(path.size() * 2);
+    }
+
+    const std::size_t sep = path.find_last_of(L"\\/");
+    if (sep == std::wstring::npos) {
+        return {};
+    }
+    if (sep == 2 && path[1] == L':') {
+        path.resize(3);
+    } else {
+        path.resize(sep);
+    }
+    return path;
+}
+
+DWORD WINAPI bootstrap_thread_proc(LPVOID)
+{
+    if (g_detaching.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
+    const std::wstring adapter_dir = get_module_directory(g_self_module);
+    if (adapter_dir.empty()) {
+        return 0;
+    }
+
+    std::wstring core_dll_path = adapter_dir;
+    if (core_dll_path.back() != L'\\' && core_dll_path.back() != L'/') {
+        core_dll_path.push_back(L'\\');
+    }
+    core_dll_path.append(L"vise_core.dll");
+
+    if (g_detaching.load(std::memory_order_acquire)) {
+        return 0;
+    }
+
+    HMODULE core_mod = LoadLibraryExW(
+        core_dll_path.c_str(),
+        nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (core_mod == nullptr) {
+        return 0;
+    }
+
+    if (g_detaching.load(std::memory_order_acquire)) {
+        FreeLibrary(core_mod);
+        return 0;
+    }
+
+    const auto bootstrap_fn = resolve_proc<ViseCoreBootstrapFn>(core_mod, "vise_core_bootstrap");
+    const auto shutdown_fn = resolve_proc<ViseCoreShutdownFn>(core_mod, "vise_core_shutdown");
+    const auto get_status_fn = resolve_proc<ViseCoreGetStatusFn>(core_mod, "vise_core_get_status");
+
+    g_core_shutdown.store(shutdown_fn, std::memory_order_release);
+    g_core_get_status.store(get_status_fn, std::memory_order_release);
+    g_core_module.store(core_mod, std::memory_order_release);
+
+    if (bootstrap_fn != nullptr && !g_detaching.load(std::memory_order_acquire)) {
+        bootstrap_fn(adapter_dir.c_str());
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" {
+
+DWORD WINAPI vise_proxy_XInputGetState(DWORD dwUserIndex, void* pState)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.get_state != nullptr) {
+        return g_real_xinput.get_state(dwUserIndex, pState);
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+DWORD WINAPI vise_proxy_XInputSetState(DWORD dwUserIndex, void* pVibration)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.set_state != nullptr) {
+        return g_real_xinput.set_state(dwUserIndex, pVibration);
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+DWORD WINAPI vise_proxy_XInputGetCapabilities(DWORD dwUserIndex, DWORD dwFlags, void* pCapabilities)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.get_capabilities != nullptr) {
+        return g_real_xinput.get_capabilities(dwUserIndex, dwFlags, pCapabilities);
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+void WINAPI vise_proxy_XInputEnable(BOOL enable)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.enable != nullptr) {
+        g_real_xinput.enable(enable);
+    }
+}
+
+DWORD WINAPI vise_proxy_XInputGetBatteryInformation(DWORD dwUserIndex, BYTE devType, void* pBatteryInformation)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.get_battery_information != nullptr) {
+        return g_real_xinput.get_battery_information(dwUserIndex, devType, pBatteryInformation);
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+DWORD WINAPI vise_proxy_XInputGetKeystroke(DWORD dwUserIndex, DWORD dwReserved, void* pKeystroke)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.get_keystroke != nullptr) {
+        return g_real_xinput.get_keystroke(dwUserIndex, dwReserved, pKeystroke);
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+DWORD WINAPI vise_proxy_XInputGetAudioDeviceIds(
+    DWORD dwUserIndex,
+    LPWSTR pRenderDeviceId,
+    UINT* pRenderCount,
+    LPWSTR pCaptureDeviceId,
+    UINT* pCaptureCount)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.get_audio_device_ids != nullptr) {
+        return g_real_xinput.get_audio_device_ids(
+            dwUserIndex,
+            pRenderDeviceId,
+            pRenderCount,
+            pCaptureDeviceId,
+            pCaptureCount);
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpv_reserved)
+{
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_self_module = hinst;
+        DisableThreadLibraryCalls(hinst);
+        g_bootstrap_thread = CreateThread(nullptr, 0, &bootstrap_thread_proc, nullptr, 0, nullptr);
+        return TRUE;
+    }
+
+    if (reason == DLL_PROCESS_DETACH) {
+        if (lpv_reserved != nullptr) {
+            return TRUE;
+        }
+
+        g_detaching.store(true, std::memory_order_release);
+
+        if (g_bootstrap_thread != nullptr) {
+            WaitForSingleObject(g_bootstrap_thread, 50);
+            CloseHandle(g_bootstrap_thread);
+            g_bootstrap_thread = nullptr;
+        }
+
+        HMODULE core_mod = g_core_module.exchange(nullptr, std::memory_order_acq_rel);
+        if (core_mod != nullptr) {
+            const auto get_status_fn = g_core_get_status.exchange(nullptr, std::memory_order_acq_rel);
+            const auto shutdown_fn = g_core_shutdown.exchange(nullptr, std::memory_order_acq_rel);
+
+            bool core_stopped = false;
+            if (get_status_fn != nullptr) {
+                CoreStatusInfo status{};
+                status.size = sizeof(status);
+                if (get_status_fn(&status) != 0 && status.state == kCoreStateStopped) {
+                    core_stopped = true;
+                }
+            }
+
+            if (core_stopped) {
+                if (shutdown_fn != nullptr) {
+                    shutdown_fn();
+                }
+                FreeLibrary(core_mod);
+            }
+        }
+
+        if (g_real_xinput.module != nullptr) {
+            HMODULE real_mod = g_real_xinput.module;
+            g_real_xinput = RealXInput{};
+            FreeLibrary(real_mod);
+        }
+    }
+
+    return TRUE;
+}
+
+} // extern "C"

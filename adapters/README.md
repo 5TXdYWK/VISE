@@ -1,8 +1,27 @@
 # adapters
 
-Thin shims that get `core.dll` into the process. Two paths are planned:
+Thin Windows shims that bring `vise_core.dll` into the target process.
 
-- A proxy DLL (`dinput8.dll` preferred, with `xinput1_4.dll` / `version.dll` as fallbacks) that forwards real exports through dynamic stubs and then loads core.
-- A runner `mods/` adapter, if a given runner offers that folder.
+## Primary verified proxy: `xinput1_4.dll`
 
-Neither ships until a runner's import table and load order are actually checked. Do not load plugins from `DllMain`; the shim's only job is to start core.
+PE import inspection of the target runner (`victory.exe`) confirmed that it imports `xinput1_4.dll` (`XInputGetState` and `XInputSetState`), and does not import `dinput8.dll` or `version.dll`.
+
+`adapters/xinput1_4` builds `xinput1_4.dll` (CMake target `vise_adapter_xinput1_4`) with the exact 7 named exports and ordinals of System32 `xinput1_4.dll`:
+
+- `XInputGetState` `@2`
+- `XInputSetState` `@3`
+- `XInputGetCapabilities` `@4`
+- `XInputEnable` `@5`
+- `XInputGetBatteryInformation` `@7`
+- `XInputGetKeystroke` `@8`
+- `XInputGetAudioDeviceIds` `@10`
+
+Each export lazily initializes System32 `xinput1_4.dll` via `InitOnceExecuteOnce` using an explicit `GetSystemDirectoryW` path (avoiding recursive self-loading) and forwards directly to the real function.
+
+## `DllMain` safety and `vise_core.dll` bootstrap
+
+- On `DLL_PROCESS_ATTACH`, `DllMain` only stores the module handle, calls `DisableThreadLibraryCalls`, and starts a bootstrap thread with `CreateThread`. It never loads modules, touches CRT locks, or loads plugins inside `DllMain`.
+- The bootstrap thread resolves the adapter's directory via `GetModuleFileNameW`, loads `<adapter_dir>\vise_core.dll` with `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`, and calls `vise_core_bootstrap(adapter_dir)`.
+- On `DLL_PROCESS_DETACH`:
+  - When `lpvReserved != nullptr` (process termination), the proxy exits immediately without waiting on threads or calling `FreeLibrary` under the loader lock.
+  - When `lpvReserved == nullptr` (explicit `FreeLibrary`, such as in tests), callers should invoke `vise_core_shutdown()` before unloading `xinput1_4.dll` so `vise_core`'s worker thread unloads plugins and joins outside the loader lock. Once `vise_core` reports `VISE_CORE_STOPPED`, the proxy frees `vise_core.dll` and System32 `xinput1_4.dll`.

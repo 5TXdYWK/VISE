@@ -138,6 +138,29 @@ constexpr auto ui_fixture = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
     endif()
 endif()
 
+if(WIN32 AND BUILD_TESTING AND TARGET vise_adapter_xinput1_4 AND TARGET vise_core_dll AND TARGET hello_asi)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/adapter_boot_config.hpp" CONTENT [=[
+#pragma once
+constexpr auto adapter_xinput_path = u8R"vise($<TARGET_FILE:vise_adapter_xinput1_4>)vise";
+constexpr auto core_dll_path = u8R"vise($<TARGET_FILE:vise_core_dll>)vise";
+constexpr auto hello_fixture = u8R"vise($<TARGET_FILE:hello_asi>)vise";
+constexpr auto missing_export_fixture = u8R"vise($<TARGET_FILE:vise_missing_export_fixture>)vise";
+]=])
+
+    add_executable(vise_adapter_boot_tests adapter_boot_tests.cpp)
+    target_include_directories(vise_adapter_boot_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+    target_link_libraries(vise_adapter_boot_tests PRIVATE vise::offline_core)
+    add_dependencies(vise_adapter_boot_tests
+        vise_adapter_xinput1_4
+        vise_core_dll
+        hello_asi
+        vise_missing_export_fixture
+    )
+    vise_offline_warnings(vise_adapter_boot_tests)
+    add_test(NAME vise.offline.adapter_boot COMMAND vise_adapter_boot_tests)
+    set_tests_properties(vise.offline.adapter_boot PROPERTIES TIMEOUT 20)
+endif()
+
 if(VISE_BUILD_LUAU_TESTS)
     if(NOT BUILD_TESTING)
         message(FATAL_ERROR "VISE_BUILD_LUAU_TESTS requires BUILD_TESTING")

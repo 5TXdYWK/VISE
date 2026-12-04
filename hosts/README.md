@@ -30,7 +30,13 @@ JSON loading against `profiles/1.0.2.1.json`, PE header inspection, and profile
 matching; and `vise.offline.plugin_manager` exercises `hosts/offline_plugin_manager.hpp`
 (`vise::offline::PluginManager`) for deterministic non-recursive `.asi` directory
 loading, per-plugin failure isolation, shared dispatch, and orderly reverse
-teardown.
+teardown. On Windows, `vise.offline.adapter_boot` (`vise_adapter_boot_tests`)
+allocates a synthetic manually-mapped PE32+ image via `VirtualAlloc`, verifies
+`vise::core::find_mapped_pe_for_profile`, stages `xinput1_4.dll`,
+`vise_core.dll`, a synthetic profile, and `.asi` fixtures into a temporary
+directory, verifies System32 `XInputGetState` forwarding, confirms asynchronous
+bootstrap to `VISE_CORE_ACTIVE` with plugin load/diagnostic logging in
+`vise.log`, and performs clean loader-lock-safe shutdown and unload.
 
 On Windows with Visual Studio 2022 x64 tools and CMake 3.24 or newer:
 

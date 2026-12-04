@@ -1,0 +1,9 @@
+LIBRARY xinput1_4
+EXPORTS
+    XInputGetState=vise_proxy_XInputGetState @2
+    XInputSetState=vise_proxy_XInputSetState @3
+    XInputGetCapabilities=vise_proxy_XInputGetCapabilities @4
+    XInputEnable=vise_proxy_XInputEnable @5
+    XInputGetBatteryInformation=vise_proxy_XInputGetBatteryInformation @7
+    XInputGetKeystroke=vise_proxy_XInputGetKeystroke @8
+    XInputGetAudioDeviceIds=vise_proxy_XInputGetAudioDeviceIds @10

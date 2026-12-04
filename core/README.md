@@ -55,3 +55,28 @@ as tick dispatch.
   (`inspect_pe_header`), and compares binary identity against a profile
   (`match_profile`) while keeping identity verification separate from runtime
   integration status.
+- **Process image scanner** (`<vise/process_scanner.hpp>`): locates mapped
+  PE32/PE32+ images in the current process (`find_mapped_pe_for_profile`) by
+  walking committed readable virtual memory regions on Windows with isolated
+  SEH header reads and matching `SizeOfImage` and `TimeDateStamp` against a
+  parsed profile (returns `std::nullopt` on non-Windows).
+
+## Windows core runtime DLL (`vise_core.dll`)
+
+On Windows with `VISE_BUILD_ADAPTERS=ON` (or `VISE_BUILD_HOSTS=ON` and
+`VISE_BUILD_PLUGINS=ON`), CMake builds `vise_core_dll` (`vise_core.dll`) with
+the C runtime API declared in `<vise/core_runtime.h>`:
+
+- `vise_core_bootstrap(const wchar_t* root_dir)`: idempotently opens
+  `<root_dir>\vise.log`, loads `<root_dir>\profiles\*.json`, and starts a
+  background worker thread polling `find_mapped_pe_for_profile` until a loaded
+  profile matches a mapped PE image, then loads `<root_dir>\plugins\*.asi` via
+  `vise::offline::PluginManager` on that owner thread.
+- `vise_core_get_status(vise_core_status_info_t* out_status)`: lock-free
+  snapshot of runtime state (`VISE_CORE_STOPPED`,
+  `VISE_CORE_WAITING_FOR_IMAGE`, `VISE_CORE_ACTIVE`, `VISE_CORE_FAILED`),
+  loaded/failed plugin counts, and matched image base address.
+- `vise_core_shutdown(void)`: signals shutdown outside the OS loader lock,
+  unloads plugins on the worker thread, joins it cleanly, and closes `vise.log`.
+
+`vise_core.dll` is not installed into the offline Luau CPack package.
