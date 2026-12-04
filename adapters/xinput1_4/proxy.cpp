@@ -124,6 +124,154 @@ void ensure_real_xinput_loaded() noexcept
     InitOnceExecuteOnce(&g_real_xinput_once, &init_real_xinput, nullptr, nullptr);
 }
 
+bool is_cmd_whitespace(wchar_t ch) noexcept
+{
+    return ch == L' ' || ch == L'\t';
+}
+
+wchar_t to_ascii_lower(wchar_t ch) noexcept
+{
+    if (ch >= L'A' && ch <= L'Z') {
+        return static_cast<wchar_t>(ch + (L'a' - L'A'));
+    }
+    return ch;
+}
+
+bool equals_ascii_icase(const wchar_t* token, std::size_t len, const wchar_t* lower_literal) noexcept
+{
+    std::size_t i = 0;
+    while (i < len && lower_literal[i] != L'\0') {
+        if (to_ascii_lower(token[i]) != lower_literal[i]) {
+            return false;
+        }
+        ++i;
+    }
+    return i == len && lower_literal[i] == L'\0';
+}
+
+bool is_utility_subcommand_token(const wchar_t* token, std::size_t len) noexcept
+{
+    static constexpr const wchar_t* kUtilityTokens[] = {
+        L"shaders",
+        L"warm",
+        L"translate",
+        L"precache",
+        L"replay",
+        L"help",
+        L"--help",
+        L"-h",
+    };
+    for (const wchar_t* candidate : kUtilityTokens) {
+        if (equals_ascii_icase(token, len, candidate)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool should_skip_core_bootstrap(const wchar_t* cmd_line) noexcept
+{
+    if (cmd_line == nullptr) {
+        return false;
+    }
+
+    const wchar_t* p = cmd_line;
+    while (is_cmd_whitespace(*p)) {
+        ++p;
+    }
+
+    // Skip argv[0] (the host executable path) so directory names in the path never trigger a match.
+    bool in_quotes = false;
+    while (*p != L'\0') {
+        if (*p == L'"') {
+            in_quotes = !in_quotes;
+            ++p;
+            continue;
+        }
+        if (!in_quotes && is_cmd_whitespace(*p)) {
+            break;
+        }
+        ++p;
+    }
+
+    // Scan standalone CLI argument tokens (argv[1..N]) for non-gameplay runner utility invocations.
+    while (*p != L'\0') {
+        while (is_cmd_whitespace(*p)) {
+            ++p;
+        }
+        if (*p == L'\0') {
+            break;
+        }
+
+        wchar_t token[32] = {};
+        std::size_t token_len = 0;
+        bool overflow = false;
+        in_quotes = false;
+
+        auto push_char = [&](wchar_t ch) noexcept {
+            if (token_len < (sizeof(token) / sizeof(token[0]))) {
+                token[token_len++] = ch;
+            } else {
+                overflow = true;
+            }
+        };
+
+        while (*p != L'\0') {
+            if (!in_quotes && is_cmd_whitespace(*p)) {
+                break;
+            }
+
+            if (*p == L'\\') {
+                std::size_t backslashes = 0;
+                while (*p == L'\\') {
+                    ++backslashes;
+                    ++p;
+                }
+                if (*p == L'"') {
+                    for (std::size_t i = 0; i < backslashes / 2; ++i) {
+                        push_char(L'\\');
+                    }
+                    if ((backslashes % 2) != 0) {
+                        push_char(L'"');
+                        ++p;
+                    } else if (in_quotes && p[1] == L'"') {
+                        push_char(L'"');
+                        p += 2;
+                    } else {
+                        in_quotes = !in_quotes;
+                        ++p;
+                    }
+                } else {
+                    for (std::size_t i = 0; i < backslashes; ++i) {
+                        push_char(L'\\');
+                    }
+                }
+                continue;
+            }
+
+            if (*p == L'"') {
+                if (in_quotes && p[1] == L'"') {
+                    push_char(L'"');
+                    p += 2;
+                } else {
+                    in_quotes = !in_quotes;
+                    ++p;
+                }
+                continue;
+            }
+
+            push_char(*p);
+            ++p;
+        }
+
+        if (!overflow && token_len > 0 && is_utility_subcommand_token(token, token_len)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 std::wstring get_module_directory(HMODULE module)
 {
     std::wstring path(260, L'\0');
@@ -283,7 +431,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpv_reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         g_self_module = hinst;
         DisableThreadLibraryCalls(hinst);
-        g_bootstrap_thread = CreateThread(nullptr, 0, &bootstrap_thread_proc, nullptr, 0, nullptr);
+        if (!should_skip_core_bootstrap(GetCommandLineW())) {
+            g_bootstrap_thread = CreateThread(nullptr, 0, &bootstrap_thread_proc, nullptr, 0, nullptr);
+        }
         return TRUE;
     }
 

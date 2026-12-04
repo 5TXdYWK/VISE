@@ -111,6 +111,109 @@ bool contains(std::string_view text, std::string_view needle) noexcept
     return text.find(needle) != std::string_view::npos;
 }
 
+std::size_t count_occurrences(std::string_view text, std::string_view needle) noexcept
+{
+    if (needle.empty())
+        return 0u;
+    std::size_t count = 0u;
+    std::size_t pos = 0u;
+    while ((pos = text.find(needle, pos)) != std::string_view::npos) {
+        ++count;
+        pos += needle.size();
+    }
+    return count;
+}
+
+bool verify_xinput_exports(HMODULE proxy_module, DWORD& out_get_state_result)
+{
+    static constexpr const char* kRequiredExports[] = {
+        "XInputGetState",
+        "XInputSetState",
+        "XInputGetCapabilities",
+        "XInputEnable",
+        "XInputGetBatteryInformation",
+        "XInputGetKeystroke",
+        "XInputGetAudioDeviceIds",
+    };
+
+    for (const char* name : kRequiredExports) {
+        if (GetProcAddress(proxy_module, name) == nullptr) {
+            std::fprintf(stderr, "staged xinput1_4.dll missing export: %s\n", name);
+            return false;
+        }
+    }
+
+    auto* xinput_get_state = reinterpret_cast<XInputGetStateFn>(
+        reinterpret_cast<void*>(GetProcAddress(proxy_module, "XInputGetState")));
+    XInputState xinput_state{};
+    out_get_state_result = xinput_get_state(0, &xinput_state);
+    if (out_get_state_result != ERROR_SUCCESS &&
+        out_get_state_result != ERROR_DEVICE_NOT_CONNECTED) {
+        std::fprintf(stderr, "unexpected XInputGetState result: %lu\n",
+                     static_cast<unsigned long>(out_get_state_result));
+        return false;
+    }
+
+    return true;
+}
+
+std::wstring get_self_executable_path()
+{
+    std::wstring path(260, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (len == 0)
+            return {};
+        if (len < path.size()) {
+            path.resize(len);
+            return path;
+        }
+        if (path.size() >= 32768)
+            return {};
+        path.resize(path.size() * 2);
+    }
+}
+
+std::wstring get_env_wide(const wchar_t* name)
+{
+    const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+    if (needed == 0)
+        return {};
+    std::wstring value(needed, L'\0');
+    const DWORD written = GetEnvironmentVariableW(name, value.data(), needed);
+    if (written == 0 || written >= needed)
+        return {};
+    value.resize(written);
+    return value;
+}
+
+class ScopedEnvVar {
+public:
+    ScopedEnvVar(const wchar_t* name, const wchar_t* value) : name_(name)
+    {
+        ok_ = (SetEnvironmentVariableW(name_, value) != 0);
+    }
+
+    ~ScopedEnvVar()
+    {
+        if (ok_) {
+            SetEnvironmentVariableW(name_, nullptr);
+        }
+    }
+
+    ScopedEnvVar(const ScopedEnvVar&) = delete;
+    ScopedEnvVar& operator=(const ScopedEnvVar&) = delete;
+
+    bool ok() const noexcept
+    {
+        return ok_;
+    }
+
+private:
+    const wchar_t* name_;
+    bool ok_ = false;
+};
+
 void write_le16(std::byte* buffer, std::size_t offset, uint16_t value) noexcept
 {
     buffer[offset] = static_cast<std::byte>(value & 0xFFu);
@@ -445,18 +548,9 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
         return fail("could not load staged xinput1_4.dll");
     }
 
-    auto* xinput_get_state = reinterpret_cast<XInputGetStateFn>(
-        reinterpret_cast<void*>(GetProcAddress(proxy_lib.get(), "XInputGetState")));
-    if (xinput_get_state == nullptr)
-        return fail("staged xinput1_4.dll did not export XInputGetState");
-
-    XInputState xinput_state{};
-    const DWORD xinput_result = xinput_get_state(0, &xinput_state);
-    if (xinput_result != ERROR_SUCCESS && xinput_result != ERROR_DEVICE_NOT_CONNECTED) {
-        std::fprintf(stderr, "unexpected XInputGetState result: %lu\n",
-                     static_cast<unsigned long>(xinput_result));
-        return fail("forwarded XInputGetState returned invalid Win32 status");
-    }
+    DWORD xinput_result = 0;
+    if (!verify_xinput_exports(proxy_lib.get(), xinput_result))
+        return fail("staged xinput1_4.dll failed export or XInputGetState forwarding check");
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     HMODULE core_module = nullptr;
@@ -635,6 +729,15 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
         return fail("vise.log did not contain expected match, plugin load, tick, and diagnostic entries");
     }
 
+    const std::size_t hello_tick_logs = count_occurrences(log_contents, "hello-asi tick");
+    if (hello_tick_logs < 1u || hello_tick_logs > 3u || hello_tick_logs >= status.tick_count) {
+        std::fprintf(stderr,
+                     "unexpected hello-asi tick log count: %zu (total core ticks=%llu)\n",
+                     hello_tick_logs,
+                     static_cast<unsigned long long>(status.tick_count));
+        return fail("hello.asi tick logging was not throttled as expected");
+    }
+
 #ifdef VISE_HAS_LUAU_FIXTURE
     if (!contains(log_contents, "boot luau tick 1")) {
         std::fprintf(stderr, "vise.log contents:\n%s\n", log_contents.c_str());
@@ -644,20 +747,140 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
 
     std::printf(
         "VISE adapter boot tests passed (image=0x%016llX, xinput=%lu, loaded=%u, failed=%u, "
-        "ticks=%llu, luau_watch=%u)\n",
+        "ticks=%llu, hello_tick_logs=%zu, luau_watch=%u)\n",
         static_cast<unsigned long long>(expected_base),
         static_cast<unsigned long>(xinput_result),
         static_cast<unsigned>(status.loaded_plugins),
         static_cast<unsigned>(status.failed_plugins),
         static_cast<unsigned long long>(status.tick_count),
+        hello_tick_logs,
         static_cast<unsigned>(status.luau_watch_active));
+    return 0;
+}
+
+int run_utility_skip_child()
+{
+    const std::wstring staged_adapter = get_env_wide(L"VISE_TEST_STAGED_ADAPTER");
+    if (staged_adapter.empty())
+        return fail("child test missing VISE_TEST_STAGED_ADAPTER environment variable");
+
+    ScopedLibrary proxy_lib(LoadLibraryExW(
+        staged_adapter.c_str(),
+        nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32));
+    if (proxy_lib.get() == nullptr) {
+        std::fprintf(stderr, "child LoadLibraryExW failed with Win32 error %lu\n",
+                     static_cast<unsigned long>(GetLastError()));
+        return fail("child could not load staged xinput1_4.dll");
+    }
+
+    DWORD xinput_result = 0;
+    if (!verify_xinput_exports(proxy_lib.get(), xinput_result))
+        return fail("child staged xinput1_4.dll failed export or forwarding check");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    if (GetModuleHandleW(L"vise_core.dll") != nullptr)
+        return fail("xinput1_4.dll unexpectedly bootstrapped vise_core.dll for utility subcommand");
+
+    if (!proxy_lib.reset())
+        return fail("child could not cleanly unload staged xinput1_4.dll");
+
+    return 0;
+}
+
+int test_proxy_adapter_skips_utility_subcommands()
+{
+    const std::wstring self_exe = get_self_executable_path();
+    if (self_exe.empty())
+        return fail("could not resolve test executable path");
+
+    ScopedTempDir temp_dir;
+    if (!temp_dir.create("vise-adapter-skip"))
+        return fail("could not create temporary staging directory for utility skip test");
+
+    const auto staged_adapter = temp_dir.path() / "xinput1_4.dll";
+    const auto staged_core = temp_dir.path() / "vise_core.dll";
+    const auto staged_config = temp_dir.path() / "vise.ini";
+    const auto log_path = temp_dir.path() / "vise.log";
+
+    if (!copy_staged_file(adapter_xinput_path, staged_adapter) ||
+        !copy_staged_file(core_dll_path, staged_core)) {
+        return fail("could not copy staged binaries for utility skip test");
+    }
+    if (!write_text_file(staged_config, staged_config_ini))
+        return fail("could not write staged vise.ini for utility skip test");
+
+    ScopedEnvVar env_adapter(L"VISE_TEST_STAGED_ADAPTER", staged_adapter.c_str());
+    if (!env_adapter.ok())
+        return fail("could not set VISE_TEST_STAGED_ADAPTER environment variable");
+
+    static constexpr const wchar_t* kUtilitySubcommands[] = {
+        L"shaders",
+        L"WARM",
+        L"--help",
+    };
+
+    for (const wchar_t* subcmd : kUtilitySubcommands) {
+        std::wstring cmd_line = L"\"";
+        cmd_line.append(self_exe);
+        cmd_line.append(L"\" ");
+        cmd_line.append(subcmd);
+        cmd_line.append(L" --utility-skip-child");
+        cmd_line.push_back(L'\0');
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(
+                self_exe.c_str(),
+                cmd_line.data(),
+                nullptr,
+                nullptr,
+                FALSE,
+                0,
+                nullptr,
+                nullptr,
+                &si,
+                &pi)) {
+            std::fprintf(stderr, "CreateProcessW failed with Win32 error %lu\n",
+                         static_cast<unsigned long>(GetLastError()));
+            return fail("could not launch utility-skip child process");
+        }
+
+        const DWORD wait_rc = WaitForSingleObject(pi.hProcess, 5000);
+        DWORD exit_code = 1;
+        if (wait_rc == WAIT_OBJECT_0) {
+            GetExitCodeProcess(pi.hProcess, &exit_code);
+        } else {
+            TerminateProcess(pi.hProcess, 1);
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+
+        if (wait_rc != WAIT_OBJECT_0 || exit_code != 0) {
+            std::fprintf(stderr,
+                         "utility-skip child failed (wait=%lu, exit=%lu)\n",
+                         static_cast<unsigned long>(wait_rc),
+                         static_cast<unsigned long>(exit_code));
+            return fail("utility-skip child process reported failure");
+        }
+    }
+
+    std::error_code ec;
+    if (std::filesystem::exists(log_path, ec))
+        return fail("vise.log was unexpectedly created during utility subcommand invocations");
+
     return 0;
 }
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 3 && std::string_view(argv[2]) == "--utility-skip-child")
+        return run_utility_skip_child();
+
     ScopedVirtualImage synthetic_image;
     if (!synthetic_image.create_synthetic_pe32plus()) {
         std::fprintf(stderr, "VirtualAlloc/VirtualProtect failed with Win32 error %lu\n",
@@ -669,6 +892,9 @@ int main()
         return status;
 
     if (const int status = test_proxy_adapter_boot(synthetic_image); status != 0)
+        return status;
+
+    if (const int status = test_proxy_adapter_skips_utility_subcommands(); status != 0)
         return status;
 
     return 0;

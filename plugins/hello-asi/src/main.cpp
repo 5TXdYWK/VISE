@@ -1,10 +1,25 @@
 #include <vise.hpp>
 
-static void VISE_CALL on_tick(void* user, double /*dt_seconds*/)
+#include <atomic>
+#include <cstdint>
+
+namespace {
+
+constexpr std::uint64_t kInitialVerboseTicks = 3;
+constexpr std::uint64_t kHeartbeatIntervalTicks = 600;
+
+std::atomic<std::uint64_t> g_tick_count{0};
+
+void VISE_CALL on_tick(void* user, double /*dt_seconds*/)
 {
-    const auto* host = static_cast<const vise_host_api_v1*>(user);
-    vise::Host(host).log(VISE_LOG_INFO, "hello-asi tick");
+    const std::uint64_t tick = g_tick_count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (tick <= kInitialVerboseTicks || (tick % kHeartbeatIntervalTicks) == 0) {
+        const auto* host = static_cast<const vise_host_api_v1*>(user);
+        vise::Host(host).log(VISE_LOG_INFO, "hello-asi tick");
+    }
 }
+
+} // namespace
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
 {
@@ -17,6 +32,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
     if (filled != VISE_OK)
         return filled;
 
+    g_tick_count.store(0, std::memory_order_relaxed);
     api.log(VISE_LOG_INFO, "hello-asi loaded");
 
     vise_handle_t tick{};
