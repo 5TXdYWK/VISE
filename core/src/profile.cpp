@@ -1,0 +1,873 @@
+#include <vise/profile.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <limits>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace vise::core {
+namespace {
+
+constexpr std::size_t max_profile_json_bytes = 1024u * 1024u;
+constexpr std::size_t max_json_depth = 32u;
+constexpr std::string_view expected_schema = "vise.profile.v1";
+
+struct JsonValue {
+    enum class Kind {
+        null_value,
+        boolean,
+        number,
+        string,
+        array,
+        object,
+    };
+
+    Kind kind = Kind::null_value;
+    bool bool_val = false;
+    std::string str_val;
+    std::vector<JsonValue> array_val;
+    std::vector<std::pair<std::string, JsonValue>> object_val;
+};
+
+bool is_json_whitespace(char ch) noexcept
+{
+    return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+bool is_ascii_digit(char ch) noexcept
+{
+    return ch >= '0' && ch <= '9';
+}
+
+int hex_digit_value(char ch) noexcept
+{
+    if (ch >= '0' && ch <= '9')
+        return ch - '0';
+    if (ch >= 'a' && ch <= 'f')
+        return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F')
+        return 10 + (ch - 'A');
+    return -1;
+}
+
+bool is_lowercase_hex(char ch) noexcept
+{
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+}
+
+unsigned char ascii_lower(unsigned char ch) noexcept
+{
+    if (ch >= 'A' && ch <= 'Z')
+        return static_cast<unsigned char>(ch - 'A' + 'a');
+    return ch;
+}
+
+bool equals_ignore_ascii_case(std::string_view lhs, std::string_view rhs) noexcept
+{
+    if (lhs.size() != rhs.size())
+        return false;
+    for (std::size_t i = 0; i < lhs.size(); ++i) {
+        if (ascii_lower(static_cast<unsigned char>(lhs[i])) !=
+            ascii_lower(static_cast<unsigned char>(rhs[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string format_hex_u32(uint32_t value)
+{
+    static constexpr char digits[] = "0123456789ABCDEF";
+    std::string out = "0x00000000";
+    for (std::size_t i = 0; i < 8; ++i) {
+        const unsigned shift = static_cast<unsigned>((7u - i) * 4u);
+        out[2u + i] = digits[(value >> shift) & 0x0Fu];
+    }
+    return out;
+}
+
+void append_utf8(std::string& out, uint32_t codepoint)
+{
+    if (codepoint <= 0x7Fu) {
+        out.push_back(static_cast<char>(codepoint));
+    } else if (codepoint <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (codepoint >> 6u)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else if (codepoint <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (codepoint >> 12u)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (codepoint >> 18u)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 12u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (codepoint & 0x3Fu)));
+    }
+}
+
+class JsonParser {
+public:
+    explicit JsonParser(std::string_view input) noexcept : input_(input) {}
+
+    bool parse(JsonValue& root, std::string& error_message)
+    {
+        if (input_.size() > max_profile_json_bytes) {
+            error_message = "profile JSON exceeds maximum supported size";
+            return false;
+        }
+
+        skip_whitespace();
+        if (pos_ >= input_.size()) {
+            error_message = "empty JSON document";
+            return false;
+        }
+
+        if (!parse_value(root, 0, error_message))
+            return false;
+
+        skip_whitespace();
+        if (pos_ != input_.size()) {
+            error_message = "unexpected trailing characters after JSON document";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    void skip_whitespace() noexcept
+    {
+        while (pos_ < input_.size() && is_json_whitespace(input_[pos_]))
+            ++pos_;
+    }
+
+    bool parse_hex4(uint16_t& out) noexcept
+    {
+        if (input_.size() - pos_ < 4u)
+            return false;
+        uint16_t value = 0;
+        for (std::size_t i = 0; i < 4u; ++i) {
+            const int digit = hex_digit_value(input_[pos_++]);
+            if (digit < 0)
+                return false;
+            value = static_cast<uint16_t>((value << 4u) | static_cast<uint16_t>(digit));
+        }
+        out = value;
+        return true;
+    }
+
+    bool parse_string(std::string& out, std::string& error_message)
+    {
+        if (pos_ >= input_.size() || input_[pos_] != '"') {
+            error_message = "expected '\"' to start JSON string";
+            return false;
+        }
+        ++pos_;
+        out.clear();
+
+        while (pos_ < input_.size()) {
+            const unsigned char ch = static_cast<unsigned char>(input_[pos_++]);
+            if (ch == '"')
+                return true;
+            if (ch < 0x20u) {
+                error_message = "unescaped control character in JSON string";
+                return false;
+            }
+            if (ch != '\\') {
+                out.push_back(static_cast<char>(ch));
+                continue;
+            }
+
+            if (pos_ >= input_.size()) {
+                error_message = "unterminated escape sequence in JSON string";
+                return false;
+            }
+            const char esc = input_[pos_++];
+            switch (esc) {
+            case '"':
+                out.push_back('"');
+                break;
+            case '\\':
+                out.push_back('\\');
+                break;
+            case '/':
+                out.push_back('/');
+                break;
+            case 'b':
+                out.push_back('\b');
+                break;
+            case 'f':
+                out.push_back('\f');
+                break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            case 'u': {
+                uint16_t unit = 0;
+                if (!parse_hex4(unit)) {
+                    error_message = "invalid \\uXXXX escape in JSON string";
+                    return false;
+                }
+                if (unit >= 0xDC00u && unit <= 0xDFFFu) {
+                    error_message = "unexpected low UTF-16 surrogate in JSON string";
+                    return false;
+                }
+                if (unit >= 0xD800u && unit <= 0xDBFFu) {
+                    if (input_.size() - pos_ < 2u || input_[pos_] != '\\' ||
+                        input_[pos_ + 1u] != 'u') {
+                        error_message = "missing low UTF-16 surrogate in JSON string";
+                        return false;
+                    }
+                    pos_ += 2u;
+                    uint16_t low = 0;
+                    if (!parse_hex4(low) || low < 0xDC00u || low > 0xDFFFu) {
+                        error_message = "invalid low UTF-16 surrogate in JSON string";
+                        return false;
+                    }
+                    const uint32_t codepoint =
+                        0x10000u +
+                        ((static_cast<uint32_t>(unit - 0xD800u) << 10u) |
+                         static_cast<uint32_t>(low - 0xDC00u));
+                    append_utf8(out, codepoint);
+                } else {
+                    append_utf8(out, static_cast<uint32_t>(unit));
+                }
+                break;
+            }
+            default:
+                error_message = "invalid escape sequence in JSON string";
+                return false;
+            }
+        }
+
+        error_message = "unterminated JSON string";
+        return false;
+    }
+
+    bool parse_number(JsonValue& out, std::string& error_message)
+    {
+        const std::size_t start = pos_;
+        if (pos_ < input_.size() && input_[pos_] == '-')
+            ++pos_;
+
+        if (pos_ >= input_.size()) {
+            error_message = "invalid JSON number";
+            return false;
+        }
+        if (input_[pos_] == '0') {
+            ++pos_;
+        } else if (input_[pos_] >= '1' && input_[pos_] <= '9') {
+            while (pos_ < input_.size() && is_ascii_digit(input_[pos_]))
+                ++pos_;
+        } else {
+            error_message = "invalid JSON number";
+            return false;
+        }
+
+        if (pos_ < input_.size() && input_[pos_] == '.') {
+            ++pos_;
+            if (pos_ >= input_.size() || !is_ascii_digit(input_[pos_])) {
+                error_message = "invalid fractional JSON number";
+                return false;
+            }
+            while (pos_ < input_.size() && is_ascii_digit(input_[pos_]))
+                ++pos_;
+        }
+
+        if (pos_ < input_.size() && (input_[pos_] == 'e' || input_[pos_] == 'E')) {
+            ++pos_;
+            if (pos_ < input_.size() && (input_[pos_] == '+' || input_[pos_] == '-'))
+                ++pos_;
+            if (pos_ >= input_.size() || !is_ascii_digit(input_[pos_])) {
+                error_message = "invalid exponent in JSON number";
+                return false;
+            }
+            while (pos_ < input_.size() && is_ascii_digit(input_[pos_]))
+                ++pos_;
+        }
+
+        out = JsonValue{};
+        out.kind = JsonValue::Kind::number;
+        out.str_val.assign(input_.substr(start, pos_ - start));
+        return true;
+    }
+
+    bool parse_literal(std::string_view literal, JsonValue::Kind kind, bool bool_val,
+                       JsonValue& out, std::string& error_message)
+    {
+        if (input_.size() - pos_ < literal.size() ||
+            input_.substr(pos_, literal.size()) != literal) {
+            error_message = "invalid JSON literal";
+            return false;
+        }
+        pos_ += literal.size();
+        out = JsonValue{};
+        out.kind = kind;
+        out.bool_val = bool_val;
+        return true;
+    }
+
+    bool parse_array(JsonValue& out, std::size_t depth, std::string& error_message)
+    {
+        if (depth >= max_json_depth) {
+            error_message = "JSON nesting depth limit exceeded";
+            return false;
+        }
+        ++pos_; // consume '['
+        out = JsonValue{};
+        out.kind = JsonValue::Kind::array;
+
+        skip_whitespace();
+        if (pos_ < input_.size() && input_[pos_] == ']') {
+            ++pos_;
+            return true;
+        }
+
+        while (true) {
+            JsonValue element;
+            if (!parse_value(element, depth + 1u, error_message))
+                return false;
+            out.array_val.push_back(std::move(element));
+
+            skip_whitespace();
+            if (pos_ >= input_.size()) {
+                error_message = "unterminated JSON array";
+                return false;
+            }
+            if (input_[pos_] == ']') {
+                ++pos_;
+                return true;
+            }
+            if (input_[pos_] != ',') {
+                error_message = "expected ',' or ']' in JSON array";
+                return false;
+            }
+            ++pos_;
+            skip_whitespace();
+        }
+    }
+
+    bool parse_object(JsonValue& out, std::size_t depth, std::string& error_message)
+    {
+        if (depth >= max_json_depth) {
+            error_message = "JSON nesting depth limit exceeded";
+            return false;
+        }
+        ++pos_; // consume '{'
+        out = JsonValue{};
+        out.kind = JsonValue::Kind::object;
+
+        skip_whitespace();
+        if (pos_ < input_.size() && input_[pos_] == '}') {
+            ++pos_;
+            return true;
+        }
+
+        while (true) {
+            std::string key;
+            if (!parse_string(key, error_message))
+                return false;
+
+            for (const auto& existing : out.object_val) {
+                if (existing.first == key) {
+                    error_message = "duplicate JSON object key '" + key + "'";
+                    return false;
+                }
+            }
+
+            skip_whitespace();
+            if (pos_ >= input_.size() || input_[pos_] != ':') {
+                error_message = "expected ':' after JSON object key";
+                return false;
+            }
+            ++pos_;
+            skip_whitespace();
+
+            JsonValue value;
+            if (!parse_value(value, depth + 1u, error_message))
+                return false;
+            out.object_val.emplace_back(std::move(key), std::move(value));
+
+            skip_whitespace();
+            if (pos_ >= input_.size()) {
+                error_message = "unterminated JSON object";
+                return false;
+            }
+            if (input_[pos_] == '}') {
+                ++pos_;
+                return true;
+            }
+            if (input_[pos_] != ',') {
+                error_message = "expected ',' or '}' in JSON object";
+                return false;
+            }
+            ++pos_;
+            skip_whitespace();
+        }
+    }
+
+    bool parse_value(JsonValue& out, std::size_t depth, std::string& error_message)
+    {
+        skip_whitespace();
+        if (pos_ >= input_.size()) {
+            error_message = "unexpected end of JSON input";
+            return false;
+        }
+
+        const char ch = input_[pos_];
+        if (ch == '{')
+            return parse_object(out, depth, error_message);
+        if (ch == '[')
+            return parse_array(out, depth, error_message);
+        if (ch == '"') {
+            out = JsonValue{};
+            out.kind = JsonValue::Kind::string;
+            return parse_string(out.str_val, error_message);
+        }
+        if (ch == '-' || is_ascii_digit(ch))
+            return parse_number(out, error_message);
+        if (ch == 't')
+            return parse_literal("true", JsonValue::Kind::boolean, true, out, error_message);
+        if (ch == 'f')
+            return parse_literal("false", JsonValue::Kind::boolean, false, out, error_message);
+        if (ch == 'n')
+            return parse_literal("null", JsonValue::Kind::null_value, false, out, error_message);
+
+        error_message = "unexpected character in JSON document";
+        return false;
+    }
+
+    std::string_view input_;
+    std::size_t pos_ = 0;
+};
+
+const JsonValue* find_member(const JsonValue& object, std::string_view key) noexcept
+{
+    for (const auto& [name, value] : object.object_val) {
+        if (name == key)
+            return &value;
+    }
+    return nullptr;
+}
+
+ProfileParseResult make_error(ProfileError error, std::string message)
+{
+    return ProfileParseResult{error, Profile{}, std::move(message)};
+}
+
+bool parse_positive_u32(std::string_view raw, uint32_t& out) noexcept
+{
+    if (raw.empty())
+        return false;
+    uint64_t value = 0;
+    for (char ch : raw) {
+        if (!is_ascii_digit(ch))
+            return false;
+        value = value * 10u + static_cast<uint64_t>(ch - '0');
+        if (value > std::numeric_limits<uint32_t>::max())
+            return false;
+    }
+    if (value == 0)
+        return false;
+    out = static_cast<uint32_t>(value);
+    return true;
+}
+
+bool parse_hex_timestamp_u32(std::string_view raw, uint32_t& out) noexcept
+{
+    if (raw.size() < 3u || raw[0] != '0' || raw[1] != 'x')
+        return false;
+    uint64_t value = 0;
+    for (std::size_t i = 2u; i < raw.size(); ++i) {
+        const int digit = hex_digit_value(raw[i]);
+        if (digit < 0)
+            return false;
+        value = (value << 4u) | static_cast<uint64_t>(digit);
+        if (value > std::numeric_limits<uint32_t>::max())
+            return false;
+    }
+    out = static_cast<uint32_t>(value);
+    return true;
+}
+
+bool is_valid_sha256(std::string_view sha256) noexcept
+{
+    if (sha256.size() != 64u)
+        return false;
+    for (char ch : sha256) {
+        if (!is_lowercase_hex(ch))
+            return false;
+    }
+    return true;
+}
+
+uint16_t read_le16(std::span<const std::byte> bytes, std::size_t offset) noexcept
+{
+    return static_cast<uint16_t>(
+        static_cast<uint16_t>(std::to_integer<uint8_t>(bytes[offset])) |
+        static_cast<uint16_t>(
+            static_cast<uint16_t>(std::to_integer<uint8_t>(bytes[offset + 1u])) << 8u));
+}
+
+uint32_t read_le32(std::span<const std::byte> bytes, std::size_t offset) noexcept
+{
+    return static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset])) |
+           (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 1u])) << 8u) |
+           (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 2u])) << 16u) |
+           (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 3u])) << 24u);
+}
+
+} // namespace
+
+ProfileParseResult parse_profile_json(std::string_view json_text)
+{
+    JsonValue root;
+    std::string parse_error;
+    JsonParser parser(json_text);
+    if (!parser.parse(root, parse_error))
+        return make_error(ProfileError::json_syntax, std::move(parse_error));
+
+    if (root.kind != JsonValue::Kind::object)
+        return make_error(ProfileError::invalid_schema, "profile root JSON value must be an object");
+
+    if (const auto* schema_val = find_member(root, "schema")) {
+        if (schema_val->kind != JsonValue::Kind::string || schema_val->str_val != expected_schema) {
+            return make_error(ProfileError::invalid_schema,
+                              "profile schema must be 'vise.profile.v1'");
+        }
+    }
+
+    static constexpr std::array<std::string_view, 10> allowed_top_level = {
+        "schema",
+        "build",
+        "executable",
+        "sha256",
+        "pe_image_size",
+        "coff_timestamp",
+        "validation",
+        "host",
+        "capabilities",
+        "notes",
+    };
+
+    for (const auto& entry : root.object_val) {
+        if (std::find(allowed_top_level.begin(), allowed_top_level.end(), entry.first) ==
+            allowed_top_level.end()) {
+            return make_error(ProfileError::unknown_field,
+                              "unknown profile field '" + entry.first + "'");
+        }
+    }
+
+    static constexpr std::array<std::string_view, 9> required_top_level = {
+        "schema",
+        "build",
+        "executable",
+        "sha256",
+        "pe_image_size",
+        "coff_timestamp",
+        "validation",
+        "host",
+        "capabilities",
+    };
+
+    for (const std::string_view key : required_top_level) {
+        if (!find_member(root, key)) {
+            return make_error(ProfileError::missing_field,
+                              "missing required profile field '" + std::string(key) + "'");
+        }
+    }
+
+    Profile profile{};
+    profile.schema = std::string(expected_schema);
+
+    const auto* build_val = find_member(root, "build");
+    if (build_val->kind != JsonValue::Kind::string || build_val->str_val.empty())
+        return make_error(ProfileError::invalid_field, "field 'build' must be a non-empty string");
+    profile.build = build_val->str_val;
+
+    const auto* executable_val = find_member(root, "executable");
+    if (executable_val->kind != JsonValue::Kind::string || executable_val->str_val.empty()) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'executable' must be a non-empty string");
+    }
+    profile.executable = executable_val->str_val;
+
+    const auto* sha256_val = find_member(root, "sha256");
+    if (sha256_val->kind != JsonValue::Kind::string || !is_valid_sha256(sha256_val->str_val)) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'sha256' must be a 64-character lowercase hex string");
+    }
+    profile.sha256 = sha256_val->str_val;
+
+    const auto* size_val = find_member(root, "pe_image_size");
+    if (size_val->kind != JsonValue::Kind::number ||
+        !parse_positive_u32(size_val->str_val, profile.pe_image_size)) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'pe_image_size' must be a positive 32-bit integer");
+    }
+
+    const auto* timestamp_val = find_member(root, "coff_timestamp");
+    if (timestamp_val->kind != JsonValue::Kind::string ||
+        !parse_hex_timestamp_u32(timestamp_val->str_val, profile.coff_timestamp)) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'coff_timestamp' must be a 0x-prefixed 32-bit hex string");
+    }
+
+    const auto* validation_val = find_member(root, "validation");
+    if (validation_val->kind != JsonValue::Kind::object)
+        return make_error(ProfileError::invalid_field, "field 'validation' must be an object");
+
+    for (const auto& entry : validation_val->object_val) {
+        if (entry.first != "identity" && entry.first != "integration") {
+            return make_error(ProfileError::unknown_field,
+                              "unknown field 'validation." + entry.first + "'");
+        }
+    }
+
+    const auto* identity_val = find_member(*validation_val, "identity");
+    if (!identity_val)
+        return make_error(ProfileError::missing_field, "missing required field 'validation.identity'");
+    if (identity_val->kind != JsonValue::Kind::string) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'validation.identity' must be a string");
+    }
+    if (identity_val->str_val == "local_file_verified") {
+        profile.identity_verified = true;
+    } else if (identity_val->str_val == "unverified") {
+        profile.identity_verified = false;
+    } else {
+        return make_error(ProfileError::invalid_field,
+                          "invalid value for 'validation.identity': '" + identity_val->str_val +
+                              "'");
+    }
+
+    const auto* integration_val = find_member(*validation_val, "integration");
+    if (!integration_val) {
+        return make_error(ProfileError::missing_field,
+                          "missing required field 'validation.integration'");
+    }
+    if (integration_val->kind != JsonValue::Kind::string) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'validation.integration' must be a string");
+    }
+    if (integration_val->str_val == "verified") {
+        profile.integration_verified = true;
+    } else if (integration_val->str_val == "not_verified") {
+        profile.integration_verified = false;
+    } else {
+        return make_error(ProfileError::invalid_field,
+                          "invalid value for 'validation.integration': '" +
+                              integration_val->str_val + "'");
+    }
+
+    const auto* host_val = find_member(root, "host");
+    if (host_val->kind != JsonValue::Kind::object)
+        return make_error(ProfileError::invalid_field, "field 'host' must be an object");
+
+    for (const auto& entry : host_val->object_val) {
+        if (entry.first != "adapter" && entry.first != "approved_runner_builds") {
+            return make_error(ProfileError::unknown_field,
+                              "unknown field 'host." + entry.first + "'");
+        }
+    }
+
+    const auto* adapter_val = find_member(*host_val, "adapter");
+    if (!adapter_val)
+        return make_error(ProfileError::missing_field, "missing required field 'host.adapter'");
+    if (adapter_val->kind == JsonValue::Kind::null_value) {
+        profile.adapter = std::nullopt;
+    } else if (adapter_val->kind == JsonValue::Kind::string) {
+        profile.adapter = adapter_val->str_val;
+    } else {
+        return make_error(ProfileError::invalid_field,
+                          "field 'host.adapter' must be a string or null");
+    }
+
+    const auto* runners_val = find_member(*host_val, "approved_runner_builds");
+    if (!runners_val) {
+        return make_error(ProfileError::missing_field,
+                          "missing required field 'host.approved_runner_builds'");
+    }
+    if (runners_val->kind != JsonValue::Kind::array) {
+        return make_error(ProfileError::invalid_field,
+                          "field 'host.approved_runner_builds' must be an array");
+    }
+    profile.approved_runner_builds.reserve(runners_val->array_val.size());
+    for (const auto& item : runners_val->array_val) {
+        if (item.kind != JsonValue::Kind::string || item.str_val.empty()) {
+            return make_error(ProfileError::invalid_field,
+                              "field 'host.approved_runner_builds' entries must be non-empty strings");
+        }
+        profile.approved_runner_builds.push_back(item.str_val);
+    }
+
+    const auto* capabilities_val = find_member(root, "capabilities");
+    if (capabilities_val->kind != JsonValue::Kind::array)
+        return make_error(ProfileError::invalid_field, "field 'capabilities' must be an array");
+
+    std::set<std::string_view> seen_capabilities;
+    profile.capabilities.reserve(capabilities_val->array_val.size());
+    for (const auto& item : capabilities_val->array_val) {
+        if (item.kind != JsonValue::Kind::string || item.str_val.empty()) {
+            return make_error(ProfileError::invalid_field,
+                              "field 'capabilities' entries must be non-empty strings");
+        }
+        if (!seen_capabilities.insert(item.str_val).second) {
+            return make_error(ProfileError::invalid_field,
+                              "duplicate capability '" + item.str_val + "'");
+        }
+        profile.capabilities.push_back(item.str_val);
+    }
+
+    if (const auto* notes_val = find_member(root, "notes")) {
+        if (notes_val->kind != JsonValue::Kind::string)
+            return make_error(ProfileError::invalid_field, "field 'notes' must be a string");
+        profile.notes = notes_val->str_val;
+    }
+
+    return ProfileParseResult{ProfileError::none, std::move(profile), {}};
+}
+
+ProfileParseResult load_profile_file(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec))
+        return make_error(ProfileError::io_error, "profile path is a directory");
+
+    std::ifstream stream(path, std::ios::in | std::ios::binary);
+    if (!stream.is_open())
+        return make_error(ProfileError::io_error, "failed to open profile file");
+
+    std::string contents;
+    std::array<char, 4096> buffer{};
+    while (stream) {
+        stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = stream.gcount();
+        if (count > 0) {
+            const auto chunk_size = static_cast<std::size_t>(count);
+            if (contents.size() > max_profile_json_bytes - chunk_size) {
+                return make_error(ProfileError::io_error,
+                                  "profile file exceeds maximum supported size");
+            }
+            contents.append(buffer.data(), chunk_size);
+        }
+    }
+
+    if (stream.bad())
+        return make_error(ProfileError::io_error, "failed to read profile file");
+
+    return parse_profile_json(contents);
+}
+
+std::optional<PeIdentity> inspect_pe_header(std::span<const std::byte> image_bytes) noexcept
+{
+    constexpr std::size_t dos_header_size = 0x40u;
+    constexpr std::size_t dos_lfanew_offset = 0x3Cu;
+    constexpr std::size_t pe_signature_size = 4u;
+    constexpr std::size_t coff_header_size = 20u;
+    constexpr std::size_t coff_machine_offset = 0u;
+    constexpr std::size_t coff_timestamp_offset = 4u;
+    constexpr std::size_t coff_optional_header_size_offset = 16u;
+    constexpr std::size_t optional_magic_offset = 0u;
+    constexpr std::size_t optional_image_size_offset = 56u;
+    constexpr std::size_t min_optional_header_size = 60u;
+    constexpr uint16_t pe32_magic = 0x010Bu;
+    constexpr uint16_t pe32_plus_magic = 0x020Bu;
+
+    if (image_bytes.size() < dos_header_size)
+        return std::nullopt;
+
+    if (std::to_integer<uint8_t>(image_bytes[0]) != 'M' ||
+        std::to_integer<uint8_t>(image_bytes[1]) != 'Z') {
+        return std::nullopt;
+    }
+
+    const uint32_t pe_offset = read_le32(image_bytes, dos_lfanew_offset);
+    if (pe_offset < dos_header_size || pe_offset > image_bytes.size())
+        return std::nullopt;
+
+    const std::size_t pe_pos = static_cast<std::size_t>(pe_offset);
+    if (image_bytes.size() - pe_pos < pe_signature_size + coff_header_size)
+        return std::nullopt;
+
+    if (std::to_integer<uint8_t>(image_bytes[pe_pos]) != 'P' ||
+        std::to_integer<uint8_t>(image_bytes[pe_pos + 1u]) != 'E' ||
+        std::to_integer<uint8_t>(image_bytes[pe_pos + 2u]) != 0u ||
+        std::to_integer<uint8_t>(image_bytes[pe_pos + 3u]) != 0u) {
+        return std::nullopt;
+    }
+
+    const std::size_t coff_offset = pe_pos + pe_signature_size;
+    const uint16_t machine = read_le16(image_bytes, coff_offset + coff_machine_offset);
+    const uint32_t coff_timestamp = read_le32(image_bytes, coff_offset + coff_timestamp_offset);
+    const uint16_t optional_header_size =
+        read_le16(image_bytes, coff_offset + coff_optional_header_size_offset);
+
+    if (optional_header_size < min_optional_header_size)
+        return std::nullopt;
+
+    const std::size_t optional_offset = coff_offset + coff_header_size;
+    if (image_bytes.size() - optional_offset < optional_header_size)
+        return std::nullopt;
+
+    const uint16_t optional_magic =
+        read_le16(image_bytes, optional_offset + optional_magic_offset);
+    if (optional_magic != pe32_plus_magic && optional_magic != pe32_magic)
+        return std::nullopt;
+
+    const uint32_t image_size =
+        read_le32(image_bytes, optional_offset + optional_image_size_offset);
+
+    PeIdentity identity{};
+    identity.machine = machine;
+    identity.image_size = image_size;
+    identity.coff_timestamp = coff_timestamp;
+    return identity;
+}
+
+ProfileMatchResult match_profile(const Profile& profile, const PeIdentity& identity)
+{
+    ProfileMatchResult result{};
+    result.integration_verified = profile.integration_verified;
+
+    if (identity.image_size != profile.pe_image_size) {
+        result.status = ProfileMatchStatus::image_size_mismatch;
+        result.message = "PE SizeOfImage mismatch for profile '" + profile.build +
+                         "': expected " + std::to_string(profile.pe_image_size) + ", got " +
+                         std::to_string(identity.image_size);
+        return result;
+    }
+
+    if (identity.coff_timestamp != profile.coff_timestamp) {
+        result.status = ProfileMatchStatus::timestamp_mismatch;
+        result.message = "PE COFF TimeDateStamp mismatch for profile '" + profile.build +
+                         "': expected " + format_hex_u32(profile.coff_timestamp) + ", got " +
+                         format_hex_u32(identity.coff_timestamp);
+        return result;
+    }
+
+    if (!identity.sha256.empty() && !equals_ignore_ascii_case(identity.sha256, profile.sha256)) {
+        result.status = ProfileMatchStatus::sha256_mismatch;
+        result.message = "SHA-256 mismatch for profile '" + profile.build + "': expected " +
+                         profile.sha256 + ", got " + identity.sha256;
+        return result;
+    }
+
+    result.status = ProfileMatchStatus::matched;
+    result.message = "profile '" + profile.build + "' matched executable identity";
+    return result;
+}
+
+} // namespace vise::core

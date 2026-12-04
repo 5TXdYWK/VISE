@@ -16,6 +16,22 @@ if(BUILD_TESTING)
                  COMMAND vise_offline_core_tests ${scenario})
         set_tests_properties(vise.offline.core.${scenario} PROPERTIES TIMEOUT 15)
     endforeach()
+
+    add_executable(vise_scanner_tests scanner_tests.cpp)
+    target_link_libraries(vise_scanner_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_scanner_tests)
+    add_test(NAME vise.offline.core.scanner COMMAND vise_scanner_tests)
+    set_tests_properties(vise.offline.core.scanner PROPERTIES TIMEOUT 15)
+
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/profile_fixture_config.hpp"
+        CONTENT "#pragma once\nconstexpr auto sample_profile_path = u8R\"vise(${PROJECT_SOURCE_DIR}/profiles/1.0.2.1.json)vise\";\n")
+
+    add_executable(vise_profile_tests profile_tests.cpp)
+    target_include_directories(vise_profile_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+    target_link_libraries(vise_profile_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_profile_tests)
+    add_test(NAME vise.offline.core.profiles COMMAND vise_profile_tests)
+    set_tests_properties(vise.offline.core.profiles PROPERTIES TIMEOUT 15)
 endif()
 
 if(TARGET hello_asi)
@@ -106,6 +122,19 @@ constexpr auto ui_fixture = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
             vise.offline.ui_fixture
             PROPERTIES TIMEOUT 15
         )
+
+        add_executable(vise_plugin_manager_tests plugin_manager_tests.cpp)
+        target_include_directories(vise_plugin_manager_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+        target_link_libraries(vise_plugin_manager_tests PRIVATE vise::offline_core ${CMAKE_DL_LIBS})
+        add_dependencies(vise_plugin_manager_tests
+            hello_asi
+            vise_c_abi_fixture
+            vise_missing_export_fixture
+            vise_incompatible_abi_fixture
+        )
+        vise_offline_warnings(vise_plugin_manager_tests)
+        add_test(NAME vise.offline.plugin_manager COMMAND vise_plugin_manager_tests)
+        set_tests_properties(vise.offline.plugin_manager PROPERTIES TIMEOUT 15)
     endif()
 endif()
 

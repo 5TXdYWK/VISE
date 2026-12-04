@@ -1,0 +1,535 @@
+#include <vise/profile.hpp>
+
+#include "profile_fixture_config.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using vise::core::PeIdentity;
+using vise::core::Profile;
+using vise::core::ProfileError;
+using vise::core::ProfileMatchStatus;
+using vise::core::inspect_pe_header;
+using vise::core::load_profile_file;
+using vise::core::match_profile;
+using vise::core::parse_profile_json;
+
+#define CHECK(...)                                                                \
+    do {                                                                          \
+        if (!(__VA_ARGS__)) {                                                     \
+            std::fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #__VA_ARGS__); \
+            return false;                                                         \
+        }                                                                         \
+    } while (false)
+
+void write_le16(std::vector<std::byte>& buffer, std::size_t offset, uint16_t value)
+{
+    buffer[offset] = static_cast<std::byte>(value & 0xFFu);
+    buffer[offset + 1u] = static_cast<std::byte>((value >> 8u) & 0xFFu);
+}
+
+void write_le32(std::vector<std::byte>& buffer, std::size_t offset, uint32_t value)
+{
+    buffer[offset] = static_cast<std::byte>(value & 0xFFu);
+    buffer[offset + 1u] = static_cast<std::byte>((value >> 8u) & 0xFFu);
+    buffer[offset + 2u] = static_cast<std::byte>((value >> 16u) & 0xFFu);
+    buffer[offset + 3u] = static_cast<std::byte>((value >> 24u) & 0xFFu);
+}
+
+std::vector<std::byte> make_synthetic_pe(uint16_t machine, uint16_t optional_magic,
+                                         uint32_t coff_timestamp, uint32_t size_of_image,
+                                         uint32_t pe_offset = 0x80u,
+                                         uint16_t optional_header_size = 240u)
+{
+    const std::size_t total_size =
+        static_cast<std::size_t>(pe_offset) + 4u + 20u + static_cast<std::size_t>(optional_header_size);
+    std::vector<std::byte> bytes(total_size, std::byte{0});
+
+    // DOS header magic "MZ" and e_lfanew at 0x3C.
+    bytes[0] = static_cast<std::byte>('M');
+    bytes[1] = static_cast<std::byte>('Z');
+    write_le32(bytes, 0x3Cu, pe_offset);
+
+    // PE signature "PE\0\0".
+    bytes[pe_offset] = static_cast<std::byte>('P');
+    bytes[pe_offset + 1u] = static_cast<std::byte>('E');
+    bytes[pe_offset + 2u] = std::byte{0};
+    bytes[pe_offset + 3u] = std::byte{0};
+
+    // COFF header.
+    const std::size_t coff_offset = static_cast<std::size_t>(pe_offset) + 4u;
+    write_le16(bytes, coff_offset + 0u, machine);
+    write_le32(bytes, coff_offset + 4u, coff_timestamp);
+    write_le16(bytes, coff_offset + 16u, optional_header_size);
+
+    // Optional header.
+    const std::size_t optional_offset = coff_offset + 20u;
+    write_le16(bytes, optional_offset + 0u, optional_magic);
+    if (optional_header_size >= 60u)
+        write_le32(bytes, optional_offset + 56u, size_of_image);
+
+    return bytes;
+}
+
+bool test_load_sample_profile()
+{
+    const auto path = std::filesystem::path(sample_profile_path);
+    const auto loaded = load_profile_file(path);
+    CHECK(loaded.error == ProfileError::none);
+    CHECK(loaded.message.empty());
+
+    const Profile& p = loaded.profile;
+    CHECK(p.schema == "vise.profile.v1");
+    CHECK(p.build == "1.0.2.1");
+    CHECK(p.executable == "game_scarlett_master.exe");
+    CHECK(p.sha256 == "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993");
+    CHECK(p.pe_image_size == 184995840u);
+    CHECK(p.coff_timestamp == 0x6AF783D4u);
+    CHECK(p.identity_verified);
+    CHECK(!p.integration_verified);
+    CHECK(!p.adapter.has_value());
+    CHECK(p.approved_runner_builds.empty());
+    CHECK(p.capabilities.empty());
+    CHECK(p.notes.empty());
+
+    const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
+    CHECK(missing.error == ProfileError::io_error);
+    CHECK(!missing.message.empty());
+
+    const auto directory = load_profile_file(path.parent_path());
+    CHECK(directory.error == ProfileError::io_error);
+    return true;
+}
+
+bool test_parse_full_optional_fields()
+{
+    constexpr std::string_view full_json = R"json({
+        "schema": "vise.profile.v1",
+        "build": "2.0.0.0",
+        "executable": "game_test.exe",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "pe_image_size": 4096,
+        "coff_timestamp": "0x0000123a",
+        "validation": {
+            "identity": "unverified",
+            "integration": "verified"
+        },
+        "host": {
+            "adapter": "offline-adapter",
+            "approved_runner_builds": ["runner-1", "runner-2"]
+        },
+        "capabilities": ["script_tick", "overlay"],
+        "notes": "line1\n\"quoted\" \u0041"
+    })json";
+
+    const auto parsed = parse_profile_json(full_json);
+    CHECK(parsed.error == ProfileError::none);
+    CHECK(parsed.profile.build == "2.0.0.0");
+    CHECK(parsed.profile.executable == "game_test.exe");
+    CHECK(parsed.profile.pe_image_size == 4096u);
+    CHECK(parsed.profile.coff_timestamp == 0x123Au);
+    CHECK(!parsed.profile.identity_verified);
+    CHECK(parsed.profile.integration_verified);
+    CHECK(parsed.profile.adapter.has_value());
+    CHECK(*parsed.profile.adapter == "offline-adapter");
+    CHECK(parsed.profile.approved_runner_builds.size() == 2u);
+    CHECK(parsed.profile.approved_runner_builds[0] == "runner-1");
+    CHECK(parsed.profile.approved_runner_builds[1] == "runner-2");
+    CHECK(parsed.profile.capabilities.size() == 2u);
+    CHECK(parsed.profile.capabilities[0] == "script_tick");
+    CHECK(parsed.profile.capabilities[1] == "overlay");
+    CHECK(parsed.profile.notes == "line1\n\"quoted\" A");
+    return true;
+}
+
+bool test_reject_invalid_profiles()
+{
+    // Bad JSON syntax.
+    CHECK(parse_profile_json("").error == ProfileError::json_syntax);
+    CHECK(parse_profile_json("   \n\t  ").error == ProfileError::json_syntax);
+    CHECK(parse_profile_json("{").error == ProfileError::json_syntax);
+    CHECK(parse_profile_json("{\"schema\": \"vise.profile.v1\",}").error ==
+          ProfileError::json_syntax);
+    CHECK(parse_profile_json("{} trailing").error == ProfileError::json_syntax);
+    CHECK(parse_profile_json("{\"a\": 1, \"a\": 2}").error == ProfileError::json_syntax);
+
+    {
+        std::string deep;
+        for (int i = 0; i < 40; ++i)
+            deep.push_back('[');
+        for (int i = 0; i < 40; ++i)
+            deep.push_back(']');
+        CHECK(parse_profile_json(deep).error == ProfileError::json_syntax);
+    }
+
+    // Wrong schema / non-object root.
+    CHECK(parse_profile_json("[]").error == ProfileError::invalid_schema);
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v2",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_schema);
+
+    // Unknown top-level and nested fields.
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": [],
+        "extra_field": true
+    })json").error == ProfileError::unknown_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified", "extra": 1},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::unknown_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": [], "extra": "x"},
+        "capabilities": []
+    })json").error == ProfileError::unknown_field);
+
+    // Missing required fields.
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::missing_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::missing_field);
+
+    // Bad sha256 (wrong length and uppercase hex).
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_field);
+
+    // Bad pe_image_size (zero, negative, float, overflow).
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 0,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 12.5,
+        "coff_timestamp": "0x1",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_field);
+
+    // Bad coff_timestamp (missing prefix, non-hex, uppercase prefix, 32-bit overflow).
+    for (std::string_view bad_ts : {"6AF783D4", "0X6AF783D4", "0x", "0xZZZZ", "0x100000000"}) {
+        const std::string doc =
+            "{\"schema\":\"vise.profile.v1\",\"build\":\"1.0.2.1\",\"executable\":\"game.exe\","
+            "\"sha256\":\"e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993\","
+            "\"pe_image_size\":100,\"coff_timestamp\":\"" +
+            std::string(bad_ts) +
+            "\",\"validation\":{\"identity\":\"unverified\",\"integration\":\"not_verified\"},"
+            "\"host\":{\"adapter\":null,\"approved_runner_builds\":[]},\"capabilities\":[]}";
+        CHECK(parse_profile_json(doc).error == ProfileError::invalid_field);
+    }
+
+    // Duplicate capabilities and empty capability.
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x6AF783D4",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": ["script_tick", "overlay", "script_tick"]
+    })json").error == ProfileError::invalid_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x6AF783D4",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": [""]
+    })json").error == ProfileError::invalid_field);
+
+    // Invalid validation enums.
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x6AF783D4",
+        "validation": {"identity": "verified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_field);
+
+    CHECK(parse_profile_json(R"json({
+        "schema": "vise.profile.v1",
+        "build": "1.0.2.1",
+        "executable": "game.exe",
+        "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+        "pe_image_size": 100,
+        "coff_timestamp": "0x6AF783D4",
+        "validation": {"identity": "local_file_verified", "integration": "unknown"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": []
+    })json").error == ProfileError::invalid_field);
+
+    return true;
+}
+
+bool test_inspect_pe_header()
+{
+    // Valid synthetic PE32+ matching profiles/1.0.2.1.json.
+    {
+        const auto pe = make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u);
+        const auto id = inspect_pe_header(pe);
+        CHECK(id.has_value());
+        CHECK(id->machine == 0x8664u);
+        CHECK(id->image_size == 184995840u);
+        CHECK(id->coff_timestamp == 0x6AF783D4u);
+        CHECK(id->sha256.empty());
+    }
+
+    // Valid synthetic PE32.
+    {
+        const auto pe32 = make_synthetic_pe(0x014Cu, 0x010Bu, 0x11223344u, 0x00100000u, 0x40u, 224u);
+        const auto id = inspect_pe_header(pe32);
+        CHECK(id.has_value());
+        CHECK(id->machine == 0x014Cu);
+        CHECK(id->image_size == 0x00100000u);
+        CHECK(id->coff_timestamp == 0x11223344u);
+    }
+
+    // Reject empty and truncated buffers.
+    CHECK(!inspect_pe_header(std::span<const std::byte>{}).has_value());
+    {
+        std::vector<std::byte> tiny(32u, std::byte{0});
+        tiny[0] = static_cast<std::byte>('M');
+        tiny[1] = static_cast<std::byte>('Z');
+        CHECK(!inspect_pe_header(tiny).has_value());
+    }
+
+    // Reject bad DOS magic.
+    {
+        auto pe = make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u);
+        pe[0] = static_cast<std::byte>('Z');
+        CHECK(!inspect_pe_header(pe).has_value());
+    }
+
+    // Reject bad e_lfanew (overlapping DOS header and out-of-bounds).
+    {
+        auto pe = make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u);
+        write_le32(pe, 0x3Cu, 0x20u);
+        CHECK(!inspect_pe_header(pe).has_value());
+
+        write_le32(pe, 0x3Cu, 0xFFFFFF00u);
+        CHECK(!inspect_pe_header(pe).has_value());
+    }
+
+    // Reject bad PE signature.
+    {
+        auto pe = make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u);
+        pe[0x80u + 1u] = static_cast<std::byte>('X');
+        CHECK(!inspect_pe_header(pe).has_value());
+    }
+
+    // Reject bad optional header magic.
+    {
+        auto pe = make_synthetic_pe(0x8664u, 0x0107u, 0x6AF783D4u, 184995840u);
+        CHECK(!inspect_pe_header(pe).has_value());
+    }
+
+    // Reject optional header too small or truncated buffer.
+    {
+        const auto small_opt =
+            make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u, 0x80u, 40u);
+        CHECK(!inspect_pe_header(small_opt).has_value());
+
+        const auto full = make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u);
+        const std::span<const std::byte> truncated(full.data(), full.size() - 1u);
+        CHECK(!inspect_pe_header(truncated).has_value());
+    }
+
+    return true;
+}
+
+bool test_match_profile()
+{
+    const auto loaded = load_profile_file(std::filesystem::path(sample_profile_path));
+    CHECK(loaded.error == ProfileError::none);
+    const Profile& profile = loaded.profile;
+
+    const auto pe_bytes = make_synthetic_pe(0x8664u, 0x020Bu, 0x6AF783D4u, 184995840u);
+    const auto inspected = inspect_pe_header(pe_bytes);
+    CHECK(inspected.has_value());
+
+    // Exact match without sha256.
+    {
+        const auto result = match_profile(profile, *inspected);
+        CHECK(result.status == ProfileMatchStatus::matched);
+        CHECK(!result.integration_verified);
+        CHECK(!result.message.empty());
+    }
+
+    // Exact match with lowercase sha256.
+    {
+        PeIdentity with_hash = *inspected;
+        with_hash.sha256 = "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993";
+        const auto result = match_profile(profile, with_hash);
+        CHECK(result.status == ProfileMatchStatus::matched);
+        CHECK(!result.integration_verified);
+    }
+
+    // Exact match with uppercase sha256 (case-insensitive).
+    {
+        PeIdentity upper_hash = *inspected;
+        upper_hash.sha256 = "E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993";
+        const auto result = match_profile(profile, upper_hash);
+        CHECK(result.status == ProfileMatchStatus::matched);
+        CHECK(!result.integration_verified);
+    }
+
+    // Propagates integration_verified == true when profile is verified.
+    {
+        Profile verified_profile = profile;
+        verified_profile.integration_verified = true;
+        const auto result = match_profile(verified_profile, *inspected);
+        CHECK(result.status == ProfileMatchStatus::matched);
+        CHECK(result.integration_verified);
+    }
+
+    // Image size mismatch.
+    {
+        PeIdentity bad_size = *inspected;
+        bad_size.image_size = 184995841u;
+        const auto result = match_profile(profile, bad_size);
+        CHECK(result.status == ProfileMatchStatus::image_size_mismatch);
+        CHECK(!result.integration_verified);
+        CHECK(!result.message.empty());
+    }
+
+    // Timestamp mismatch.
+    {
+        PeIdentity bad_ts = *inspected;
+        bad_ts.coff_timestamp = 0x6AF783D5u;
+        const auto result = match_profile(profile, bad_ts);
+        CHECK(result.status == ProfileMatchStatus::timestamp_mismatch);
+        CHECK(!result.integration_verified);
+        CHECK(!result.message.empty());
+    }
+
+    // SHA-256 mismatch.
+    {
+        PeIdentity bad_hash = *inspected;
+        bad_hash.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
+        const auto result = match_profile(profile, bad_hash);
+        CHECK(result.status == ProfileMatchStatus::sha256_mismatch);
+        CHECK(!result.integration_verified);
+        CHECK(!result.message.empty());
+    }
+
+    return true;
+}
+
+} // namespace
+
+int main()
+{
+    if (!test_load_sample_profile())
+        return 1;
+    if (!test_parse_full_optional_fields())
+        return 1;
+    if (!test_reject_invalid_profiles())
+        return 1;
+    if (!test_inspect_pe_header())
+        return 1;
+    if (!test_match_profile())
+        return 1;
+
+    std::puts("VISE profile tests passed");
+    return 0;
+}

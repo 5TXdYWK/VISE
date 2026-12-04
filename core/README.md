@@ -38,3 +38,20 @@ the opt-in `overlay` capability with 16 shared UI slots (copying tab names up
 to 64 bytes), supporting `register_ui`, `unregister_ui`, and
 `Core::dispatch_ui()` with the same ordering, cleanup, and deferred-stop rules
 as tick dispatch.
+
+## Core internals (`vise::core`)
+
+`vise::offline_core` also provides standalone, dependency-free C++20 utilities:
+
+- **Pattern scanner** (`<vise/pattern_scanner.hpp>`): parses bounded byte
+  signatures up to 256 bytes (hex bytes with `?` / `??` wildcards), scans
+  read-only byte spans (`scan_pattern`, `scan_all_patterns` with overlap
+  support), and resolves signed 32-bit x64 RIP-relative displacements
+  (`resolve_rip_relative`) with bounds and overflow checks.
+- **Profile parser and PE identity matcher** (`<vise/profile.hpp>`): parses
+  and validates `vise.profile.v1` JSON documents (`parse_profile_json`,
+  `load_profile_file`) using a bounded built-in JSON parser, extracts machine,
+  `TimeDateStamp`, and `SizeOfImage` from PE32/PE32+ image headers
+  (`inspect_pe_header`), and compares binary identity against a profile
+  (`match_profile`) while keeping identity verification separate from runtime
+  integration status.

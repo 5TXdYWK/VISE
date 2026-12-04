@@ -23,6 +23,14 @@ The `vise.offline.diagnostics` scenario and the `vise.offline.sdk_host.*`
 tests (when the offline demo host is built) verify clear failure diagnostics
 for missing `vise_plugin_init` exports, missing plugin files, and incompatible
 plugin ABI major or minor versions, including shutdown cleanup on rejected modules.
+Additional standalone tests cover core internals and multi-plugin management:
+`vise.offline.core.scanner` exercises pattern parsing, scanning, and RIP-relative
+displacement resolution; `vise.offline.core.profiles` validates `vise.profile.v1`
+JSON loading against `profiles/1.0.2.1.json`, PE header inspection, and profile
+matching; and `vise.offline.plugin_manager` exercises `hosts/offline_plugin_manager.hpp`
+(`vise::offline::PluginManager`) for deterministic non-recursive `.asi` directory
+loading, per-plugin failure isolation, shared dispatch, and orderly reverse
+teardown.
 
 On Windows with Visual Studio 2022 x64 tools and CMake 3.24 or newer:
 

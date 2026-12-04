@@ -1,4 +1,8 @@
-add_library(vise_offline_core STATIC src/offline_core.cpp)
+add_library(vise_offline_core STATIC
+    src/offline_core.cpp
+    src/pattern_scanner.cpp
+    src/profile.cpp
+)
 add_library(vise::offline_core ALIAS vise_offline_core)
 target_include_directories(vise_offline_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(vise_offline_core PUBLIC vise::sdk)
