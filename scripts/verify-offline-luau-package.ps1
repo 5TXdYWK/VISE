@@ -1,10 +1,48 @@
 param(
     [Parameter(Mandatory = $true)][string]$Archive,
-    [Parameter(Mandatory = $true)][string]$BuiltPlugin
+    [Parameter(Mandatory = $true)][string]$BuiltPlugin,
+    [Parameter(Mandatory = $true)][string]$BuiltDemo
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Confirm-PackagedX64Binary {
+    param(
+        [System.IO.Compression.ZipArchiveEntry]$Entry,
+        [string]$BuiltPath
+    )
+
+    $data = [System.IO.MemoryStream]::new()
+    try {
+        $stream = $Entry.Open()
+        try {
+            $stream.CopyTo($data)
+        } finally {
+            $stream.Dispose()
+        }
+
+        $bytes = $data.ToArray()
+        if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d) {
+            throw "Packaged $($Entry.Name) is missing a DOS header"
+        }
+        $pe = [BitConverter]::ToInt32($bytes, 60)
+        if ($pe -lt 64 -or $pe -gt $bytes.Length - 6 -or
+            [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
+            [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) {
+            throw "Packaged $($Entry.Name) is not an x64 PE image"
+        }
+
+        $data.Position = 0
+        $packagedHash = (Get-FileHash -InputStream $data -Algorithm SHA256).Hash
+        $buildHash = (Get-FileHash -LiteralPath $BuiltPath -Algorithm SHA256).Hash
+        if ($packagedHash -cne $buildHash) {
+            throw "Packaged $($Entry.Name) differs from the built binary"
+        }
+    } finally {
+        $data.Dispose()
+    }
+}
 
 $archiveFile = Get-Item -LiteralPath $Archive
 $prefix = $archiveFile.BaseName + '/'
@@ -29,36 +67,8 @@ try {
         throw 'Unexpected offline Luau package inventory'
     }
 
-    $pluginEntry = $zip.GetEntry($prefix + 'bin/vise-luau.asi')
-    $data = [System.IO.MemoryStream]::new()
-    try {
-        $stream = $pluginEntry.Open()
-        try {
-            $stream.CopyTo($data)
-        } finally {
-            $stream.Dispose()
-        }
-
-        $bytes = $data.ToArray()
-        if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d) {
-            throw 'Packaged plugin is missing a DOS header'
-        }
-        $pe = [BitConverter]::ToInt32($bytes, 60)
-        if ($pe -lt 64 -or $pe -gt $bytes.Length - 6 -or
-            [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
-            [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) {
-            throw 'Packaged plugin is not an x64 PE image'
-        }
-
-        $data.Position = 0
-        $packagedHash = (Get-FileHash -InputStream $data -Algorithm SHA256).Hash
-        $buildHash = (Get-FileHash -LiteralPath $BuiltPlugin -Algorithm SHA256).Hash
-        if ($packagedHash -cne $buildHash) {
-            throw 'Packaged plugin differs from the built plugin'
-        }
-    } finally {
-        $data.Dispose()
-    }
+    Confirm-PackagedX64Binary -Entry ($zip.GetEntry($prefix + 'bin/vise-luau.asi')) -BuiltPath $BuiltPlugin
+    Confirm-PackagedX64Binary -Entry ($zip.GetEntry($prefix + 'bin/vise-offline-demo.exe')) -BuiltPath $BuiltDemo
 } finally {
     $zip.Dispose()
 }
