@@ -105,6 +105,24 @@ working scripts active.
 - `vise.wait(ms)` and `WAIT(ms)` pause the running handler for 0 to 60,000
   milliseconds of positive host tick time. A waiting handler resumes where
   it yielded. `WAIT(0)` still waits for the next tick.
+- `vise.joaat(text)` returns the case-insensitive ASCII Jenkins One-At-A-Time
+  unsigned 32-bit hash as a Luau number.
+- `vise.native.available()` returns `true` when the host advertises the ABI 1.1
+  `natives` capability.
+- `vise.native.resolve(name)` resolves a canonical native name and returns an
+  uppercase `"0x%016llX"` 64-bit hex string or `nil`.
+- `vise.native.handle_valid(handle)` returns `true` iff `handle` is a 16-byte
+  string containing at least one non-zero byte.
+- `vise.native.call(target, sig, ...)` invokes a native by `"0x..."` 64-bit hex
+  hash or canonical name on the active script tick using `"<args>-><rets>"`
+  slot signatures (`i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle`,
+  `v3`/`vec3`). `u64` returns an uppercase `"0x%016llX"` hex string to avoid
+  53-bit double precision loss. Non-`VISE_OK` host statuses raise a contained
+  Luau error naming the status so `pcall` catches them cleanly.
+- `vise.native.interface_call(type_id, method_slot, sig, ...)` invokes a typed
+  interface virtual slot through the same marshaler.
+- `vise.input.is_key_down(vk)` polls a Win32 virtual key state (dynamically
+  resolved from `user32.dll` when loaded; returns `false` otherwise).
 
 Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers
@@ -113,9 +131,11 @@ continue. A successful replacement starts a fresh interpreter.
 Each script can register up to eight handlers. Each interpreter has a
 1 MiB allocator quota and a budget of 20,000 VM safepoints per init or resume.
 The input source is capped at 64 KiB. Each script can emit up to 16 log
-messages of 256 bytes per tick and buffer up to 16 messages at init. The interpreter
-starts with these bindings and no standard libraries. The safepoint budget
-applies to interpreted execution.
+messages of 256 bytes per tick and buffer up to 16 messages at init. The
+sandbox exposes safe Luau base helpers (`pcall`, `tostring`, `tonumber`,
+`type`, `assert`, `pairs`, `ipairs`), `math`, `string`, `table`, and `bit32`,
+with `print`, `os`, `io`, `debug`, `require`, `loadfile`, and `dofile`
+excluded. The safepoint budget applies to interpreted execution.
 
 ## Build a Windows x64 package
 

@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -483,6 +485,315 @@ bool lifecycle()
     return true;
 }
 
+struct MockNativeState {
+    static constexpr uint64_t ped_lo = 0x1122334455667788ULL;
+    static constexpr uint64_t ped_hi = 0x99AABBCCDDEEFF01ULL;
+
+    bool set_coords_called = false;
+    float set_x = 0.0f;
+    float set_y = 0.0f;
+    float set_z = 0.0f;
+    bool set_b0 = false;
+    bool set_b1 = false;
+    bool set_b2 = false;
+    float set_heading = 0.0f;
+
+    bool set_clock_called = false;
+    int32_t clock_hours = -1;
+    int32_t clock_minutes = -1;
+    int32_t clock_seconds = -1;
+    bool clock_paused = false;
+
+    bool scalars_called = false;
+    bool interface_called = false;
+};
+
+vise_status_t mock_player_ped_id(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(MockNativeState::ped_lo, 0u);
+    ctx.set_return_u64(MockNativeState::ped_hi, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_get_entity_coords(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 3u)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_u64(0u) != MockNativeState::ped_lo || ctx.arg_u64(1u) != MockNativeState::ped_hi)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_u64(2u) != 1u)
+        return VISE_ERR_INVALID_ARG;
+    const uint32_t bx = std::bit_cast<uint32_t>(123.5f);
+    const uint32_t by = std::bit_cast<uint32_t>(-45.25f);
+    const uint32_t bz = std::bit_cast<uint32_t>(18.75f);
+    ctx.set_return_u64(static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u), 0u);
+    ctx.set_return_u64(static_cast<uint64_t>(bz), 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_set_entity_coords(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& state = *static_cast<MockNativeState*>(user);
+    if (ctx.arg_count != 8u)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_u64(0u) != MockNativeState::ped_lo || ctx.arg_u64(1u) != MockNativeState::ped_hi)
+        return VISE_ERR_INVALID_ARG;
+    const uint64_t lo = ctx.arg_u64(2u);
+    const uint64_t hi = ctx.arg_u64(3u);
+    state.set_x = std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu));
+    state.set_y = std::bit_cast<float>(static_cast<uint32_t>(lo >> 32u));
+    state.set_z = std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu));
+    state.set_b0 = ctx.arg_u64(4u) != 0u;
+    state.set_b1 = ctx.arg_u64(5u) != 0u;
+    state.set_b2 = ctx.arg_u64(6u) != 0u;
+    state.set_heading = ctx.arg_f32(7u);
+    state.set_coords_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_get_clock_hours(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_i32(14, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_get_clock_minutes(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_i32(35, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_set_clock_time(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& state = *static_cast<MockNativeState*>(user);
+    if (ctx.arg_count != 4u)
+        return VISE_ERR_INVALID_ARG;
+    state.clock_hours = ctx.arg_i32(0u);
+    state.clock_minutes = ctx.arg_i32(1u);
+    state.clock_seconds = ctx.arg_i32(2u);
+    state.clock_paused = ctx.arg_u64(3u) != 0u;
+    state.set_clock_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_roundtrip_scalars(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& state = *static_cast<MockNativeState*>(user);
+    if (ctx.arg_count != 6u)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_i32(0u) != -42)
+        return VISE_ERR_INVALID_ARG;
+    if (static_cast<uint32_t>(ctx.arg_u64(1u)) != 0xDEADBEEFu)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_u64(2u) != 1u)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_f32(3u) != 3.5f)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_i64(4u) != -900000000000LL)
+        return VISE_ERR_INVALID_ARG;
+    if (ctx.arg_u64(5u) != 0xFEDCBA9876543210ULL)
+        return VISE_ERR_INVALID_ARG;
+
+    state.scalars_called = true;
+    ctx.set_return_i32(-99, 0u);
+    ctx.set_return_u64(0xCAFEBABEu, 1u);
+    ctx.set_return_u64(0u, 2u);
+    ctx.set_return_u64(0x123456789ABCDEF0ULL, 3u);
+    return VISE_OK;
+}
+
+vise_status_t mock_interface_method(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& state = *static_cast<MockNativeState*>(user);
+    if (ctx.arg_count != 2u)
+        return VISE_ERR_INVALID_ARG;
+    const int32_t count = ctx.arg_i32(0u);
+    const float scale = ctx.arg_f32(1u);
+    state.interface_called = true;
+    ctx.set_return_f32(static_cast<float>(count) * scale, 0u);
+    ctx.set_return_u64(count > 0 ? 1u : 0u, 1u);
+    return VISE_OK;
+}
+
+bool read_file_text(const std::filesystem::path& path, std::string& out)
+{
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream)
+        return false;
+    out.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    return !out.empty();
+}
+
+bool natives()
+{
+    std::string trainer_source;
+    CHECK(read_file_text(std::filesystem::path(luau_trainer_script), trainer_source));
+
+    const uint32_t expected_adder = vise::core::joaat("adder");
+    const uint32_t expected_ped_id = vise::core::joaat("PLAYER_PED_ID");
+
+    // Part A: without a NativeRegistry attached.
+    {
+        Host host;
+        CHECK(host.start());
+
+        const std::string offline_script =
+            "assert(vise.joaat('') == 0)\n"
+            "assert(vise.joaat('adder') == " + std::to_string(expected_adder) + ")\n"
+            "assert(vise.joaat('ADDER') == vise.joaat('adder'))\n"
+            "assert(vise.joaat('PLAYER_PED_ID') == " + std::to_string(expected_ped_id) + ")\n"
+            "assert(vise.native.available() == false)\n"
+            "assert(vise.native.resolve('PLAYER::PLAYER_PED_ID') == nil)\n"
+            "assert(vise.native.handle_valid(string.rep('\\0', 16)) == false)\n"
+            "assert(vise.native.handle_valid(string.rep('\\0', 15) .. '\\1') == true)\n"
+            "assert(vise.native.handle_valid('') == false)\n"
+            "assert(vise.native.handle_valid(string.rep('a', 15)) == false)\n"
+            "assert(vise.native.handle_valid(string.rep('a', 17)) == false)\n"
+            "assert(vise.native.handle_valid(nil) == false)\n"
+            "assert(vise.native.handle_valid(42) == false)\n"
+            "assert(type(vise.input.is_key_down(0x74)) == 'boolean')\n"
+            "assert(vise.input.is_key_down(-1) == false)\n"
+            "assert(vise.input.is_key_down(256) == false)\n"
+            "assert(vise.input.is_key_down(0 / 0) == false)\n"
+            "local ok_bad_vk = pcall(vise.input.is_key_down, 'F5')\n"
+            "assert(not ok_bad_vk)\n"
+            "local ok_ro1 = pcall(function() vise.native.call = nil end)\n"
+            "local ok_ro2 = pcall(function() vise.input.is_key_down = nil end)\n"
+            "local ok_ro3 = pcall(function() vise.joaat = nil end)\n"
+            "assert(not ok_ro1 and not ok_ro2 and not ok_ro3)\n"
+            "vise.on_tick(function()\n"
+            "    local ok1, err1 = pcall(vise.native.call, '0xD80958FC74E988A6', '->h')\n"
+            "    assert(not ok1 and string.find(tostring(err1), 'unavailable', 1, true) ~= nil)\n"
+            "    local ok2, err2 = pcall(vise.native.interface_call, 42, 3, '->')\n"
+            "    assert(not ok2 and string.find(tostring(err2), 'unavailable', 1, true) ~= nil)\n"
+            "    vise.log('offline natives ok')\n"
+            "end)\n";
+
+        CHECK(host.queue(offline_script) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last() == "offline natives ok");
+
+        // Showcase trainer stays idle gracefully when natives are unavailable.
+        const unsigned prior_info = host.logs.info_count;
+        CHECK(host.queue(trainer_source) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.info_count == prior_info + 1u);
+        CHECK(host.logs.last() == "vise_trainer: natives capability unavailable; trainer idle");
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.info_count == prior_info + 1u);
+    }
+
+    // Part B: with a populated NativeRegistry attached.
+    {
+        MockNativeState state{};
+        vise::core::NativeRegistry registry;
+        CHECK(registry.register_native(0xD80958FC74E988A6ULL, mock_player_ped_id, &state,
+                                       "PLAYER::PLAYER_PED_ID") == VISE_OK);
+        CHECK(registry.register_native(0x3FEF770D40960D5AULL, mock_get_entity_coords, &state,
+                                       "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
+        CHECK(registry.register_native(0x06843DA7060A026BULL, mock_set_entity_coords, &state,
+                                       "ENTITY::SET_ENTITY_COORDS") == VISE_OK);
+        CHECK(registry.register_native(0x25223CA6B4D20B7FULL, mock_get_clock_hours, &state,
+                                       "WORLD::GET_CLOCK_HOURS") == VISE_OK);
+        CHECK(registry.register_native(0x13D2B8ADD79640F2ULL, mock_get_clock_minutes, &state,
+                                       "WORLD::GET_CLOCK_MINUTES") == VISE_OK);
+        CHECK(registry.register_native(0x47C3B5848C3E45D8ULL, mock_set_clock_time, &state,
+                                       "WORLD::SET_CLOCK_TIME") == VISE_OK);
+        CHECK(registry.register_native(0xABCDEF0123456789ULL, mock_roundtrip_scalars, &state,
+                                       "TEST::ROUNDTRIP_SCALARS") == VISE_OK);
+        CHECK(registry.register_interface_method({42u, 3u}, mock_interface_method, &state, 0u,
+                                                 "TEST::IFACE_SCALE") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&registry);
+        CHECK(host.start());
+
+        CHECK(host.queue(R"(
+            assert(vise.native.available() == true)
+            assert(vise.native.resolve("PLAYER::PLAYER_PED_ID") == "0xD80958FC74E988A6")
+            assert(vise.native.resolve("NO::SUCH_NATIVE") == nil)
+
+            -- Off-tick calls during init must fail with unavailable and be caught by pcall.
+            local off_ok, off_err = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+            assert(not off_ok and string.find(tostring(off_err), "unavailable", 1, true) ~= nil)
+            local off_if_ok, off_if_err = pcall(vise.native.interface_call, 42, 3, "i32,f32->f32,b", 10, 2.5)
+            assert(not off_if_ok and string.find(tostring(off_if_err), "unavailable", 1, true) ~= nil)
+
+            vise.on_tick(function()
+                local ped = vise.native.call("PLAYER::PLAYER_PED_ID", "->h")
+                local ped_by_hash = vise.native.call("0xD80958FC74E988A6", "->handle")
+                assert(#ped == 16 and ped == ped_by_hash)
+                assert(vise.native.handle_valid(ped) == true)
+
+                local x, y, z = vise.native.call("ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+                assert(x == 123.5 and y == -45.25 and z == 18.75)
+
+                vise.native.call("ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", ped, x, y, z + 3.0, false, true, false, 1.5)
+                vise.native.call("WORLD::SET_CLOCK_TIME", "i32,i32,i32,b->", 16, 45, 12, true)
+
+                local r_i32, r_u32, r_b, r_u64 = vise.native.call(
+                    "TEST::ROUNDTRIP_SCALARS",
+                    "i32,u32,bool,f32,i64,u64->i32,u32,b,u64",
+                    -42,
+                    0xDEADBEEF,
+                    true,
+                    3.5,
+                    "-900000000000",
+                    "0xFEDCBA9876543210"
+                )
+                assert(r_i32 == -99)
+                assert(r_u32 == 0xCAFEBABE)
+                assert(r_b == false)
+                assert(r_u64 == "0x123456789ABCDEF0")
+
+                local scaled, positive = vise.native.interface_call(42, 3, "i32,f32->f32,b", 10, 2.5)
+                assert(scaled == 25.0 and positive == true)
+
+                -- Error paths must stay contained in pcall.
+                local nf_name_ok, nf_name_err = pcall(vise.native.call, "NO::SUCH_NATIVE", "->")
+                assert(not nf_name_ok and string.find(tostring(nf_name_err), "not_found", 1, true) ~= nil)
+
+                local nf_hash_ok, nf_hash_err = pcall(vise.native.call, "0xDEADBEEFCAFEBABE", "->")
+                assert(not nf_hash_ok and string.find(tostring(nf_hash_err), "not_found", 1, true) ~= nil)
+
+                local nf_if_ok, nf_if_err = pcall(vise.native.interface_call, 42, 99, "->")
+                assert(not nf_if_ok and string.find(tostring(nf_if_err), "not_found", 1, true) ~= nil)
+
+                local bad_sig_ok = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "bad_sig")
+                local bad_argc_ok = pcall(vise.native.call, "WORLD::SET_CLOCK_TIME", "i32,i32,i32,b->", 12)
+                local bad_handle_ok = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", "short", true)
+                assert(not bad_sig_ok and not bad_argc_ok and not bad_handle_ok)
+
+                vise.log("natives ok")
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last() == "natives ok");
+        CHECK(state.set_coords_called);
+        CHECK(state.set_x == 123.5f && state.set_y == -45.25f && state.set_z == 21.75f);
+        CHECK(!state.set_b0 && state.set_b1 && !state.set_b2 && state.set_heading == 1.5f);
+        CHECK(state.set_clock_called);
+        CHECK(state.clock_hours == 16 && state.clock_minutes == 45 &&
+              state.clock_seconds == 12 && state.clock_paused);
+        CHECK(state.scalars_called && state.interface_called);
+
+        // Verify showcase trainer script loads and logs clock + coords on first tick.
+        CHECK(host.queue(trainer_source) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last() == "vise_trainer: clock=14:35 | pos=(123.50, -45.25, 18.75)");
+
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -503,6 +814,8 @@ int main(int argc, char** argv)
         return watch_undo() ? 0 : 1;
     if (scenario == "wait_errors")
         return wait_errors() ? 0 : 1;
-    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, watch_undo, or wait_errors\n", stderr);
+    if (scenario == "natives")
+        return natives() ? 0 : 1;
+    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, watch_undo, wait_errors, or natives\n", stderr);
     return 2;
 }
