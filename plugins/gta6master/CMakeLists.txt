@@ -6,9 +6,6 @@ include(FetchContent)
 
 FetchContent_GetProperties(vise_imgui)
 if(NOT vise_imgui_POPULATED)
-    if(NOT DEFINED FETCHCONTENT_SOURCE_DIR_VISE_IMGUI AND EXISTS "F:/temp/imgui-src/imgui-1.91.6/imgui.h")
-        set(FETCHCONTENT_SOURCE_DIR_VISE_IMGUI "F:/temp/imgui-src/imgui-1.91.6")
-    endif()
     FetchContent_Declare(vise_imgui
         URL "https://github.com/ocornut/imgui/archive/refs/tags/v1.91.6.zip"
         URL_HASH SHA256=549963a124817c03514ceb9d3f49d4a5a4c10bdc747fdc62d3797b9b2030135f
