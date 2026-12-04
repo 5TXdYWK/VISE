@@ -49,6 +49,13 @@ Add VISE's generated type definitions to `.vscode/settings.json` for instant Int
 | [`chaos_guns.luau`](chaos_guns.luau) | Weapon effects cycler (**Off / Teleport Gun / Explosion Gun / Lightning Strike Gun**) with aim-range control, cooldown tuning, and color-coded `vise.ui.*` HUD badge. | `F9` Cycle Mode · `PageUp/PageDown` Adjust Aim Range (`10–150 m`) |
 | [`world_director.luau`](world_director.luau) | Real-time Weather, Clock, Slow-Motion, Rain/Wind, and City Blackout controller with a studio menu panel and live `vise.ui.*` status bar. | `F6` Cycle Weather · `F8` +2 Hours · `Shift+F8` Freeze Clock · `F10` Cycle Slow-Mo · `F11` Toggle Blackout · `Home` Lightning Flash · `End` Toggle HUD |
 | [`vehicle_sandbox.luau`](vehicle_sandbox.luau) | Smooth Horn/Nitro Boost, Instant Repair & Wash, automatic rollover Auto-Flip, durability toggles, and a pure-Luau `vise.ui.*` Digital Speedometer HUD. | `Hold E` Smooth Nitro Boost · `F5` Instant Repair & Wash · `G` Manual Flip · `U` Toggle KM/H / MPH |
+| [`ped_companions.luau`](ped_companions.luau) | Player & world sandbox with toggleable Combat Aura (godmode, anti-ragdoll, stamina, move-rate boost, flee pulse), Clear Nearby Threats sweep, Police Ignore / Everyone Friendly controls, hostile radar, and Nearest Road / Navmesh Teleport with `vise.ui.*` HUD. | `L` Combat Aura · `J` Peacekeeper (Police Ignore + Friendly) · `K` Clear Threats · `N` Snap to Road · `Insert` Toggle HUD |
+
+### SDK Helper Library
+
+| Script | What it provides | Notes |
+| :--- | :--- | :--- |
+| [`../lib/vise_helpers.luau`](../lib/vise_helpers.luau) | Reusable GTA VI `1.0.2.1` Luau helpers: `player_ped()`, `current_vehicle()`, `entity_coords()`, `entity_heading()`, `teleport_entity()`, `set_weather()`, `set_clock()`, `get_clock()`, `make_key_edge()`, `clamp()`, `safe_dt()`, plus exact 64-bit `model_hash64()` (MurmurHash3_x64_128) & documentation. | Copy-paste helpers into standalone sandboxed scripts or use with `luau-lsp`; loads cleanly in offline demo hosts. |
 
 ### Reference & Core Examples
 
