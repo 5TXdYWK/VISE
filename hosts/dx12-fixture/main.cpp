@@ -10,13 +10,13 @@
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 
+#include <vise/dx12_overlay_host.hpp>
 #include <vise/offline_core.hpp>
 #include <vise.hpp>
 
 #include "../offline_plugin.hpp"
 #include "dx12_fixture_config.hpp"
 
-#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -28,6 +28,7 @@
 namespace {
 
 using Microsoft::WRL::ComPtr;
+using vise::core::Dx12OverlayHost;
 using vise::offline::Core;
 using vise::offline::PluginLoadError;
 
@@ -240,29 +241,12 @@ struct Dx12Context {
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> command_queue;
     ComPtr<IDXGISwapChain3> swap_chain;
-    ComPtr<ID3D12DescriptorHeap> rtv_heap;
-    UINT rtv_descriptor_size = 0;
-    std::array<ComPtr<ID3D12Resource>, kBufferCount> render_targets{};
-    ComPtr<ID3D12CommandAllocator> command_allocator;
-    ComPtr<ID3D12GraphicsCommandList> command_list;
-    ComPtr<ID3D12Fence> fence;
-    UINT64 fence_value = 0;
-    HANDLE fence_event = nullptr;
+    Dx12OverlayHost overlay;
     bool using_warp = false;
 
     ~Dx12Context()
     {
-        (void)wait_for_gpu();
-        if (fence_event) {
-            CloseHandle(fence_event);
-            fence_event = nullptr;
-        }
-        fence.Reset();
-        command_list.Reset();
-        command_allocator.Reset();
-        for (auto& rt : render_targets)
-            rt.Reset();
-        rtv_heap.Reset();
+        overlay.detach();
         swap_chain.Reset();
         command_queue.Reset();
         device.Reset();
@@ -378,107 +362,16 @@ struct Dx12Context {
         if (FAILED(hr))
             return fail_hr("IDXGISwapChain1::As(IDXGISwapChain3)", hr);
 
-        D3D12_DESCRIPTOR_HEAP_DESC rtv_heap_desc{};
-        rtv_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        rtv_heap_desc.NumDescriptors = kBufferCount;
-        rtv_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
-        rtv_heap_desc.NodeMask = 0;
-        hr = device->CreateDescriptorHeap(&rtv_heap_desc, IID_PPV_ARGS(&rtv_heap));
+        hr = overlay.attach(swap_chain.Get(), command_queue.Get());
         if (FAILED(hr))
-            return fail_hr("ID3D12Device::CreateDescriptorHeap(RTV)", hr);
-
-        rtv_descriptor_size =
-            device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-
-        D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle = rtv_heap->GetCPUDescriptorHandleForHeapStart();
-        for (UINT i = 0; i < kBufferCount; ++i) {
-            hr = swap_chain->GetBuffer(i, IID_PPV_ARGS(&render_targets[i]));
-            if (FAILED(hr))
-                return fail_hr("IDXGISwapChain3::GetBuffer", hr);
-            device->CreateRenderTargetView(render_targets[i].Get(), nullptr, rtv_handle);
-            rtv_handle.ptr += static_cast<SIZE_T>(rtv_descriptor_size);
-        }
-
-        hr = device->CreateCommandAllocator(
-            D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&command_allocator));
-        if (FAILED(hr))
-            return fail_hr("ID3D12Device::CreateCommandAllocator", hr);
-
-        hr = device->CreateCommandList(
-            0,
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            command_allocator.Get(),
-            nullptr,
-            IID_PPV_ARGS(&command_list));
-        if (FAILED(hr))
-            return fail_hr("ID3D12Device::CreateCommandList", hr);
-
-        hr = command_list->Close();
-        if (FAILED(hr))
-            return fail_hr("ID3D12GraphicsCommandList::Close (initial)", hr);
-
-        hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        if (FAILED(hr))
-            return fail_hr("ID3D12Device::CreateFence", hr);
-
-        fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!fence_event)
-            return fail_win32("CreateEventW", GetLastError());
+            return fail_hr("Dx12OverlayHost::attach", hr);
 
         return 0;
-    }
-
-    HRESULT wait_for_gpu() noexcept
-    {
-        if (!command_queue || !fence || !fence_event)
-            return S_OK;
-
-        const UINT64 target = ++fence_value;
-        HRESULT hr = command_queue->Signal(fence.Get(), target);
-        if (FAILED(hr))
-            return hr;
-
-        if (fence->GetCompletedValue() < target) {
-            hr = fence->SetEventOnCompletion(target, fence_event);
-            if (FAILED(hr))
-                return hr;
-            const DWORD wait_result = WaitForSingleObject(fence_event, INFINITE);
-            if (wait_result != WAIT_OBJECT_0)
-                return HRESULT_FROM_WIN32(GetLastError());
-        }
-        return S_OK;
     }
 };
 
 int render_frame(Dx12Context& dx12, uint32_t frame_index, Core& core, FixtureState& state)
 {
-    HRESULT hr = dx12.command_allocator->Reset();
-    if (FAILED(hr))
-        return fail_hr("ID3D12CommandAllocator::Reset", hr);
-
-    hr = dx12.command_list->Reset(dx12.command_allocator.Get(), nullptr);
-    if (FAILED(hr))
-        return fail_hr("ID3D12GraphicsCommandList::Reset", hr);
-
-    const UINT back_buffer_index = dx12.swap_chain->GetCurrentBackBufferIndex();
-    ID3D12Resource* back_buffer = dx12.render_targets[back_buffer_index].Get();
-
-    D3D12_RESOURCE_BARRIER to_rt{};
-    to_rt.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    to_rt.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    to_rt.Transition.pResource = back_buffer;
-    to_rt.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    to_rt.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-    to_rt.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    dx12.command_list->ResourceBarrier(1, &to_rt);
-
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle =
-        dx12.rtv_heap->GetCPUDescriptorHandleForHeapStart();
-    rtv_handle.ptr += static_cast<SIZE_T>(back_buffer_index) *
-                      static_cast<SIZE_T>(dx12.rtv_descriptor_size);
-
-    dx12.command_list->OMSetRenderTargets(1, &rtv_handle, FALSE, nullptr);
-
     const float phase = static_cast<float>(frame_index % 120u) / 120.0f;
     const float clear_color[4] = {
         0.08f + 0.08f * phase,
@@ -486,38 +379,14 @@ int render_frame(Dx12Context& dx12, uint32_t frame_index, Core& core, FixtureSta
         0.18f + 0.06f * phase,
         1.0f,
     };
-    dx12.command_list->ClearRenderTargetView(rtv_handle, clear_color, 0, nullptr);
 
-    const vise_status_t ui_status = core.dispatch_ui(observe_tab, &state);
-    if (ui_status != VISE_OK) {
-        std::fprintf(stderr, "VISE DX12 fixture: dispatch_ui failed (%s)\n",
-                     vise_status_name(ui_status));
-        return 1;
-    }
-
-    D3D12_RESOURCE_BARRIER to_present{};
-    to_present.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    to_present.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    to_present.Transition.pResource = back_buffer;
-    to_present.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    to_present.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
-    dx12.command_list->ResourceBarrier(1, &to_present);
-
-    hr = dx12.command_list->Close();
+    HRESULT hr = dx12.overlay.render_frame(core, clear_color, true, observe_tab, &state);
     if (FAILED(hr))
-        return fail_hr("ID3D12GraphicsCommandList::Close", hr);
+        return fail_hr("Dx12OverlayHost::render_frame", hr);
 
-    ID3D12CommandList* lists[] = {dx12.command_list.Get()};
-    dx12.command_queue->ExecuteCommandLists(1, lists);
-
-    hr = dx12.swap_chain->Present(0, 0);
+    hr = dx12.overlay.present_and_wait(0, 0);
     if (FAILED(hr))
-        return fail_hr("IDXGISwapChain3::Present", hr);
-
-    hr = dx12.wait_for_gpu();
-    if (FAILED(hr))
-        return fail_hr("DX12 fence synchronization", hr);
+        return fail_hr("Dx12OverlayHost::present_and_wait", hr);
 
     return 0;
 }
@@ -594,6 +463,8 @@ int run(const Options& options)
             state.frame_logs != target_frames) {
             return fail("UI callback executed on post-shutdown frame");
         }
+        if (dx12.overlay.stats().frames_presented != static_cast<uint64_t>(target_frames) + 1u)
+            return fail("unexpected Dx12OverlayHost frame counter after headless run");
 
         std::printf("VISE DX12 fixture (%s): %u active frames + 1 post-shutdown frame passed\n",
                     dx12.using_warp ? "WARP" : "hardware",

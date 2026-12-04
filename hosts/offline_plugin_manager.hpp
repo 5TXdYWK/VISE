@@ -183,6 +183,20 @@ public:
         return names;
     }
 
+    template <typename Function>
+    Function find_loaded_symbol(const char* name) const noexcept
+    {
+        if (!name || name[0] == '\0')
+            return nullptr;
+        for (const auto& entry : plugins_) {
+            if (!entry.module)
+                continue;
+            if (auto sym = entry.module->symbol<Function>(name))
+                return sym;
+        }
+        return nullptr;
+    }
+
 private:
     struct LoadedPlugin {
         std::filesystem::path path;

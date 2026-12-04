@@ -27,16 +27,30 @@ Additional standalone tests cover core internals and multi-plugin management:
 `vise.offline.core.scanner` exercises pattern parsing, scanning, and RIP-relative
 displacement resolution; `vise.offline.core.profiles` validates `vise.profile.v1`
 JSON loading against `profiles/1.0.2.1.json`, PE header inspection, and profile
-matching; and `vise.offline.plugin_manager` exercises `hosts/offline_plugin_manager.hpp`
+matching; `vise.offline.core.config` verifies `vise.ini` parsing, defaults,
+numeric bounds, and relative path validation; `vise.offline.core.natives` tests
+`joaat`, `NativeCallContext`, hash and typed interface-slot dispatch in
+`NativeRegistry`, and `parse_native_map_json`; `vise.offline.core.fibers`
+exercises cooperative Win32 fiber scheduling (`FiberScheduler`, `yield_ms`,
+cancellation, slot generation reuse, and non-Windows stubs); and
+`vise.offline.plugin_manager` exercises `hosts/offline_plugin_manager.hpp`
 (`vise::offline::PluginManager`) for deterministic non-recursive `.asi` directory
-loading, per-plugin failure isolation, shared dispatch, and orderly reverse
-teardown. On Windows, `vise.offline.adapter_boot` (`vise_adapter_boot_tests`)
-allocates a synthetic manually-mapped PE32+ image via `VirtualAlloc`, verifies
+loading, per-plugin failure isolation, symbol lookup, shared dispatch, and
+orderly reverse teardown. On Windows, `vise.offline.dx12_overlay`
+(`vise_dx12_overlay_tests`) exercises `Dx12OverlayHost` on DXGI WARP across
+cleared frames, live `ResizeBuffers` (640x360 -> 800x450), compositing frames,
+and idempotent detach; `vise.offline.dx12_vtable_hook`
+(`vise_vtable_hook_tests`) exercises both synthetic C++ vtable hooking and live
+`Dx12SwapChainHook` `Present`/`ResizeBuffers` interception on DXGI WARP; and
+`vise.offline.adapter_boot` (`vise_adapter_boot_tests`) allocates a synthetic
+manually-mapped PE32+ image via `VirtualAlloc`, verifies
 `vise::core::find_mapped_pe_for_profile`, stages `xinput1_4.dll`,
-`vise_core.dll`, a synthetic profile, and `.asi` fixtures into a temporary
-directory, verifies System32 `XInputGetState` forwarding, confirms asynchronous
-bootstrap to `VISE_CORE_ACTIVE` with plugin load/diagnostic logging in
-`vise.log`, and performs clean loader-lock-safe shutdown and unload.
+`vise_core.dll`, `vise.ini`, a synthetic profile, `.asi` fixtures, and (when
+built) `vise-luau.asi` + `scripts/boot_tick.luau` into a temporary directory,
+verifies System32 `XInputGetState` forwarding, confirms asynchronous bootstrap
+to `VISE_CORE_ACTIVE`, backwards-compatible V1 (24-byte) and full (40-byte)
+status snapshots, steady-clock tick dispatch, Luau auto-watch execution in
+`vise.log`, and loader-lock-safe shutdown and unload.
 
 On Windows with Visual Studio 2022 x64 tools and CMake 3.24 or newer:
 

@@ -5,7 +5,7 @@ constexpr auto default_ui_fixture = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise
 
 add_executable(vise_dx12_fixture main.cpp)
 target_include_directories(vise_dx12_fixture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
-target_link_libraries(vise_dx12_fixture PRIVATE vise::offline_core d3d12 dxgi user32)
+target_link_libraries(vise_dx12_fixture PRIVATE vise::dx12_overlay user32)
 add_dependencies(vise_dx12_fixture vise_ui_fixture)
 if(COMMAND vise_offline_warnings)
     vise_offline_warnings(vise_dx12_fixture)

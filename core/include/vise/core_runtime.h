@@ -36,12 +36,17 @@ typedef enum vise_core_state {
     VISE_CORE_FAILED = 3
 } vise_core_state_t;
 
+#define VISE_CORE_STATUS_INFO_V1_SIZE 24u
+
 typedef struct vise_core_status_info {
     uint32_t size;
     int32_t state;
     uint32_t loaded_plugins;
     uint32_t failed_plugins;
     uint64_t matched_image_base;
+    uint64_t tick_count;
+    uint32_t luau_watch_active;
+    uint32_t reserved;
 } vise_core_status_info_t;
 
 /* Starts the core runtime asynchronously using root_dir (or the directory of
@@ -55,7 +60,10 @@ VISE_CORE_API int VISE_CALL vise_core_bootstrap(const wchar_t* root_dir);
 VISE_CORE_API void VISE_CALL vise_core_shutdown(void);
 
 /* Writes a lock-free snapshot of the current runtime state into out_status.
- * Caller must initialize out_status->size >= sizeof(vise_core_status_info_t).
+ * Caller must initialize out_status->size >= VISE_CORE_STATUS_INFO_V1_SIZE (24)
+ * (passing either the legacy 24-byte size or sizeof(vise_core_status_info_t)).
+ * Copies up to min(out_status->size, sizeof(*out_status)) bytes and updates
+ * out_status->size to the number of bytes written.
  * Returns 1 on success, 0 on invalid argument or insufficient size. */
 VISE_CORE_API int VISE_CALL vise_core_get_status(vise_core_status_info_t* out_status);
 

@@ -32,6 +32,24 @@ if(BUILD_TESTING)
     vise_offline_warnings(vise_profile_tests)
     add_test(NAME vise.offline.core.profiles COMMAND vise_profile_tests)
     set_tests_properties(vise.offline.core.profiles PROPERTIES TIMEOUT 15)
+
+    add_executable(vise_core_config_tests core_config_tests.cpp)
+    target_link_libraries(vise_core_config_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_core_config_tests)
+    add_test(NAME vise.offline.core.config COMMAND vise_core_config_tests)
+    set_tests_properties(vise.offline.core.config PROPERTIES TIMEOUT 15)
+
+    add_executable(vise_native_registry_tests native_registry_tests.cpp)
+    target_link_libraries(vise_native_registry_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_native_registry_tests)
+    add_test(NAME vise.offline.core.natives COMMAND vise_native_registry_tests)
+    set_tests_properties(vise.offline.core.natives PROPERTIES TIMEOUT 15)
+
+    add_executable(vise_fiber_scheduler_tests fiber_scheduler_tests.cpp)
+    target_link_libraries(vise_fiber_scheduler_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_fiber_scheduler_tests)
+    add_test(NAME vise.offline.core.fibers COMMAND vise_fiber_scheduler_tests)
+    set_tests_properties(vise.offline.core.fibers PROPERTIES TIMEOUT 15)
 endif()
 
 if(TARGET hello_asi)
@@ -138,14 +156,45 @@ constexpr auto ui_fixture = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
     endif()
 endif()
 
+if(WIN32 AND BUILD_TESTING AND TARGET vise_ui_fixture)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/dx12_overlay_test_config.hpp" CONTENT [=[
+#pragma once
+constexpr auto ui_fixture_path = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
+]=])
+
+    add_executable(vise_dx12_overlay_tests dx12_overlay_tests.cpp)
+    target_include_directories(vise_dx12_overlay_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+    target_link_libraries(vise_dx12_overlay_tests PRIVATE vise::dx12_overlay user32)
+    add_dependencies(vise_dx12_overlay_tests vise_ui_fixture)
+    vise_offline_warnings(vise_dx12_overlay_tests)
+    add_test(NAME vise.offline.dx12_overlay COMMAND vise_dx12_overlay_tests)
+    set_tests_properties(vise.offline.dx12_overlay PROPERTIES TIMEOUT 30)
+
+    add_executable(vise_vtable_hook_tests vtable_hook_tests.cpp)
+    target_include_directories(vise_vtable_hook_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+    target_link_libraries(vise_vtable_hook_tests PRIVATE vise::dx12_overlay user32)
+    add_dependencies(vise_vtable_hook_tests vise_ui_fixture)
+    vise_offline_warnings(vise_vtable_hook_tests)
+    add_test(NAME vise.offline.dx12_vtable_hook COMMAND vise_vtable_hook_tests)
+    set_tests_properties(vise.offline.dx12_vtable_hook PROPERTIES TIMEOUT 30)
+endif()
+
 if(WIN32 AND BUILD_TESTING AND TARGET vise_adapter_xinput1_4 AND TARGET vise_core_dll AND TARGET hello_asi)
-    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/adapter_boot_config.hpp" CONTENT [=[
+    set(vise_adapter_boot_config_content [=[
 #pragma once
 constexpr auto adapter_xinput_path = u8R"vise($<TARGET_FILE:vise_adapter_xinput1_4>)vise";
 constexpr auto core_dll_path = u8R"vise($<TARGET_FILE:vise_core_dll>)vise";
 constexpr auto hello_fixture = u8R"vise($<TARGET_FILE:hello_asi>)vise";
 constexpr auto missing_export_fixture = u8R"vise($<TARGET_FILE:vise_missing_export_fixture>)vise";
 ]=])
+    if(TARGET vise_luau_plugin)
+        string(APPEND vise_adapter_boot_config_content [=[
+#define VISE_HAS_LUAU_FIXTURE 1
+constexpr auto luau_fixture = u8R"vise($<TARGET_FILE:vise_luau_plugin>)vise";
+]=])
+    endif()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/adapter_boot_config.hpp"
+        CONTENT "${vise_adapter_boot_config_content}")
 
     add_executable(vise_adapter_boot_tests adapter_boot_tests.cpp)
     target_include_directories(vise_adapter_boot_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
@@ -156,6 +205,9 @@ constexpr auto missing_export_fixture = u8R"vise($<TARGET_FILE:vise_missing_expo
         hello_asi
         vise_missing_export_fixture
     )
+    if(TARGET vise_luau_plugin)
+        add_dependencies(vise_adapter_boot_tests vise_luau_plugin)
+    endif()
     vise_offline_warnings(vise_adapter_boot_tests)
     add_test(NAME vise.offline.adapter_boot COMMAND vise_adapter_boot_tests)
     set_tests_properties(vise.offline.adapter_boot PROPERTIES TIMEOUT 20)

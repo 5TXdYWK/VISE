@@ -40,8 +40,25 @@ constexpr uint16_t synthetic_pe32plus_magic = 0x020Bu;
 constexpr uint32_t synthetic_image_size = 0x00123000u;
 
 static_assert(synthetic_image_size == 1191936u);
+static_assert(VISE_CORE_STATUS_INFO_V1_SIZE == 24u);
+static_assert(offsetof(vise_core_status_info_t, tick_count) == VISE_CORE_STATUS_INFO_V1_SIZE);
+static_assert(sizeof(vise_core_status_info_t) == 40u);
 
 constexpr std::string_view synthetic_build = "0.0.0-synthetic";
+constexpr std::string_view staged_config_ini =
+    "[vise]\n"
+    "tick_hz = 100\n"
+    "poll_interval_ms = 10\n"
+    "log_level = info\n"
+    "enable_luau_watch = true\n";
+#ifdef VISE_HAS_LUAU_FIXTURE
+constexpr std::string_view boot_tick_luau =
+    "local ticks = 0\n"
+    "vise.on_tick(function()\n"
+    "    ticks += 1\n"
+    "    vise.log(\"boot luau tick \" .. ticks)\n"
+    "end)\n";
+#endif
 constexpr std::string_view synthetic_profile_json = R"json({
   "schema": "vise.profile.v1",
   "build": "0.0.0-synthetic",
@@ -376,6 +393,7 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
 
     const auto staged_adapter = temp_dir.path() / "xinput1_4.dll";
     const auto staged_core = temp_dir.path() / "vise_core.dll";
+    const auto staged_config = temp_dir.path() / "vise.ini";
     const auto staged_profile = profiles_dir / "synthetic.json";
     const auto staged_hello = plugins_dir / "01-hello.asi";
     const auto staged_missing = plugins_dir / "02-missing.asi";
@@ -388,8 +406,34 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
         return fail("could not copy staged binaries into temporary directory");
     }
 
+    if (!write_text_file(staged_config, staged_config_ini))
+        return fail("could not write staged vise.ini");
+
     if (!write_text_file(staged_profile, synthetic_profile_json))
         return fail("could not write synthetic profile JSON");
+
+#ifdef VISE_HAS_LUAU_FIXTURE
+    const auto scripts_dir = temp_dir.path() / "scripts";
+    if (!std::filesystem::create_directory(scripts_dir, ec) || ec)
+        return fail("could not create scripts staging subdirectory");
+
+    const auto staged_luau = plugins_dir / "03-vise-luau.asi";
+    const auto staged_script = scripts_dir / "boot_tick.luau";
+    if (!copy_staged_file(luau_fixture, staged_luau))
+        return fail("could not copy staged vise-luau.asi into temporary directory");
+    if (!write_text_file(staged_script, boot_tick_luau))
+        return fail("could not write staged boot_tick.luau script");
+
+    constexpr uint32_t expected_loaded_plugins = 2u;
+    constexpr uint32_t expected_luau_watch_active = 1u;
+    constexpr uint64_t required_ticks = 35u;
+    constexpr auto min_active_duration = std::chrono::milliseconds(400);
+#else
+    constexpr uint32_t expected_loaded_plugins = 1u;
+    constexpr uint32_t expected_luau_watch_active = 0u;
+    constexpr uint64_t required_ticks = 5u;
+    constexpr auto min_active_duration = std::chrono::milliseconds(0);
+#endif
 
     ScopedLibrary proxy_lib(LoadLibraryExW(
         staged_adapter.c_str(),
@@ -419,7 +463,9 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
     CoreGetStatusFn get_status = nullptr;
     ScopedCoreShutdown core_shutdown;
     vise_core_status_info_t status{};
-    bool active = false;
+    bool has_first_tick = false;
+    std::chrono::steady_clock::time_point first_tick_at{};
+    bool ready = false;
 
     while (std::chrono::steady_clock::now() < deadline) {
         if (core_module == nullptr)
@@ -437,40 +483,117 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
 
         if (get_status != nullptr) {
             status = vise_core_status_info_t{};
-            status.size = sizeof(status);
+            status.size = static_cast<uint32_t>(sizeof(status));
             if (get_status(&status) == 1) {
-                if (status.state == VISE_CORE_ACTIVE) {
-                    active = true;
-                    break;
-                }
                 if (status.state == VISE_CORE_FAILED) {
                     return fail("vise_core.dll transitioned to VISE_CORE_FAILED");
+                }
+                if (status.size != static_cast<uint32_t>(sizeof(status))) {
+                    return fail("vise_core_get_status returned unexpected full status size");
+                }
+                if (status.state == VISE_CORE_ACTIVE) {
+                    if (!has_first_tick && status.tick_count >= 1u) {
+                        has_first_tick = true;
+                        first_tick_at = std::chrono::steady_clock::now();
+                    }
+
+                    const bool ticks_ready = (status.tick_count >= required_ticks);
+                    const bool watch_ready = (status.luau_watch_active == expected_luau_watch_active);
+                    const bool elapsed_ready =
+                        has_first_tick &&
+                        ((std::chrono::steady_clock::now() - first_tick_at) >= min_active_duration);
+                    if (ticks_ready && watch_ready && elapsed_ready) {
+                        ready = true;
+                        break;
+                    }
                 }
             }
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
 
-    if (!active) {
+    if (!ready) {
         std::fprintf(stderr,
-                     "timed out waiting for VISE_CORE_ACTIVE (core_module=%p, state=%d)\n",
+                     "timed out waiting for active ticks (core_module=%p, state=%d, ticks=%llu, "
+                     "required_ticks=%llu, luau_watch=%u, expected_watch=%u)\n",
                      static_cast<void*>(core_module),
-                     static_cast<int>(status.state));
-        return fail("vise_core.dll did not reach VISE_CORE_ACTIVE within 5 seconds");
+                     static_cast<int>(status.state),
+                     static_cast<unsigned long long>(status.tick_count),
+                     static_cast<unsigned long long>(required_ticks),
+                     static_cast<unsigned>(status.luau_watch_active),
+                     static_cast<unsigned>(expected_luau_watch_active));
+        return fail("vise_core.dll did not reach expected active tick and watch state within 5 seconds");
     }
 
     const auto expected_base = static_cast<uint64_t>(image.address());
-    if (status.loaded_plugins != 1u ||
+
+    // Reject undersized status buffers.
+    vise_core_status_info_t too_small{};
+    too_small.size = VISE_CORE_STATUS_INFO_V1_SIZE - 4u;
+    if (get_status(&too_small) != 0)
+        return fail("vise_core_get_status accepted a buffer smaller than VISE_CORE_STATUS_INFO_V1_SIZE");
+
+    // Verify backwards compatibility with the legacy 24-byte status struct size without overrunning
+    // bytes beyond VISE_CORE_STATUS_INFO_V1_SIZE.
+    constexpr uint64_t tick_sentinel = 0xA5A5A5A5A5A5A5A5ull;
+    constexpr uint32_t watch_sentinel = 0x5A5A5A5Au;
+    constexpr uint32_t reserved_sentinel = 0xCAFEBABEu;
+
+    vise_core_status_info_t legacy_status{};
+    legacy_status.size = VISE_CORE_STATUS_INFO_V1_SIZE;
+    legacy_status.tick_count = tick_sentinel;
+    legacy_status.luau_watch_active = watch_sentinel;
+    legacy_status.reserved = reserved_sentinel;
+    if (get_status(&legacy_status) != 1)
+        return fail("vise_core_get_status failed for legacy 24-byte status size");
+
+    if (legacy_status.size != VISE_CORE_STATUS_INFO_V1_SIZE ||
+        legacy_status.state != VISE_CORE_ACTIVE ||
+        legacy_status.loaded_plugins != expected_loaded_plugins ||
+        legacy_status.failed_plugins != 1u ||
+        legacy_status.matched_image_base != expected_base) {
+        std::fprintf(
+            stderr,
+            "unexpected legacy status: size=%u state=%d loaded=%u (expected %u) failed=%u "
+            "base=0x%016llX (expected 0x%016llX)\n",
+            static_cast<unsigned>(legacy_status.size),
+            static_cast<int>(legacy_status.state),
+            static_cast<unsigned>(legacy_status.loaded_plugins),
+            static_cast<unsigned>(expected_loaded_plugins),
+            static_cast<unsigned>(legacy_status.failed_plugins),
+            static_cast<unsigned long long>(legacy_status.matched_image_base),
+            static_cast<unsigned long long>(expected_base));
+        return fail("legacy 24-byte vise_core_get_status returned unexpected fields");
+    }
+
+    if (legacy_status.tick_count != tick_sentinel ||
+        legacy_status.luau_watch_active != watch_sentinel ||
+        legacy_status.reserved != reserved_sentinel) {
+        return fail("legacy 24-byte vise_core_get_status overwrote bytes past V1 size");
+    }
+
+    if (status.size != static_cast<uint32_t>(sizeof(status)) ||
+        status.loaded_plugins != expected_loaded_plugins ||
         status.failed_plugins != 1u ||
-        status.matched_image_base != expected_base) {
-        std::fprintf(stderr,
-                     "unexpected status: loaded=%u failed=%u base=0x%016llX (expected 0x%016llX)\n",
-                     static_cast<unsigned>(status.loaded_plugins),
-                     static_cast<unsigned>(status.failed_plugins),
-                     static_cast<unsigned long long>(status.matched_image_base),
-                     static_cast<unsigned long long>(expected_base));
-        return fail("vise_core.dll reported unexpected status counts or matched image base");
+        status.matched_image_base != expected_base ||
+        status.tick_count < required_ticks ||
+        status.luau_watch_active != expected_luau_watch_active) {
+        std::fprintf(
+            stderr,
+            "unexpected status: size=%u loaded=%u (expected %u) failed=%u base=0x%016llX "
+            "(expected 0x%016llX) ticks=%llu (required >=%llu) watch=%u (expected %u)\n",
+            static_cast<unsigned>(status.size),
+            static_cast<unsigned>(status.loaded_plugins),
+            static_cast<unsigned>(expected_loaded_plugins),
+            static_cast<unsigned>(status.failed_plugins),
+            static_cast<unsigned long long>(status.matched_image_base),
+            static_cast<unsigned long long>(expected_base),
+            static_cast<unsigned long long>(status.tick_count),
+            static_cast<unsigned long long>(required_ticks),
+            static_cast<unsigned>(status.luau_watch_active),
+            static_cast<unsigned>(expected_luau_watch_active));
+        return fail("vise_core.dll reported unexpected status counts, ticks, or matched image base");
     }
 
     // Shut down core outside the OS loader lock before FreeLibrary on the proxy DLL,
@@ -480,11 +603,17 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
     core_shutdown.shutdown();
 
     vise_core_status_info_t stopped_status{};
-    stopped_status.size = sizeof(stopped_status);
-    if (get_status(&stopped_status) != 1 || stopped_status.state != VISE_CORE_STOPPED) {
-        std::fprintf(stderr, "unexpected post-shutdown state: %d\n",
-                     static_cast<int>(stopped_status.state));
-        return fail("vise_core.dll did not transition to VISE_CORE_STOPPED after shutdown");
+    stopped_status.size = static_cast<uint32_t>(sizeof(stopped_status));
+    if (get_status(&stopped_status) != 1 ||
+        stopped_status.state != VISE_CORE_STOPPED ||
+        stopped_status.tick_count != 0u ||
+        stopped_status.luau_watch_active != 0u) {
+        std::fprintf(stderr,
+                     "unexpected post-shutdown status: state=%d ticks=%llu watch=%u\n",
+                     static_cast<int>(stopped_status.state),
+                     static_cast<unsigned long long>(stopped_status.tick_count),
+                     static_cast<unsigned>(stopped_status.luau_watch_active));
+        return fail("vise_core.dll did not reset cleanly to VISE_CORE_STOPPED after shutdown");
     }
 
     if (!proxy_lib.reset()) {
@@ -499,18 +628,29 @@ int test_proxy_adapter_boot(const ScopedVirtualImage& image)
 
     if (!contains(log_contents, synthetic_build) ||
         !contains(log_contents, "hello-asi loaded") ||
+        !contains(log_contents, "hello-asi tick") ||
         !contains(log_contents, "02-missing.asi") ||
         !contains(log_contents, "vise_plugin_init")) {
         std::fprintf(stderr, "vise.log contents:\n%s\n", log_contents.c_str());
-        return fail("vise.log did not contain expected match, plugin load, and diagnostic entries");
+        return fail("vise.log did not contain expected match, plugin load, tick, and diagnostic entries");
     }
 
+#ifdef VISE_HAS_LUAU_FIXTURE
+    if (!contains(log_contents, "boot luau tick 1")) {
+        std::fprintf(stderr, "vise.log contents:\n%s\n", log_contents.c_str());
+        return fail("vise.log did not contain expected Luau watch tick entry ('boot luau tick 1')");
+    }
+#endif
+
     std::printf(
-        "VISE adapter boot tests passed (image=0x%016llX, xinput=%lu, loaded=%u, failed=%u)\n",
+        "VISE adapter boot tests passed (image=0x%016llX, xinput=%lu, loaded=%u, failed=%u, "
+        "ticks=%llu, luau_watch=%u)\n",
         static_cast<unsigned long long>(expected_base),
         static_cast<unsigned long>(xinput_result),
         static_cast<unsigned>(status.loaded_plugins),
-        static_cast<unsigned>(status.failed_plugins));
+        static_cast<unsigned>(status.failed_plugins),
+        static_cast<unsigned long long>(status.tick_count),
+        static_cast<unsigned>(status.luau_watch_active));
     return 0;
 }
 

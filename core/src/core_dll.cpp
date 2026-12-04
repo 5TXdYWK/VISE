@@ -1,7 +1,10 @@
+#include <vise/core_config.hpp>
 #include <vise/core_runtime.h>
 #include <vise/offline_core.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
+#include <vise.hpp>
+#include <vise_luau.h>
 
 #include <offline_plugin_manager.hpp>
 
@@ -19,6 +22,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -31,6 +35,9 @@
 #include <utility>
 #include <vector>
 
+static_assert(offsetof(vise_core_status_info_t, tick_count) == VISE_CORE_STATUS_INFO_V1_SIZE);
+static_assert(sizeof(vise_core_status_info_t) == 40u);
+
 namespace {
 
 HMODULE g_core_module = nullptr;
@@ -39,11 +46,22 @@ std::atomic<int32_t> g_state{VISE_CORE_STOPPED};
 std::atomic<uint32_t> g_loaded_plugins{0u};
 std::atomic<uint32_t> g_failed_plugins{0u};
 std::atomic<uint64_t> g_matched_image_base{0u};
+std::atomic<uint64_t> g_tick_count{0u};
+std::atomic<uint32_t> g_luau_watch_active{0u};
 
 std::string path_to_utf8(const std::filesystem::path& path)
 {
     const auto utf8 = path.u8string();
     return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
+std::filesystem::path utf8_to_path(std::string_view utf8)
+{
+    std::u8string u8;
+    u8.reserve(utf8.size());
+    for (char ch : utf8)
+        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(ch)));
+    return std::filesystem::path(u8);
 }
 
 std::string format_hex_u32(uint32_t value)
@@ -78,6 +96,17 @@ std::string_view log_level_label(vise_log_level_t level) noexcept
     case VISE_LOG_ERROR: return "ERROR";
     default:             return "INFO";
     }
+}
+
+std::string format_config_summary(const vise::core::CoreConfig& config)
+{
+    return "tick_hz=" + std::to_string(config.tick_hz) +
+           " poll_interval_ms=" + std::to_string(config.poll_interval_ms) +
+           " log_level=" + std::string(log_level_label(config.min_log_level)) +
+           " enable_luau_watch=" + std::string(config.enable_luau_watch ? "true" : "false") +
+           " profiles_dir='" + config.profiles_dir +
+           "' plugins_dir='" + config.plugins_dir +
+           "' scripts_dir='" + config.scripts_dir + "'";
 }
 
 bool has_json_extension(const std::filesystem::path& path)
@@ -154,6 +183,13 @@ public:
             root_path = *dir;
         }
 
+        if (!root_path.is_absolute()) {
+            std::error_code abs_ec;
+            const auto abs_root = std::filesystem::absolute(root_path, abs_ec);
+            if (!abs_ec && !abs_root.empty())
+                root_path = abs_root;
+        }
+
         std::error_code dir_ec;
         if (!std::filesystem::is_directory(root_path, dir_ec) || dir_ec) {
             g_state.store(VISE_CORE_FAILED, std::memory_order_release);
@@ -167,11 +203,33 @@ public:
 
         log(VISE_LOG_INFO, "vise_core bootstrap started; root=" + path_to_utf8(root_path));
 
-        std::vector<vise::core::Profile> profiles = load_profiles(root_path / L"profiles");
+        const auto config_result = vise::core::load_core_config_file(root_path / L"vise.ini");
+        vise::core::CoreConfig config{};
+        if (config_result.ok) {
+            config = config_result.config;
+            if (config_result.file_found) {
+                log(VISE_LOG_INFO,
+                    "loaded config from 'vise.ini': " + format_config_summary(config));
+            } else {
+                log(VISE_LOG_INFO,
+                    "vise.ini not found; using defaults: " + format_config_summary(config));
+            }
+        } else {
+            log(VISE_LOG_WARN,
+                "failed to parse 'vise.ini' (" + config_result.error +
+                    "); falling back to defaults: " + format_config_summary(config));
+        }
+        min_log_level_.store(static_cast<int32_t>(config.min_log_level),
+                             std::memory_order_relaxed);
+
+        std::vector<vise::core::Profile> profiles =
+            load_profiles(root_path / utf8_to_path(config.profiles_dir));
 
         g_loaded_plugins.store(0u, std::memory_order_relaxed);
         g_failed_plugins.store(0u, std::memory_order_relaxed);
         g_matched_image_base.store(0u, std::memory_order_relaxed);
+        g_tick_count.store(0u, std::memory_order_relaxed);
+        g_luau_watch_active.store(0u, std::memory_order_relaxed);
         g_state.store(VISE_CORE_WAITING_FOR_IMAGE, std::memory_order_release);
 
         {
@@ -180,7 +238,11 @@ public:
         }
 
         try {
-            worker_ = std::thread(&CoreRuntime::worker_main, this, root_path, std::move(profiles));
+            worker_ = std::thread(&CoreRuntime::worker_main,
+                                  this,
+                                  root_path,
+                                  config,
+                                  std::move(profiles));
         } catch (...) {
             log(VISE_LOG_ERROR, "failed to spawn vise_core worker thread");
             g_state.store(VISE_CORE_FAILED, std::memory_order_release);
@@ -217,6 +279,8 @@ public:
         g_loaded_plugins.store(0u, std::memory_order_relaxed);
         g_failed_plugins.store(0u, std::memory_order_relaxed);
         g_matched_image_base.store(0u, std::memory_order_relaxed);
+        g_tick_count.store(0u, std::memory_order_relaxed);
+        g_luau_watch_active.store(0u, std::memory_order_relaxed);
         g_state.store(VISE_CORE_STOPPED, std::memory_order_release);
         active_ = false;
 
@@ -267,6 +331,9 @@ private:
             return;
         try {
             auto* self = static_cast<CoreRuntime*>(context);
+            const int32_t threshold = self->min_log_level_.load(std::memory_order_relaxed);
+            if (static_cast<int32_t>(level) < threshold)
+                return;
             std::string_view view;
             if (message.data != nullptr && message.len > 0u)
                 view = std::string_view(message.data, message.len);
@@ -342,11 +409,13 @@ private:
     }
 
     void worker_main(std::filesystem::path root_path,
+                     vise::core::CoreConfig config,
                      std::vector<vise::core::Profile> profiles)
     {
         try {
             std::optional<vise::core::MappedImageMatch> match;
             const vise::core::Profile* matched_profile = nullptr;
+            const auto poll_interval = std::chrono::milliseconds(config.poll_interval_ms);
 
             while (true) {
                 for (const auto& profile : profiles) {
@@ -362,7 +431,7 @@ private:
                     break;
 
                 std::unique_lock<std::mutex> lock(wait_mutex_);
-                if (wait_cv_.wait_for(lock, std::chrono::milliseconds(25),
+                if (wait_cv_.wait_for(lock, poll_interval,
                                       [this]() { return stop_requested_; })) {
                     log(VISE_LOG_INFO, "shutdown requested before target image match");
                     return;
@@ -380,7 +449,8 @@ private:
             vise::offline::Core core(&CoreRuntime::plugin_log_sink, this, false);
             vise::offline::PluginManager manager(core);
 
-            const std::filesystem::path plugins_dir = root_path / L"plugins";
+            const std::filesystem::path plugins_dir =
+                root_path / utf8_to_path(config.plugins_dir);
             std::error_code plugins_ec;
             if (!std::filesystem::is_directory(plugins_dir, plugins_ec) || plugins_ec) {
                 log(VISE_LOG_WARN,
@@ -398,6 +468,42 @@ private:
                 "plugin directory load complete: loaded=" + std::to_string(report.loaded) +
                     ", failed=" + std::to_string(report.failures.size()));
 
+            if (config.enable_luau_watch) {
+                const auto watch_dir =
+                    manager.find_loaded_symbol<vise_luau_watch_directory_fn>(
+                        "vise_luau_watch_directory");
+                if (watch_dir != nullptr) {
+                    std::filesystem::path scripts_dir =
+                        root_path / utf8_to_path(config.scripts_dir);
+                    if (!scripts_dir.is_absolute()) {
+                        std::error_code abs_ec;
+                        const auto abs_scripts = std::filesystem::absolute(scripts_dir, abs_ec);
+                        if (!abs_ec && !abs_scripts.empty())
+                            scripts_dir = abs_scripts;
+                    }
+
+                    std::error_code scripts_ec;
+                    if (std::filesystem::is_directory(scripts_dir, scripts_ec) && !scripts_ec) {
+                        const std::string utf8_scripts_dir = path_to_utf8(scripts_dir);
+                        const vise_status_t watch_status = watch_dir(vise::view(utf8_scripts_dir));
+                        if (watch_status == VISE_OK) {
+                            g_luau_watch_active.store(1u, std::memory_order_relaxed);
+                            log(VISE_LOG_INFO,
+                                "luau directory watch active: '" + utf8_scripts_dir + "'");
+                        } else {
+                            log(VISE_LOG_WARN,
+                                "vise_luau_watch_directory failed for '" + utf8_scripts_dir +
+                                    "' (status=" + std::string(vise_status_name(watch_status)) +
+                                    ")");
+                        }
+                    } else {
+                        log(VISE_LOG_INFO,
+                            "luau directory watch skipped; directory unavailable: '" +
+                                path_to_utf8(scripts_dir) + "'");
+                    }
+                }
+            }
+
             const auto loaded_count = static_cast<uint32_t>(
                 std::min<std::size_t>(report.loaded, std::numeric_limits<uint32_t>::max()));
             const auto failed_count = static_cast<uint32_t>(
@@ -407,18 +513,49 @@ private:
             g_loaded_plugins.store(loaded_count, std::memory_order_relaxed);
             g_failed_plugins.store(failed_count, std::memory_order_relaxed);
             g_matched_image_base.store(matched_base, std::memory_order_relaxed);
+            g_tick_count.store(0u, std::memory_order_relaxed);
             g_state.store(VISE_CORE_ACTIVE, std::memory_order_release);
 
-            {
-                std::unique_lock<std::mutex> lock(wait_mutex_);
-                wait_cv_.wait(lock, [this]() { return stop_requested_; });
+            const auto tick_interval =
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(1.0 / static_cast<double>(config.tick_hz)));
+            auto last_tick = std::chrono::steady_clock::now();
+            auto next_tick = last_tick + tick_interval;
+            uint64_t total_ticks = 0u;
+
+            while (true) {
+                {
+                    std::unique_lock<std::mutex> lock(wait_mutex_);
+                    const auto wait_now = std::chrono::steady_clock::now();
+                    const auto remaining = (next_tick > wait_now)
+                                               ? (next_tick - wait_now)
+                                               : std::chrono::steady_clock::duration::zero();
+                    if (wait_cv_.wait_for(lock, remaining, [this]() { return stop_requested_; }))
+                        break;
+                }
+
+                const auto now = std::chrono::steady_clock::now();
+                const double raw_dt = std::chrono::duration<double>(now - last_tick).count();
+                last_tick = now;
+
+                const double dt_seconds = std::clamp(raw_dt, 0.001, 0.25);
+                (void)core.dispatch(dt_seconds);
+                ++total_ticks;
+                g_tick_count.store(total_ticks, std::memory_order_relaxed);
+
+                next_tick += tick_interval;
+                if (next_tick < now)
+                    next_tick = now + tick_interval;
             }
 
+            log(VISE_LOG_INFO, "tick loop stopped; total_ticks=" + std::to_string(total_ticks));
             log(VISE_LOG_INFO, "unloading plugins");
             manager.unload_all();
+            g_luau_watch_active.store(0u, std::memory_order_relaxed);
             log(VISE_LOG_INFO, "vise_core worker stopped");
         } catch (...) {
             log(VISE_LOG_ERROR, "unexpected exception in vise_core worker thread");
+            g_luau_watch_active.store(0u, std::memory_order_relaxed);
             g_state.store(VISE_CORE_FAILED, std::memory_order_release);
         }
     }
@@ -426,6 +563,7 @@ private:
     std::mutex lifecycle_mutex_;
     std::mutex log_mutex_;
     std::ofstream log_stream_;
+    std::atomic<int32_t> min_log_level_{static_cast<int32_t>(VISE_LOG_INFO)};
     std::mutex wait_mutex_;
     std::condition_variable wait_cv_;
     bool active_ = false;
@@ -472,15 +610,24 @@ VISE_CORE_API void VISE_CALL vise_core_shutdown(void)
 
 VISE_CORE_API int VISE_CALL vise_core_get_status(vise_core_status_info_t* out_status)
 {
-    if (!out_status || out_status->size < sizeof(vise_core_status_info_t))
+    if (!out_status || out_status->size < VISE_CORE_STATUS_INFO_V1_SIZE)
         return 0;
 
-    const int32_t current_state = g_state.load(std::memory_order_acquire);
-    out_status->size = static_cast<uint32_t>(sizeof(vise_core_status_info_t));
-    out_status->state = current_state;
-    out_status->loaded_plugins = g_loaded_plugins.load(std::memory_order_relaxed);
-    out_status->failed_plugins = g_failed_plugins.load(std::memory_order_relaxed);
-    out_status->matched_image_base = g_matched_image_base.load(std::memory_order_relaxed);
+    const uint32_t requested_size = out_status->size;
+    const uint32_t full_size = static_cast<uint32_t>(sizeof(vise_core_status_info_t));
+    const uint32_t copy_size = (requested_size < full_size) ? requested_size : full_size;
+
+    vise_core_status_info_t snapshot{};
+    snapshot.size = copy_size;
+    snapshot.state = g_state.load(std::memory_order_acquire);
+    snapshot.loaded_plugins = g_loaded_plugins.load(std::memory_order_relaxed);
+    snapshot.failed_plugins = g_failed_plugins.load(std::memory_order_relaxed);
+    snapshot.matched_image_base = g_matched_image_base.load(std::memory_order_relaxed);
+    snapshot.tick_count = g_tick_count.load(std::memory_order_relaxed);
+    snapshot.luau_watch_active = g_luau_watch_active.load(std::memory_order_relaxed);
+    snapshot.reserved = 0u;
+
+    std::memcpy(out_status, &snapshot, copy_size);
     return 1;
 }
 

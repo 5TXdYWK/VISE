@@ -24,8 +24,8 @@
 ---
 
 > [!NOTE]
-> **Active Development — Offline Foundation Complete.**
-> The public C/C++ SDK (`C ABI 1.0`), standalone offline core, bounded Luau hot-reload plugin, host diagnostics, relocatable CMake consumer kit, and independent Windows DX12 UI fixture are implemented and verified on Windows x64 CI (`Debug` & `Release`). Live runner and game-process integration (`1.0.2.1`, offline single-player) is tracked as the next milestone.
+> **Active Development — Offline Foundation & Core Runtime Stack Ready.**
+> The public C/C++ SDK (`C ABI 1.0`), standalone offline core, bounded Luau hot-reload plugin, host diagnostics, `vise_core.dll` + `xinput1_4.dll` proxy adapter (with `vise.ini`, steady-clock tick loop, and Luau `scripts/` auto-watch), native/interface dispatch registry, Win32 fiber scheduler, DX12 overlay host + vtable swap-chain hook, runner staging script, and relocatable CMake consumer kit are implemented and verified on Windows x64 (`Debug` & `Release`). Live in-game script-thread hooking and verified `1.0.2.1` runner execution remain separate integration gates.
 
 ## Overview
 
@@ -47,13 +47,13 @@ VISE does **not** statically patch the game executable and does **not** bundle a
 | Component | Status | Verification |
 | :--- | :--- | :--- |
 | Public C11 ABI & C++20 Header Wrapper (`sdk/`) | **Ready** | C11 x64 layout `_Static_assert`s, relocatable external C11 & C++20 consumer builds |
-| Standalone Offline Core (`core/`) | **Ready** | 16 tick slots, 16 opt-in UI slots, generation handles, rollback & deferred stop CTests |
+| Standalone Offline Core & Internals (`core/`) | **Ready** | Tick/UI slots, pattern scanner, profile matcher, `vise.ini`, native registry, Win32 fiber scheduler |
 | First-Party Luau Plugin (`plugins/luau/`) | **Ready** | Luau `0.748`, `WAIT` limits, 1 MiB / 20k safepoints, debounced watch & undo-safe reload |
-| Native Plugin Load Diagnostics (`hosts/`) | **Ready** | Missing-export, ABI `2.0`, ABI `1.1`, short-struct, and CLI `vise-sdk-host` CTests |
-| Standalone Windows DX12 UI Fixture (`hosts/dx12-fixture/`) | **Ready** | Real Win32 + DX12 swap chain & fence loop (`--headless` DXGI WARP in CTest + window mode) |
+| Native Plugin Load Diagnostics (`hosts/`) | **Ready** | Missing-export, ABI `2.0`, ABI `1.1`, short-struct, multi-plugin manager & `vise-sdk-host` CTests |
+| Windows DX12 Overlay Host & Vtable Hook (`core/`, `hosts/dx12-fixture/`) | **Ready** | Real Win32 + DX12 WARP overlay host, live `ResizeBuffers`, `Present` vtable hook & fixture CTests |
+| `xinput1_4.dll` Proxy Adapter & `vise_core.dll` (`adapters/`, `core/`) | **Ready** | `VirtualQuery` mapped-PE boot, `vise.ini`, tick loop, Luau auto-watch & reversible runner staging |
 | Windows x64 Distribution ZIP (`CPack`) | **Ready** | 19-file inventory, PE x64 + SHA-256 checks, `KERNEL32.dll`-only static runtime guard |
-| Runner Adapter & `core.dll` Boot (`adapters/`) | **Next** | Separate integration gate — verify runner load path, image mapping, and profile match |
-| In-Game Script Hook, Natives (`ABI 1.1`) & Live Overlay | **Planned** | Follows verified runner integration |
+| Live In-Game Script Hook & Natives (`ABI 1.1`) | **Next** | Spec & offline `NativeRegistry` ready ([`docs/natives-abi-1.1.md`](docs/natives-abi-1.1.md)); awaits verified live runner gate |
 
 ---
 
@@ -213,7 +213,7 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
   -DVISE_BUILD_LUAU_PLUGIN=ON `
   -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
-# Build and run all 22 CTests in Debug and Release
+# Build and run all 31 CTests in Debug and Release
 cmake --build build --config Debug --parallel 4
 ctest --test-dir build -C Debug --output-on-failure --no-tests=error
 
@@ -228,9 +228,10 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 | Option | Default | Description |
 | :--- | :---: | :--- |
-| `VISE_BUILD_CORE` | `OFF` | Build static `vise::offline_core` library |
+| `VISE_BUILD_CORE` | `OFF` | Build static `vise::offline_core` library (and `vise::dx12_overlay` on Windows) |
 | `VISE_BUILD_HOSTS` | `OFF` | Build offline test hosts, CTest suite, and Windows DX12 fixture |
 | `VISE_BUILD_PLUGINS` | `OFF` | Build example native plugins (`hello.asi`) |
+| `VISE_BUILD_ADAPTERS` | `OFF` | Build Windows `xinput1_4.dll` proxy adapter and `vise_core.dll` runtime |
 | `VISE_BUILD_LUAU_PLUGIN` | `OFF` | Build `vise-luau.asi`, offline CLI hosts, and CPack ZIP config |
 | `VISE_BUILD_LUAU_TESTS` | `OFF` | Enable hash-pinned Luau `0.748` offline test suite (requires `VISE_BUILD_HOSTS`) |
 
@@ -270,21 +271,23 @@ ctest --test-dir build --output-on-failure --no-tests=error
 | Path | Purpose |
 | :--- | :--- |
 | [`sdk/`](sdk/) | Public C11 ABI (`vise.h`), header-only C++20 wrapper (`vise.hpp`), CMake package config, external consumer examples |
-| [`core/`](core/) | Static `vise::offline_core` lifecycle, tick/UI dispatch, handle generation, and start diagnostics |
-| [`hosts/`](hosts/) | Offline smoke host, core tests, diagnostic/UI fixtures, `vise-offline-demo`, `vise-sdk-host`, and standalone DX12 fixture |
+| [`core/`](core/) | Static `vise::offline_core`, pattern/profile/process scanners, `vise.ini`, native registry, Win32 fiber scheduler, `vise::dx12_overlay` + vtable hook, and `vise_core.dll` |
+| [`hosts/`](hosts/) | Offline smoke host, core/config/native/fiber/overlay/vtable/boot CTests, `vise-offline-demo`, `vise-sdk-host`, and standalone DX12 fixture |
 | [`plugins/hello-asi/`](plugins/hello-asi/) | Minimal example native `.asi` plugin |
 | [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin, directory watcher, and cooperating host header (`vise_luau.h`) |
 | [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json`) and schema |
-| [`adapters/`](adapters/) | Planned proxy DLL and runner integration adapters |
-| [`scripts/`](scripts/) | Package inventory, static runtime, demo, starter, and external SDK verification scripts |
-| [`docs/`](docs/) | Architecture, C ABI specification, and offline release checklist |
+| [`adapters/`](adapters/) | Windows `xinput1_4.dll` proxy adapter forwarding to System32 and bootstrapping `vise_core.dll` |
+| [`scripts/`](scripts/) | Package inventory, static runtime, demo, external SDK, and reversible runner staging scripts |
+| [`docs/`](docs/) | Architecture, C ABI 1.0/1.1 specifications, runner integration guide, and offline release checklist |
 
 ## Documentation
 
 - [Architecture Overview](docs/architecture.md) — Process model, boot sequence, profiles, and overlay design
 - [C ABI Specification](docs/abi.md) — Versioning, calling conventions, entry/shutdown contract, handles, and string views
-- [Offline Core Contract](core/README.md) — Session ownership, tick & UI slots, deferred stop, and diagnostics
-- [Offline Test Hosts & DX12 Fixture](hosts/README.md) — Running CTest, diagnostic fixtures, and the DX12 window
+- [Natives & Interface Invocation (`C ABI 1.1`)](docs/natives-abi-1.1.md) — Planned append-only native & typed interface dispatch spec and JSON native map format (with attribution to `reditec` / SparkIV research)
+- [Runner Integration Guide](docs/runner-integration.md) — Drop-in `xinput1_4.dll` layout, mapped-PE boot lifecycle, DX12 host notes, and reversible staging with `scripts/stage-victory-test.ps1`
+- [Offline Core Contract](core/README.md) — Session ownership, core internals, DX12 overlay host, and `vise_core.dll` runtime
+- [Offline Test Hosts & DX12 Fixture](hosts/README.md) — Running CTest, diagnostic fixtures, overlay/vtable tests, and the DX12 window
 - [Luau Plugin & Windows Demo Guide](plugins/luau/README.md) — Quickstart, hot-reload semantics, `WAIT` limits, and external SDK builds
 - [Offline Release Checklist](docs/offline-release-checklist.md) — Verification steps for Windows x64 candidate packages
 - [Contributing Guide](CONTRIBUTING.md) — Local workflow, coding rules, and pull request checklist
