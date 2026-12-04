@@ -50,7 +50,8 @@ constexpr std::string_view staged_config_ini =
     "tick_hz = 100\n"
     "poll_interval_ms = 10\n"
     "log_level = info\n"
-    "enable_luau_watch = true\n";
+    "enable_luau_watch = true\n"
+    "enable_overlay = false\n";
 #ifdef VISE_HAS_LUAU_FIXTURE
 constexpr std::string_view boot_tick_luau =
     "local ticks = 0\n"

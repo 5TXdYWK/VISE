@@ -83,6 +83,7 @@ bool has_default_values(const CoreConfig& cfg) noexcept
            cfg.poll_interval_ms == 25u &&
            cfg.min_log_level == VISE_LOG_INFO &&
            cfg.enable_luau_watch &&
+           cfg.enable_overlay &&
            cfg.profiles_dir == "profiles" &&
            cfg.plugins_dir == "plugins" &&
            cfg.scripts_dir == "scripts";
@@ -131,6 +132,7 @@ bool test_valid_full_ini_parsing()
         "\tpoll_interval_ms\t=\t15\t# poll interval\r\n"
         "log_level = debug\r\n"
         "enable_luau_watch = 0\r\n"
+        "enable_overlay = false\r\n"
         "profiles_dir = custom/profiles\r\n"
         "plugins_dir = mods/asi\r\n"
         "scripts_dir = luau_scripts\r\n";
@@ -146,6 +148,7 @@ bool test_valid_full_ini_parsing()
     CHECK(loaded.config.poll_interval_ms == 15u);
     CHECK(loaded.config.min_log_level == VISE_LOG_DEBUG);
     CHECK(!loaded.config.enable_luau_watch);
+    CHECK(!loaded.config.enable_overlay);
     CHECK(loaded.config.profiles_dir == "custom/profiles");
     CHECK(loaded.config.plugins_dir == "mods/asi");
     CHECK(loaded.config.scripts_dir == "luau_scripts");
@@ -191,10 +194,26 @@ bool test_valid_full_ini_parsing()
     {
         const auto info_zero = parse_core_config(
             "log_level = info\n"
-            "enable_luau_watch = 0\n");
+            "enable_luau_watch = 0\n"
+            "enable_overlay = 0\n");
         CHECK(info_zero.ok);
         CHECK(info_zero.config.min_log_level == VISE_LOG_INFO);
         CHECK(!info_zero.config.enable_luau_watch);
+        CHECK(!info_zero.config.enable_overlay);
+    }
+
+    {
+        const auto overlay_explicit_true = parse_core_config(
+            "enable_overlay = true\n");
+        CHECK(overlay_explicit_true.ok);
+        CHECK(overlay_explicit_true.config.enable_overlay);
+    }
+
+    {
+        const auto overlay_explicit_one = parse_core_config(
+            "enable_overlay = 1\n");
+        CHECK(overlay_explicit_one.ok);
+        CHECK(overlay_explicit_one.config.enable_overlay);
     }
 
     return true;
@@ -234,6 +253,12 @@ bool test_reject_invalid_booleans_and_log_levels()
              "enable_luau_watch = off",
              "enable_luau_watch = 2",
              "enable_luau_watch =",
+             "enable_overlay = yes",
+             "enable_overlay = no",
+             "enable_overlay = on",
+             "enable_overlay = off",
+             "enable_overlay = 2",
+             "enable_overlay =",
              "log_level = verbose",
              "log_level = warning",
              "log_level = fatal",

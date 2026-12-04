@@ -32,6 +32,41 @@ struct ImGui_ImplDX12_InitInfo;
 
 namespace vise::core {
 
+// C-ABI-compatible UI draw bridge backed by Dear ImGui.
+// Can be passed to plugins (e.g. vise-luau.asi) so they can render custom
+// windows, widgets, and screen-space HUD elements without linking ImGui.
+struct ViseUiDrawBridge {
+    uint32_t size = sizeof(ViseUiDrawBridge);
+    void* ctx = nullptr;
+
+    int (VISE_CALL* begin_window)(void* ctx, const char* title,
+                                  float x, float y, float w, float h,
+                                  uint32_t flags) = nullptr;
+    void (VISE_CALL* end_window)(void* ctx) = nullptr;
+    void (VISE_CALL* text)(void* ctx, const char* text) = nullptr;
+    int (VISE_CALL* button)(void* ctx, const char* label) = nullptr;
+    int (VISE_CALL* checkbox)(void* ctx, const char* label, int* in_out_checked) = nullptr;
+    int (VISE_CALL* slider_float)(void* ctx, const char* label,
+                                  float* in_out_val, float min_v, float max_v) = nullptr;
+    int (VISE_CALL* slider_int)(void* ctx, const char* label,
+                                int* in_out_val, int min_v, int max_v) = nullptr;
+    void (VISE_CALL* separator)(void* ctx) = nullptr;
+    void (VISE_CALL* same_line)(void* ctx) = nullptr;
+    void (VISE_CALL* push_style_color)(void* ctx, uint32_t target,
+                                       float r, float g, float b, float a) = nullptr;
+    void (VISE_CALL* pop_style_color)(void* ctx, int count) = nullptr;
+    void (VISE_CALL* draw_rect)(void* ctx, float x, float y, float w, float h,
+                                float r, float g, float b, float a, float rounding) = nullptr;
+    void (VISE_CALL* draw_text)(void* ctx, float x, float y, const char* text,
+                                float r, float g, float b, float a) = nullptr;
+    void (VISE_CALL* draw_line)(void* ctx, float x1, float y1, float x2, float y2,
+                                float r, float g, float b, float a, float thickness) = nullptr;
+};
+
+// Returns a populated Dear ImGui-backed ViseUiDrawBridge (safe no-op if
+// called outside an active ImGui frame or when ImGui is disabled).
+ViseUiDrawBridge make_imgui_ui_draw_bridge() noexcept;
+
 struct Dx12OverlayStatus {
     std::string vise_version = "0.1.0";
     std::string matched_build = "unmatched";
@@ -74,6 +109,12 @@ public:
     using RenderFn = std::function<void()>;
     using StatusProvider = std::function<Dx12OverlayStatus()>;
 
+    struct Config {
+        bool prefer_warp = false;
+        bool enable_f2_toggle = true;
+        bool use_default_window = true;
+    };
+
     Dx12ImGuiOverlay() noexcept;
     ~Dx12ImGuiOverlay() noexcept;
 
@@ -82,9 +123,17 @@ public:
     Dx12ImGuiOverlay(Dx12ImGuiOverlay&&) = delete;
     Dx12ImGuiOverlay& operator=(Dx12ImGuiOverlay&&) = delete;
 
+    // Applies overlay configuration (toggle key behavior, window chrome).
+    void set_config(const Config& config) noexcept;
+    Config config() const noexcept;
+
     // Discovers DX12 COM vtables via probe_dx12_vtables and installs Present,
     // ResizeBuffers, and ExecuteCommandLists hooks process-wide.
     HRESULT install(bool prefer_warp = false) noexcept;
+
+    // Applies Config and installs DX12 hooks via automatic vtable discovery.
+    HRESULT install_auto_hook(const Config& config) noexcept;
+    HRESULT install_auto_hook() noexcept;
 
     // Installs hooks on the vtables of a specific swap chain (and optional
     // command queue). ImGui still initializes lazily on the first Present.
@@ -108,6 +157,7 @@ public:
 
     void set_render_callback(RenderCallback callback, void* user = nullptr) noexcept;
     void set_render_fn(RenderFn fn);
+    void set_hud_fn(RenderFn fn);
     void set_core(vise::offline::Core* core,
                   vise::offline::Core::UiTabObserver observer = nullptr,
                   void* observer_ctx = nullptr) noexcept;
@@ -225,6 +275,10 @@ private:
     RenderCallback render_callback_ = nullptr;
     void* render_callback_user_ = nullptr;
     RenderFn render_fn_{};
+    RenderFn hud_fn_{};
+    std::atomic<bool> has_hud_fn_{false};
+    std::atomic<bool> use_default_window_{true};
+    std::atomic<bool> prefer_warp_cfg_{false};
     vise::offline::Core* core_ = nullptr;
     vise::offline::Core::UiTabObserver core_observer_ = nullptr;
     void* core_observer_ctx_ = nullptr;

@@ -263,6 +263,11 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
             if (!parse_bool(value, enabled))
                 return make_error(line_number, "enable_luau_watch must be true, false, 1, or 0");
             parsed.enable_luau_watch = enabled;
+        } else if (key == "enable_overlay") {
+            bool enabled = true;
+            if (!parse_bool(value, enabled))
+                return make_error(line_number, "enable_overlay must be true, false, 1, or 0");
+            parsed.enable_overlay = enabled;
         } else if (key == "profiles_dir") {
             if (!is_safe_relative_subdir(value))
                 return make_error(line_number, "profiles_dir must be a safe relative subdirectory");

@@ -426,9 +426,199 @@ void observe_core_tab_for_imgui(void* ctx, vise_str_view_t tab_name) noexcept
     }
 }
 
+thread_local int g_bridge_style_color_depth = 0;
+
+ImGuiCol map_bridge_color_target(uint32_t target) noexcept
+{
+    switch (target) {
+    case 0u: return ImGuiCol_WindowBg;
+    case 1u: return ImGuiCol_Text;
+    case 2u: return ImGuiCol_Button;
+    case 3u: return ImGuiCol_ButtonHovered;
+    case 4u: return ImGuiCol_Border;
+    case 5u: return ImGuiCol_TitleBgActive;
+    default: return ImGuiCol_Text;
+    }
+}
+
+int VISE_CALL bridge_begin_window(void*, const char* title,
+                                  float x, float y, float w, float h,
+                                  uint32_t flags)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return 0;
+    if (x >= 0.0f && y >= 0.0f)
+        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
+    if (w > 0.0f && h > 0.0f)
+        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_FirstUseEver);
+
+    ImGuiWindowFlags im_flags = ImGuiWindowFlags_None;
+    if ((flags & 0x01u) != 0u) im_flags |= ImGuiWindowFlags_NoTitleBar;
+    if ((flags & 0x02u) != 0u) im_flags |= ImGuiWindowFlags_NoResize;
+    if ((flags & 0x04u) != 0u) im_flags |= ImGuiWindowFlags_NoMove;
+    if ((flags & 0x08u) != 0u) im_flags |= ImGuiWindowFlags_NoBackground;
+    if ((flags & 0x10u) != 0u) im_flags |= ImGuiWindowFlags_AlwaysAutoResize;
+
+    return ImGui::Begin(title != nullptr ? title : "VISE", nullptr, im_flags) ? 1 : 0;
+}
+
+void VISE_CALL bridge_end_window(void*)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::End();
+}
+
+void VISE_CALL bridge_text(void*, const char* text)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::TextUnformatted(text != nullptr ? text : "");
+}
+
+int VISE_CALL bridge_button(void*, const char* label)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return 0;
+    return ImGui::Button(label != nullptr ? label : "") ? 1 : 0;
+}
+
+int VISE_CALL bridge_checkbox(void*, const char* label, int* in_out_checked)
+{
+    if (ImGui::GetCurrentContext() == nullptr || in_out_checked == nullptr)
+        return 0;
+    bool value = (*in_out_checked != 0);
+    const bool changed = ImGui::Checkbox(label != nullptr ? label : "", &value);
+    *in_out_checked = value ? 1 : 0;
+    return changed ? 1 : 0;
+}
+
+int VISE_CALL bridge_slider_float(void*, const char* label,
+                                  float* in_out_val, float min_v, float max_v)
+{
+    if (ImGui::GetCurrentContext() == nullptr || in_out_val == nullptr)
+        return 0;
+    return ImGui::SliderFloat(label != nullptr ? label : "", in_out_val, min_v, max_v) ? 1 : 0;
+}
+
+int VISE_CALL bridge_slider_int(void*, const char* label,
+                                int* in_out_val, int min_v, int max_v)
+{
+    if (ImGui::GetCurrentContext() == nullptr || in_out_val == nullptr)
+        return 0;
+    return ImGui::SliderInt(label != nullptr ? label : "", in_out_val, min_v, max_v) ? 1 : 0;
+}
+
+void VISE_CALL bridge_separator(void*)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::Separator();
+}
+
+void VISE_CALL bridge_same_line(void*)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::SameLine();
+}
+
+void VISE_CALL bridge_push_style_color(void*, uint32_t target,
+                                       float r, float g, float b, float a)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::PushStyleColor(map_bridge_color_target(target), ImVec4(r, g, b, a));
+    ++g_bridge_style_color_depth;
+}
+
+void VISE_CALL bridge_pop_style_color(void*, int count)
+{
+    if (ImGui::GetCurrentContext() == nullptr || count <= 0 || g_bridge_style_color_depth <= 0)
+        return;
+    const int to_pop = (count < g_bridge_style_color_depth) ? count : g_bridge_style_color_depth;
+    ImGui::PopStyleColor(to_pop);
+    g_bridge_style_color_depth -= to_pop;
+}
+
+void VISE_CALL bridge_draw_rect(void*, float x, float y, float w, float h,
+                                float r, float g, float b, float a, float rounding)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return;
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), color, rounding);
+}
+
+void VISE_CALL bridge_draw_text(void*, float x, float y, const char* text,
+                                float r, float g, float b, float a)
+{
+    if (ImGui::GetCurrentContext() == nullptr || text == nullptr)
+        return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return;
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    dl->AddText(ImVec2(x, y), color, text);
+}
+
+void VISE_CALL bridge_draw_line(void*, float x1, float y1, float x2, float y2,
+                                float r, float g, float b, float a, float thickness)
+{
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (dl == nullptr)
+        return;
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), color, thickness);
+}
+
+#else
+
+int VISE_CALL bridge_begin_window(void*, const char*, float, float, float, float, uint32_t) { return 0; }
+void VISE_CALL bridge_end_window(void*) {}
+void VISE_CALL bridge_text(void*, const char*) {}
+int VISE_CALL bridge_button(void*, const char*) { return 0; }
+int VISE_CALL bridge_checkbox(void*, const char*, int*) { return 0; }
+int VISE_CALL bridge_slider_float(void*, const char*, float*, float, float) { return 0; }
+int VISE_CALL bridge_slider_int(void*, const char*, int*, int, int) { return 0; }
+void VISE_CALL bridge_separator(void*) {}
+void VISE_CALL bridge_same_line(void*) {}
+void VISE_CALL bridge_push_style_color(void*, uint32_t, float, float, float, float) {}
+void VISE_CALL bridge_pop_style_color(void*, int) {}
+void VISE_CALL bridge_draw_rect(void*, float, float, float, float, float, float, float, float, float) {}
+void VISE_CALL bridge_draw_text(void*, float, float, const char*, float, float, float, float) {}
+void VISE_CALL bridge_draw_line(void*, float, float, float, float, float, float, float, float, float) {}
+
 #endif // VISE_HAS_IMGUI_OVERLAY
 
 } // namespace
+
+ViseUiDrawBridge make_imgui_ui_draw_bridge() noexcept
+{
+    ViseUiDrawBridge bridge{};
+    bridge.size = sizeof(ViseUiDrawBridge);
+    bridge.ctx = nullptr;
+    bridge.begin_window = &bridge_begin_window;
+    bridge.end_window = &bridge_end_window;
+    bridge.text = &bridge_text;
+    bridge.button = &bridge_button;
+    bridge.checkbox = &bridge_checkbox;
+    bridge.slider_float = &bridge_slider_float;
+    bridge.slider_int = &bridge_slider_int;
+    bridge.separator = &bridge_separator;
+    bridge.same_line = &bridge_same_line;
+    bridge.push_style_color = &bridge_push_style_color;
+    bridge.pop_style_color = &bridge_pop_style_color;
+    bridge.draw_rect = &bridge_draw_rect;
+    bridge.draw_text = &bridge_draw_text;
+    bridge.draw_line = &bridge_draw_line;
+    return bridge;
+}
 
 Dx12ImGuiOverlay::Dx12ImGuiOverlay() noexcept
 {
@@ -737,10 +927,46 @@ void Dx12ImGuiOverlay::set_render_callback(RenderCallback callback, void* user) 
     render_callback_user_ = user;
 }
 
+void Dx12ImGuiOverlay::set_config(const Config& config) noexcept
+{
+    prefer_warp_cfg_.store(config.prefer_warp, std::memory_order_relaxed);
+    use_default_window_.store(config.use_default_window, std::memory_order_relaxed);
+    primary_toggle_vk_.store(VK_INSERT, std::memory_order_relaxed);
+    secondary_toggle_vk_.store(config.enable_f2_toggle ? VK_F2 : 0u, std::memory_order_relaxed);
+}
+
+Dx12ImGuiOverlay::Config Dx12ImGuiOverlay::config() const noexcept
+{
+    Config out{};
+    out.prefer_warp = prefer_warp_cfg_.load(std::memory_order_relaxed);
+    out.enable_f2_toggle = (secondary_toggle_vk_.load(std::memory_order_relaxed) != 0u);
+    out.use_default_window = use_default_window_.load(std::memory_order_relaxed);
+    return out;
+}
+
+HRESULT Dx12ImGuiOverlay::install_auto_hook(const Config& config) noexcept
+{
+    set_config(config);
+    return install(config.prefer_warp);
+}
+
+HRESULT Dx12ImGuiOverlay::install_auto_hook() noexcept
+{
+    return install_auto_hook(config());
+}
+
 void Dx12ImGuiOverlay::set_render_fn(RenderFn fn)
 {
     std::lock_guard<std::mutex> lock(config_mutex_);
     render_fn_ = std::move(fn);
+}
+
+void Dx12ImGuiOverlay::set_hud_fn(RenderFn fn)
+{
+    std::lock_guard<std::mutex> lock(config_mutex_);
+    const bool has_fn = static_cast<bool>(fn);
+    hud_fn_ = std::move(fn);
+    has_hud_fn_.store(has_fn, std::memory_order_release);
 }
 
 void Dx12ImGuiOverlay::set_core(vise::offline::Core* core,
@@ -1208,6 +1434,7 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
     RenderCallback c_callback = nullptr;
     void* c_callback_user = nullptr;
     RenderFn cpp_render_fn;
+    RenderFn hud_render_fn;
     vise::offline::Core* core = nullptr;
     vise::offline::Core::UiTabObserver core_observer = nullptr;
     void* core_observer_ctx = nullptr;
@@ -1219,9 +1446,46 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
         c_callback = render_callback_;
         c_callback_user = render_callback_user_;
         cpp_render_fn = render_fn_;
+        hud_render_fn = hud_fn_;
         core = core_;
         core_observer = core_observer_;
         core_observer_ctx = core_observer_ctx_;
+    }
+
+    g_bridge_style_color_depth = 0;
+
+    if (hud_render_fn) {
+        try {
+            hud_render_fn();
+        } catch (...) {
+        }
+        if (g_bridge_style_color_depth > 0) {
+            ImGui::PopStyleColor(g_bridge_style_color_depth);
+            g_bridge_style_color_depth = 0;
+        }
+    }
+
+    if (!visible_.load(std::memory_order_acquire))
+        return;
+
+    if (!use_default_window_.load(std::memory_order_relaxed)) {
+        if (c_callback != nullptr) {
+            try {
+                c_callback(c_callback_user);
+            } catch (...) {
+            }
+        }
+        if (cpp_render_fn) {
+            try {
+                cpp_render_fn();
+            } catch (...) {
+            }
+        }
+        if (g_bridge_style_color_depth > 0) {
+            ImGui::PopStyleColor(g_bridge_style_color_depth);
+            g_bridge_style_color_depth = 0;
+        }
+        return;
     }
 
     if (provider) {
@@ -1234,6 +1498,7 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
     ImGui::SetNextWindowPos(ImVec2(24.0f, 24.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(560.0f, 340.0f), ImGuiCond_FirstUseEver);
 
+    const bool f2_enabled = (secondary_toggle_vk_.load(std::memory_order_relaxed) != 0u);
     bool open = true;
     const ImGuiWindowFlags window_flags = ImGuiWindowFlags_NoCollapse;
     if (ImGui::Begin("VISE Overlay", &open, window_flags)) {
@@ -1261,12 +1526,14 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
         ImGui::SameLine();
         ImGui::Text("Natives: %u", status_snapshot.verified_natives);
 
-        ImGui::TextDisabled("Backbuffer: %ux%u (%u buffers) | Overlay Frames: %llu | Toggle: INSERT / F2",
-                            width_.load(std::memory_order_relaxed),
-                            height_.load(std::memory_order_relaxed),
-                            reported_buffer_count_.load(std::memory_order_relaxed),
-                            static_cast<unsigned long long>(
-                                frames_rendered_.load(std::memory_order_relaxed)));
+        ImGui::TextDisabled(
+            f2_enabled
+                ? "Backbuffer: %ux%u (%u buffers) | Overlay Frames: %llu | Toggle: INSERT / F2"
+                : "Backbuffer: %ux%u (%u buffers) | Overlay Frames: %llu | Toggle: INSERT",
+            width_.load(std::memory_order_relaxed),
+            height_.load(std::memory_order_relaxed),
+            reported_buffer_count_.load(std::memory_order_relaxed),
+            static_cast<unsigned long long>(frames_rendered_.load(std::memory_order_relaxed)));
 
         ImGui::Separator();
 
@@ -1291,6 +1558,10 @@ void Dx12ImGuiOverlay::draw_overlay_ui() noexcept
                 cpp_render_fn();
             } catch (...) {
             }
+        }
+        if (g_bridge_style_color_depth > 0) {
+            ImGui::PopStyleColor(g_bridge_style_color_depth);
+            g_bridge_style_color_depth = 0;
         }
     }
     ImGui::End();
@@ -1363,10 +1634,11 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
         ImGui_ImplDX12_NewFrame();
         ImGui_ImplWin32_NewFrame();
 
+        ImGuiIO& io = ImGui::GetIO();
+        io.MouseDrawCursor = visible_.load(std::memory_order_acquire);
         const uint32_t target_w = width_.load(std::memory_order_relaxed);
         const uint32_t target_h = height_.load(std::memory_order_relaxed);
         if (target_w > 0u && target_h > 0u) {
-            ImGuiIO& io = ImGui::GetIO();
             io.DisplaySize = ImVec2(static_cast<float>(target_w), static_cast<float>(target_h));
         }
 
@@ -1516,7 +1788,7 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
             return;
     }
 
-    if (visible_.load(std::memory_order_acquire)) {
+    if (visible_.load(std::memory_order_acquire) || has_hud_fn_.load(std::memory_order_acquire)) {
         const HRESULT render_hr = render_imgui_frame();
         last_hr_.store(render_hr, std::memory_order_relaxed);
     }
