@@ -7,7 +7,7 @@
 [![Windows CI](https://img.shields.io/github/actions/workflow/status/letilav0/VISE/offline-smoke.yml?branch=main&style=flat-square&label=Windows%20CI&logo=githubactions&logoColor=white)](https://github.com/letilav0/VISE/actions/workflows/offline-smoke.yml)
 [![C ABI](https://img.shields.io/badge/C%20ABI-1.1-0ea5e9?style=flat-square)](docs/abi.md)
 [![SDK](https://img.shields.io/badge/SDK-C11%20%7C%20C%2B%2B20%20%7C%20Luau-ec4899?style=flat-square)](sdk/include/vise.h)
-[![Verified Natives](https://img.shields.io/badge/1.0.2.1%20Natives-347%20Verified-f59e0b?style=flat-square)](docs/natives-verified-1.0.2.1.md)
+[![Verified Natives](https://img.shields.io/badge/1.0.2.1%20Natives-392%20Named%20%7C%206.8k%20Live-f59e0b?style=flat-square)](docs/natives-verified-1.0.2.1.md)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-6366f1?style=flat-square)](hosts/README.md)
 [![License](https://img.shields.io/github/license/letilav0/VISE?style=flat-square&color=10b981)](LICENSE)
 
@@ -26,19 +26,19 @@
 
 > [!IMPORTANT]
 > **Live In-Game Execution Verified (`1.0.2.1`).**
-> VISE's drop-in `xinput1_4.dll` -> `vise_core.dll` stack is verified live inside GTA VI `1.0.2.1` (`game_scarlett_master.exe`), hooking the real game script thread (`0x03DE2550`), verifying **347/347** native handlers in live memory (`verified=347, skipped=0`), and executing hot-reloadable Luau mods (`CLOCK::SET_CLOCK_TIME`, `MAP::_GET_WAYPOINT_COORDS` + Teleport to Waypoint, `WEAPON::_SET_PED_INFINITE_AMMO_ALL`, `ENTITY::GET_ENTITY_COORDS`, etc.) with zero faults.
+> VISE's drop-in `xinput1_4.dll` -> `vise_core.dll` stack is verified live inside GTA VI `1.0.2.1` (`game_scarlett_master.exe`), hooking the real game script thread (`0x03DE2550`), auto-discovering all **~6,800** live native handlers via `.pdata` alongside **392** named (`324` disassembly-verified) catalog entries, and running both native C++ `.asi` plugins (including the MIT-ported [`gta6master.asi`](plugins/gta6master/)) and hot-reloadable Luau scripts with zero faults.
 
 ## Overview
 
 **VISE** (*VI Script Extender*) is an open MIT-licensed C/C++ (`.asi`) and Luau modding framework designed for offline single-player GTA VI.
 
-VISE does **not** statically patch the game executable and does **not** bundle a compatibility layer or any game files. It is a clean, runner-agnostic script extender built around a stable binary interface:
+VISE does **not** statically patch the game executable and does **not** bundle a compatibility layer or any game files. `vise_core.dll` stays a pure, minimal framework runtime — all trainers, menus, and gameplay mods live strictly as standalone `.asi` plugins or `.luau` scripts built against the public ABI:
 
-- **Versioned C ABI (`1.1`, backward-compatible with `1.0`)** — Size-tagged structs (`vise_host_api_v1`, `vise_plugin_info_v1`, `vise_native_ctx_v1`), generation-counted opaque handles, explicit status codes, lossless 16-byte entity handles & 2-slot `Vec3`s, and zero C++ runtime types across DLL boundaries. Any toolchain that exports a C symbol can build an `.asi`.
-- **Live Script-Thread Hook & SEH-Guarded Native Bridge** — `vise_core.dll` verifies mapped executable PE pages, attaches a clean-room x64 inline detour to the build's script interpreter tick, verifies every handler's embedded 64-bit hash in memory before registration, and invokes natives inside SEH fault boundaries on real title script threads.
-- **347 Disassembly-Verified `1.0.2.1` Natives** — Data-driven JSON catalog ([`profiles/natives.1.0.2.1.json`](profiles/natives.1.0.2.1.json)) combining community research by **reditec** ([SparkIV](https://github.com/reditec/SparkIV) & [OpenRage](https://github.com/reditec/openrage), MIT) with x64 handler disassembly verification and exact slot signatures ([`docs/natives-verified-1.0.2.1.md`](docs/natives-verified-1.0.2.1.md)).
-- **First-Party Sandboxed Luau Runtime** — `vise-luau.asi` runs against the same public ABI as native plugins, providing `vise.log`, `vise.on_tick`, `WAIT(ms)`, `vise.joaat`, `vise.native.*`, `vise.input.is_key_down`, bounded memory/execution budgets, debounced folder watching, and last-good hot reload on syntax or init errors.
-- **DX12 Dear ImGui Overlay & Shared UI Surface** — `vise::dx12_overlay` hooks `Present`, `ResizeBuffers`, and `ExecuteCommandLists` with a clean-room Dear ImGui DX12/Win32 renderer, verified headless on WARP, letting plugins render tabs and custom UI without fighting over swap-chain hooks.
+- **Versioned C ABI (`1.1`, backward-compatible with `1.0`)** — Size-tagged structs (`vise_host_api_v1`, `vise_plugin_info_v1`, `vise_native_ctx_v1` with 32 argument slots), generation-counted opaque handles, explicit status codes, lossless 16-byte entity handles & 2-slot `Vec3`s, and zero C++ runtime types across DLL boundaries. Any toolchain that exports a C symbol can build an `.asi`.
+- **Live Script-Thread Hook & ~6,800 Native Bridge** — `vise_core.dll` verifies mapped executable PE pages, attaches a clean-room x64 inline detour to the build's script interpreter tick, discovers every live GTA VI native handler via SEH-guarded `.pdata` scanning alongside canonical names from [`profiles/natives.1.0.2.1.json`](profiles/natives.1.0.2.1.json) (392 named / 324 disassembly-verified in [`docs/natives-verified-1.0.2.1.md`](docs/natives-verified-1.0.2.1.md)), and invokes natives inside SEH fault boundaries on real title script threads.
+- **First-Party Sandboxed Luau Runtime** — `vise-luau.asi` runs against the same public ABI as native plugins, providing `vise.log`, `vise.on_tick`, `WAIT(ms)`, `vise.joaat`, `vise.native.*`, `vise.input.is_key_down`, custom `vise.ui.*` HUD/window callbacks, bounded memory/execution budgets, debounced folder watching, and last-good hot reload on syntax or init errors.
+- **Standalone Showcase Trainer (`plugins/gta6master.asi`)** — Full MIT-licensed port of **oakboat**'s [gta6master](https://github.com/oakboat/gta6master) running as a standalone VISE ABI 1.1 `.asi` plugin with a separate D3D11 + Dear ImGui overlay window (no invasive DX12 swap-chain hook required) styled in a Classic GTA Interaction Menu / Vice Dusk theme.
+- **Optional DX12 Overlay Host** — `vise::dx12_overlay` (`enable_overlay = true` opt-in in `vise.ini`, disabled by default for maximum runner/GPU stability) provides a clean-room Dear ImGui DX12/Win32 renderer verified headless on WARP.
 - **Self-Contained Windows x64 Kits** — CPack builds a 19-file, statically linked (`KERNEL32.dll`-only) offline SDK/Luau distribution, and `scripts/package-runner-bundle.ps1` builds a drop-in Windows runner bundle ZIP with SHA-256 verification.
 
 ---
@@ -47,13 +47,13 @@ VISE does **not** statically patch the game executable and does **not** bundle a
 
 | Component | Status | Verification |
 | :--- | :--- | :--- |
-| Public C11 ABI (`1.1`) & C++20 Wrapper (`sdk/`) | **Live & Verified** | C11 x64 layout `_Static_assert`s (`vise_host_api_v1`, `vise_native_ctx_v1`), `vise::NativeCall`, ABI 1.0 backward compatibility |
-| Core Runtime, SEH Fault Guard & Inline Hook (`core/`) | **Live & Verified** | Script-thread inline detour (`0x03DE2550`), executable mapped-PE scanner, pattern scanner, `vise.ini`, Win32 fibers, SEH quarantine |
-| `1.0.2.1` Native Bridge & Catalog (`profiles/`) | **Live & Verified** | **347/347** handlers verified in live memory; Teleport to Waypoint, Infinite Ammo, Clock & Coords confirmed in-game |
-| First-Party Luau Plugin (`plugins/luau/`) | **Live & Verified** | Luau `0.748`, `vise.native.*`, `vise.joaat`, `vise.input`, `WAIT`, debounced watch & hot reload (`KERNEL32.dll`-only) |
+| Public C11 ABI (`1.1`, 32-slot natives) & C++20 Wrapper (`sdk/`) | **Live & Verified** | C11 x64 layout `_Static_assert`s (`vise_host_api_v1`, `vise_native_ctx_v1`), `vise::NativeCall`, ABI 1.0 backward compatibility |
+| Pure Core Runtime, SEH Fault Guard & Inline Hook (`core/`) | **Live & Verified** | Script-thread inline detour (`0x03DE2550`), `.pdata` ~6,800 native discovery, executable mapped-PE scanner, `vise.ini`, Win32 fibers, SEH quarantine |
+| `1.0.2.1` Verified Native Catalog (`profiles/`) | **Live & Verified** | **392** named (`324` disassembly-verified) entries including `CREATE_VEHICLE` & `GIVE_WEAPON_TO_PED`; live Teleport, Infinite Ammo, Clock & Coords confirmed in-game |
+| First-Party Luau Plugin (`plugins/luau/`) | **Live & Verified** | Luau `0.748`, `vise.native.*`, `vise.ui.*`, `vise.joaat`, `vise.input`, `WAIT`, debounced watch & hot reload (`KERNEL32.dll`-only) |
+| Standalone `gta6master.asi` Showcase Plugin (`plugins/gta6master/`) | **Built & Smoke-Tested** | MIT port of `oakboat/gta6master` on VISE ABI 1.1 with separate D3D11 ImGui overlay, Vice Dusk / GTA Interaction theme, and offline smoke test |
 | `xinput1_4.dll` Proxy Adapter (`adapters/`) | **Live & Verified** | 7-ordinal System32 forwarder, skips runner utility subcommands (`shaders`/`warm`), tested on ReVIctory & Vesper |
-| DX12 Dear ImGui Overlay Renderer (`core/`) | **Tested (WARP)** | `Present`/`ResizeBuffers`/`ExecuteCommandLists` hooks, `VK_INSERT` toggle, 3-frame headless WARP CTest (`37/37` passing) |
-| Live In-Game Menu Integration & Luau Custom UI/HUD | **In Progress** | Wiring `Dx12ImGuiOverlay` into `vise_core.dll` + `vise.ui.*` custom windows/HUDs for Luau + `CREATE_VEHICLE` / `GIVE_WEAPON` RE |
+| Opt-In DX12 Dear ImGui Overlay Host (`core/`) | **Tested (WARP)** | `Present`/`ResizeBuffers`/`ExecuteCommandLists` hooks (`enable_overlay = false` default), 3-frame headless WARP CTest (`37/37` passing) |
 
 ---
 
@@ -262,7 +262,8 @@ powershell -ExecutionPolicy Bypass -File ./scripts/stage-victory-test.ps1 `
 | :--- | :---: | :--- |
 | `VISE_BUILD_CORE` | `OFF` | Build static `vise::offline_core` library (and `vise::dx12_overlay` on Windows) |
 | `VISE_BUILD_HOSTS` | `OFF` | Build offline test hosts, CTest suite, and Windows DX12 fixture |
-| `VISE_BUILD_PLUGINS` | `OFF` | Build example native plugins (`hello.asi`) |
+| `VISE_BUILD_PLUGINS` | `OFF` | Build native plugins (`hello.asi` and `gta6master.asi` on Windows) |
+| `VISE_BUILD_GTA6MASTER_PLUGIN` | `ON` (Win) | Build the standalone `gta6master.asi` showcase trainer plugin (requires `VISE_BUILD_PLUGINS`) |
 | `VISE_BUILD_ADAPTERS` | `OFF` | Build Windows `xinput1_4.dll` proxy adapter and `vise_core.dll` runtime |
 | `VISE_BUILD_LUAU_PLUGIN` | `OFF` | Build `vise-luau.asi`, offline CLI hosts, and CPack ZIP config |
 | `VISE_BUILD_LUAU_TESTS` | `OFF` | Enable hash-pinned Luau `0.748` offline test suite (requires `VISE_BUILD_HOSTS`) |
@@ -310,16 +311,19 @@ ctest --test-dir build --output-on-failure --no-tests=error
 | [`core/`](core/) | Static `vise::offline_core` (scanners, inline hook, `vise.ini`, native registry, Win32 fibers, SEH fault guard), `vise::dx12_overlay` (DX12 Dear ImGui overlay, vtable hook & discovery), and `vise_core.dll` |
 | [`hosts/`](hosts/) | Offline smoke host, 37-test CTest suite, `vise-offline-demo`, `vise-sdk-host`, and standalone DX12 fixture |
 | [`plugins/hello-asi/`](plugins/hello-asi/) | Minimal example native `.asi` plugin |
-| [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin (`vise.native`, `vise.joaat`, `vise.input`, hot-reload watcher) |
+| [`plugins/gta6master/`](plugins/gta6master/) | Standalone MIT port of `oakboat/gta6master` running on VISE ABI 1.1 with separate D3D11 ImGui overlay |
+| [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin (`vise.native`, `vise.ui`, `vise.joaat`, `vise.input`, hot-reload watcher) |
 | [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json` with `script_tick` hook config) and verified native catalog (`natives.1.0.2.1.json`) |
 | [`adapters/`](adapters/) | Windows `xinput1_4.dll` proxy adapter forwarding to System32 and bootstrapping `vise_core.dll` |
-| [`scripts/`](scripts/) | Verification, reversible runner staging, runner bundle packager, and example `.luau` mods (`vise_trainer.luau`) |
+| [`scripts/`](scripts/) | Verification, reversible runner staging, runner bundle packager, and example `.luau` mods (`vise_trainer.luau`, `custom_hud_example.luau`) |
+| [`licenses/`](licenses/) | Third-party MIT license notices (including [`gta6master-MIT.txt`](licenses/gta6master-MIT.txt)) |
 | [`docs/`](docs/) | Architecture, C ABI 1.1 specs, verified 1.0.2.1 native disassembly report, modding guide, and runner integration guide |
 
 ## Documentation
 
 - [Modding Guide](docs/modding-guide.md) — End-to-end guide for Luau scripts, C++20/C11 `.asi` mods, `vise.native`, `vise.ini`, and load-error troubleshooting
-- [GTA VI 1.0.2.1 Disassembly-Verified Natives](docs/natives-verified-1.0.2.1.md) — 277 disassembly-verified handlers, exact slot signatures, ABI notes, and community corrections
+- [GTA VI 1.0.2.1 Disassembly-Verified Natives](docs/natives-verified-1.0.2.1.md) — 324 disassembly-verified handlers (392 named entries), exact slot signatures, ABI notes, and community corrections
+- [GTAVI Master VISE Plugin](plugins/gta6master/README.md) — Standalone `.asi` port of `oakboat/gta6master`, controls, features, and MIT attribution
 - [Natives & Interface Invocation (`C ABI 1.1`)](docs/natives-abi-1.1.md) — Implemented append-only native & typed interface dispatch spec and JSON native map format
 - [Architecture Overview](docs/architecture.md) — Process model, boot sequence, profiles, script-thread hook, and overlay design
 - [C ABI Specification](docs/abi.md) — Versioning, calling conventions, entry/shutdown contract, handles, and string views
@@ -334,5 +338,7 @@ ctest --test-dir build --output-on-failure --no-tests=error
 
 ## Credits & Legal
 
-- Native handler research and initial 1.0.2.1 RVA/name tables build on open-source community research by **reditec** ([SparkIV](https://github.com/reditec/SparkIV) and [OpenRage](https://github.com/reditec/openrage), MIT), combined with VISE x64 handler disassembly verification.
+- **oakboat** ([gta6master](https://github.com/oakboat/gta6master), MIT) — Standalone GTA VI trainer features, catalogs, and separate D3D11 overlay architecture ported to VISE ABI 1.1 in [`plugins/gta6master/`](plugins/gta6master/) (full upstream license preserved in [`licenses/gta6master-MIT.txt`](licenses/gta6master-MIT.txt)).
+- **reditec** ([SparkIV](https://github.com/reditec/SparkIV) and [OpenRage](https://github.com/reditec/openrage), MIT) — Open-source GTA VI `1.0.2.1` native handler research and initial RVA/name tables combined with VISE x64 handler disassembly verification.
+- **Dear ImGui** ([ocornut/imgui](https://github.com/ocornut/imgui), MIT) and **Luau** ([luau-lang/luau](https://github.com/luau-lang/luau), MIT) — Embedded UI and sandboxed scripting runtimes.
 - VISE is built strictly for **offline, single-player use** under the [MIT License](LICENSE). This repository contains no game binaries, assets, dumps, keys, or compatibility layers. You must own a legal copy of the game.

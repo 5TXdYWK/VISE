@@ -21,6 +21,8 @@ param(
 
     [switch]$IncludeLuau,
 
+    [switch]$IncludeGta6Master,
+
     [switch]$Clean,
 
     [switch]$DryRun
@@ -335,6 +337,18 @@ if ($IncludeLuau) {
         Bytes      = $null
     })
 }
+if ($IncludeGta6Master) {
+    $plan.Add([PSCustomObject]@{
+        RelPath    = 'plugins/gta6master.asi'
+        SourcePath = Join-Path $BuildRoot "plugins/gta6master/$Config/gta6master.asi"
+        Bytes      = $null
+    })
+    $plan.Add([PSCustomObject]@{
+        RelPath    = 'licenses/gta6master-MIT.txt'
+        SourcePath = Join-Path $RepoRoot 'licenses/gta6master-MIT.txt'
+        Bytes      = $null
+    })
+}
 $plan.Add([PSCustomObject]@{
     RelPath    = 'vise.ini'
     SourcePath = $null
@@ -346,6 +360,9 @@ $plannedDirs.Add('profiles')
 $plannedDirs.Add('plugins')
 if ($IncludeLuau) {
     $plannedDirs.Add('scripts')
+}
+if ($IncludeGta6Master) {
+    $plannedDirs.Add('licenses')
 }
 
 # Verify all source artifacts exist before touching StageDir.

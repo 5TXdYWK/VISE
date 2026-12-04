@@ -19,7 +19,9 @@ param(
 
     [string]$OutDir = 'build/luau-x64/dist',
 
-    [switch]$IncludeLuau = $true
+    [switch]$IncludeLuau = $true,
+
+    [switch]$IncludeGta6Master = $true
 )
 
 Set-StrictMode -Version Latest
@@ -114,6 +116,7 @@ $OutRoot = if ([System.IO.Path]::IsPathRooted($OutDir)) {
 }
 
 $includeLuauBool = [bool]$IncludeLuau
+$includeGta6MasterBool = [bool]$IncludeGta6Master
 
 $viseIniText = @(
     '[vise]'
@@ -180,6 +183,25 @@ if ($includeLuauBool) {
         Bytes      = $null
         IsPeX64    = $false
     })
+}
+if ($includeGta6MasterBool) {
+    $gta6MasterPath = Join-Path $BuildRoot "plugins/gta6master/$Config/gta6master.asi"
+    if (Test-Path -LiteralPath $gta6MasterPath -PathType Leaf) {
+        $items.Add([PSCustomObject]@{
+            RelPath    = 'plugins/gta6master.asi'
+            SourcePath = $gta6MasterPath
+            Bytes      = $null
+            IsPeX64    = $true
+        })
+        $items.Add([PSCustomObject]@{
+            RelPath    = 'licenses/gta6master-MIT.txt'
+            SourcePath = Join-Path $RepoRoot 'licenses/gta6master-MIT.txt'
+            Bytes      = $null
+            IsPeX64    = $false
+        })
+    } else {
+        Write-Warning "gta6master.asi not found at '$gta6MasterPath'; omitting from runner bundle."
+    }
 }
 $items.Add([PSCustomObject]@{
     RelPath    = 'vise.ini'
