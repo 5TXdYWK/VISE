@@ -667,8 +667,12 @@ private:
 
 CoreRuntime& runtime()
 {
-    static CoreRuntime instance;
-    return instance;
+    // Intentionally immortal on process exit: destroying a joinable std::thread
+    // during DLL_PROCESS_DETACH (lpvReserved != nullptr) calls std::terminate()
+    // (0xC0000409) or deadlocks the loader lock. Explicit teardown uses
+    // vise_core_shutdown().
+    static CoreRuntime* instance = new CoreRuntime();
+    return *instance;
 }
 
 } // namespace
