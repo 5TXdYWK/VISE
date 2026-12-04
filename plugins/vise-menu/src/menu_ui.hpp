@@ -1,0 +1,150 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+struct ImDrawList;
+struct ImFont;
+
+namespace vise_menu {
+
+enum class ThemeId : int {
+    ClassicBlue = 0, // Iconic GTAVMenuBase royal blue banner + crisp white highlight
+    ViceDusk    = 1, // Leonida sunset indigo-to-magenta gradient + cyan accent
+    Crimson     = 2, // Deep GTA red banner
+    Emerald     = 3, // Franklin green-inspired banner
+    Midnight    = 4, // Matte charcoal + gold accent
+    Count       = 5,
+};
+
+struct MenuSettings {
+    int theme = static_cast<int>(ThemeId::ClassicBlue);
+    float pos_x = 0.024f;
+    float pos_y = 0.036f;
+    float width = 0.225f; // Classic GTAVMenuBase 22.5% screen width
+    int toggle_vk = 0x73; // VK_F4 (also VK_INSERT accepted as secondary)
+};
+
+enum class RowKind {
+    Action,
+    Submenu,
+    Toggle,
+    IntSlider,
+    FloatSlider,
+    Choice,
+    SectionHeader,
+};
+
+struct MenuRow {
+    RowKind kind = RowKind::Action;
+    std::string label;
+    std::string description;
+    std::string target_menu;
+    std::string right_text;
+
+    bool bool_val = false;
+    int int_val = 0;
+    int int_min = 0;
+    int int_max = 100;
+    int int_step = 1;
+
+    float float_val = 0.0f;
+    float float_min = 0.0f;
+    float float_max = 1.0f;
+    float float_step = 0.1f;
+    std::string float_fmt = "%.1f";
+
+    std::vector<std::string> choices;
+    int choice_index = 0;
+
+    std::function<void()> on_activate;
+    std::function<void(bool)> on_toggle;
+    std::function<void(int)> on_int;
+    std::function<void(float)> on_float;
+    std::function<void(int)> on_choice;
+};
+
+struct MenuPage {
+    std::string id;
+    std::string subtitle;
+    std::vector<MenuRow> rows;
+};
+
+struct HudState {
+    bool show_speedometer = false;
+    bool use_mph = false;
+    bool in_vehicle = false;
+    float speed_kmh = 0.0f;
+    float player_x = 0.0f;
+    float player_y = 0.0f;
+    float player_z = 0.0f;
+    int clock_hour = 12;
+    int clock_min = 0;
+    int wanted_level = 0;
+    bool noclip_active = false;
+    bool natives_ready = false;
+};
+
+// Pure GTAVMenuBase-inspired menu state & ImDrawList canvas renderer.
+// Zero standard ImGui windows or widgets — every pixel is drawn directly onto
+// the transparent overlay draw list.
+class MenuUi {
+public:
+    MenuUi();
+
+    void set_settings(const MenuSettings& s) noexcept { settings_ = s; }
+    [[nodiscard]] MenuSettings settings() const noexcept { return settings_; }
+
+    void set_open(bool open) noexcept;
+    [[nodiscard]] bool is_open() const noexcept { return open_; }
+    void toggle_open() noexcept { set_open(!open_); }
+
+    void push_toast(std::string message, double duration_sec = 2.6);
+
+    // Navigation input actions (driven by Arrow keys or Numpad 8/2/4/6/5/0).
+    void nav_up();
+    void nav_down();
+    void nav_left();
+    void nav_right();
+    void nav_select();
+    void nav_back();
+
+    // Rebuilds the current page rows from the trainer builder before drawing.
+    void set_page_builder(std::function<MenuPage(const std::string& menu_id)> builder);
+    void reset_to_root();
+
+    // Renders the menu + toast + optional speedometer directly onto ImDrawList.
+    void render(ImDrawList* dl, float screen_w, float screen_h,
+                ImFont* title_font, ImFont* body_font, ImFont* bold_font,
+                const HudState& hud, float dt_sec);
+
+    [[nodiscard]] const std::string& current_menu_id() const noexcept { return current_menu_id_; }
+    [[nodiscard]] int selected_index() const noexcept { return selected_index_; }
+
+private:
+    void ensure_page_loaded();
+    [[nodiscard]] bool is_selectable(int index) const noexcept;
+    void clamp_selection();
+    void enter_submenu(const std::string& target_id);
+    void step_row_horizontal(int delta);
+
+    MenuSettings settings_{};
+    bool open_ = false;
+    std::string current_menu_id_ = "main";
+    std::vector<std::string> nav_stack_;
+    std::unordered_map<std::string, int> last_selected_;
+    int selected_index_ = 0;
+    int scroll_offset_ = 0;
+    float smooth_sel_y_ = -1.0f;
+
+    std::function<MenuPage(const std::string&)> page_builder_;
+    MenuPage active_page_{};
+
+    std::string toast_text_;
+    double toast_remaining_sec_ = 0.0;
+};
+
+} // namespace vise_menu
