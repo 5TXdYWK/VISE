@@ -13,6 +13,39 @@ to advance two host ticks. For a manual edit, save the temporary script
 whose path the demo prints, then press Enter. The demo removes its temporary
 script on exit and leaves the packaged examples available.
 
+## Build an external SDK consumer
+
+The ZIP includes the public headers in `include`, relocatable CMake files in
+`lib/cmake/VISE`, the C11 and C++20 samples in `examples/sdk-consumer`, and the
+explicit-path offline loader `bin/vise-sdk-host.exe`.
+
+From any PowerShell folder, set `$kit` to the absolute extracted path and
+copy the example into a fresh project directory:
+
+```powershell
+$kit = 'C:\your path\VISE-Offline-Luau-0.1.0-windows-x64'
+Copy-Item -LiteralPath "$kit\examples\sdk-consumer" -Destination '.\my consumer' -Recurse
+cmake -S 'my consumer' -B 'my consumer build' -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=$kit"
+cmake --build 'my consumer build' --config Release
+$modules = (Resolve-Path -LiteralPath '.\my consumer build\modules\Release').Path
+& "$kit\bin\vise-sdk-host.exe" "$modules\sdk_c.asi"
+& "$kit\bin\vise-sdk-host.exe" "$modules\sdk_cpp.asi"
+```
+
+The host takes one absolute path to a trusted native module. Each example
+logs init, two ticks, and shutdown. CMake consumers use
+`find_package(VISE 0.1 CONFIG REQUIRED)` and link `vise::sdk` for C or
+`vise::sdk_cpp` for the C++20 wrapper. Link `vise::luau_host_api` when using
+the Luau-specific host header. These header targets carry no runtime library.
+The package version follows the 0.1 release line. The runtime C ABI is
+1.0, with an exact major match, compatible host minor, and size-tagged tables.
+The C++ wrapper still uses the C ABI at module boundaries. The included
+loader and examples are verified on Windows x64.
+
+To install only the headers, CMake config, and examples from source, run
+`cmake -S . -B build/sdk` in a fresh build directory and
+`cmake --install build/sdk --prefix "C:/your path/VISE SDK"`.
+
 ## Host and script API
 
 Enable `VISE_BUILD_LUAU_PLUGIN=ON` to build `vise-luau.asi`, or enable
@@ -68,6 +101,7 @@ from an explicit path and can watch the extracted `examples` directory.
 To repeat the Windows Release CI archive check locally, run:
 
 ```powershell
-./scripts/verify-offline-luau-package.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -BuiltPlugin build/package/plugins/luau/Release/vise-luau.asi -BuiltDemo build/package/hosts/offline-demo/Release/vise-offline-demo.exe
+./scripts/verify-offline-luau-package.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -BuiltPlugin build/package/plugins/luau/Release/vise-luau.asi -BuiltDemo build/package/hosts/offline-demo/Release/vise-offline-demo.exe -BuiltSdkHost build/package/hosts/offline-demo/Release/vise-sdk-host.exe
 ./scripts/smoke-offline-luau-demo.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent build/package/dist -VerifyStaticRuntime
+./scripts/smoke-offline-sdk-consumer.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent (Split-Path -Parent (Get-Location).Path)
 ```

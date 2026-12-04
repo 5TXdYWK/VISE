@@ -29,12 +29,7 @@ if(VISE_BUILD_LUAU_TESTS AND NOT VISE_BUILD_HOSTS)
     message(FATAL_ERROR "VISE_BUILD_LUAU_TESTS requires VISE_BUILD_HOSTS")
 endif()
 
-add_library(vise_sdk INTERFACE)
-add_library(vise::sdk ALIAS vise_sdk)
-target_include_directories(vise_sdk INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/sdk/include>
-    $<INSTALL_INTERFACE:include>
-)
+add_subdirectory(sdk)
 
 function(vise_add_subdir flag dir)
     if(NOT ${flag})

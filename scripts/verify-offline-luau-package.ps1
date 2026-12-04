@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$Archive,
     [Parameter(Mandatory = $true)][string]$BuiltPlugin,
-    [Parameter(Mandatory = $true)][string]$BuiltDemo
+    [Parameter(Mandatory = $true)][string]$BuiltDemo,
+    [Parameter(Mandatory = $true)][string]$BuiltSdkHost
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +50,7 @@ $prefix = $archiveFile.BaseName + '/'
 $expected = @(
     'bin/vise-luau.asi'
     'bin/vise-offline-demo.exe'
+    'bin/vise-sdk-host.exe'
     'include/vise.h'
     'include/vise.hpp'
     'include/vise_luau.h'
@@ -58,6 +60,12 @@ $expected = @(
     'examples/hello.luau'
     'examples/demo/original.luau'
     'examples/demo/edited.luau'
+    'examples/sdk-consumer/CMakeLists.txt'
+    'examples/sdk-consumer/plugin.c'
+    'examples/sdk-consumer/plugin.cpp'
+    'lib/cmake/VISE/VISEConfig.cmake'
+    'lib/cmake/VISE/VISEConfigVersion.cmake'
+    'lib/cmake/VISE/VISETargets.cmake'
 )
 $zip = [System.IO.Compression.ZipFile]::OpenRead($archiveFile.FullName)
 try {
@@ -69,6 +77,7 @@ try {
 
     Confirm-PackagedX64Binary -Entry ($zip.GetEntry($prefix + 'bin/vise-luau.asi')) -BuiltPath $BuiltPlugin
     Confirm-PackagedX64Binary -Entry ($zip.GetEntry($prefix + 'bin/vise-offline-demo.exe')) -BuiltPath $BuiltDemo
+    Confirm-PackagedX64Binary -Entry ($zip.GetEntry($prefix + 'bin/vise-sdk-host.exe')) -BuiltPath $BuiltSdkHost
 } finally {
     $zip.Dispose()
 }

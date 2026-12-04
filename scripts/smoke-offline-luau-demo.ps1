@@ -48,7 +48,8 @@ $package = Join-Path $extraction $archiveFile.BaseName
 $demo = Join-Path $package 'bin/vise-offline-demo.exe'
 if ($VerifyStaticRuntime) {
     $plugin = Join-Path $package 'bin/vise-luau.asi'
-    Confirm-StaticRuntime -Binaries $demo, $plugin
+    $sdkHost = Join-Path $package 'bin/vise-sdk-host.exe'
+    Confirm-StaticRuntime -Binaries $demo, $plugin, $sdkHost
 }
 
 Push-Location -LiteralPath $parent.FullName
