@@ -22,8 +22,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_LUAU_TESTS=ON
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON
       - name: Build
         run: cmake --build build --config ${{ matrix.config }} --parallel 4
       - name: Test
         run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure --no-tests=error
+      - name: Package and verify offline Luau
+        if: matrix.config == 'Release'
+        run: |
+          cpack --config build/CPackConfig.cmake -C Release -B build/dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem -LiteralPath 'build/dist' -Filter 'VISE-Offline-Luau-*-windows-x64.zip' -File)
+          if ($packages.Count -ne 1) { throw 'Expected one Windows x64 offline Luau ZIP' }
+          ./scripts/verify-offline-luau-package.ps1 -Archive $packages[0].FullName -BuiltPlugin build/plugins/luau/Release/vise-luau.asi

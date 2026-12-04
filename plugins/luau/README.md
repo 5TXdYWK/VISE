@@ -48,3 +48,9 @@ cpack --config build/package/CPackConfig.cmake -C Release -B build/package/dist
 The ZIP includes `bin/vise-luau.asi`, C and C++ headers, the Luau example,
 and the VISE and Luau licenses. A cooperating offline host loads the module
 from an explicit path and can watch the extracted `examples` directory.
+
+To repeat the Windows Release CI archive check locally, run:
+
+```powershell
+./scripts/verify-offline-luau-package.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -BuiltPlugin build/package/plugins/luau/Release/vise-luau.asi
+```
