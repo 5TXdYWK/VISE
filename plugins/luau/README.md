@@ -34,3 +34,17 @@ safepoints per init or resume. Source is capped at 64 KiB. Log output is
 bounded to 16 lines of 256 bytes per script tick and 16 buffered init lines.
 The VM starts with only the documented bindings. The safepoint budget
 covers interpreted execution. The C++ compiler uses the source size limit.
+
+## Build a Windows x64 package
+
+From the repository root with Visual Studio 2022 and CMake:
+
+```powershell
+cmake -S . -B build/package -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_LUAU_PLUGIN=ON
+cmake --build build/package --config Release --parallel 4
+cpack --config build/package/CPackConfig.cmake -C Release -B build/package/dist
+```
+
+The ZIP includes `bin/vise-luau.asi`, C and C++ headers, the Luau example,
+and the VISE and Luau licenses. A cooperating offline host loads the module
+from an explicit path and can watch the extracted `examples` directory.

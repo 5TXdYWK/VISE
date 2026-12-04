@@ -34,3 +34,21 @@ if(MSVC)
 else()
     target_compile_options(vise_luau_plugin PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+if(VISE_BUILD_LUAU_PLUGIN)
+    install(TARGETS vise_luau_plugin
+        RUNTIME DESTINATION bin
+        LIBRARY DESTINATION bin
+    )
+    install(FILES
+        "${PROJECT_SOURCE_DIR}/sdk/include/vise.h"
+        "${PROJECT_SOURCE_DIR}/sdk/include/vise.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/vise_luau.h"
+        DESTINATION include
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/README.md" DESTINATION .)
+    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME VISE.txt)
+    install(FILES "${vise_luau_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses RENAME Luau.txt)
+    install(FILES "${PROJECT_SOURCE_DIR}/scripts/examples/hello.lua"
+        DESTINATION examples RENAME hello.luau)
+endif()
