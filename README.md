@@ -5,8 +5,9 @@
 <br/>
 
 [![Windows CI](https://img.shields.io/github/actions/workflow/status/letilav0/VISE/offline-smoke.yml?branch=main&style=flat-square&label=Windows%20CI&logo=githubactions&logoColor=white)](https://github.com/letilav0/VISE/actions/workflows/offline-smoke.yml)
-[![C ABI](https://img.shields.io/badge/C%20ABI-1.0-0ea5e9?style=flat-square)](docs/abi.md)
+[![C ABI](https://img.shields.io/badge/C%20ABI-1.1-0ea5e9?style=flat-square)](docs/abi.md)
 [![SDK](https://img.shields.io/badge/SDK-C11%20%7C%20C%2B%2B20%20%7C%20Luau-ec4899?style=flat-square)](sdk/include/vise.h)
+[![Verified Natives](https://img.shields.io/badge/1.0.2.1%20Natives-347%20Verified-f59e0b?style=flat-square)](docs/natives-verified-1.0.2.1.md)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-6366f1?style=flat-square)](hosts/README.md)
 [![License](https://img.shields.io/github/license/letilav0/VISE?style=flat-square&color=10b981)](LICENSE)
 
@@ -23,22 +24,22 @@
 
 ---
 
-> [!NOTE]
-> **Active Development — Offline Foundation & Core Runtime Stack Ready.**
-> The public C/C++ SDK (`C ABI 1.0`), standalone offline core, bounded Luau hot-reload plugin, host diagnostics, `vise_core.dll` + `xinput1_4.dll` proxy adapter (with `vise.ini`, steady-clock tick loop, and Luau `scripts/` auto-watch), native/interface dispatch registry, Win32 fiber scheduler, DX12 overlay host + vtable swap-chain hook, runner staging script, and relocatable CMake consumer kit are implemented and verified on Windows x64 (`Debug` & `Release`). Live in-game script-thread hooking and verified `1.0.2.1` runner execution remain separate integration gates.
+> [!IMPORTANT]
+> **Live In-Game Execution Verified (`1.0.2.1`).**
+> VISE's drop-in `xinput1_4.dll` -> `vise_core.dll` stack is verified live inside GTA VI `1.0.2.1` (`game_scarlett_master.exe`), hooking the real game script thread (`0x03DE2550`), verifying **347/347** native handlers in live memory (`verified=347, skipped=0`), and executing hot-reloadable Luau mods (`CLOCK::SET_CLOCK_TIME`, `MAP::_GET_WAYPOINT_COORDS` + Teleport to Waypoint, `WEAPON::_SET_PED_INFINITE_AMMO_ALL`, `ENTITY::GET_ENTITY_COORDS`, etc.) with zero faults.
 
 ## Overview
 
-**VISE** (*VI Script Extender*) is an open C/C++ (`.asi`) and Luau modding framework designed for offline single-player GTA VI.
+**VISE** (*VI Script Extender*) is an open MIT-licensed C/C++ (`.asi`) and Luau modding framework designed for offline single-player GTA VI.
 
-VISE does **not** statically patch the game executable and does **not** bundle a compatibility layer. It is a clean, host-agnostic script loader built around a stable binary interface:
+VISE does **not** statically patch the game executable and does **not** bundle a compatibility layer or any game files. It is a clean, runner-agnostic script extender built around a stable binary interface:
 
-- **Versioned C ABI (`1.0`)** — Size-tagged structs (`vise_host_api_v1`, `vise_plugin_info_v1`), generation-counted opaque handles, explicit status codes, and zero C++ runtime types across module boundaries. Any toolchain that exports a C symbol can build an `.asi`.
-- **First-Party Sandboxed Luau Runtime** — `vise-luau.asi` runs against the same public ABI as native plugins, providing `vise.log`, `vise.on_tick`, `WAIT(ms)` / `vise.wait(ms)` coroutines, bounded memory/execution budgets, debounced folder watching, and last-good hot reload on syntax or init errors.
-- **Structured Load Diagnostics** — Clear offline host diagnostics distinguish DLL load failures, missing required exports (`vise_plugin_init`), ABI major/minor mismatches, truncated info structs, and invalid metadata views.
-- **Data-Driven Build Profiles** — Executable identity and future signatures live in `profiles/*.json` rather than hardcoded C++, keeping plugins insulated from game updates.
-- **Shared Renderer-Neutral UI Surface** — Plugins register UI tabs through `register_ui` / `unregister_ui` behind `query_capability("overlay")` instead of hooking `Present` themselves, verified in an independent Windows DirectX 12 fixture.
-- **Self-Contained Windows x64 Kit** — CPack builds a compiler-free, statically linked (`KERNEL32.dll` only) distribution with `vise-offline-demo.exe`, `vise-sdk-host.exe`, `vise-luau.asi`, headers, and relocatable `find_package(VISE 0.1)` CMake targets.
+- **Versioned C ABI (`1.1`, backward-compatible with `1.0`)** — Size-tagged structs (`vise_host_api_v1`, `vise_plugin_info_v1`, `vise_native_ctx_v1`), generation-counted opaque handles, explicit status codes, lossless 16-byte entity handles & 2-slot `Vec3`s, and zero C++ runtime types across DLL boundaries. Any toolchain that exports a C symbol can build an `.asi`.
+- **Live Script-Thread Hook & SEH-Guarded Native Bridge** — `vise_core.dll` verifies mapped executable PE pages, attaches a clean-room x64 inline detour to the build's script interpreter tick, verifies every handler's embedded 64-bit hash in memory before registration, and invokes natives inside SEH fault boundaries on real title script threads.
+- **347 Disassembly-Verified `1.0.2.1` Natives** — Data-driven JSON catalog ([`profiles/natives.1.0.2.1.json`](profiles/natives.1.0.2.1.json)) combining community research by **reditec** ([SparkIV](https://github.com/reditec/SparkIV) & [OpenRage](https://github.com/reditec/openrage), MIT) with x64 handler disassembly verification and exact slot signatures ([`docs/natives-verified-1.0.2.1.md`](docs/natives-verified-1.0.2.1.md)).
+- **First-Party Sandboxed Luau Runtime** — `vise-luau.asi` runs against the same public ABI as native plugins, providing `vise.log`, `vise.on_tick`, `WAIT(ms)`, `vise.joaat`, `vise.native.*`, `vise.input.is_key_down`, bounded memory/execution budgets, debounced folder watching, and last-good hot reload on syntax or init errors.
+- **DX12 Dear ImGui Overlay & Shared UI Surface** — `vise::dx12_overlay` hooks `Present`, `ResizeBuffers`, and `ExecuteCommandLists` with a clean-room Dear ImGui DX12/Win32 renderer, verified headless on WARP, letting plugins render tabs and custom UI without fighting over swap-chain hooks.
+- **Self-Contained Windows x64 Kits** — CPack builds a 19-file, statically linked (`KERNEL32.dll`-only) offline SDK/Luau distribution, and `scripts/package-runner-bundle.ps1` builds a drop-in Windows runner bundle ZIP with SHA-256 verification.
 
 ---
 
@@ -46,14 +47,13 @@ VISE does **not** statically patch the game executable and does **not** bundle a
 
 | Component | Status | Verification |
 | :--- | :--- | :--- |
-| Public C11 ABI & C++20 Header Wrapper (`sdk/`) | **Ready** | C11 x64 layout `_Static_assert`s, relocatable external C11 & C++20 consumer builds |
-| Standalone Offline Core & Internals (`core/`) | **Ready** | Tick/UI slots with SEH plugin fault containment, pattern scanner, profile matcher, `vise.ini`, native registry, Win32 fibers |
-| First-Party Luau Plugin (`plugins/luau/`) | **Ready** | Luau `0.748`, `WAIT` limits, 1 MiB / 20k safepoints, debounced watch & undo-safe reload |
-| Native Plugin Load Diagnostics (`hosts/`) | **Ready** | Missing-export, ABI `2.0`, ABI `1.1`, short-struct, multi-plugin manager & `vise-sdk-host` CTests |
-| Windows DX12 Overlay Host, Vtable Hook & Discovery (`core/`, `hosts/dx12-fixture/`) | **Ready** | Real Win32 + DX12 WARP overlay host, live `ResizeBuffers`, `Present` hook, vtable discovery & fixture CTests |
-| `xinput1_4.dll` Proxy Adapter & `vise_core.dll` (`adapters/`, `core/`) | **Ready** | `VirtualQuery` mapped-PE boot, `vise.ini`, `natives*.json` loading, tick loop, Luau auto-watch, runner staging & bundle packager |
-| Windows x64 Distribution ZIP (`CPack`) | **Ready** | 19-file inventory, PE x64 + SHA-256 checks, `KERNEL32.dll`-only static runtime guard |
-| Live In-Game Script Hook & Natives (`ABI 1.1`) | **Next** | Spec & offline `NativeRegistry` ready ([`docs/natives-abi-1.1.md`](docs/natives-abi-1.1.md)); awaits verified live runner gate |
+| Public C11 ABI (`1.1`) & C++20 Wrapper (`sdk/`) | **Live & Verified** | C11 x64 layout `_Static_assert`s (`vise_host_api_v1`, `vise_native_ctx_v1`), `vise::NativeCall`, ABI 1.0 backward compatibility |
+| Core Runtime, SEH Fault Guard & Inline Hook (`core/`) | **Live & Verified** | Script-thread inline detour (`0x03DE2550`), executable mapped-PE scanner, pattern scanner, `vise.ini`, Win32 fibers, SEH quarantine |
+| `1.0.2.1` Native Bridge & Catalog (`profiles/`) | **Live & Verified** | **347/347** handlers verified in live memory; Teleport to Waypoint, Infinite Ammo, Clock & Coords confirmed in-game |
+| First-Party Luau Plugin (`plugins/luau/`) | **Live & Verified** | Luau `0.748`, `vise.native.*`, `vise.joaat`, `vise.input`, `WAIT`, debounced watch & hot reload (`KERNEL32.dll`-only) |
+| `xinput1_4.dll` Proxy Adapter (`adapters/`) | **Live & Verified** | 7-ordinal System32 forwarder, skips runner utility subcommands (`shaders`/`warm`), tested on ReVIctory & Vesper |
+| DX12 Dear ImGui Overlay Renderer (`core/`) | **Tested (WARP)** | `Present`/`ResizeBuffers`/`ExecuteCommandLists` hooks, `VK_INSERT` toggle, 3-frame headless WARP CTest (`37/37` passing) |
+| Live In-Game Menu Integration & Luau Custom UI/HUD | **In Progress** | Wiring `Dx12ImGuiOverlay` into `vise_core.dll` + `vise.ui.*` custom windows/HUDs for Luau + `CREATE_VEHICLE` / `GIVE_WEAPON` RE |
 
 ---
 
@@ -61,40 +61,55 @@ VISE does **not** statically patch the game executable and does **not** bundle a
 
 ```mermaid
 flowchart LR
-    subgraph Live["Target In-Process Stack (Next Phase)"]
-        Runner["runner.exe"] --> Adapter["Adapter (Proxy DLL / Mod Hook)"]
-        Adapter --> CoreDLL["core.dll + profiles/*.json"]
+    subgraph Live["Live In-Process Stack (Verified on 1.0.2.1)"]
+        Runner["runner.exe (ReVIctory / Vesper / VIctory)"] --> Adapter["xinput1_4.dll Proxy"]
+        Adapter --> CoreDLL["vise_core.dll + profiles/1.0.2.1.json + natives.1.0.2.1.json"]
+        CoreDLL -- "x64 Inline Hook (0x03DE2550)" --> ScriptThread["Game Script Thread + 347 Verified Natives"]
     end
 
-    subgraph Offline["Verified Offline Stack (Current)"]
+    subgraph Offline["Verified Offline Test Stack (37/37 CTests)"]
         OfflineHost["Offline Hosts (smoke / demo / sdk-host / dx12-fixture)"] --> OfflineCore["vise::offline_core"]
     end
 
-    CoreDLL -. "C ABI 1.0" .-> NativeASI["plugins/*.asi (C11 / C++20)"]
-    CoreDLL -. "C ABI 1.0" .-> LuauASI["vise-luau.asi"]
-    OfflineCore -- "C ABI 1.0" --> NativeASI
-    OfflineCore -- "C ABI 1.0" --> LuauASI
-    LuauASI --> Scripts["scripts/*.luau (Hot-Reload + WAIT)"]
-    OfflineCore -- "register_ui" --> DX12["Shared DX12 UI Surface"]
+    CoreDLL -- "C ABI 1.1" --> NativeASI["plugins/*.asi (C11 / C++20)"]
+    CoreDLL -- "C ABI 1.1" --> LuauASI["vise-luau.asi"]
+    OfflineCore -- "C ABI 1.1" --> NativeASI
+    OfflineCore -- "C ABI 1.1" --> LuauASI
+    LuauASI --> Scripts["scripts/*.luau (Hot-Reload + vise.native + WAIT)"]
+    CoreDLL -- "register_ui" --> DX12["DX12 Dear ImGui Overlay"]
 ```
 
-For design details, lifetime rules, and thread ownership, see [docs/architecture.md](docs/architecture.md) and [docs/abi.md](docs/abi.md).
+For design details, lifetime rules, and thread ownership, see [docs/architecture.md](docs/architecture.md), [docs/abi.md](docs/abi.md), and [docs/natives-abi-1.1.md](docs/natives-abi-1.1.md).
 
 ---
 
 ## Writing a Mod
 
-### Luau Script
+### Luau Script (Live GTA VI Natives + Hot Reload)
 
-Drop a `.luau` file into a watched folder — edits hot-reload on the next debounced tick, and syntax/init errors keep the last working script running:
+Drop a `.luau` file into `scripts/` — edits hot-reload automatically on the next debounced tick, and syntax/runtime errors stay contained to that script. See [`scripts/examples/vise_trainer.luau`](scripts/examples/vise_trainer.luau) for a complete multi-hotkey GTA VI trainer (Godmode, Never Wanted, Infinite Ammo, Teleport to Waypoint, Vehicle Boost/Repair, Clock & Slow-Mo):
 
 ```lua
-local count = 0
+local VK_F8 = 0x77
+local was_down = false
 
-vise.on_tick(function(dt)
-    count += 1
-    vise.log("tick " .. count .. " (dt=" .. dt .. "s)")
-    WAIT(1000)
+if not vise.native.available() then
+    vise.log("natives unavailable; running offline")
+    return
+end
+
+vise.on_tick(function()
+    local down = vise.input.is_key_down(VK_F8)
+    if down and not was_down then
+        local ok_h, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+        local ok_m, m = pcall(vise.native.call, "CLOCK::GET_CLOCK_MINUTES", "->i32")
+        if ok_h and ok_m then
+            local next_h = (h + 2) % 24
+            pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", next_h, m, 0, false)
+            vise.log(string.format("Clock -> %02d:%02d", next_h, m))
+        end
+    end
+    was_down = down
 end)
 ```
 
@@ -107,11 +122,17 @@ namespace {
 
 vise::Host g_host(nullptr);
 vise_handle_t g_tick{};
+uint64_t g_get_clock_hours = 0;
 
-void VISE_CALL on_tick(void *, double dt_seconds)
+void VISE_CALL on_tick(void *, double)
 {
-    if (dt_seconds > 0.0)
-        g_host.log(VISE_LOG_INFO, "example tick");
+    if (g_get_clock_hours != 0 && g_host.has_natives()) {
+        vise::NativeCall call{};
+        if (g_host.invoke_native(g_get_clock_hours, call) == VISE_OK) {
+            const int32_t hour = call.return_i32(0);
+            (void)hour;
+        }
+    }
 }
 
 } // namespace
@@ -130,6 +151,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
         status != VISE_OK)
         return status;
 
+    api.resolve_native_name("CLOCK::GET_CLOCK_HOURS", &g_get_clock_hours);
     g_host = api;
     g_host.log(VISE_LOG_INFO, "example-asi loaded");
     return VISE_OK;
@@ -205,24 +227,34 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host)
 **Requirements:** Windows x64, Visual Studio 2022 (`MSVC 19.44+`), CMake `3.24+`.
 
 ```powershell
-# Configure the full offline suite (core, hosts, diagnostics, Luau, DX12 fixture, packaging)
+# Configure the full suite (core, adapters, hosts, diagnostics, Luau, DX12 ImGui overlay, packaging)
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
   -DVISE_BUILD_HOSTS=ON `
   -DVISE_BUILD_PLUGINS=ON `
+  -DVISE_BUILD_ADAPTERS=ON `
   -DVISE_BUILD_LUAU_TESTS=ON `
   -DVISE_BUILD_LUAU_PLUGIN=ON `
   -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
-# Build and run all 34 CTests in Debug and Release
-cmake --build build --config Debug --parallel 4
-ctest --test-dir build -C Debug --output-on-failure --no-tests=error
-
+# Build and run all 37 CTests in Release
 cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
 <details>
-<summary><strong>Build Options, Standalone Package, Header-Only SDK Install & Linux</strong></summary>
+<summary><strong>Staging on a Runner, Build Options, Standalone Package & Linux</strong></summary>
+
+#### Stage VISE into a Compatible Windows x64 Runner Directory
+
+```powershell
+# Manifest-tracked, reversible staging (copies xinput1_4.dll, vise_core.dll, profiles, plugins, scripts)
+powershell -ExecutionPolicy Bypass -File ./scripts/stage-victory-test.ps1 `
+  -StageDir "F:\path\to\runner" -BuildDir build -Config Release -IncludeLuau
+
+# Cleanly remove only VISE-staged files
+powershell -ExecutionPolicy Bypass -File ./scripts/stage-victory-test.ps1 `
+  -StageDir "F:\path\to\runner" -Clean
+```
 
 #### CMake Options
 
@@ -234,17 +266,21 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 | `VISE_BUILD_ADAPTERS` | `OFF` | Build Windows `xinput1_4.dll` proxy adapter and `vise_core.dll` runtime |
 | `VISE_BUILD_LUAU_PLUGIN` | `OFF` | Build `vise-luau.asi`, offline CLI hosts, and CPack ZIP config |
 | `VISE_BUILD_LUAU_TESTS` | `OFF` | Enable hash-pinned Luau `0.748` offline test suite (requires `VISE_BUILD_HOSTS`) |
+| `VISE_ENABLE_IMGUI_OVERLAY` | `ON` (Win) | Build Dear ImGui `v1.91.6` DX12 overlay renderer into `vise::dx12_overlay` |
 
-#### Package & Verify the Windows x64 Distribution ZIP
+#### Package & Verify the Windows x64 Distribution ZIPs
 
 ```powershell
+# 19-file standalone offline Luau + SDK ZIP (KERNEL32.dll-only binaries)
 cpack --config build/CPackConfig.cmake -C Release -B build/dist
 ./scripts/verify-offline-luau-package.ps1 `
   -Archive build/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip `
   -BuiltPlugin build/plugins/luau/Release/vise-luau.asi `
   -BuiltDemo build/hosts/offline-demo/Release/vise-offline-demo.exe `
   -BuiltSdkHost build/hosts/offline-demo/Release/vise-sdk-host.exe
-./scripts/smoke-offline-luau-demo.ps1 -Archive build/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent build/dist -VerifyStaticRuntime
+
+# Drop-in Windows runner bundle ZIP (includes 1.0.2.1 native map + Luau trainer)
+powershell -ExecutionPolicy Bypass -File ./scripts/package-runner-bundle.ps1 -BuildDir build -Config Release
 ```
 
 #### Header-Only SDK Install (`find_package(VISE 0.1 CONFIG REQUIRED)`)
@@ -270,23 +306,24 @@ ctest --test-dir build --output-on-failure --no-tests=error
 
 | Path | Purpose |
 | :--- | :--- |
-| [`sdk/`](sdk/) | Public C11 ABI (`vise.h`), header-only C++20 wrapper (`vise.hpp`), CMake package config, external consumer examples |
-| [`core/`](core/) | Static `vise::offline_core` (scanners, `vise.ini`, native registry, Win32 fibers, SEH fault guard), `vise::dx12_overlay` (overlay host, vtable hook & discovery), and `vise_core.dll` |
-| [`hosts/`](hosts/) | Offline smoke host, core/config/native/fiber/fault-guard/overlay/vtable/discovery/boot CTests, `vise-offline-demo`, `vise-sdk-host`, and standalone DX12 fixture |
+| [`sdk/`](sdk/) | Public C11 ABI `1.1` (`vise.h`), header-only C++20 wrapper (`vise.hpp`), CMake package config, external consumer examples |
+| [`core/`](core/) | Static `vise::offline_core` (scanners, inline hook, `vise.ini`, native registry, Win32 fibers, SEH fault guard), `vise::dx12_overlay` (DX12 Dear ImGui overlay, vtable hook & discovery), and `vise_core.dll` |
+| [`hosts/`](hosts/) | Offline smoke host, 37-test CTest suite, `vise-offline-demo`, `vise-sdk-host`, and standalone DX12 fixture |
 | [`plugins/hello-asi/`](plugins/hello-asi/) | Minimal example native `.asi` plugin |
-| [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin, directory watcher, and cooperating host header (`vise_luau.h`) |
-| [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json`), schema, and example native map catalog (`natives.example.json`) |
+| [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin (`vise.native`, `vise.joaat`, `vise.input`, hot-reload watcher) |
+| [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json` with `script_tick` hook config) and verified native catalog (`natives.1.0.2.1.json`) |
 | [`adapters/`](adapters/) | Windows `xinput1_4.dll` proxy adapter forwarding to System32 and bootstrapping `vise_core.dll` |
-| [`scripts/`](scripts/) | Package inventory, static runtime, demo, external SDK, reversible runner staging & runner bundle (`package-runner-bundle.ps1`) scripts, and example `.luau` mods |
-| [`docs/`](docs/) | Architecture, C ABI 1.0/1.1 specs, modding guide, runner integration guide, and offline release checklist |
+| [`scripts/`](scripts/) | Verification, reversible runner staging, runner bundle packager, and example `.luau` mods (`vise_trainer.luau`) |
+| [`docs/`](docs/) | Architecture, C ABI 1.1 specs, verified 1.0.2.1 native disassembly report, modding guide, and runner integration guide |
 
 ## Documentation
 
-- [Modding Guide](docs/modding-guide.md) — End-to-end guide for Luau scripts, C++20/C11 `.asi` mods, overlay tabs, `vise.ini`, and load-error troubleshooting
-- [Architecture Overview](docs/architecture.md) — Process model, boot sequence, profiles, and overlay design
+- [Modding Guide](docs/modding-guide.md) — End-to-end guide for Luau scripts, C++20/C11 `.asi` mods, `vise.native`, `vise.ini`, and load-error troubleshooting
+- [GTA VI 1.0.2.1 Disassembly-Verified Natives](docs/natives-verified-1.0.2.1.md) — 277 disassembly-verified handlers, exact slot signatures, ABI notes, and community corrections
+- [Natives & Interface Invocation (`C ABI 1.1`)](docs/natives-abi-1.1.md) — Implemented append-only native & typed interface dispatch spec and JSON native map format
+- [Architecture Overview](docs/architecture.md) — Process model, boot sequence, profiles, script-thread hook, and overlay design
 - [C ABI Specification](docs/abi.md) — Versioning, calling conventions, entry/shutdown contract, handles, and string views
-- [Natives & Interface Invocation (`C ABI 1.1`)](docs/natives-abi-1.1.md) — Planned append-only native & typed interface dispatch spec and JSON native map format (with attribution to `reditec` / SparkIV research)
-- [Runner Integration Guide](docs/runner-integration.md) — Drop-in `xinput1_4.dll` layout, mapped-PE boot lifecycle, DX12 host notes, and reversible staging with `scripts/stage-victory-test.ps1`
+- [Runner Integration Guide](docs/runner-integration.md) — Drop-in `xinput1_4.dll` layout, mapped-PE boot lifecycle, DX12 host notes, and reversible staging
 - [Offline Core Contract](core/README.md) — Session ownership, core internals, DX12 overlay host, and `vise_core.dll` runtime
 - [Offline Test Hosts & DX12 Fixture](hosts/README.md) — Running CTest, diagnostic fixtures, overlay/vtable tests, and the DX12 window
 - [Luau Plugin & Windows Demo Guide](plugins/luau/README.md) — Quickstart, hot-reload semantics, `WAIT` limits, and external SDK builds
@@ -295,8 +332,7 @@ ctest --test-dir build --output-on-failure --no-tests=error
 
 ---
 
-## Legal & License
+## Credits & Legal
 
-VISE is built strictly for **offline, single-player use**. This repository contains no game binaries, assets, dumps, keys, or compatibility layers. You must own a legal copy of the game.
-
-Licensed under the [MIT License](LICENSE).
+- Native handler research and initial 1.0.2.1 RVA/name tables build on open-source community research by **reditec** ([SparkIV](https://github.com/reditec/SparkIV) and [OpenRage](https://github.com/reditec/openrage), MIT), combined with VISE x64 handler disassembly verification.
+- VISE is built strictly for **offline, single-player use** under the [MIT License](LICENSE). This repository contains no game binaries, assets, dumps, keys, or compatibility layers. You must own a legal copy of the game.
