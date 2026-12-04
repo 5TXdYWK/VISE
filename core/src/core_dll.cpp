@@ -1,5 +1,6 @@
 #include <vise/core_config.hpp>
 #include <vise/core_runtime.h>
+#include <vise/native_registry.hpp>
 #include <vise/offline_core.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
@@ -17,6 +18,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -109,23 +111,79 @@ std::string format_config_summary(const vise::core::CoreConfig& config)
            "' scripts_dir='" + config.scripts_dir + "'";
 }
 
+char8_t to_ascii_lower(char8_t ch) noexcept
+{
+    if (ch >= u8'A' && ch <= u8'Z')
+        return static_cast<char8_t>(ch - u8'A' + u8'a');
+    return ch;
+}
+
 bool has_json_extension(const std::filesystem::path& path)
 {
     const auto ext = path.extension().u8string();
     if (ext.size() != 5u)
         return false;
 
-    const auto to_ascii_lower = [](char8_t ch) noexcept -> char8_t {
-        if (ch >= u8'A' && ch <= u8'Z')
-            return static_cast<char8_t>(ch - u8'A' + u8'a');
-        return ch;
-    };
-
     return ext[0] == u8'.' &&
            to_ascii_lower(ext[1]) == u8'j' &&
            to_ascii_lower(ext[2]) == u8's' &&
            to_ascii_lower(ext[3]) == u8'o' &&
            to_ascii_lower(ext[4]) == u8'n';
+}
+
+bool is_native_map_filename(const std::filesystem::path& path)
+{
+    constexpr std::u8string_view prefix = u8"natives";
+    const auto filename = path.filename().u8string();
+    if (filename.size() < prefix.size())
+        return false;
+
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        if (to_ascii_lower(filename[i]) != prefix[i])
+            return false;
+    }
+    return true;
+}
+
+bool read_native_map_file(const std::filesystem::path& path,
+                          std::string& out_contents,
+                          std::string& out_error)
+{
+    constexpr std::size_t max_native_map_bytes = 16u * 1024u * 1024u;
+
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        out_error = "native map path is a directory";
+        return false;
+    }
+
+    std::ifstream stream(path, std::ios::in | std::ios::binary);
+    if (!stream.is_open()) {
+        out_error = "failed to open native map file";
+        return false;
+    }
+
+    out_contents.clear();
+    std::array<char, 4096> buffer{};
+    while (stream) {
+        stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = stream.gcount();
+        if (count > 0) {
+            const auto chunk_size = static_cast<std::size_t>(count);
+            if (out_contents.size() > max_native_map_bytes - chunk_size) {
+                out_error = "native map file exceeds maximum supported size";
+                return false;
+            }
+            out_contents.append(buffer.data(), chunk_size);
+        }
+    }
+
+    if (stream.bad()) {
+        out_error = "failed to read native map file";
+        return false;
+    }
+
+    return true;
 }
 
 std::optional<std::filesystem::path> module_directory(HMODULE module)
@@ -383,9 +441,38 @@ private:
                       return lhs.path.u8string() < rhs.path.u8string();
                   });
 
+        std::size_t native_map_files_loaded = 0u;
+        std::size_t native_map_entries_loaded = 0u;
+
         for (const auto& candidate : candidates) {
-            auto result = vise::core::load_profile_file(candidate.path);
             const std::string filename = path_to_utf8(candidate.path.filename());
+            if (is_native_map_filename(candidate.path)) {
+                std::string raw_json;
+                std::string io_error;
+                if (!read_native_map_file(candidate.path, raw_json, io_error)) {
+                    log(VISE_LOG_WARN,
+                        "failed to load native map '" + filename + "': " + io_error);
+                    continue;
+                }
+
+                const auto map_result = vise::core::parse_native_map_json(raw_json);
+                if (map_result.error == vise::core::NativeMapError::none) {
+                    ++native_map_files_loaded;
+                    native_map_entries_loaded += map_result.entries.size();
+                    std::string details = "loaded native map";
+                    if (!map_result.build.empty())
+                        details += " build='" + map_result.build + "'";
+                    details += " entries=" + std::to_string(map_result.entries.size()) +
+                               " from '" + filename + "'";
+                    log(VISE_LOG_INFO, details);
+                } else {
+                    log(VISE_LOG_WARN,
+                        "failed to parse native map '" + filename + "': " + map_result.message);
+                }
+                continue;
+            }
+
+            auto result = vise::core::load_profile_file(candidate.path);
             if (result.error == vise::core::ProfileError::none) {
                 log(VISE_LOG_INFO,
                     "loaded profile build='" + result.profile.build +
@@ -398,6 +485,13 @@ private:
                 log(VISE_LOG_WARN,
                     "failed to load profile '" + filename + "': " + result.message);
             }
+        }
+
+        if (native_map_files_loaded > 0u) {
+            log(VISE_LOG_INFO,
+                "native map catalog load complete: files=" +
+                    std::to_string(native_map_files_loaded) +
+                    ", entries=" + std::to_string(native_map_entries_loaded));
         }
 
         if (loaded.empty()) {

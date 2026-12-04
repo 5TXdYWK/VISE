@@ -24,7 +24,8 @@ Windows resolves non-`KnownDLL` imports from the **application directory** (the 
 ├── vise.log                    # Created at runtime by vise_core.dll
 ├── .vise-stage-manifest.json   # Written by stage-victory-test.ps1 for reversible -Clean
 ├── profiles/
-│   └── 1.0.2.1.json            # Title PE identity profile (SizeOfImage + COFF TimeDateStamp)
+│   ├── 1.0.2.1.json            # Title PE identity profile (SizeOfImage + COFF TimeDateStamp)
+│   └── natives.example.json    # Optional vise.native_map.v1 native map catalog example (natives*.json)
 ├── plugins/
 │   ├── hello.asi               # Sample native C++ plugin
 │   └── vise-luau.asi           # Optional first-party Luau runtime (-IncludeLuau)
@@ -62,7 +63,7 @@ victory.exe starts
                  └─ LoadLibraryExW(<StageDir>\vise_core.dll) -> vise_core_bootstrap(<StageDir>)
                       ├─ Open <StageDir>\vise.log
                       ├─ Parse optional <StageDir>\vise.ini (defaults if absent)
-                      ├─ Load <StageDir>\profiles\*.json (e.g. profiles/1.0.2.1.json)
+                      ├─ Load <StageDir>\profiles\*.json (build profiles such as 1.0.2.1.json and natives*.json catalogs)
                       ├─ Poll address space with VirtualQuery until target PE32+ matches
                       ├─ Load <StageDir>\plugins\*.asi in deterministic lexicographical order
                       ├─ If enable_luau_watch & vise-luau.asi loaded: watch <StageDir>\scripts\
@@ -86,7 +87,7 @@ Architectural review of the runner launcher and exception handling confirms no c
 
 - **Working directory independence**: Runner launch scripts (such as `scripts/play.ps1`) set the process working directory to the runner repository root so `victory.toml` is found there, while executing `target/<profile>/victory.exe`. VISE is unaffected because `xinput1_4.dll` resolves its own module directory with `GetModuleFileNameW` and passes that path as `root_dir` to `vise_core_bootstrap`. `vise.ini`, `profiles/`, `plugins/`, `scripts/`, and `vise.log` all resolve relative to `<StageDir>`.
 - **Environment variables**: Launch wrappers clear and set `VICTORY_*` tuning variables (keeping path variables such as `VICTORY_CONFIG`, `VICTORY_GAME_DIR`, `VICTORY_CACHE_DIR`, `VICTORY_DATA_DIR`, and `VICTORY_FIDELITYFX_DIR`). VISE does not consume `VICTORY_*` variables; runtime behavior is configured through `<StageDir>\vise.ini`.
-- **Exception and crash handlers**: The runner registers a Vectored Exception Handler (used both for crash diagnostics and for emulating AMD Zen 2-only instructions on non-AMD CPUs) and an unhandled-exception filter. Because VISE's `VirtualQuery` scanner filters to committed, readable, non-guard pages before inspecting `MZ` headers, routine polling raises no exceptions and does not trigger the runner's crash reporter.
+- **Exception and crash handlers**: The runner registers a Vectored Exception Handler (used both for crash diagnostics and for emulating AMD Zen 2-only instructions on non-AMD CPUs) and an unhandled-exception filter. Because VISE's `VirtualQuery` scanner filters to committed, readable, non-guard pages before inspecting `MZ` headers, routine polling raises no exceptions and does not trigger the runner's crash reporter. Inside `vise::offline::Core`, plugin `init`, `tick`, `ui`, and `shutdown` boundaries are also wrapped with SEH fault containment (`vise::core::invoke_guarded`) so a faulting `.asi` plugin is logged and quarantined without crashing peer plugins or the host.
 - **Process termination safety**: In `xinput1_4.dll`'s `DllMain(DLL_PROCESS_DETACH)`, if `lpv_reserved != nullptr` (process termination), the adapter returns immediately without joining threads or calling `FreeLibrary`, preventing loader-lock deadlocks during runner exit.
 
 ---
@@ -204,6 +205,20 @@ On a clean host shutdown, `vise.log` ends with:
 ```
 
 `-Clean` verifies SHA-256 hashes against `.vise-stage-manifest.json` before removing files, refuses to touch any runner or game files, removes `profiles/`, `plugins/`, and `scripts/` only when empty, and removes `.vise-stage-manifest.json` once clean. Runtime-generated `vise.log` is intentionally left intact for post-run inspection and can be deleted manually when no longer needed.
+
+### 6.5 Packaging a Standalone Runner Bundle ZIP
+
+To produce a self-contained drop-in runner bundle archive (separate from the 19-file offline Luau SDK CPack ZIP), run [`scripts/package-runner-bundle.ps1`](../scripts/package-runner-bundle.ps1):
+
+```powershell
+.\scripts\package-runner-bundle.ps1 `
+    -BuildDir "build/luau-x64" `
+    -Config Release `
+    -OutDir "build/luau-x64/dist" `
+    -IncludeLuau
+```
+
+This creates `build/luau-x64/dist/VISE-Runner-Bundle-0.1.0-windows-x64.zip` containing `xinput1_4.dll`, `vise_core.dll`, `profiles/1.0.2.1.json`, `profiles/natives.example.json`, `plugins/hello.asi`, optional `plugins/vise-luau.asi` + `scripts/reminder.luau`, default `vise.ini`, `README.md`, `licenses/`, and `SHA256SUMS.txt` after verifying x64 PE32+ headers on every packaged binary.
 
 ---
 

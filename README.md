@@ -47,11 +47,11 @@ VISE does **not** statically patch the game executable and does **not** bundle a
 | Component | Status | Verification |
 | :--- | :--- | :--- |
 | Public C11 ABI & C++20 Header Wrapper (`sdk/`) | **Ready** | C11 x64 layout `_Static_assert`s, relocatable external C11 & C++20 consumer builds |
-| Standalone Offline Core & Internals (`core/`) | **Ready** | Tick/UI slots, pattern scanner, profile matcher, `vise.ini`, native registry, Win32 fibers & SEH fault guard |
+| Standalone Offline Core & Internals (`core/`) | **Ready** | Tick/UI slots with SEH plugin fault containment, pattern scanner, profile matcher, `vise.ini`, native registry, Win32 fibers |
 | First-Party Luau Plugin (`plugins/luau/`) | **Ready** | Luau `0.748`, `WAIT` limits, 1 MiB / 20k safepoints, debounced watch & undo-safe reload |
 | Native Plugin Load Diagnostics (`hosts/`) | **Ready** | Missing-export, ABI `2.0`, ABI `1.1`, short-struct, multi-plugin manager & `vise-sdk-host` CTests |
 | Windows DX12 Overlay Host, Vtable Hook & Discovery (`core/`, `hosts/dx12-fixture/`) | **Ready** | Real Win32 + DX12 WARP overlay host, live `ResizeBuffers`, `Present` hook, vtable discovery & fixture CTests |
-| `xinput1_4.dll` Proxy Adapter & `vise_core.dll` (`adapters/`, `core/`) | **Ready** | `VirtualQuery` mapped-PE boot, `vise.ini`, tick loop, Luau auto-watch & reversible runner staging |
+| `xinput1_4.dll` Proxy Adapter & `vise_core.dll` (`adapters/`, `core/`) | **Ready** | `VirtualQuery` mapped-PE boot, `vise.ini`, `natives*.json` loading, tick loop, Luau auto-watch, runner staging & bundle packager |
 | Windows x64 Distribution ZIP (`CPack`) | **Ready** | 19-file inventory, PE x64 + SHA-256 checks, `KERNEL32.dll`-only static runtime guard |
 | Live In-Game Script Hook & Natives (`ABI 1.1`) | **Next** | Spec & offline `NativeRegistry` ready ([`docs/natives-abi-1.1.md`](docs/natives-abi-1.1.md)); awaits verified live runner gate |
 
@@ -213,7 +213,7 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
   -DVISE_BUILD_LUAU_PLUGIN=ON `
   -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
-# Build and run all 33 CTests in Debug and Release
+# Build and run all 34 CTests in Debug and Release
 cmake --build build --config Debug --parallel 4
 ctest --test-dir build -C Debug --output-on-failure --no-tests=error
 
@@ -275,9 +275,9 @@ ctest --test-dir build --output-on-failure --no-tests=error
 | [`hosts/`](hosts/) | Offline smoke host, core/config/native/fiber/fault-guard/overlay/vtable/discovery/boot CTests, `vise-offline-demo`, `vise-sdk-host`, and standalone DX12 fixture |
 | [`plugins/hello-asi/`](plugins/hello-asi/) | Minimal example native `.asi` plugin |
 | [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin, directory watcher, and cooperating host header (`vise_luau.h`) |
-| [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json`) and schema |
+| [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json`), schema, and example native map catalog (`natives.example.json`) |
 | [`adapters/`](adapters/) | Windows `xinput1_4.dll` proxy adapter forwarding to System32 and bootstrapping `vise_core.dll` |
-| [`scripts/`](scripts/) | Package inventory, static runtime, demo, external SDK, reversible runner staging scripts, and example `.luau` mods |
+| [`scripts/`](scripts/) | Package inventory, static runtime, demo, external SDK, reversible runner staging & runner bundle (`package-runner-bundle.ps1`) scripts, and example `.luau` mods |
 | [`docs/`](docs/) | Architecture, C ABI 1.0/1.1 specs, modding guide, runner integration guide, and offline release checklist |
 
 ## Documentation

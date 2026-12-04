@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vise/fault_guard.hpp>
 #include <vise/offline_core.hpp>
 
 #include "offline_module.hpp"
@@ -88,6 +89,9 @@ inline std::string format_start_diagnostic(std::string_view plugin_name,
     case Core::StartFailure::invalid_metadata_view:
         return "plugin '" + name +
                "' returned invalid metadata in vise_plugin_info_v1 (non-empty string view with null pointer)";
+    case Core::StartFailure::plugin_faulted:
+        return "plugin '" + name + "' faulted during vise_plugin_init: " +
+               vise::core::format_fault_report(diagnostic.fault);
     }
 
     return "plugin '" + name + "' initialization failed (vise_plugin_init returned " +
@@ -163,6 +167,7 @@ inline PluginLoadDiagnostic make_start_error(const OfflineModule& module,
     case Core::StartFailure::already_started:
     case Core::StartFailure::host_busy:
     case Core::StartFailure::init_failed:
+    case Core::StartFailure::plugin_faulted:
         result.error = PluginLoadError::init_failed;
         break;
     }

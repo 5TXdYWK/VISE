@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vise.h>
+#include <vise/fault_guard.hpp>
 
 #include <array>
 #include <cstddef>
@@ -29,6 +30,7 @@ public:
         abi_major_mismatch,
         abi_minor_too_new,
         invalid_metadata_view,
+        plugin_faulted,
     };
 
     struct StartDiagnostic {
@@ -41,6 +43,7 @@ public:
         uint16_t reported_abi_major = 0;
         uint16_t reported_abi_minor = 0;
         bool has_reported_abi = false;
+        vise::core::FaultReport fault{};
     };
 
     explicit Core(LogSink sink = nullptr, void* log_context = nullptr,
@@ -72,12 +75,15 @@ public:
         void stop() noexcept;
         const vise_plugin_info_v1* info() const noexcept;
         const StartDiagnostic& start_diagnostic() const noexcept;
+        const vise::core::FaultReport& last_fault() const noexcept;
+        bool faulted() const noexcept;
 
     private:
         friend class Core;
         enum class State { stopped, starting, running, stop_requested, stopping };
 
         void finish(vise_plugin_shutdown_fn shutdown) noexcept;
+        void quarantine() noexcept;
 
         static void VISE_CALL log(void*, vise_log_level_t, vise_str_view_t) noexcept;
         static vise_status_t VISE_CALL register_tick(void*, vise_tick_fn, void*,
@@ -92,6 +98,7 @@ public:
         const vise_host_api_v1 api_;
         vise_plugin_info_v1 info_{};
         StartDiagnostic start_diagnostic_{};
+        vise::core::FaultReport last_fault_{};
         vise_plugin_shutdown_fn shutdown_ = nullptr;
         State state_ = State::stopped;
     };

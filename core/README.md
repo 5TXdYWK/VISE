@@ -23,14 +23,23 @@ during dispatch starts on the next tick. Dispatch during initialization, shutdow
 from another dispatch returns `VISE_ERR_UNAVAILABLE`.
 
 Failed init and incompatible plugin metadata roll back that session's
-registrations. `Core::Plugin::start_diagnostic()` records the reason and
-reported ABI values from the most recent `start()` attempt without retaining
-borrowed plugin pointers. Stop clears the session's callbacks and borrowed metadata
-views. The optional shutdown export runs before callback cleanup. When a callback
-requests its own session stop through the host, the core finishes shutdown
-after that callback returns and skips that session's remaining callbacks.
-Keep the session and loaded module alive until dispatch returns. A stopped
-session can start again.
+registrations. `Core::Plugin::start_diagnostic()` records the reason, reported
+ABI values, and any captured `vise::core::FaultReport` from the most recent
+`start()` attempt without retaining borrowed plugin pointers. Stop clears the
+session's callbacks and borrowed metadata views. The optional shutdown export
+runs before callback cleanup. When a callback requests its own session stop
+through the host, the core finishes shutdown after that callback returns and
+skips that session's remaining callbacks. Keep the session and loaded module
+alive until dispatch returns. A stopped session can start again.
+
+All four plugin entry boundaries (`start()`, tick `dispatch()`, UI
+`dispatch_ui()`, and `shutdown`) execute through `vise::core::invoke_guarded`.
+On Windows, an unhandled OS exception in a plugin is contained without taking
+down the host or peer plugins: `Core::Plugin::last_fault()` and
+`Core::Plugin::faulted()` record the `FaultReport`, `start()` reports
+`Core::StartFailure::plugin_faulted` and rolls back callbacks, and a faulting
+tick or UI callback quarantines the faulting session (clearing its callbacks
+without invoking shutdown) while peer plugins continue running.
 
 The offline host always provides `script_tick` and leaves UI registration
 disabled by default. Constructing `Core` with `enable_overlay = true` enables
@@ -118,11 +127,12 @@ On Windows with `VISE_BUILD_ADAPTERS=ON` (or `VISE_BUILD_HOSTS=ON` and
 the C runtime API declared in `<vise/core_runtime.h>`:
 
 - `vise_core_bootstrap(const wchar_t* root_dir)`: idempotently opens
-  `<root_dir>\vise.log`, parses optional `<root_dir>\vise.ini`, loads
-  `<root_dir>\<profiles_dir>\*.json`, and starts a background worker thread
-  polling `find_mapped_pe_for_profile` at `poll_interval_ms` until a loaded
-  profile matches a mapped PE image. It then loads
-  `<root_dir>\<plugins_dir>\*.asi` via `vise::offline::PluginManager`,
+  `<root_dir>\vise.log`, parses optional `<root_dir>\vise.ini`, loads build
+  profiles (`<root_dir>\<profiles_dir>\*.json`) and `vise.native_map.v1`
+  native map catalogs (`natives*.json`, such as `profiles/natives.example.json`),
+  and starts a background worker thread polling `find_mapped_pe_for_profile` at
+  `poll_interval_ms` until a loaded profile matches a mapped PE image. It then
+  loads `<root_dir>\<plugins_dir>\*.asi` via `vise::offline::PluginManager`,
   optionally binds `vise_luau_watch_directory` to `<root_dir>\<scripts_dir>`
   when `enable_luau_watch` is enabled and `vise-luau.asi` is loaded, and drives
   a steady-clock tick loop at `tick_hz` (clamping elapsed deltas to

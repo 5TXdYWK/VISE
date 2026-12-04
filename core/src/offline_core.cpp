@@ -1,12 +1,155 @@
 #include <vise/offline_core.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string_view>
 #include <utility>
 
 namespace vise::offline {
+
+namespace {
+
+template <std::size_t Capacity>
+class StackTextBuffer {
+public:
+    void append(std::string_view text) noexcept
+    {
+        if (text.empty() || len_ >= Capacity)
+            return;
+        const std::size_t available = Capacity - len_;
+        const std::size_t count = text.size() < available ? text.size() : available;
+        std::copy_n(text.data(), count, data_.data() + len_);
+        len_ += count;
+    }
+
+    void push_back(char ch) noexcept
+    {
+        if (len_ < Capacity)
+            data_[len_++] = ch;
+    }
+
+    void append_hex_u32_fixed(std::uint32_t value) noexcept
+    {
+        static constexpr char digits[] = "0123456789ABCDEF";
+        append("0x");
+        for (std::size_t i = 0u; i < 8u; ++i) {
+            const auto shift = static_cast<unsigned>((7u - i) * 4u);
+            push_back(digits[(value >> shift) & 0x0Fu]);
+        }
+    }
+
+    void append_hex_u64_compact(std::uint64_t value) noexcept
+    {
+        static constexpr char digits[] = "0123456789ABCDEF";
+        append("0x");
+        if (value == 0u) {
+            push_back('0');
+            return;
+        }
+        char buf[16]{};
+        std::size_t count = 0u;
+        while (value != 0u) {
+            buf[count++] = digits[value & 0x0Fu];
+            value >>= 4u;
+        }
+        while (count > 0u)
+            push_back(buf[--count]);
+    }
+
+    vise_str_view_t view() const noexcept
+    {
+        return {data_.data(), len_};
+    }
+
+private:
+    std::array<char, Capacity> data_{};
+    std::size_t len_ = 0u;
+};
+
+void log_fault_message(Core::LogSink sink, void* log_context, std::string_view prefix,
+                       const vise::core::FaultReport& report) noexcept
+{
+    if (!sink)
+        return;
+
+    StackTextBuffer<384> buffer;
+    buffer.append(prefix);
+    buffer.append(vise::core::fault_code_name(report.exception_code));
+    buffer.append(" (");
+    buffer.append_hex_u32_fixed(report.exception_code);
+    buffer.append(") at ");
+
+    std::size_t name_len = 0u;
+    while (name_len < report.module_name.size() && report.module_name[name_len] != '\0')
+        ++name_len;
+
+    if (name_len > 0u) {
+        buffer.append(std::string_view(report.module_name.data(), name_len));
+        buffer.push_back('+');
+        buffer.append_hex_u64_compact(report.module_rva);
+    } else if (report.module_base != 0u) {
+        buffer.append("module(");
+        buffer.append_hex_u64_compact(report.module_base);
+        buffer.append(")+");
+        buffer.append_hex_u64_compact(report.module_rva);
+    } else {
+        buffer.append_hex_u64_compact(report.exception_address);
+    }
+
+    sink(log_context, VISE_LOG_ERROR, buffer.view());
+}
+
+struct StartInvokeContext {
+    vise_plugin_entry_fn entry;
+    const vise_host_api_v1* api;
+    vise_plugin_info_v1* info;
+    vise_status_t status;
+};
+
+void invoke_start_thunk(void* user)
+{
+    auto& ctx = *static_cast<StartInvokeContext*>(user);
+    ctx.status = ctx.entry(ctx.api, ctx.info);
+}
+
+struct TickInvokeContext {
+    vise_tick_fn callback;
+    void* user;
+    double dt_seconds;
+};
+
+void invoke_tick_thunk(void* user)
+{
+    const auto& ctx = *static_cast<const TickInvokeContext*>(user);
+    ctx.callback(ctx.user, ctx.dt_seconds);
+}
+
+struct UiInvokeContext {
+    vise_ui_fn callback;
+    void* user;
+};
+
+void invoke_ui_thunk(void* user)
+{
+    const auto& ctx = *static_cast<const UiInvokeContext*>(user);
+    ctx.callback(ctx.user);
+}
+
+struct ShutdownInvokeContext {
+    vise_plugin_shutdown_fn shutdown;
+    const vise_host_api_v1* api;
+};
+
+void invoke_shutdown_thunk(void* user)
+{
+    const auto& ctx = *static_cast<const ShutdownInvokeContext*>(user);
+    ctx.shutdown(ctx.api);
+}
+
+} // namespace
 
 Core::Core(LogSink sink, void* log_context, bool enable_overlay) noexcept
     : sink_(sink), log_context_(log_context), overlay_enabled_(enable_overlay)
@@ -151,10 +294,16 @@ vise_status_t Core::dispatch(double dt_seconds) noexcept
         if (const auto* slot = find(pending[i])) {
             auto* owner = slot->owner;
             active_callback_owner_ = owner;
-            slot->callback(slot->user, dt_seconds);
+            TickInvokeContext invoke_ctx{slot->callback, slot->user, dt_seconds};
+            const auto report = vise::core::invoke_guarded(invoke_tick_thunk, &invoke_ctx);
             active_callback_owner_ = nullptr;
-            if (owner->state_ == Plugin::State::stop_requested)
+            if (report.faulted) {
+                owner->last_fault_ = report;
+                log_fault_message(sink_, log_context_, "plugin tick faulted: ", report);
+                owner->quarantine();
+            } else if (owner->state_ == Plugin::State::stop_requested) {
                 owner->stop();
+            }
         }
     }
     dispatching_ = false;
@@ -177,10 +326,16 @@ vise_status_t Core::dispatch_ui(UiTabObserver observer, void* observer_context) 
             active_callback_owner_ = owner;
             if (observer)
                 observer(observer_context, {slot->tab_name.data(), slot->tab_name_len});
-            slot->callback(slot->user);
+            UiInvokeContext invoke_ctx{slot->callback, slot->user};
+            const auto report = vise::core::invoke_guarded(invoke_ui_thunk, &invoke_ctx);
             active_callback_owner_ = nullptr;
-            if (owner->state_ == Plugin::State::stop_requested)
+            if (report.faulted) {
+                owner->last_fault_ = report;
+                log_fault_message(sink_, log_context_, "plugin ui faulted: ", report);
+                owner->quarantine();
+            } else if (owner->state_ == Plugin::State::stop_requested) {
                 owner->stop();
+            }
         }
     }
     dispatching_ = false;
@@ -221,7 +376,24 @@ vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry,
     state_ = State::starting;
     core_.lifecycle_active_ = true;
     info_ = {};
-    const auto status = entry(&api_, &info_);
+    last_fault_ = {};
+    StartInvokeContext invoke_ctx{entry, &api_, &info_, VISE_ERR_INTERNAL};
+    const auto fault_report = vise::core::invoke_guarded(invoke_start_thunk, &invoke_ctx);
+    if (fault_report.faulted) {
+        last_fault_ = fault_report;
+        StartDiagnostic diagnostic{};
+        diagnostic.failure = StartFailure::plugin_faulted;
+        diagnostic.status = VISE_ERR_INTERNAL;
+        diagnostic.host_abi_major = api_.abi_major;
+        diagnostic.host_abi_minor = api_.abi_minor;
+        diagnostic.fault = fault_report;
+        start_diagnostic_ = diagnostic;
+        log_fault_message(core_.sink_, core_.log_context_, "plugin init faulted: ", fault_report);
+        finish(nullptr);
+        core_.lifecycle_active_ = false;
+        return VISE_ERR_INTERNAL;
+    }
+    const auto status = invoke_ctx.status;
 
     constexpr auto abi_header_size =
         static_cast<uint32_t>(offsetof(vise_plugin_info_v1, name));
@@ -298,11 +470,28 @@ void Core::Plugin::stop() noexcept
 void Core::Plugin::finish(vise_plugin_shutdown_fn shutdown) noexcept
 {
     state_ = State::stopping;
-    if (shutdown)
-        shutdown(&api_);
+    if (shutdown) {
+        ShutdownInvokeContext invoke_ctx{shutdown, &api_};
+        const auto report = vise::core::invoke_guarded(invoke_shutdown_thunk, &invoke_ctx);
+        if (report.faulted) {
+            last_fault_ = report;
+            log_fault_message(core_.sink_, core_.log_context_, "plugin shutdown faulted: ", report);
+        }
+    }
     core_.clear(*this);
     info_ = {};
     state_ = State::stopped;
+}
+
+void Core::Plugin::quarantine() noexcept
+{
+    if (state_ == State::stopped)
+        return;
+
+    shutdown_ = nullptr;
+    const bool prior = std::exchange(core_.lifecycle_active_, true);
+    finish(nullptr);
+    core_.lifecycle_active_ = prior;
 }
 
 const vise_plugin_info_v1* Core::Plugin::info() const noexcept
@@ -313,6 +502,16 @@ const vise_plugin_info_v1* Core::Plugin::info() const noexcept
 const Core::StartDiagnostic& Core::Plugin::start_diagnostic() const noexcept
 {
     return start_diagnostic_;
+}
+
+const vise::core::FaultReport& Core::Plugin::last_fault() const noexcept
+{
+    return last_fault_;
+}
+
+bool Core::Plugin::faulted() const noexcept
+{
+    return last_fault_.faulted;
 }
 
 void VISE_CALL Core::Plugin::log(void* ctx, vise_log_level_t level, vise_str_view_t message) noexcept

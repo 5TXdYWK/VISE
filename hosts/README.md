@@ -36,7 +36,11 @@ cancellation, slot generation reuse, and non-Windows stubs);
 `vise.offline.core.fault_guard` (`vise_fault_guard_tests`) verifies normal and
 null callbacks, fault report formatting, and Windows SEH isolation for
 access-violation and divide-by-zero faults with module RVA resolution and host
-recovery; and
+recovery; `vise.offline.fault_isolation` (`vise_fault_isolation_tests`, using
+`fault-init.asi` and `fault-tick.asi`) verifies Core SEH fault containment
+across `vise_plugin_init` rollback (`Core::StartFailure::plugin_faulted`),
+quarantine of faulting tick callbacks without invoking shutdown, and survival
+of peer `hello.asi` plugins; and
 `vise.offline.plugin_manager` exercises `hosts/offline_plugin_manager.hpp`
 (`vise::offline::PluginManager`) for deterministic non-recursive `.asi` directory
 loading, per-plugin failure isolation, symbol lookup, shared dispatch, and

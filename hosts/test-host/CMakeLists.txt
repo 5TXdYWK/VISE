@@ -109,6 +109,24 @@ if(TARGET hello_asi)
     )
     vise_offline_warnings(vise_ui_fixture)
 
+    add_library(vise_fault_init_fixture SHARED fault_init_fixture.cpp)
+    target_link_libraries(vise_fault_init_fixture PRIVATE vise::sdk_cpp)
+    set_target_properties(vise_fault_init_fixture PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "fault-init"
+        SUFFIX ".asi"
+    )
+    vise_offline_warnings(vise_fault_init_fixture)
+
+    add_library(vise_fault_tick_fixture SHARED fault_tick_fixture.cpp)
+    target_link_libraries(vise_fault_tick_fixture PRIVATE vise::sdk_cpp)
+    set_target_properties(vise_fault_tick_fixture PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "fault-tick"
+        SUFFIX ".asi"
+    )
+    vise_offline_warnings(vise_fault_tick_fixture)
+
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/fixtures.hpp" CONTENT [=[
 #pragma once
 constexpr auto hello_fixture = u8R"vise($<TARGET_FILE:hello_asi>)vise";
@@ -159,6 +177,25 @@ constexpr auto ui_fixture = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
         vise_offline_warnings(vise_plugin_manager_tests)
         add_test(NAME vise.offline.plugin_manager COMMAND vise_plugin_manager_tests)
         set_tests_properties(vise.offline.plugin_manager PROPERTIES TIMEOUT 15)
+
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/fault_isolation_config.hpp" CONTENT [=[
+#pragma once
+constexpr auto hello_fixture = u8R"vise($<TARGET_FILE:hello_asi>)vise";
+constexpr auto fault_init_fixture = u8R"vise($<TARGET_FILE:vise_fault_init_fixture>)vise";
+constexpr auto fault_tick_fixture = u8R"vise($<TARGET_FILE:vise_fault_tick_fixture>)vise";
+]=])
+
+        add_executable(vise_fault_isolation_tests fault_isolation_tests.cpp)
+        target_include_directories(vise_fault_isolation_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+        target_link_libraries(vise_fault_isolation_tests PRIVATE vise::offline_core ${CMAKE_DL_LIBS})
+        add_dependencies(vise_fault_isolation_tests
+            hello_asi
+            vise_fault_init_fixture
+            vise_fault_tick_fixture
+        )
+        vise_offline_warnings(vise_fault_isolation_tests)
+        add_test(NAME vise.offline.fault_isolation COMMAND vise_fault_isolation_tests)
+        set_tests_properties(vise.offline.fault_isolation PROPERTIES TIMEOUT 15)
     endif()
 endif()
 
