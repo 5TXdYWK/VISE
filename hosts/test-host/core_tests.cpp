@@ -2,6 +2,7 @@
 #include <vise.hpp>
 
 #include <array>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -945,6 +946,533 @@ bool ui_overlay()
     return true;
 }
 
+constexpr uint64_t native_hash_add_i32 = 0x1000000000000001ULL;
+constexpr uint64_t native_hash_echo_handle = 0x1111222233334444ULL;
+constexpr uint64_t native_hash_echo_vec3 = 0x2222333344445555ULL;
+constexpr uint64_t native_hash_echo_f32 = 0x3333444455556666ULL;
+constexpr uint64_t native_hash_echo_bool = 0x4444555566667777ULL;
+constexpr uint64_t native_hash_iface_alias = 0x5555666677778888ULL;
+constexpr uint32_t native_iface_type_id = 0x1A2B3C4Du;
+constexpr uint32_t native_iface_method_slot = 3u;
+
+vise_status_t handler_add_i32(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 2u)
+        return VISE_ERR_INVALID_ARG;
+    const int32_t sum = ctx.arg_i32(0u) + ctx.arg_i32(1u);
+    return ctx.set_return_i32(sum, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+vise_status_t handler_echo_handle(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 2u)
+        return VISE_ERR_INVALID_ARG;
+    if (!ctx.set_return_u64(ctx.arg_u64(0u), 0u) || !ctx.set_return_u64(ctx.arg_u64(1u), 1u))
+        return VISE_ERR_INTERNAL;
+    return VISE_OK;
+}
+
+vise_status_t handler_echo_vec3(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 2u)
+        return VISE_ERR_INVALID_ARG;
+    if (!ctx.set_return_u64(ctx.arg_u64(0u), 0u) || !ctx.set_return_u64(ctx.arg_u64(1u), 1u))
+        return VISE_ERR_INTERNAL;
+    return VISE_OK;
+}
+
+vise_status_t handler_echo_f32(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 1u)
+        return VISE_ERR_INVALID_ARG;
+    return ctx.set_return_f32(ctx.arg_f32(0u), 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+vise_status_t handler_echo_bool(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 1u)
+        return VISE_ERR_INVALID_ARG;
+    const uint64_t flag = static_cast<uint32_t>(ctx.arg_u64(0u)) != 0u ? 1u : 0u;
+    return ctx.set_return_u64(flag, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+vise_status_t handler_iface_coords(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    // Expects 16-byte handle (slots 0..1) + bool (slot 2), returns 2-slot Vec3.
+    if (ctx.arg_count != 3u)
+        return VISE_ERR_INVALID_ARG;
+    const bool negate = static_cast<uint32_t>(ctx.arg_u64(2u)) != 0u;
+    const float x = negate ? -0.0f : 12.5f;
+    const float y = negate ? -24.25f : 24.25f;
+    const float z = static_cast<float>(ctx.arg_u64(0u) & 0xFFu) +
+                    static_cast<float>(ctx.arg_u64(1u) & 0xFFu);
+    const uint64_t lo = static_cast<uint64_t>(std::bit_cast<uint32_t>(x)) |
+                        (static_cast<uint64_t>(std::bit_cast<uint32_t>(y)) << 32u);
+    const uint64_t hi = static_cast<uint64_t>(std::bit_cast<uint32_t>(z));
+    if (!ctx.set_return_u64(lo, 0u) || !ctx.set_return_u64(hi, 1u))
+        return VISE_ERR_INTERNAL;
+    return VISE_OK;
+}
+
+struct NativeAbiTrace {
+    const vise_host_api_v1* host = nullptr;
+
+    // Observed during init
+    bool init_ran = false;
+    vise_status_t init_cap_status = VISE_ERR_INTERNAL;
+    int32_t init_cap_present = -1;
+    vise_status_t init_resolve_ok = VISE_ERR_INTERNAL;
+    uint64_t init_resolved_hash = 0u;
+    vise_status_t init_resolve_unknown = VISE_ERR_INTERNAL;
+    uint64_t init_unknown_hash = 1u;
+    vise_status_t init_resolve_empty = VISE_ERR_INTERNAL;
+    vise_status_t init_resolve_null_empty = VISE_ERR_INTERNAL;
+    vise_status_t init_resolve_null_nonempty = VISE_ERR_INTERNAL;
+    vise_status_t init_resolve_null_out = VISE_ERR_INTERNAL;
+    vise_status_t init_invoke_native = VISE_ERR_INTERNAL;
+    vise_status_t init_invoke_interface = VISE_ERR_INTERNAL;
+
+    // Observed during dispatch_ui
+    bool ui_ran = false;
+    vise_status_t ui_invoke_native = VISE_ERR_INTERNAL;
+    vise_status_t ui_invoke_interface = VISE_ERR_INTERNAL;
+    vise_status_t ui_resolve_ok = VISE_ERR_INTERNAL;
+
+    // Observed during tick
+    bool tick_ran = false;
+    bool tick_ok = false;
+
+    // Observed during shutdown
+    bool shutdown_ran = false;
+    vise_status_t shutdown_cap_status = VISE_ERR_INTERNAL;
+    int32_t shutdown_cap_present = -1;
+    vise_status_t shutdown_resolve = VISE_ERR_INTERNAL;
+    vise_status_t shutdown_invoke_native = VISE_ERR_INTERNAL;
+    vise_status_t shutdown_invoke_interface = VISE_ERR_INTERNAL;
+};
+
+NativeAbiTrace* native_abi_trace = nullptr;
+
+vise_status_t VISE_CALL init_native_abi(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+{
+    auto& trace = *native_abi_trace;
+    trace.host = host;
+    trace.init_ran = true;
+
+    const vise::Host api(host);
+    if (const auto status = api.check(); status != VISE_OK)
+        return status;
+
+    trace.init_cap_status = api.query_capability("natives", &trace.init_cap_present);
+    trace.init_resolve_ok = api.resolve_native_name("TEST::ECHO_HANDLE", &trace.init_resolved_hash);
+    trace.init_resolve_unknown = api.resolve_native_name("TEST::UNKNOWN", &trace.init_unknown_hash);
+    uint64_t scratch_hash = 0xAAu;
+    trace.init_resolve_empty = api.resolve_native_name("", &scratch_hash);
+    trace.init_resolve_null_empty = host->resolve_native_name(host->ctx, {nullptr, 0u}, &scratch_hash);
+    trace.init_resolve_null_nonempty =
+        host->resolve_native_name(host->ctx, {nullptr, 5u}, &scratch_hash);
+    trace.init_resolve_null_out = api.resolve_native_name("TEST::ECHO_HANDLE", nullptr);
+
+    vise::NativeCall call{};
+    trace.init_invoke_native = api.invoke_native(native_hash_add_i32, call);
+    trace.init_invoke_interface =
+        api.invoke_interface(native_iface_type_id, native_iface_method_slot, call);
+
+    return vise::fill_info(info, "native-abi-test", "1", "test");
+}
+
+void VISE_CALL shutdown_native_abi(const vise_host_api_v1* host)
+{
+    auto& trace = *native_abi_trace;
+    trace.shutdown_ran = true;
+    const vise::Host api(host);
+    trace.shutdown_cap_status = api.query_capability("natives", &trace.shutdown_cap_present);
+    uint64_t hash = 0xFFu;
+    trace.shutdown_resolve = api.resolve_native_name("TEST::ECHO_HANDLE", &hash);
+    vise::NativeCall call{};
+    trace.shutdown_invoke_native = api.invoke_native(native_hash_add_i32, call);
+    trace.shutdown_invoke_interface =
+        api.invoke_interface(native_iface_type_id, native_iface_method_slot, call);
+}
+
+void VISE_CALL ui_native_abi(void* user)
+{
+    auto& trace = *static_cast<NativeAbiTrace*>(user);
+    trace.ui_ran = true;
+    const vise::Host api(trace.host);
+    vise::NativeCall call{};
+    trace.ui_invoke_native = api.invoke_native(native_hash_add_i32, call);
+    trace.ui_invoke_interface =
+        api.invoke_interface(native_iface_type_id, native_iface_method_slot, call);
+    uint64_t hash = 0u;
+    trace.ui_resolve_ok = api.resolve_native_name("TEST::ECHO_HANDLE", &hash);
+}
+
+bool run_native_tick_checks(const vise_host_api_v1* host)
+{
+    const vise::Host api(host);
+
+    // Capability and name resolution during tick.
+    int32_t present = 0;
+    CHECK(api.query_capability("natives", &present) == VISE_OK && present == 1);
+    CHECK(api.has_natives());
+
+    uint64_t hash = 0u;
+    CHECK(api.resolve_native_name("TEST::ADD_I32", &hash) == VISE_OK && hash == native_hash_add_i32);
+    CHECK(api.resolve_native_name("TEST::MISSING", &hash) == VISE_ERR_NOT_FOUND && hash == 0u);
+    CHECK(api.resolve_native_name("", &hash) == VISE_ERR_INVALID_ARG);
+    CHECK(host->resolve_native_name(host->ctx, {nullptr, 0u}, &hash) == VISE_ERR_INVALID_ARG);
+    CHECK(host->resolve_native_name(host->ctx, {nullptr, 3u}, &hash) == VISE_ERR_INVALID_ARG);
+    CHECK(api.resolve_native_name("TEST::ADD_I32", nullptr) == VISE_ERR_INVALID_ARG);
+
+    // Raw C vise_native_ctx_v1 invoke_native.
+    {
+        vise_native_ctx_v1 raw{};
+        raw.size = sizeof(vise_native_ctx_v1);
+        raw.arg_count = 2u;
+        raw.args[0] = static_cast<uint64_t>(static_cast<uint32_t>(-17));
+        raw.args[1] = static_cast<uint64_t>(static_cast<uint32_t>(42));
+        CHECK(host->invoke_native(host->ctx, native_hash_add_i32, &raw) == VISE_OK);
+        CHECK(raw.return_count == 1u);
+        CHECK(static_cast<int32_t>(static_cast<uint32_t>(raw.returns[0])) == 25);
+    }
+
+    // Raw C vise_native_ctx_v1 invoke_interface.
+    {
+        vise_native_ctx_v1 raw{};
+        raw.size = sizeof(vise_native_ctx_v1);
+        raw.arg_count = 3u;
+        raw.args[0] = 0x0000000000000003ULL;
+        raw.args[1] = 0x0000000000000004ULL;
+        raw.args[2] = 0u;
+        CHECK(host->invoke_interface(host->ctx, native_iface_type_id, native_iface_method_slot,
+                                     &raw) == VISE_OK);
+        CHECK(raw.return_count == 2u);
+        const float rx = std::bit_cast<float>(static_cast<uint32_t>(raw.returns[0] & 0xFFFFFFFFu));
+        const float ry = std::bit_cast<float>(static_cast<uint32_t>(raw.returns[0] >> 32u));
+        const float rz = std::bit_cast<float>(static_cast<uint32_t>(raw.returns[1] & 0xFFFFFFFFu));
+        CHECK(std::bit_cast<uint32_t>(rx) == std::bit_cast<uint32_t>(12.5f));
+        CHECK(std::bit_cast<uint32_t>(ry) == std::bit_cast<uint32_t>(24.25f));
+        CHECK(std::bit_cast<uint32_t>(rz) == std::bit_cast<uint32_t>(7.0f));
+    }
+
+    // C++ vise::NativeCall: push_handle / return_handle 16-byte round-trip.
+    {
+        vise::NativeCall call{};
+        const vise::NativeHandle expected{0xFEDCBA9876543210ULL, 0x0123456789ABCDEFULL};
+        CHECK(expected.valid());
+        CHECK(call.push_handle(expected));
+        CHECK(call.ctx.arg_count == 2u);
+        CHECK(api.invoke_native(native_hash_echo_handle, call) == VISE_OK);
+        CHECK(call.ctx.return_count == 2u);
+        const auto got = call.return_handle();
+        CHECK(got.valid() && got.lo == expected.lo && got.hi == expected.hi);
+
+        call.reset();
+        const vise::NativeHandle zero{};
+        CHECK(!zero.valid());
+        CHECK(call.push_handle(zero));
+        CHECK(api.invoke_native(native_hash_echo_handle, call) == VISE_OK);
+        const auto got_zero = call.return_handle();
+        CHECK(!got_zero.valid() && got_zero.lo == 0u && got_zero.hi == 0u);
+    }
+
+    // C++ vise::NativeCall: push_vec3 / return_vec3 exact float bit round-trip.
+    {
+        vise::NativeCall call{};
+        const vise::Vec3 expected{-0.0f, 123.75f, -456.125f};
+        CHECK(call.push_vec3(expected));
+        CHECK(call.ctx.arg_count == 2u);
+        CHECK(api.invoke_native(native_hash_echo_vec3, call) == VISE_OK);
+        CHECK(call.ctx.return_count == 2u);
+        const auto got = call.return_vec3();
+        CHECK(std::bit_cast<uint32_t>(got.x) == std::bit_cast<uint32_t>(expected.x));
+        CHECK(std::bit_cast<uint32_t>(got.y) == std::bit_cast<uint32_t>(expected.y));
+        CHECK(std::bit_cast<uint32_t>(got.z) == std::bit_cast<uint32_t>(expected.z));
+    }
+
+    // C++ vise::NativeCall: push_f32 / return_f32 including -0.0f.
+    {
+        for (const float value : {-0.0f, 0.0f, 3.5f, -42.25f}) {
+            vise::NativeCall call{};
+            CHECK(call.push_f32(value));
+            CHECK(api.invoke_native(native_hash_echo_f32, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 1u);
+            CHECK(std::bit_cast<uint32_t>(call.return_f32()) == std::bit_cast<uint32_t>(value));
+        }
+    }
+
+    // C++ vise::NativeCall: push_bool / return_bool.
+    {
+        for (const bool value : {true, false}) {
+            vise::NativeCall call{};
+            CHECK(call.push_bool(value));
+            CHECK(api.invoke_native(native_hash_echo_bool, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 1u);
+            CHECK(call.return_bool() == value);
+        }
+    }
+
+    // C++ vise::NativeCall: invoke_interface with handle + bool -> Vec3 (including -0.0f).
+    {
+        vise::NativeCall call{};
+        CHECK(call.push_handle({0x1000000000000005ULL, 0x2000000000000009ULL}));
+        CHECK(call.push_bool(true));
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot, call) ==
+              VISE_OK);
+        CHECK(call.ctx.return_count == 2u);
+        const auto coords = call.return_vec3();
+        CHECK(std::bit_cast<uint32_t>(coords.x) == std::bit_cast<uint32_t>(-0.0f));
+        CHECK(std::bit_cast<uint32_t>(coords.y) == std::bit_cast<uint32_t>(-24.25f));
+        CHECK(std::bit_cast<uint32_t>(coords.z) == std::bit_cast<uint32_t>(14.0f));
+
+        // Same interface method dispatched via its alias hash.
+        uint64_t alias_hash = 0u;
+        CHECK(api.resolve_native_name("Entity::GetCoords", &alias_hash) == VISE_OK &&
+              alias_hash == native_hash_iface_alias);
+        call.reset();
+        CHECK(call.push_handle({0x01ULL, 0x02ULL}));
+        CHECK(call.push_bool(false));
+        CHECK(api.invoke_native(alias_hash, call) == VISE_OK);
+        const auto alias_coords = call.return_vec3();
+        CHECK(std::bit_cast<uint32_t>(alias_coords.x) == std::bit_cast<uint32_t>(12.5f));
+        CHECK(std::bit_cast<uint32_t>(alias_coords.y) == std::bit_cast<uint32_t>(24.25f));
+        CHECK(std::bit_cast<uint32_t>(alias_coords.z) == std::bit_cast<uint32_t>(3.0f));
+    }
+
+    // Validation errors -> VISE_ERR_INVALID_ARG.
+    {
+        CHECK(api.invoke_native(native_hash_add_i32, nullptr) == VISE_ERR_INVALID_ARG);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot, nullptr) ==
+              VISE_ERR_INVALID_ARG);
+
+        vise_native_ctx_v1 small_ctx{};
+        small_ctx.size = static_cast<uint32_t>(sizeof(vise_native_ctx_v1) - 1u);
+        CHECK(api.invoke_native(native_hash_add_i32, &small_ctx) == VISE_ERR_INVALID_ARG);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot, &small_ctx) ==
+              VISE_ERR_INVALID_ARG);
+
+        vise_native_ctx_v1 zero_size_ctx{};
+        zero_size_ctx.size = 0u;
+        CHECK(api.invoke_native(native_hash_add_i32, &zero_size_ctx) == VISE_ERR_INVALID_ARG);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot,
+                                   &zero_size_ctx) == VISE_ERR_INVALID_ARG);
+
+        vise_native_ctx_v1 too_many_args{};
+        too_many_args.size = sizeof(vise_native_ctx_v1);
+        too_many_args.arg_count = VISE_NATIVE_MAX_ARGS + 1u;
+        CHECK(api.invoke_native(native_hash_add_i32, &too_many_args) == VISE_ERR_INVALID_ARG);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot,
+                                   &too_many_args) == VISE_ERR_INVALID_ARG);
+
+        vise_native_ctx_v1 bad_flags{};
+        bad_flags.size = sizeof(vise_native_ctx_v1);
+        bad_flags.flags = 1u;
+        CHECK(api.invoke_native(native_hash_add_i32, &bad_flags) == VISE_ERR_INVALID_ARG);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot, &bad_flags) ==
+              VISE_ERR_INVALID_ARG);
+
+        vise::NativeCall valid_call{};
+        CHECK(api.invoke_native(0u, valid_call) == VISE_ERR_INVALID_ARG);
+        CHECK(api.invoke_interface(0u, 0u, valid_call) == VISE_ERR_INVALID_ARG);
+    }
+
+    // Unknown hash / unknown interface key -> VISE_ERR_NOT_FOUND.
+    {
+        vise::NativeCall valid_call{};
+        CHECK(api.invoke_native(0xDEADBEEFCAFEBABEULL, valid_call) == VISE_ERR_NOT_FOUND);
+        CHECK(api.invoke_interface(0x99999999u, 0u, valid_call) == VISE_ERR_NOT_FOUND);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot + 1u,
+                                   valid_call) == VISE_ERR_NOT_FOUND);
+    }
+
+    return true;
+}
+
+void VISE_CALL tick_native_abi(void* user, double)
+{
+    auto& trace = *static_cast<NativeAbiTrace*>(user);
+    trace.tick_ran = true;
+    trace.tick_ok = run_native_tick_checks(trace.host);
+}
+
+struct UnavailableTickTrace {
+    const vise_host_api_v1* host = nullptr;
+    bool ran = false;
+    vise_status_t cap_status = VISE_ERR_INTERNAL;
+    int32_t cap_present = -1;
+    vise_status_t resolve_status = VISE_ERR_INTERNAL;
+    vise_status_t invoke_native_status = VISE_ERR_INTERNAL;
+    vise_status_t invoke_interface_status = VISE_ERR_INTERNAL;
+};
+
+void VISE_CALL tick_native_unavailable(void* user, double)
+{
+    auto& trace = *static_cast<UnavailableTickTrace*>(user);
+    trace.ran = true;
+    const vise::Host api(trace.host);
+    trace.cap_status = api.query_capability("natives", &trace.cap_present);
+    uint64_t hash = 0x1234u;
+    trace.resolve_status = api.resolve_native_name("TEST::ADD_I32", &hash);
+    vise::NativeCall call{};
+    trace.invoke_native_status = api.invoke_native(native_hash_add_i32, call);
+    trace.invoke_interface_status =
+        api.invoke_interface(native_iface_type_id, native_iface_method_slot, call);
+}
+
+bool natives_abi()
+{
+    // 1. Without set_native_registry(...): capability is 0 and all ABI 1.1 calls return UNAVAILABLE.
+    {
+        Core core;
+        CHECK(!core.natives_enabled());
+
+        Core::Plugin plugin(core);
+        CHECK(plugin.start(init_first) == VISE_OK);
+        const vise::Host api(first_api);
+
+        int32_t present = 1;
+        CHECK(api.query_capability("natives", &present) == VISE_OK && present == 0);
+        CHECK(!api.has_natives());
+
+        uint64_t hash = 0x99u;
+        CHECK(api.resolve_native_name("TEST::ADD_I32", &hash) == VISE_ERR_UNAVAILABLE);
+        CHECK(hash == 0u);
+
+        vise::NativeCall call{};
+        CHECK(api.invoke_native(native_hash_add_i32, call) == VISE_ERR_UNAVAILABLE);
+        CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot, call) ==
+              VISE_ERR_UNAVAILABLE);
+
+        UnavailableTickTrace tick_trace{first_api};
+        vise_handle_t handle{};
+        CHECK(api.register_tick(tick_native_unavailable, &tick_trace, &handle) == VISE_OK);
+        CHECK(core.dispatch(0.016) == VISE_OK);
+        CHECK(tick_trace.ran);
+        CHECK(tick_trace.cap_status == VISE_OK && tick_trace.cap_present == 0);
+        CHECK(tick_trace.resolve_status == VISE_ERR_UNAVAILABLE);
+        CHECK(tick_trace.invoke_native_status == VISE_ERR_UNAVAILABLE);
+        CHECK(tick_trace.invoke_interface_status == VISE_ERR_UNAVAILABLE);
+    }
+
+    // Prepare a populated NativeRegistry for full ABI 1.1 testing.
+    vise::core::NativeRegistry registry;
+    CHECK(registry.register_native(native_hash_add_i32, handler_add_i32, nullptr,
+                                   "TEST::ADD_I32") == VISE_OK);
+    CHECK(registry.register_native(native_hash_echo_handle, handler_echo_handle, nullptr,
+                                   "TEST::ECHO_HANDLE") == VISE_OK);
+    CHECK(registry.register_native(native_hash_echo_vec3, handler_echo_vec3, nullptr,
+                                   "TEST::ECHO_VEC3") == VISE_OK);
+    CHECK(registry.register_native(native_hash_echo_f32, handler_echo_f32, nullptr,
+                                   "TEST::ECHO_F32") == VISE_OK);
+    CHECK(registry.register_native(native_hash_echo_bool, handler_echo_bool, nullptr,
+                                   "TEST::ECHO_BOOL") == VISE_OK);
+    CHECK(registry.register_interface_method({native_iface_type_id, native_iface_method_slot},
+                                             handler_iface_coords, nullptr, native_hash_iface_alias,
+                                             "Entity::GetCoords") == VISE_OK);
+
+    // 2. With set_native_registry(&registry): init, UI thread rejection, script tick, and shutdown.
+    {
+        Core core(nullptr, nullptr, true);
+        core.set_native_registry(&registry);
+        CHECK(core.natives_enabled());
+
+        NativeAbiTrace trace{};
+        native_abi_trace = &trace;
+        Core::Plugin plugin(core);
+        CHECK(plugin.start(init_native_abi, shutdown_native_abi) == VISE_OK);
+
+        // Verify init-time behavior.
+        CHECK(trace.init_ran);
+        CHECK(trace.init_cap_status == VISE_OK && trace.init_cap_present == 1);
+        CHECK(trace.init_resolve_ok == VISE_OK &&
+              trace.init_resolved_hash == native_hash_echo_handle);
+        CHECK(trace.init_resolve_unknown == VISE_ERR_NOT_FOUND && trace.init_unknown_hash == 0u);
+        CHECK(trace.init_resolve_empty == VISE_ERR_INVALID_ARG);
+        CHECK(trace.init_resolve_null_empty == VISE_ERR_INVALID_ARG);
+        CHECK(trace.init_resolve_null_nonempty == VISE_ERR_INVALID_ARG);
+        CHECK(trace.init_resolve_null_out == VISE_ERR_INVALID_ARG);
+        CHECK(trace.init_invoke_native == VISE_ERR_UNAVAILABLE);
+        CHECK(trace.init_invoke_interface == VISE_ERR_UNAVAILABLE);
+
+        // Outside script tick (between init and dispatch): invoke_* unavailable, resolve_native_name works.
+        const vise::Host api(trace.host);
+        {
+            vise::NativeCall call{};
+            CHECK(api.invoke_native(native_hash_add_i32, call) == VISE_ERR_UNAVAILABLE);
+            CHECK(api.invoke_interface(native_iface_type_id, native_iface_method_slot, call) ==
+                  VISE_ERR_UNAVAILABLE);
+            uint64_t hash = 0u;
+            CHECK(api.resolve_native_name("TEST::ADD_I32", &hash) == VISE_OK &&
+                  hash == native_hash_add_i32);
+        }
+
+        // During dispatch_ui (overlay thread): invoke_* MUST return VISE_ERR_UNAVAILABLE.
+        vise_handle_t ui_handle{};
+        CHECK(api.register_ui("Natives", ui_native_abi, &trace, &ui_handle) == VISE_OK);
+        CHECK(core.dispatch_ui() == VISE_OK);
+        CHECK(trace.ui_ran);
+        CHECK(trace.ui_invoke_native == VISE_ERR_UNAVAILABLE);
+        CHECK(trace.ui_invoke_interface == VISE_ERR_UNAVAILABLE);
+        CHECK(trace.ui_resolve_ok == VISE_OK);
+
+        // During Core::dispatch (script tick): full C + C++ marshaling, validation, and NOT_FOUND checks.
+        vise_handle_t tick_handle{};
+        CHECK(api.register_tick(tick_native_abi, &trace, &tick_handle) == VISE_OK);
+        CHECK(core.dispatch(0.016) == VISE_OK);
+        CHECK(trace.tick_ran && trace.tick_ok);
+
+        // During shutdown (while registry is still attached): capability is 0 and ABI 1.1 calls return UNAVAILABLE.
+        plugin.stop();
+        CHECK(trace.shutdown_ran);
+        CHECK(trace.shutdown_cap_status == VISE_OK && trace.shutdown_cap_present == 0);
+        CHECK(trace.shutdown_resolve == VISE_ERR_UNAVAILABLE);
+        CHECK(trace.shutdown_invoke_native == VISE_ERR_UNAVAILABLE);
+        CHECK(trace.shutdown_invoke_interface == VISE_ERR_UNAVAILABLE);
+        native_abi_trace = nullptr;
+    }
+
+    // 3. Clearing registry with set_native_registry(nullptr) before shutdown disables "natives" immediately.
+    {
+        Core core;
+        core.set_native_registry(&registry);
+        CHECK(core.natives_enabled());
+
+        Core::Plugin plugin(core);
+        CHECK(plugin.start(init_first) == VISE_OK);
+        const vise::Host api(first_api);
+
+        int32_t present = 0;
+        CHECK(api.query_capability("natives", &present) == VISE_OK && present == 1);
+        uint64_t hash = 0u;
+        CHECK(api.resolve_native_name("TEST::ADD_I32", &hash) == VISE_OK &&
+              hash == native_hash_add_i32);
+
+        core.set_native_registry(nullptr);
+        CHECK(!core.natives_enabled());
+
+        present = 1;
+        CHECK(api.query_capability("natives", &present) == VISE_OK && present == 0);
+        CHECK(!api.has_natives());
+        CHECK(api.resolve_native_name("TEST::ADD_I32", &hash) == VISE_ERR_UNAVAILABLE);
+        CHECK(hash == 0u);
+
+        UnavailableTickTrace tick_trace{first_api};
+        vise_handle_t handle{};
+        CHECK(api.register_tick(tick_native_unavailable, &tick_trace, &handle) == VISE_OK);
+        CHECK(core.dispatch(0.016) == VISE_OK);
+        CHECK(tick_trace.ran);
+        CHECK(tick_trace.cap_status == VISE_OK && tick_trace.cap_present == 0);
+        CHECK(tick_trace.resolve_status == VISE_ERR_UNAVAILABLE);
+        CHECK(tick_trace.invoke_native_status == VISE_ERR_UNAVAILABLE);
+        CHECK(tick_trace.invoke_interface_status == VISE_ERR_UNAVAILABLE);
+
+        plugin.stop();
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -953,7 +1481,7 @@ int main(int argc, char** argv)
     if (scenario == "registration")
         return registration() ? 0 : 1;
     if (scenario == "dispatch")
-        return dispatch() ? 0 : 1;
+        return (dispatch() && natives_abi()) ? 0 : 1;
     if (scenario == "lifecycle")
         return lifecycle() ? 0 : 1;
 
@@ -969,9 +1497,12 @@ int main(int argc, char** argv)
     if (scenario == "ui_overlay")
         return ui_overlay() ? 0 : 1;
 
+    if (scenario == "natives_abi")
+        return natives_abi() ? 0 : 1;
+
     std::fputs(
-        "Expected registration, dispatch, lifecycle, shutdown, deferred_stop, diagnostics, or "
-        "ui_overlay\n",
+        "Expected registration, dispatch, lifecycle, shutdown, deferred_stop, diagnostics, "
+        "ui_overlay, or natives_abi\n",
         stderr);
     return 2;
 }

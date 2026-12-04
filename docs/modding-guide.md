@@ -1,8 +1,8 @@
 # Building Mods for VISE
 
-This guide covers writing and testing both **Luau scripts** (`.luau`) and **native plugins** (`.asi` in C++20 or C11) against VISE's public `C ABI 1.0`, registering renderer-neutral overlay tabs, configuring `vise.ini`, and diagnosing plugin load errors.
+This guide covers writing and testing both **Luau scripts** (`.luau`) and **native plugins** (`.asi` in C++20 or C11) against VISE's public `C ABI 1.1`, invoking natives and typed interfaces, registering renderer-neutral overlay tabs, configuring `vise.ini`, and diagnosing plugin load errors.
 
-For deeper specifications, see the [C ABI Specification](abi.md), [Luau Plugin Guide](../plugins/luau/README.md), and [Runner Integration Guide](runner-integration.md).
+For deeper specifications, see the [C ABI Specification](abi.md), [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md), [Luau Plugin Guide](../plugins/luau/README.md), and [Runner Integration Guide](runner-integration.md).
 
 ---
 
@@ -37,6 +37,46 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 | `vise.log` | `vise.log(message)` | Logs an info message to the host console or `vise.log`. Truncated to `256` bytes. |
 | `vise.on_tick` | `vise.on_tick(function(dt) ... end)` | Registers a tick handler during top-level initialization. Handlers run in registration order. |
 | `WAIT` / `vise.wait` | `WAIT(ms)` or `vise.wait(ms)` | Yields the active tick handler for `0` to `60000` ms of positive finite host time. `WAIT(0)` still yields until the next tick. |
+| `vise.joaat` | `vise.joaat(text): number` | Case-insensitive ASCII Jenkins One-At-A-Time hash (unsigned 32-bit), matching `vise::core::joaat`. |
+| `vise.native.available` | `vise.native.available(): boolean` | Returns `true` when the host exposes the `"natives"` capability (ABI 1.1). |
+| `vise.native.resolve` | `vise.native.resolve(name): string?` | Resolves a canonical native name (e.g. `"PLAYER::PLAYER_PED_ID"`) to an uppercase `"0x%016llX"` hex string, or `nil` if unavailable / not found. |
+| `vise.native.handle_valid` | `vise.native.handle_valid(handle): boolean` | Returns `true` iff `handle` is a 16-byte raw string with at least one non-zero byte. |
+| `vise.native.call` | `vise.native.call(target, sig, ...)` | Invokes a native on the active script tick by `"0x..."` hex hash or canonical name using compact slot signature `"<args>-><rets>"` (`i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle`, `v3`/`vec3`). Non-`VISE_OK` status raises a contained Luau error catchable with `pcall`. |
+| `vise.native.interface_call` | `vise.native.interface_call(type_id, slot, sig, ...)` | Invokes a typed interface virtual-slot method on the active script tick with the same signature marshaling as `vise.native.call`. |
+| `vise.input.is_key_down` | `vise.input.is_key_down(vk): boolean` | Checks whether Windows virtual key `vk` (e.g. `0x73` for `F4`) is currently held (`false` when unavailable). |
+
+#### Calling Natives & Checking Hotkeys in Luau
+
+Always gate native calls on `vise.native.available()`, wrap calls in `pcall` inside a tick handler (never at top-level init), and edge-trigger hotkeys with `vise.input.is_key_down(vk)`. See [`scripts/examples/vise_trainer.luau`](../scripts/examples/vise_trainer.luau) for a complete trainer example:
+
+```lua
+local VK_F4 = 0x73
+local f4_was_down = false
+local model_hash = vise.joaat("adder")
+
+vise.log("model hash = " .. model_hash)
+
+if not vise.native.available() then
+    vise.log("natives unavailable on this host; staying idle")
+    return
+end
+
+local ped_native = vise.native.resolve("PLAYER::PLAYER_PED_ID")
+
+vise.on_tick(function()
+    local f4_down = vise.input.is_key_down(VK_F4)
+    if f4_down and not f4_was_down and ped_native then
+        local ok, ped = pcall(vise.native.call, ped_native, "->h")
+        if ok and vise.native.handle_valid(ped) then
+            local ok_pos, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+            if ok_pos then
+                vise.log("player coords: " .. x .. ", " .. y .. ", " .. z)
+            end
+        end
+    end
+    f4_was_down = f4_down
+end)
+```
 
 #### Coroutine & `dt` Semantics
 
@@ -77,7 +117,7 @@ For an example coordinating two `WAIT(ms)` handlers (a four-phase state machine 
 
 ### Sandbox Limits
 
-The Luau interpreter starts with **no standard libraries** (`os`, `io`, `debug`, `require`, `loadfile`, `dofile`, `math`, `string`, `table`, etc. are unavailable). Only `vise` (read-only table) and `WAIT` are exposed.
+The Luau interpreter starts with **no standard OS/IO libraries** (`os`, `io`, `debug`, `require`, `loadfile`, `dofile`, `math`, `string`, `table`, etc. are unavailable). Only the read-only `vise` table (including `vise.native` and `vise.input`), `WAIT`, and safe runtime helpers such as `pcall` are exposed.
 
 | Resource | Limit |
 | :--- | :--- |
@@ -93,7 +133,7 @@ The Luau interpreter starts with **no standard libraries** (`os`, `io`, `debug`,
 
 ## 2. Building a Native `.asi` Mod (C++20 & C11)
 
-Native plugins communicate with VISE strictly through the versioned C ABI (`sdk/include/vise.h`, currently **ABI 1.0**). No C++ runtime objects, STL types, or exceptions cross the module boundary.
+Native plugins communicate with VISE strictly through the versioned C ABI (`sdk/include/vise.h`, currently **ABI 1.1**, strictly backward compatible with ABI 1.0 plugins). No C++ runtime objects, STL types, or exceptions cross the module boundary.
 
 ### Obtaining the SDK
 
@@ -116,7 +156,7 @@ Point `CMAKE_PREFIX_PATH` at the extracted kit or installed SDK prefix, call `fi
 - `vise::luau_host_api` — Optional Luau cooperating-host header (`<vise_luau.h>`)
 
 > [!NOTE]
-> The CMake package version follows the `0.1` release line (`find_package(VISE 0.1 CONFIG REQUIRED)`), while the binary plugin contract is `C ABI 1.0` (`VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR == 0`). None of these header targets require linking a VISE runtime `.lib`.
+> The CMake package version follows the `0.1` release line (`find_package(VISE 0.1 CONFIG REQUIRED)`), while the binary plugin contract is `C ABI 1.1` (`VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR == 1`). Compiled ABI `1.0` plugins remain compatible on `1.1` hosts. None of these header targets require linking a VISE runtime `.lib`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
@@ -257,6 +297,65 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host)
     g_host = NULL;
     g_tick.id = 0;
     g_tick.generation = 0;
+}
+```
+
+#### Invoking Natives from C++20 (`vise::NativeCall`)
+
+In ABI 1.1 (`VISE_ABI_MINOR == 1`), plugins can resolve native names during `vise_plugin_init` and invoke natives or typed interfaces during a `register_tick` callback using `vise::NativeCall` (`<vise.hpp>`). Native calls are strictly restricted to the active script tick — calling `invoke_native` or `invoke_interface` during init, overlay UI dispatch, or shutdown returns `VISE_ERR_UNAVAILABLE`.
+
+```cpp
+#include <vise.hpp>
+
+namespace {
+
+vise::Host g_host(nullptr);
+vise_handle_t g_tick{};
+uint64_t g_player_ped_id = 0;
+uint64_t g_get_entity_coords = 0;
+
+void VISE_CALL on_tick(void* /*user*/, double /*dt_seconds*/)
+{
+    if (!g_host.has_natives() || g_player_ped_id == 0 || g_get_entity_coords == 0)
+        return;
+
+    vise::NativeCall ped_call{};
+    if (g_host.invoke_native(g_player_ped_id, ped_call) != VISE_OK)
+        return;
+
+    const vise::NativeHandle ped = ped_call.return_handle();
+    if (!ped.valid())
+        return;
+
+    vise::NativeCall coords_call{};
+    coords_call.push_handle(ped);
+    coords_call.push_bool(true);
+    if (g_host.invoke_native(g_get_entity_coords, coords_call) == VISE_OK) {
+        const vise::Vec3 pos = coords_call.return_vec3();
+        if (pos.z > 0.0f)
+            g_host.log(VISE_LOG_INFO, "player above z=0");
+    }
+}
+
+} // namespace
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+{
+    const vise::Host api(host);
+    if (const auto status = api.check(); status != VISE_OK)
+        return status;
+    if (const auto status = vise::fill_info(info, "native-probe", "0.1.0", "YourName");
+        status != VISE_OK)
+        return status;
+    if (api.has_natives()) {
+        api.resolve_native_name("PLAYER::PLAYER_PED_ID", &g_player_ped_id);
+        api.resolve_native_name("ENTITY::GET_ENTITY_COORDS", &g_get_entity_coords);
+    }
+    if (const auto status = api.register_tick(&on_tick, nullptr, &g_tick); status != VISE_OK)
+        return status;
+
+    g_host = api;
+    return VISE_OK;
 }
 ```
 
@@ -407,10 +506,10 @@ Offline hosts (`vise-sdk-host.exe`, `vise-offline-demo.exe`, `vise_dx12_fixture.
 | Diagnostic Pattern | Cause | Fix |
 | :--- | :--- | :--- |
 | `missing required export 'vise_plugin_init' (export it with VISE_PLUGIN_ENTRY and C linkage)` | The `.asi` does not export an unmangled `vise_plugin_init` symbol. | Define the entry point using `VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)` so it gets `extern "C"` and `__declspec(dllexport)`. |
-| `declared incompatible ABI X.Y (host ABI is 1.0; ABI major version must match 1)` | Plugin filled `info->abi_major` with a different major version than the host (`VISE_ABI_MAJOR == 1`). | Rebuild the plugin against headers matching the host's `VISE_ABI_MAJOR` and use `VISE_ABI_MAJOR` (or `vise::fill_info`). |
-| `declared incompatible ABI 1.Y (host ABI is 1.0; plugin requires host ABI minor >= Y)` | Plugin requires a newer ABI minor than the host implements. | Upgrade the host, or compile against ABI `1.0` headers and gate optional features behind `query_capability` / `has_capability`. |
-| `rejected host ABI 1.0 (...; vise_plugin_init returned abi_mismatch)` | Your plugin returned `VISE_ERR_ABI_MISMATCH` from `vise_plugin_init` (for example from `api.check()` or `vise_host_compatible()`). | Verify your plugin is built against the right SDK headers and checks `host->abi_major == VISE_ABI_MAJOR`, `host->abi_minor >= VISE_ABI_MINOR`, and `host->size >= sizeof(vise_host_api_v1)`. |
-| `declared incompatible vise_plugin_info_v1 size N ... (host requires at least M bytes for ABI 1.0)` | `info->size` was left as `0` or set smaller than `sizeof(vise_plugin_info_v1)`. | Populate `info` using `vise::fill_info(...)` in C++20, or set `info->size = sizeof(*info)` explicitly in C11. |
+| `declared incompatible ABI X.Y (host ABI is 1.1; ABI major version must match 1)` | Plugin filled `info->abi_major` with a different major version than the host (`VISE_ABI_MAJOR == 1`). | Rebuild the plugin against headers matching the host's `VISE_ABI_MAJOR` and use `VISE_ABI_MAJOR` (or `vise::fill_info`). |
+| `declared incompatible ABI 1.Y (host ABI is 1.1; plugin requires host ABI minor >= Y)` | Plugin requires a newer ABI minor than the host implements. | Upgrade the host, or compile against an older ABI minor header and gate optional features behind `query_capability` / `has_capability`. |
+| `rejected host ABI 1.1 (...; vise_plugin_init returned abi_mismatch)` | Your plugin returned `VISE_ERR_ABI_MISMATCH` from `vise_plugin_init` (for example from `api.check()` or `vise_host_compatible()`). | Verify your plugin is built against the right SDK headers and checks `host->abi_major == VISE_ABI_MAJOR`, `host->abi_minor >= VISE_ABI_MINOR`, and `host->size >= sizeof(vise_host_api_v1)`. |
+| `declared incompatible vise_plugin_info_v1 size N ... (host requires at least M bytes for ABI 1.1)` | `info->size` was left as `0` or set smaller than `sizeof(vise_plugin_info_v1)`. | Populate `info` using `vise::fill_info(...)` in C++20, or set `info->size = sizeof(*info)` explicitly in C11. |
 | `returned invalid metadata in vise_plugin_info_v1 (non-empty string view with null pointer)` | One of `info->name`, `info->version`, or `info->author` has `data == NULL` while `len > 0`. | Pass valid static strings (or `{NULL, 0}` for empty fields) with accurate lengths. |
 | `failed to load plugin module '...' (Windows error ...)` | `LoadLibraryExW` failed (architecture mismatch, missing DLL dependency, or bad path). | Confirm you compiled for **x64** (not Win32/x86), ensure runtime dependencies are present (or link `/MT` for standalone distribution), and pass an absolute path to `vise-sdk-host.exe`. |
 | `initialization failed (vise_plugin_init returned <status>)` | `vise_plugin_init` returned a non-`VISE_OK` status (such as `not_supported` when `"overlay"` or `"script_tick"` is unavailable). | Check which capability the host exposes (for example, `vise-sdk-host.exe` does not enable `"overlay"`; use `vise_dx12_fixture.exe` for UI plugins) and verify your init error paths. |

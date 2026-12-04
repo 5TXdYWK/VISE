@@ -2,7 +2,7 @@
 
 The public interface is `sdk/include/vise.h`. `vise.hpp` is a header-only C++20 wrapper over the same types. Nothing in the wrapper crosses a DLL boundary as a C++ object: no STL containers, no exceptions, no vtables of our own.
 
-Current version: **1.0** (`VISE_ABI_MAJOR` / `VISE_ABI_MINOR`). The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks.
+Current version: **1.1** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 1`). ABI 1.1 is strictly append-only and remains backward compatible with compiled ABI 1.0 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
 
 ## Versioning
 
@@ -43,10 +43,18 @@ On Windows the calling convention is `__cdecl`. On x64 that is the platform defa
 
 ## Host API
 
-`log`, `register_tick` / `unregister_tick`, `query_capability`, and `register_ui` / `unregister_ui` are the 1.0 surface. Tick callbacks run on the script thread once that hook exists; until then the offline host will drive them itself. `query_capability` is how a plugin asks whether `"overlay"`, `"script_tick"`, or later `"natives"` is actually live — unknown names come back as not present, not as an error.
+`log`, `register_tick` / `unregister_tick`, `query_capability`, and `register_ui` / `unregister_ui` form the ABI 1.0 surface. Tick callbacks run on the script thread once that hook exists; until then the offline host drives them itself. `query_capability` is how a plugin asks whether `"overlay"`, `"script_tick"`, or `"natives"` is actually live — unknown names come back as `VISE_OK` with `0`, not as an error.
 
-`ctx` is an opaque host pointer. Pass it back as the first argument of every function in the vtable. The C++ `vise::Host` wrapper does this for you. The host table and its context stay valid through plugin shutdown and until all registered callbacks have been cleared.
+ABI 1.1 appends three native dispatch functions directly after `unregister_ui` on `vise_host_api_v1`, preserving exact offsets and strict backward compatibility for ABI 1.0 plugins:
+
+- `invoke_native(ctx, native_hash, call_ctx)` — invokes a non-zero 64-bit hash-addressed native on the active script thread.
+- `invoke_interface(ctx, type_id, method_slot, call_ctx)` — invokes a typed interface virtual-slot method (`type_id != 0`, 0-based `method_slot`) on the active script thread.
+- `resolve_native_name(ctx, name, out_hash)` — resolves a canonical native name from the loaded build native map; read-only and valid during both `vise_plugin_init` and tick callbacks.
+
+Arguments and return values cross `invoke_native` and `invoke_interface` through the fixed-capacity, allocation-free `vise_native_ctx_v1` struct (`size`, `arg_count` up to `VISE_NATIVE_MAX_ARGS = 16`, `return_count` up to `VISE_NATIVE_MAX_RETURNS = 4`, `flags = 0`, `args[16]`, `returns[4]`). Each 64-bit slot matches an 8-byte RAGE script stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). Plugins must check `query_capability("natives")` before calling native APIs and may call `invoke_native` / `invoke_interface` only on the active script thread (`VISE_ERR_UNAVAILABLE` during init, overlay UI dispatch, and shutdown). See [docs/natives-abi-1.1.md](natives-abi-1.1.md) for slot encoding rules and error codes.
+
+`ctx` is an opaque host pointer. Pass it back as the first argument of every function in the vtable. The C++ `vise::Host` wrapper (along with `vise::NativeCall`) does this for you. The host table and its context stay valid through plugin shutdown and until all registered callbacks have been cleared.
 
 ## What does not belong here
 
-Raw pointers into the game image, native context structs, and engine types stay behind the host. When natives land they will show up as explicit functions on a later minor, not as "here is a `void *` into the binary."
+Raw pointers into the game image, engine `scrNativeCallContext` layouts, and internal engine types stay behind the host. Native and interface calls cross the boundary strictly through the explicit ABI 1.1 vtable functions and `vise_native_ctx_v1`, never as raw pointers into the game binary.

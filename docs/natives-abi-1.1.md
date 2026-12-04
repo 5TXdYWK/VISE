@@ -1,8 +1,8 @@
 # Natives & Interface Invocation — C ABI 1.1 Specification
 
-Status: **Planned specification** (not yet exposed in `sdk/include/vise.h`, which remains at ABI **1.0**).
+Status: **Implemented in C ABI 1.1** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 1` in `sdk/include/vise.h`, with C++20 helpers in `sdk/include/vise.hpp` and host dispatch in `core/src/offline_core.cpp`).
 
-The core dispatch registry, JOAAT hash helper, and external native-map JSON parser are implemented offline in `core/include/vise/native_registry.hpp` and `core/src/native_registry.cpp` so host and test infrastructure can validate the dispatch contract before bumping `VISE_ABI_MINOR`.
+The core dispatch registry, JOAAT hash helper, and external native-map JSON parser are implemented in `core/include/vise/native_registry.hpp` and `core/src/native_registry.cpp` and wired directly into `vise::offline::Core` via `set_native_registry(...)`.
 
 ---
 
@@ -63,19 +63,20 @@ typedef struct vise_native_ctx_v1 {
 
 #### Slot Encoding Rules
 
-Each slot is a raw 64-bit storage unit matching RAGE's 64-bit script stack slots:
+Each slot is a raw 64-bit storage unit matching RAGE's 8-byte script stack cells. Under the GTA VI native calling convention, 16-byte entity handles (`NativeHandle` / `h`) and 3D vectors (`Vec3` / `v3`) span **2 consecutive 64-bit slots**:
 
-| Logical Type | Encoding into `uint64_t` slot | Decoding from `uint64_t` slot |
-| :--- | :--- | :--- |
-| `uint64_t` | Direct value | Direct value |
-| `int64_t` | Bit-preserving cast to `uint64_t` | Bit-preserving cast to `int64_t` |
-| `uint32_t` / `bool` | Zero-extended in low 32 bits (`0` or `1` for `bool`) | Low 32 bits (`!= 0` for `bool`) |
-| `int32_t` | Two's-complement bit pattern in low 32 bits | `(int32_t)(uint32_t)slot` |
-| `float` (IEEE-754 binary32) | Exact bit-cast (`memcpy` / `std::bit_cast<uint32_t>`) into low 32 bits | Exact bit-cast from `(uint32_t)slot` |
-| 3D Vector return | 3 consecutive `float` slots (`returns[0..2]`, `return_count == 3`) | `return_f32(0)`, `return_f32(1)`, `return_f32(2)` |
-| Borrowed pointer | `uintptr_t` cast to `uint64_t` (subject to Section 5 lifetime rules) | `(void *)(uintptr_t)slot` |
+| Logical Type | Sig Code | Encoding into `uint64_t` slot(s) | Decoding from `uint64_t` slot(s) |
+| :--- | :--- | :--- | :--- |
+| `uint64_t` | `u64` | Direct 64-bit value (1 slot) | Direct 64-bit value |
+| `int64_t` | `i64` | Bit-preserving cast to `uint64_t` (1 slot) | Bit-preserving cast to `int64_t` |
+| `uint32_t` / `bool` | `u32` / `b` (`bool`) | Zero-extended in low 32 bits (`0` or `1` for `bool`, 1 slot) | Low 32 bits (`!= 0` for `bool`) |
+| `int32_t` | `i32` | Two's-complement bit pattern in low 32 bits (1 slot) | `(int32_t)(uint32_t)slot` |
+| `float` (IEEE-754 binary32) | `f32` | Exact bit-cast (`memcpy` / `std::bit_cast<uint32_t>`) into low 32 bits (1 slot) | Exact bit-cast from `(uint32_t)slot` |
+| 16-byte `NativeHandle` | `h` (`handle`) | **2 consecutive slots**: `slot[i] = handle.lo`, `slot[i+1] = handle.hi` (`lo == 0 && hi == 0` is invalid/null handle) | `NativeHandle{slot[i], slot[i+1]}` (16 raw bytes) |
+| 2-slot `Vec3` | `v3` (`vec3`) | **2 consecutive slots**: `slot[i] = bits(x) \| (bits(y) << 32)`, `slot[i+1] = bits(z)` (upper 32 bits zero) | `x = bit_cast<float>((uint32_t)slot[i])`, `y = bit_cast<float>((uint32_t)(slot[i] >> 32))`, `z = bit_cast<float>((uint32_t)slot[i+1])` |
+| Borrowed pointer | *(C/C++ only)* | `uintptr_t` cast to `uint64_t` (subject to Section 5 lifetime rules) | `(void *)(uintptr_t)slot` |
 
-Never convert `float` to `int64_t` or `double` before storing in a slot; always preserve exact IEEE-754 binary32 bits (including `-0.0f`).
+Never convert `float` to `int64_t` or `double` before storing in a slot; always preserve exact IEEE-754 binary32 bits (including `-0.0f`). In C++20, `vise::NativeCall` (`sdk/include/vise.hpp`) implements `push_u64`/`push_i64`/`push_u32`/`push_i32`/`push_bool`/`push_f32`/`push_handle`/`push_vec3` and the matching `return_*` decoders over `vise_native_ctx_v1`.
 
 ### Appended Host Vtable Members
 
@@ -148,24 +149,25 @@ VISE supports two complementary RAGE invocation mechanisms behind a single host 
 
 ## 6. Luau Plugin Bindings (`plugins/luau`)
 
-The first-party Luau plugin (`plugins/luau`) remains a pure consumer of the public C ABI (`vise_host_api_v1`) with no private host entry points. Once ABI 1.1 lands, `plugins/luau` will expose:
+The first-party Luau plugin (`plugins/luau`) remains a pure consumer of the public C ABI (`vise_host_api_v1`) with no private host entry points. `plugins/luau` exposes:
 
-- `vise.joaat(text: string): number` — pure helper matching `vise::core::joaat`.
+- `vise.joaat(text: string): number` — pure case-insensitive ASCII Jenkins One-At-A-Time hash (unsigned 32-bit) matching `vise::core::joaat`.
 - `vise.native.available(): boolean` — backed by `query_capability("natives")`.
-- `vise.native.resolve(name: string): number?` — backed by `resolve_native_name`; returns `nil` on `VISE_ERR_NOT_FOUND`.
-- `vise.native.call(target: number | string, sig: string, ...): ...` — marshals Luau values into `vise_native_ctx_v1` using an explicit compact signature string (e.g. `"i32,f32->f32"` or `"u64->f32,f32,f32"`) so Luau's IEEE-754 `double` numbers convert unambiguously into `i32`, `u64`, or bit-cast `f32` slots.
-- `vise.interface.call(type_id: number, method_slot: number, sig: string, ...): ...` — typed interface dispatch with the same explicit slot marshaling.
+- `vise.native.resolve(name: string): string?` — backed by `resolve_native_name`; returns an uppercase `"0x%016llX"` hex string (lossless for 64-bit hashes) or `nil` on `VISE_ERR_NOT_FOUND` / unavailable.
+- `vise.native.handle_valid(handle: string): boolean` — returns `true` iff `handle` is a 16-byte string with at least one non-zero byte.
+- `vise.native.call(target: string, sig: string, ...): ...` — `target` is a `"0x..."` 64-bit hex hash or canonical native name resolved via `resolve_native_name`. `sig` has format `"<arg_types>-><ret_types>"` (e.g. `"->h"`, `"h,b->v3"`, `"h,v3,b,b,b,f32->"`, `"i32,i32,i32,b->"`). Supported types: `i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64` (lossless `"0x%016llX"` hex string on return), `h`/`handle` (2 slots, 16-byte raw Lua string), and `v3`/`vec3` (2 slots, 3 Lua numbers `x, y, z`).
+- `vise.native.interface_call(type_id: number, method_slot: number, sig: string, ...): ...` — typed interface dispatch with the same explicit slot marshaling.
 
 ### Luau Safety Containment
 
-- Raw pointer argument types are **not** exposed to sandboxed Luau scripts; string arguments use bounded host-managed temporary buffers.
-- Non-`VISE_OK` status codes are converted into contained Luau errors (or `(false, vise_status_name(status))` in protected helpers) scoped to the calling script VM so a bad native call cannot crash the host or disrupt other loaded scripts.
+- Raw pointer argument types are **not** exposed to sandboxed Luau scripts.
+- Non-`VISE_OK` status codes raise contained Luau errors naming `vise_status_name(status)` so `pcall` catches them cleanly without crashing the host or disrupting peer scripts.
 
 ---
 
 ## 7. Profile-Driven Native Map JSON Format (`vise.native_map.v1`)
 
-Native hash tables, names, and interface slot catalogs vary across game builds and are maintained externally as JSON metadata rather than compiled into `core.dll`. The zero-dependency parser `vise::core::parse_native_map_json()` in `core/src/native_registry.cpp` enforces the `vise.native_map.v1` schema.
+Native hash tables, names, handler RVAs, and interface slot catalogs vary across game builds and are maintained externally as JSON metadata rather than compiled into `core.dll`. The zero-dependency parser `vise::core::parse_native_map_json()` in `core/src/native_registry.cpp` enforces the `vise.native_map.v1` schema.
 
 ### Schema Structure
 
@@ -173,12 +175,13 @@ Native hash tables, names, and interface slot catalogs vary across game builds a
 {
   "schema": "vise.native_map.v1",
   "build": "1.0.2.1",
-  "source": "community-native-catalog",
-  "notes": "External build-specific native and interface slot metadata",
+  "source": "reditec/SparkIV & reditec/openrage (MIT)",
+  "notes": "External build-specific native, RVA, and interface slot metadata",
   "natives": [
     {
       "hash": "0x4F8644AF03D0E0D6",
-      "name": "PLAYER::PLAYER_ID"
+      "name": "PLAYER::PLAYER_ID",
+      "rva": "0x01234560"
     },
     {
       "hash": "0x00000000D418625E",
@@ -215,6 +218,7 @@ Unknown top-level fields, duplicate JSON object keys, trailing data, documents e
 | :--- | :--- | :--- |
 | `hash` | Conditional | Non-zero `uint64_t`, encoded as a `"0x..."` hex string (1–16 hex digits) or unsigned decimal integer. |
 | `name` | No | Non-empty UTF-8 identifier string. |
+| `rva` | No | Optional non-zero `uint32_t` handler RVA relative to the game module base, encoded as a `"0x..."` hex string (1–8 hex digits) or unsigned decimal integer. `0` and out-of-range values are rejected (`NativeMapError::invalid_field`). |
 | `interface_type_id` | Conditional | Non-zero `uint32_t`, encoded as a `"0x..."` hex string (1–8 hex digits) or unsigned decimal integer. |
 | `method_slot` | Conditional | `uint32_t` (`0` is valid), encoded as a `"0x..."` hex string or unsigned decimal integer. |
 
@@ -226,15 +230,15 @@ Additional entry invariants:
 - Duplicate `(interface_type_id, method_slot)` pairs across entries are rejected (`NativeMapError::duplicate_entry`).
 - Unknown entry fields are rejected (`NativeMapError::unknown_field`).
 
-A build profile (`profiles/<build>.json`) can reference a corresponding native map file so `core.dll` loads external mappings at runtime without recompiling binaries.
+A build profile (`profiles/<build>.json`) can pair with a corresponding native map file (`profiles/natives.<build>.json`) so `core.dll` loads external mappings at runtime without recompiling binaries.
 
 ---
 
 ## 8. Research Attribution & Clean-Room Boundary
 
-The external native-map metadata design and dual hash/interface dispatch model are informed by public, open-source RAGE and GTA VI reverse-engineering conventions, including the community work in **SparkIV** maintained by **reditec** (`reditec/SparkIV`, published via `reditec.github.io`), which explores RAGE archive containers, script structures, and native mapping conventions across Rockstar titles.
+The external native-map metadata design, GTA VI 16-byte handle / 2-slot `Vec3` calling convention, handler RVA schema, and dual hash/interface dispatch model are informed by open-source community RAGE and GTA VI research by **reditec** in **`reditec/SparkIV`** and **`reditec/openrage`** (MIT licensed), which document RAGE archive containers, script structures, native hash catalogs, and handler RVAs.
 
 Clean-room boundary for this repository:
 
 - VISE contains **no** proprietary game binaries, **no** extracted script dumps, and **no** non-MIT code copied from external projects.
-- All build-specific native hashes, names, and interface slot mappings are loaded strictly as external JSON metadata at runtime under the `vise.native_map.v1` schema.
+- All build-specific native hashes, names, handler RVAs, and interface slot mappings are loaded strictly as external JSON metadata at runtime under the `vise.native_map.v1` schema.
