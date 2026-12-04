@@ -10,6 +10,7 @@ $archiveFile = Get-Item -LiteralPath $Archive
 $prefix = $archiveFile.BaseName + '/'
 $expected = @(
     'bin/vise-luau.asi'
+    'bin/vise-offline-demo.exe'
     'include/vise.h'
     'include/vise.hpp'
     'include/vise_luau.h'
@@ -17,6 +18,8 @@ $expected = @(
     'licenses/VISE.txt'
     'licenses/Luau.txt'
     'examples/hello.luau'
+    'examples/demo/original.luau'
+    'examples/demo/edited.luau'
 )
 $zip = [System.IO.Compression.ZipFile]::OpenRead($archiveFile.FullName)
 try {

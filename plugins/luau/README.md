@@ -35,6 +35,19 @@ bounded to 16 lines of 256 bytes per script tick and 16 buffered init lines.
 The VM starts with only the documented bindings. The safepoint budget
 covers interpreted execution. The C++ compiler uses the source size limit.
 
+## Run the Windows demo
+
+Extract the whole ZIP. Open PowerShell in the extracted folder and run
+`.\bin\vise-offline-demo.exe`. The demo uses the included plugin and scripts
+and requires Windows x64.
+
+The console starts the original script. Type `edit` to load the working
+revision, then `break` to see a syntax error and the edited script continue
+ticking. Type `reset` to restore the original or `quit` to stop. Press Enter
+to advance two host ticks. For a manual edit, save the temporary script
+whose path the demo prints, then press Enter. The demo removes its temporary
+script on exit and leaves the packaged examples available.
+
 ## Build a Windows x64 package
 
 From the repository root with Visual Studio 2022 and CMake:
@@ -45,8 +58,8 @@ cmake --build build/package --config Release --parallel 4
 cpack --config build/package/CPackConfig.cmake -C Release -B build/package/dist
 ```
 
-The ZIP includes `bin/vise-luau.asi`, C and C++ headers, the Luau example,
-and the VISE and Luau licenses. A cooperating offline host loads the module
+The ZIP includes the demo and `bin/vise-luau.asi`, C and C++ headers, Luau
+examples, and the VISE and Luau licenses. A cooperating offline host loads the module
 from an explicit path and can watch the extracted `examples` directory.
 
 To repeat the Windows Release CI archive check locally, run:

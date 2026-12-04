@@ -1,0 +1,8 @@
+add_executable(vise_offline_demo main.cpp)
+target_link_libraries(vise_offline_demo PRIVATE vise::offline_core vise_luau_host_api)
+set_target_properties(vise_offline_demo PROPERTIES OUTPUT_NAME "vise-offline-demo")
+if(MSVC)
+    target_compile_options(vise_offline_demo PRIVATE /W4 /permissive- /utf-8)
+endif()
+install(TARGETS vise_offline_demo RUNTIME DESTINATION bin)
+install(FILES original.luau edited.luau DESTINATION examples/demo)

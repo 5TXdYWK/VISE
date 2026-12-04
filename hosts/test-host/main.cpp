@@ -7,7 +7,7 @@
 #include <filesystem>
 #include <string_view>
 
-#include "fixture_module.hpp"
+#include "../offline_module.hpp"
 
 namespace {
 
@@ -56,7 +56,7 @@ int run()
     {
         // Declare the session after the module so it is stopped before unload
         // even if a check returns early.
-        FixtureModule module(hello_fixture);
+        OfflineModule module(hello_fixture);
         const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
         if (!init)
             return fail("could not resolve hello fixture entry");
@@ -86,7 +86,7 @@ int run()
             return fail("hello callback executed after stop");
     }
     {
-        FixtureModule module(rejected_fixture);
+        OfflineModule module(rejected_fixture);
         const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
         if (!init)
             return fail("could not resolve rejected fixture entry");
@@ -108,7 +108,7 @@ int run_c_abi()
     FixtureLogs logs;
     Core core(log, &logs);
     {
-        FixtureModule module(c_fixture);
+        OfflineModule module(c_fixture);
         const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
         const auto shutdown = module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown");
         if (!init || !shutdown)

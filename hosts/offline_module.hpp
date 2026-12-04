@@ -11,9 +11,9 @@
 #  include <dlfcn.h>
 #endif
 
-class FixtureModule {
+class OfflineModule {
 public:
-    explicit FixtureModule(const std::filesystem::path& file) noexcept
+    explicit OfflineModule(const std::filesystem::path& file) noexcept
     {
 #ifdef _WIN32
         module_ = LoadLibraryExW(file.c_str(), nullptr,
@@ -28,7 +28,7 @@ public:
             std::fprintf(stderr, "dlopen failed: %s\n", dlerror());
 #endif
     }
-    ~FixtureModule()
+    ~OfflineModule()
     {
         if (!module_)
             return;
@@ -38,8 +38,8 @@ public:
         dlclose(module_);
 #endif
     }
-    FixtureModule(const FixtureModule&) = delete;
-    FixtureModule& operator=(const FixtureModule&) = delete;
+    OfflineModule(const OfflineModule&) = delete;
+    OfflineModule& operator=(const OfflineModule&) = delete;
 
     template <typename Function>
     Function symbol(const char* name) const noexcept

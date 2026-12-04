@@ -2,7 +2,7 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
-#include "../fixture_module.hpp"
+#include "../../offline_module.hpp"
 #include "luau_fixture.hpp"
 #include "tick_source.hpp"
 
@@ -56,7 +56,7 @@ struct Logs {
 
 struct Host {
     Logs logs;
-    FixtureModule module{luau_fixture};
+    OfflineModule module{luau_fixture};
     Core core{Logs::write, &logs};
     Core::Plugin plugin{core};
     vise_plugin_entry_fn init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
