@@ -21,7 +21,7 @@ param(
 
     [switch]$IncludeLuau = $true,
 
-    [switch]$IncludeGta6Master = $true
+    [switch]$IncludeMenu = $true
 )
 
 Set-StrictMode -Version Latest
@@ -116,7 +116,7 @@ $OutRoot = if ([System.IO.Path]::IsPathRooted($OutDir)) {
 }
 
 $includeLuauBool = [bool]$IncludeLuau
-$includeGta6MasterBool = [bool]$IncludeGta6Master
+$includeMenuBool = [bool]$IncludeMenu
 
 $viseIniText = @(
     '[vise]'
@@ -184,23 +184,17 @@ if ($includeLuauBool) {
         IsPeX64    = $false
     })
 }
-if ($includeGta6MasterBool) {
-    $gta6MasterPath = Join-Path $BuildRoot "plugins/gta6master/$Config/gta6master.asi"
-    if (Test-Path -LiteralPath $gta6MasterPath -PathType Leaf) {
+if ($includeMenuBool) {
+    $menuPluginPath = Join-Path $BuildRoot "plugins/vise-menu/$Config/vise-menu.asi"
+    if (Test-Path -LiteralPath $menuPluginPath -PathType Leaf) {
         $items.Add([PSCustomObject]@{
-            RelPath    = 'plugins/gta6master.asi'
-            SourcePath = $gta6MasterPath
+            RelPath    = 'plugins/vise-menu.asi'
+            SourcePath = $menuPluginPath
             Bytes      = $null
             IsPeX64    = $true
         })
-        $items.Add([PSCustomObject]@{
-            RelPath    = 'licenses/gta6master-MIT.txt'
-            SourcePath = Join-Path $RepoRoot 'licenses/gta6master-MIT.txt'
-            Bytes      = $null
-            IsPeX64    = $false
-        })
     } else {
-        Write-Warning "gta6master.asi not found at '$gta6MasterPath'; omitting from runner bundle."
+        Write-Warning "vise-menu.asi not found at '$menuPluginPath'; omitting from runner bundle."
     }
 }
 $items.Add([PSCustomObject]@{
