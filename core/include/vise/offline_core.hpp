@@ -2,6 +2,7 @@
 
 #include <vise.h>
 #include <vise/fault_guard.hpp>
+#include <vise/native_registry.hpp>
 
 #include <array>
 #include <cstddef>
@@ -54,6 +55,11 @@ public:
     bool overlay_enabled() const noexcept;
     std::size_t ui_count() const noexcept;
 
+    // Optional native/interface registry exposed via ABI 1.1 ("natives" capability).
+    // Caller must keep the registry alive until Core is destroyed or cleared with nullptr.
+    void set_native_registry(const vise::core::NativeRegistry* registry) noexcept;
+    bool natives_enabled() const noexcept;
+
     // Each dispatch uses the registration order at its start. Removals take
     // effect immediately, and new registrations begin on the next dispatch.
     vise_status_t dispatch(double dt_seconds) noexcept;
@@ -93,6 +99,12 @@ public:
         static vise_status_t VISE_CALL register_ui(void*, vise_str_view_t, vise_ui_fn,
                                                      void*, vise_handle_t*) noexcept;
         static vise_status_t VISE_CALL unregister_ui(void*, vise_handle_t) noexcept;
+        static vise_status_t VISE_CALL invoke_native(void*, uint64_t,
+                                                     vise_native_ctx_v1*) noexcept;
+        static vise_status_t VISE_CALL invoke_interface(void*, uint32_t, uint32_t,
+                                                        vise_native_ctx_v1*) noexcept;
+        static vise_status_t VISE_CALL resolve_native_name(void*, vise_str_view_t,
+                                                           uint64_t*) noexcept;
 
         Core& core_;
         const vise_host_api_v1 api_;
@@ -138,9 +150,11 @@ private:
     std::size_t ui_count_ = 0;
     LogSink sink_;
     void* log_context_;
+    const vise::core::NativeRegistry* native_registry_ = nullptr;
     bool overlay_enabled_ = false;
     bool lifecycle_active_ = false;
     bool dispatching_ = false;
+    bool in_script_tick_ = false;
     Plugin* active_callback_owner_ = nullptr;
 };
 

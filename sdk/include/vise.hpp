@@ -5,9 +5,124 @@
 
 #include "vise.h"
 
+#include <bit>
+#include <cstdint>
+#include <cstring>
 #include <string_view>
 
 namespace vise {
+
+struct NativeHandle {
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+
+    bool valid() const noexcept { return lo != 0 || hi != 0; }
+};
+
+struct Vec3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+struct NativeCall {
+    vise_native_ctx_v1 ctx{sizeof(vise_native_ctx_v1), 0u, 0u, 0u, {}, {}};
+
+    void reset() noexcept
+    {
+        ctx = vise_native_ctx_v1{sizeof(vise_native_ctx_v1), 0u, 0u, 0u, {}, {}};
+    }
+
+    bool push_u64(uint64_t value) noexcept
+    {
+        if (ctx.arg_count >= VISE_NATIVE_MAX_ARGS)
+            return false;
+        ctx.args[ctx.arg_count++] = value;
+        return true;
+    }
+
+    bool push_i64(int64_t value) noexcept { return push_u64(static_cast<uint64_t>(value)); }
+
+    bool push_u32(uint32_t value) noexcept { return push_u64(static_cast<uint64_t>(value)); }
+
+    bool push_i32(int32_t value) noexcept
+    {
+        return push_u64(static_cast<uint64_t>(static_cast<uint32_t>(value)));
+    }
+
+    bool push_bool(bool value) noexcept { return push_u64(value ? 1u : 0u); }
+
+    bool push_f32(float value) noexcept
+    {
+        return push_u64(static_cast<uint64_t>(std::bit_cast<uint32_t>(value)));
+    }
+
+    bool push_handle(NativeHandle handle) noexcept
+    {
+        if (ctx.arg_count + 2u > VISE_NATIVE_MAX_ARGS)
+            return false;
+        ctx.args[ctx.arg_count++] = handle.lo;
+        ctx.args[ctx.arg_count++] = handle.hi;
+        return true;
+    }
+
+    bool push_vec3(Vec3 v) noexcept
+    {
+        if (ctx.arg_count + 2u > VISE_NATIVE_MAX_ARGS)
+            return false;
+        uint64_t lo = 0u;
+        uint64_t hi = 0u;
+        const uint32_t bx = std::bit_cast<uint32_t>(v.x);
+        const uint32_t by = std::bit_cast<uint32_t>(v.y);
+        const uint32_t bz = std::bit_cast<uint32_t>(v.z);
+        lo = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+        hi = static_cast<uint64_t>(bz);
+        ctx.args[ctx.arg_count++] = lo;
+        ctx.args[ctx.arg_count++] = hi;
+        return true;
+    }
+
+    uint64_t return_u64(uint32_t index = 0u) const noexcept
+    {
+        return (index < ctx.return_count && index < VISE_NATIVE_MAX_RETURNS) ? ctx.returns[index]
+                                                                              : 0u;
+    }
+
+    int32_t return_i32(uint32_t index = 0u) const noexcept
+    {
+        return static_cast<int32_t>(static_cast<uint32_t>(return_u64(index)));
+    }
+
+    bool return_bool(uint32_t index = 0u) const noexcept
+    {
+        return static_cast<uint32_t>(return_u64(index)) != 0u;
+    }
+
+    float return_f32(uint32_t index = 0u) const noexcept
+    {
+        return std::bit_cast<float>(static_cast<uint32_t>(return_u64(index)));
+    }
+
+    NativeHandle return_handle(uint32_t index = 0u) const noexcept
+    {
+        if (index + 1u >= ctx.return_count || index + 1u >= VISE_NATIVE_MAX_RETURNS)
+            return {};
+        return {ctx.returns[index], ctx.returns[index + 1u]};
+    }
+
+    Vec3 return_vec3(uint32_t index = 0u) const noexcept
+    {
+        if (index + 1u >= ctx.return_count || index + 1u >= VISE_NATIVE_MAX_RETURNS)
+            return {};
+        const uint64_t lo = ctx.returns[index];
+        const uint64_t hi = ctx.returns[index + 1u];
+        return {
+            std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu)),
+            std::bit_cast<float>(static_cast<uint32_t>(lo >> 32u)),
+            std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu)),
+        };
+    }
+};
 
 inline vise_str_view_t view(std::string_view s) noexcept
 {
@@ -101,6 +216,41 @@ public:
         if (!api_ || !api_->unregister_ui)
             return VISE_ERR_NOT_SUPPORTED;
         return api_->unregister_ui(api_->ctx, handle);
+    }
+
+    bool has_natives() const noexcept { return has_capability("natives"); }
+
+    vise_status_t invoke_native(uint64_t native_hash, vise_native_ctx_v1 *call_ctx) const noexcept
+    {
+        if (!api_ || !api_->invoke_native)
+            return VISE_ERR_NOT_SUPPORTED;
+        return api_->invoke_native(api_->ctx, native_hash, call_ctx);
+    }
+
+    vise_status_t invoke_native(uint64_t native_hash, NativeCall &call) const noexcept
+    {
+        return invoke_native(native_hash, &call.ctx);
+    }
+
+    vise_status_t invoke_interface(uint32_t type_id, uint32_t method_slot,
+                                   vise_native_ctx_v1 *call_ctx) const noexcept
+    {
+        if (!api_ || !api_->invoke_interface)
+            return VISE_ERR_NOT_SUPPORTED;
+        return api_->invoke_interface(api_->ctx, type_id, method_slot, call_ctx);
+    }
+
+    vise_status_t invoke_interface(uint32_t type_id, uint32_t method_slot,
+                                   NativeCall &call) const noexcept
+    {
+        return invoke_interface(type_id, method_slot, &call.ctx);
+    }
+
+    vise_status_t resolve_native_name(std::string_view name, uint64_t *out_hash) const noexcept
+    {
+        if (!api_ || !api_->resolve_native_name)
+            return VISE_ERR_NOT_SUPPORTED;
+        return api_->resolve_native_name(api_->ctx, view(name), out_hash);
     }
 
 private:

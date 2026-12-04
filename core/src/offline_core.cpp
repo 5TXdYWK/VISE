@@ -166,6 +166,16 @@ std::size_t Core::ui_count() const noexcept
     return ui_count_;
 }
 
+void Core::set_native_registry(const vise::core::NativeRegistry* registry) noexcept
+{
+    native_registry_ = registry;
+}
+
+bool Core::natives_enabled() const noexcept
+{
+    return native_registry_ != nullptr;
+}
+
 Core::Slot* Core::find(vise_handle_t handle) noexcept
 {
     if (handle.id == 0 || handle.id > slots_.size())
@@ -288,6 +298,7 @@ vise_status_t Core::dispatch(double dt_seconds) noexcept
         return VISE_ERR_UNAVAILABLE;
 
     dispatching_ = true;
+    in_script_tick_ = true;
     const auto pending = order_;
     const auto count = count_;
     for (std::size_t i = 0; i < count; ++i) {
@@ -302,10 +313,13 @@ vise_status_t Core::dispatch(double dt_seconds) noexcept
                 log_fault_message(sink_, log_context_, "plugin tick faulted: ", report);
                 owner->quarantine();
             } else if (owner->state_ == Plugin::State::stop_requested) {
+                in_script_tick_ = false;
                 owner->stop();
+                in_script_tick_ = true;
             }
         }
     }
+    in_script_tick_ = false;
     dispatching_ = false;
     return VISE_OK;
 }
@@ -345,7 +359,8 @@ vise_status_t Core::dispatch_ui(UiTabObserver observer, void* observer_context) 
 Core::Plugin::Plugin(Core& core) noexcept
     : core_(core),
       api_{sizeof(vise_host_api_v1), VISE_ABI_MAJOR, VISE_ABI_MINOR, this,
-           log, register_tick, unregister_tick, query, register_ui, unregister_ui}
+           log, register_tick, unregister_tick, query, register_ui, unregister_ui,
+           invoke_native, invoke_interface, resolve_native_name}
 {
 }
 
@@ -556,7 +571,8 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
     const std::string_view capability =
         name.data ? std::string_view(name.data, name.len) : std::string_view{};
     *out = active && (capability == "script_tick" ||
-                      (plugin.core_.overlay_enabled_ && capability == "overlay"));
+                      (plugin.core_.overlay_enabled_ && capability == "overlay") ||
+                      (plugin.core_.native_registry_ != nullptr && capability == "natives"));
     return VISE_OK;
 }
 
@@ -589,6 +605,101 @@ vise_status_t VISE_CALL Core::Plugin::unregister_ui(void* ctx, vise_handle_t han
         return VISE_ERR_NOT_FOUND;
 
     plugin.core_.erase_ui(*slot);
+    return VISE_OK;
+}
+
+namespace {
+
+vise_status_t validate_native_call_ctx(const vise_native_ctx_v1* call_ctx) noexcept
+{
+    if (!call_ctx)
+        return VISE_ERR_INVALID_ARG;
+    if (call_ctx->size < sizeof(vise_native_ctx_v1))
+        return VISE_ERR_INVALID_ARG;
+    if (call_ctx->arg_count > VISE_NATIVE_MAX_ARGS)
+        return VISE_ERR_INVALID_ARG;
+    if (call_ctx->flags != 0u)
+        return VISE_ERR_INVALID_ARG;
+    return VISE_OK;
+}
+
+} // namespace
+
+vise_status_t VISE_CALL Core::Plugin::invoke_native(void* ctx, uint64_t native_hash,
+                                                    vise_native_ctx_v1* call_ctx) noexcept
+{
+    if (const auto status = validate_native_call_ctx(call_ctx); status != VISE_OK)
+        return status;
+    if (native_hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ != State::running || !plugin.core_.in_script_tick_ ||
+        !plugin.core_.native_registry_) {
+        return VISE_ERR_UNAVAILABLE;
+    }
+
+    vise::core::NativeCallContext internal{};
+    internal.arg_count = call_ctx->arg_count;
+    for (uint32_t i = 0; i < call_ctx->arg_count; ++i)
+        internal.args[i] = call_ctx->args[i];
+
+    const vise_status_t status = plugin.core_.native_registry_->invoke(native_hash, internal);
+    call_ctx->return_count =
+        internal.return_count <= VISE_NATIVE_MAX_RETURNS ? internal.return_count : VISE_NATIVE_MAX_RETURNS;
+    for (uint32_t i = 0; i < call_ctx->return_count; ++i)
+        call_ctx->returns[i] = internal.returns[i];
+    return status;
+}
+
+vise_status_t VISE_CALL Core::Plugin::invoke_interface(void* ctx, uint32_t type_id,
+                                                       uint32_t method_slot,
+                                                       vise_native_ctx_v1* call_ctx) noexcept
+{
+    if (const auto status = validate_native_call_ctx(call_ctx); status != VISE_OK)
+        return status;
+    if (type_id == 0u)
+        return VISE_ERR_INVALID_ARG;
+
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ != State::running || !plugin.core_.in_script_tick_ ||
+        !plugin.core_.native_registry_) {
+        return VISE_ERR_UNAVAILABLE;
+    }
+
+    vise::core::NativeCallContext internal{};
+    internal.arg_count = call_ctx->arg_count;
+    for (uint32_t i = 0; i < call_ctx->arg_count; ++i)
+        internal.args[i] = call_ctx->args[i];
+
+    const vise_status_t status =
+        plugin.core_.native_registry_->invoke_interface({type_id, method_slot}, internal);
+    call_ctx->return_count =
+        internal.return_count <= VISE_NATIVE_MAX_RETURNS ? internal.return_count : VISE_NATIVE_MAX_RETURNS;
+    for (uint32_t i = 0; i < call_ctx->return_count; ++i)
+        call_ctx->returns[i] = internal.returns[i];
+    return status;
+}
+
+vise_status_t VISE_CALL Core::Plugin::resolve_native_name(void* ctx, vise_str_view_t name,
+                                                          uint64_t* out_hash) noexcept
+{
+    if (!out_hash || (!name.data && name.len != 0u) || name.len == 0u)
+        return VISE_ERR_INVALID_ARG;
+    *out_hash = 0u;
+
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if ((plugin.state_ != State::starting && plugin.state_ != State::running) ||
+        !plugin.core_.native_registry_) {
+        return VISE_ERR_UNAVAILABLE;
+    }
+
+    const auto found =
+        plugin.core_.native_registry_->find_hash_by_name(std::string_view(name.data, name.len));
+    if (!found.has_value())
+        return VISE_ERR_NOT_FOUND;
+
+    *out_hash = *found;
     return VISE_OK;
 }
 

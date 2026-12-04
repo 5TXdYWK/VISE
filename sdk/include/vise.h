@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 0
+#define VISE_ABI_MINOR 1
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -77,6 +77,21 @@ typedef void (VISE_CALL *vise_tick_fn)(void *user, double dt_seconds);
  * until the DX12 host lands. */
 typedef void (VISE_CALL *vise_ui_fn)(void *user);
 
+/* Fixed-capacity, allocation-free call context for ABI 1.1 native and
+ * typed interface calls. Each 64-bit slot matches an 8-byte RAGE script
+ * stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). */
+#define VISE_NATIVE_MAX_ARGS    16u
+#define VISE_NATIVE_MAX_RETURNS 4u
+
+typedef struct vise_native_ctx_v1 {
+    uint32_t size;                             /* Must be sizeof(vise_native_ctx_v1) */
+    uint32_t arg_count;                        /* 0..VISE_NATIVE_MAX_ARGS */
+    uint32_t return_count;                     /* Written by host/handler: 0..VISE_NATIVE_MAX_RETURNS */
+    uint32_t flags;                            /* Reserved; must be 0 in ABI 1.1 */
+    uint64_t args[VISE_NATIVE_MAX_ARGS];       /* Caller-populated argument slots */
+    uint64_t returns[VISE_NATIVE_MAX_RETURNS]; /* Host-populated return slots */
+} vise_native_ctx_v1;
+
 /*
  * Size-tagged host vtable. Always check size, abi_major, and abi_minor
  * before calling anything. ctx is an opaque host pointer; pass it back
@@ -124,6 +139,27 @@ typedef struct vise_host_api_v1 {
     vise_status_t (VISE_CALL *unregister_ui)(
         void *ctx,
         vise_handle_t handle);
+
+    /* --- Appended in ABI 1.1 --- */
+
+    /* Invoke a 64-bit hash-addressed native on the active script thread. */
+    vise_status_t (VISE_CALL *invoke_native)(
+        void *ctx,
+        uint64_t native_hash,
+        vise_native_ctx_v1 *call_ctx);
+
+    /* Invoke a typed interface virtual-slot method (type_id != 0, 0-based method_slot). */
+    vise_status_t (VISE_CALL *invoke_interface)(
+        void *ctx,
+        uint32_t type_id,
+        uint32_t method_slot,
+        vise_native_ctx_v1 *call_ctx);
+
+    /* Look up a canonical native name from the loaded build native map. */
+    vise_status_t (VISE_CALL *resolve_native_name)(
+        void *ctx,
+        vise_str_view_t name,
+        uint64_t *out_hash);
 } vise_host_api_v1;
 
 typedef struct vise_plugin_info_v1 {

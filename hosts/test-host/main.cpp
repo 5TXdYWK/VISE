@@ -212,6 +212,11 @@ int run_diagnostics()
         std::fprintf(stdout, "diagnostic[module_load_failed]: %s\n", diag.message.c_str());
     }
 
+    const std::string host_abi =
+        std::to_string(VISE_ABI_MAJOR) + "." + std::to_string(VISE_ABI_MINOR);
+    const std::string next_minor_abi =
+        std::to_string(VISE_ABI_MAJOR) + "." + std::to_string(VISE_ABI_MINOR + 1);
+
     {
         OfflineModule module(incompatible_abi_fixture);
         Core::Plugin session(core);
@@ -226,7 +231,7 @@ int run_diagnostics()
             logs.incompatible_abi_stops != 1 ||
             !contains(diag.message, "incompatible-abi.asi") ||
             !contains(diag.message, "declared incompatible ABI 2.0") ||
-            !contains(diag.message, "host ABI is 1.0")) {
+            !contains(diag.message, "host ABI is " + host_abi)) {
             std::fprintf(stderr, "unexpected incompatible-abi diagnostic: %s\n",
                          diag.message.c_str());
             return fail("incompatible ABI major diagnostic check failed");
@@ -247,8 +252,8 @@ int run_diagnostics()
             diag.start.reported_abi_minor != VISE_ABI_MINOR + 1 ||
             session.info() != nullptr ||
             !contains(diag.message, "incompatible-minor.asi") ||
-            !contains(diag.message, "declared incompatible ABI 1.1") ||
-            !contains(diag.message, "host ABI is 1.0")) {
+            !contains(diag.message, "declared incompatible ABI " + next_minor_abi) ||
+            !contains(diag.message, "host ABI is " + host_abi)) {
             std::fprintf(stderr, "unexpected incompatible-minor diagnostic: %s\n",
                          diag.message.c_str());
             return fail("incompatible ABI minor diagnostic check failed");
@@ -283,7 +288,7 @@ int run_diagnostics()
         const auto small_with_abi_msg =
             vise::offline::format_start_diagnostic("short-info.asi", small_with_abi);
         if (!contains(small_with_abi_msg, "short-info.asi") ||
-            !contains(small_with_abi_msg, "vise_plugin_info_v1 size 8 for ABI 1.0") ||
+            !contains(small_with_abi_msg, "vise_plugin_info_v1 size 8 for ABI " + host_abi) ||
             !contains(small_with_abi_msg, "host requires at least")) {
             std::fprintf(stderr, "unexpected info_size_too_small (with ABI) diagnostic: %s\n",
                          small_with_abi_msg.c_str());
@@ -299,7 +304,7 @@ int run_diagnostics()
         const auto rejected_no_abi_msg =
             vise::offline::format_start_diagnostic("reject-host.asi", rejected_no_abi);
         if (!contains(rejected_no_abi_msg, "reject-host.asi") ||
-            !contains(rejected_no_abi_msg, "rejected host ABI 1.0") ||
+            !contains(rejected_no_abi_msg, "rejected host ABI " + host_abi) ||
             !contains(rejected_no_abi_msg, "abi_mismatch")) {
             std::fprintf(stderr, "unexpected plugin_rejected_host_abi diagnostic: %s\n",
                          rejected_no_abi_msg.c_str());
@@ -317,8 +322,8 @@ int run_diagnostics()
         const auto rejected_with_abi_msg =
             vise::offline::format_start_diagnostic("reject-host-abi.asi", rejected_with_abi);
         if (!contains(rejected_with_abi_msg, "reject-host-abi.asi") ||
-            !contains(rejected_with_abi_msg, "rejected host ABI 1.0") ||
-            !contains(rejected_with_abi_msg, "plugin declared ABI 1.1") ||
+            !contains(rejected_with_abi_msg, "rejected host ABI " + host_abi) ||
+            !contains(rejected_with_abi_msg, "plugin declared ABI " + next_minor_abi) ||
             !contains(rejected_with_abi_msg, "abi_mismatch")) {
             std::fprintf(stderr, "unexpected plugin_rejected_host_abi (with ABI) diagnostic: %s\n",
                          rejected_with_abi_msg.c_str());
