@@ -309,6 +309,11 @@ $plan.Add([PSCustomObject]@{
     Bytes      = $null
 })
 $plan.Add([PSCustomObject]@{
+    RelPath    = 'profiles/natives.1.0.2.1.json'
+    SourcePath = Join-Path $RepoRoot 'profiles/natives.1.0.2.1.json'
+    Bytes      = $null
+})
+$plan.Add([PSCustomObject]@{
     RelPath    = 'plugins/hello.asi'
     SourcePath = Join-Path $BuildRoot "plugins/hello-asi/$Config/hello.asi"
     Bytes      = $null
@@ -322,6 +327,11 @@ if ($IncludeLuau) {
     $plan.Add([PSCustomObject]@{
         RelPath    = 'scripts/reminder.luau'
         SourcePath = Join-Path $RepoRoot 'hosts/offline-demo/reminder.luau'
+        Bytes      = $null
+    })
+    $plan.Add([PSCustomObject]@{
+        RelPath    = 'scripts/vise_trainer.luau'
+        SourcePath = Join-Path $RepoRoot 'scripts/examples/vise_trainer.luau'
         Bytes      = $null
     })
 }

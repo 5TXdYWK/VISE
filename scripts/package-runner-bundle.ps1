@@ -144,6 +144,12 @@ $items.Add([PSCustomObject]@{
     IsPeX64    = $false
 })
 $items.Add([PSCustomObject]@{
+    RelPath    = 'profiles/natives.1.0.2.1.json'
+    SourcePath = Join-Path $RepoRoot 'profiles/natives.1.0.2.1.json'
+    Bytes      = $null
+    IsPeX64    = $false
+})
+$items.Add([PSCustomObject]@{
     RelPath    = 'profiles/natives.example.json'
     SourcePath = Join-Path $RepoRoot 'profiles/natives.example.json'
     Bytes      = $null
@@ -165,6 +171,12 @@ if ($includeLuauBool) {
     $items.Add([PSCustomObject]@{
         RelPath    = 'scripts/reminder.luau'
         SourcePath = Join-Path $RepoRoot 'hosts/offline-demo/reminder.luau'
+        Bytes      = $null
+        IsPeX64    = $false
+    })
+    $items.Add([PSCustomObject]@{
+        RelPath    = 'scripts/vise_trainer.luau'
+        SourcePath = Join-Path $RepoRoot 'scripts/examples/vise_trainer.luau'
         Bytes      = $null
         IsPeX64    = $false
     })
