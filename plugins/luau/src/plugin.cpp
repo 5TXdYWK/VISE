@@ -30,6 +30,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <mutex>
 #endif
 
 namespace {
@@ -39,6 +41,48 @@ constexpr unsigned interrupt_limit = 20000;
 constexpr std::size_t handler_limit = 8;
 constexpr std::size_t log_limit = 16;
 constexpr std::size_t log_length = 256;
+constexpr int color_stack_limit = 64;
+
+// Lightweight mutex using SRWLOCK on Windows so vise-luau.asi keeps strictly
+// KERNEL32.dll-only static imports and avoids DLL unload destructor ordering issues.
+class LightweightMutex {
+public:
+    void lock() noexcept
+    {
+#ifdef _WIN32
+        ::AcquireSRWLockExclusive(&lock_);
+#else
+        lock_.lock();
+#endif
+    }
+
+    void unlock() noexcept
+    {
+#ifdef _WIN32
+        ::ReleaseSRWLockExclusive(&lock_);
+#else
+        lock_.unlock();
+#endif
+    }
+
+private:
+#ifdef _WIN32
+    SRWLOCK lock_ = SRWLOCK_INIT;
+#else
+    std::mutex lock_;
+#endif
+};
+
+class ScopedLock {
+public:
+    explicit ScopedLock(LightweightMutex& mutex) noexcept : mutex_(mutex) { mutex_.lock(); }
+    ~ScopedLock() noexcept { mutex_.unlock(); }
+    ScopedLock(const ScopedLock&) = delete;
+    ScopedLock& operator=(const ScopedLock&) = delete;
+
+private:
+    LightweightMutex& mutex_;
+};
 
 // Case-insensitive ASCII Jenkins One-At-A-Time hash (RAGE engine convention).
 uint32_t compute_joaat(std::string_view text) noexcept
@@ -328,14 +372,150 @@ void open_library(lua_State* vm, const char* name, lua_CFunction loader)
     lua_call(vm, 1, 0);
 }
 
+float check_finite_float(lua_State* vm, int idx, const char* err_msg)
+{
+    const double val = luaL_checknumber(vm, idx);
+    if (!std::isfinite(val))
+        luaL_argerror(vm, idx, err_msg);
+    return static_cast<float>(val);
+}
+
+float opt_finite_float(lua_State* vm, int idx, float fallback, const char* err_msg)
+{
+    if (lua_isnoneornil(vm, idx))
+        return fallback;
+    return check_finite_float(vm, idx, err_msg);
+}
+
+uint32_t parse_ui_color_target(lua_State* vm, int idx)
+{
+    const int arg_type = lua_type(vm, idx);
+    if (arg_type == LUA_TNUMBER) {
+        const double num = lua_tonumber(vm, idx);
+        if (!std::isfinite(num) || std::trunc(num) != num || num < 0.0 ||
+            num > static_cast<double>(VISE_LUAU_UI_COLOR_TITLE_BG)) {
+            luaL_argerror(vm, idx, "UI color target id must be 0..5");
+        }
+        return static_cast<uint32_t>(num);
+    }
+    if (arg_type == LUA_TSTRING) {
+        std::size_t len = 0;
+        const char* name = lua_tolstring(vm, idx, &len);
+        const std::string_view key(name, len);
+        if (key == "window_bg")
+            return VISE_LUAU_UI_COLOR_WINDOW_BG;
+        if (key == "text")
+            return VISE_LUAU_UI_COLOR_TEXT;
+        if (key == "button")
+            return VISE_LUAU_UI_COLOR_BUTTON;
+        if (key == "button_hover")
+            return VISE_LUAU_UI_COLOR_BUTTON_HOVER;
+        if (key == "border")
+            return VISE_LUAU_UI_COLOR_BORDER;
+        if (key == "title_bg")
+            return VISE_LUAU_UI_COLOR_TITLE_BG;
+        luaL_argerror(vm, idx, "unknown UI color target");
+    }
+    luaL_typeerror(vm, idx, "number or string");
+}
+
+float read_opt_table_float(lua_State* vm, int table_idx, const char* field, float fallback)
+{
+    lua_getfield(vm, table_idx, field);
+    if (lua_isnil(vm, -1)) {
+        lua_pop(vm, 1);
+        return fallback;
+    }
+    if (!lua_isnumber(vm, -1)) {
+        lua_pop(vm, 1);
+        luaL_error(vm, "window option '%s' must be a finite number", field);
+    }
+    const double val = lua_tonumber(vm, -1);
+    lua_pop(vm, 1);
+    if (!std::isfinite(val))
+        luaL_error(vm, "window option '%s' must be a finite number", field);
+    return static_cast<float>(val);
+}
+
+bool read_opt_table_bool(lua_State* vm, int table_idx, const char* field)
+{
+    lua_getfield(vm, table_idx, field);
+    if (lua_isnil(vm, -1)) {
+        lua_pop(vm, 1);
+        return false;
+    }
+    if (!lua_isboolean(vm, -1)) {
+        lua_pop(vm, 1);
+        luaL_error(vm, "window option '%s' must be a boolean", field);
+    }
+    const bool result = lua_toboolean(vm, -1) != 0;
+    lua_pop(vm, 1);
+    return result;
+}
+
+bool read_color_channel(lua_State* vm, int table_idx, const char* key, int index,
+                        bool optional, float fallback, float& out)
+{
+    lua_getfield(vm, table_idx, key);
+    if (lua_isnil(vm, -1)) {
+        lua_pop(vm, 1);
+        lua_rawgeti(vm, table_idx, index);
+    }
+    if (lua_isnil(vm, -1)) {
+        lua_pop(vm, 1);
+        if (optional) {
+            out = fallback;
+            return true;
+        }
+        return false;
+    }
+    if (!lua_isnumber(vm, -1)) {
+        lua_pop(vm, 1);
+        return false;
+    }
+    const double val = lua_tonumber(vm, -1);
+    lua_pop(vm, 1);
+    if (!std::isfinite(val))
+        return false;
+    out = static_cast<float>(val);
+    return true;
+}
+
+bool read_opt_bg_color(lua_State* vm, int table_idx, std::array<float, 4>& rgba)
+{
+    lua_getfield(vm, table_idx, "bg");
+    if (lua_isnil(vm, -1)) {
+        lua_pop(vm, 1);
+        return false;
+    }
+    if (!lua_istable(vm, -1)) {
+        lua_pop(vm, 1);
+        luaL_error(vm, "window option 'bg' must be a {r, g, b, a} table");
+    }
+    const int bg_idx = lua_gettop(vm);
+    const bool ok = read_color_channel(vm, bg_idx, "r", 1, false, 0.0f, rgba[0]) &&
+                    read_color_channel(vm, bg_idx, "g", 2, false, 0.0f, rgba[1]) &&
+                    read_color_channel(vm, bg_idx, "b", 3, false, 0.0f, rgba[2]) &&
+                    read_color_channel(vm, bg_idx, "a", 4, true, 1.0f, rgba[3]);
+    lua_pop(vm, 1);
+    if (!ok)
+        luaL_error(vm, "window option 'bg' requires finite numeric r, g, b[, a]");
+    return true;
+}
+
 class Script {
 public:
-    explicit Script(vise::Host host) : host_(host), vm_(lua_newstate(allocate, this), lua_close)
+    Script(vise::Host host, const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot)
+        : host_(host), ui_bridge_slot_(ui_bridge_slot),
+          vm_(lua_newstate(allocate, this), lua_close)
     {
+        menu_handlers_.fill(LUA_NOREF);
+        hud_handlers_.fill(LUA_NOREF);
     }
 
     bool load(const std::string& source, const char* chunk = "=offline Luau");
     void tick(double dt);
+    void dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge);
     void publish_init_logs() const noexcept;
 
 private:
@@ -370,24 +550,50 @@ private:
     static int native_call(lua_State*);
     static int native_interface_call(lua_State*);
     static int input_is_key_down(lua_State*);
+    static int ui_available(lua_State*);
+    static int ui_on_menu(lua_State*);
+    static int ui_on_hud(lua_State*);
+    static int ui_window(lua_State*);
+    static int ui_text(lua_State*);
+    static int ui_button(lua_State*);
+    static int ui_checkbox(lua_State*);
+    static int ui_slider_float(lua_State*);
+    static int ui_slider_int(lua_State*);
+    static int ui_separator(lua_State*);
+    static int ui_same_line(lua_State*);
+    static int ui_push_color(lua_State*);
+    static int ui_pop_color(lua_State*);
+    static int ui_draw_rect(lua_State*);
+    static int ui_draw_text(lua_State*);
+    static int ui_draw_line(lua_State*);
     static int prepare_thread(lua_State*);
+    const vise_luau_ui_bridge_v1& require_ui_bridge(lua_State* vm, const char* fn_name) const;
     void step(Handler& handler, double dt);
+    void run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& bridge);
     void release_thread(Handler& handler);
     void report(lua_State* vm, std::string_view phase);
     void reset_execution() noexcept;
 
     vise::Host host_;
+    const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot_ = nullptr;
+    const vise_luau_ui_bridge_v1* ui_bridge_active_ = nullptr;
     std::size_t used_ = 0;
     bool allocation_denied_ = false;
     std::unique_ptr<lua_State, decltype(&lua_close)> vm_;
     std::array<Handler, handler_limit> handlers_{};
     std::size_t handler_count_ = 0;
+    std::array<int, handler_limit> menu_handlers_{};
+    std::size_t menu_handler_count_ = 0;
+    std::array<int, handler_limit> hud_handlers_{};
+    std::size_t hud_handler_count_ = 0;
     Handler* current_ = nullptr;
     unsigned interrupts_ = 0;
+    int color_stack_depth_ = 0;
     bool loading_ = true;
     std::array<LogLine, log_limit> init_logs_{};
     std::size_t init_log_count_ = 0;
     std::size_t tick_log_count_ = 0;
+    std::size_t ui_log_count_ = 0;
 };
 
 void* Script::allocate(void* userdata, void* block, std::size_t old_size,
@@ -464,7 +670,7 @@ int Script::install_api(lua_State* vm)
     open_library(vm, LUA_TABLIBNAME, luaopen_table);
     open_library(vm, LUA_BITLIBNAME, luaopen_bit32);
 
-    lua_createtable(vm, 0, 6);
+    lua_createtable(vm, 0, 7);
     lua_pushcfunction(vm, log, "vise.log");
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
@@ -496,6 +702,42 @@ int Script::install_api(lua_State* vm)
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "input");
 
+    lua_createtable(vm, 0, 16);
+    lua_pushcfunction(vm, ui_available, "vise.ui.available");
+    lua_setfield(vm, -2, "available");
+    lua_pushcfunction(vm, ui_on_menu, "vise.ui.on_menu");
+    lua_setfield(vm, -2, "on_menu");
+    lua_pushcfunction(vm, ui_on_hud, "vise.ui.on_hud");
+    lua_setfield(vm, -2, "on_hud");
+    lua_pushcfunction(vm, ui_window, "vise.ui.window");
+    lua_setfield(vm, -2, "window");
+    lua_pushcfunction(vm, ui_text, "vise.ui.text");
+    lua_setfield(vm, -2, "text");
+    lua_pushcfunction(vm, ui_button, "vise.ui.button");
+    lua_setfield(vm, -2, "button");
+    lua_pushcfunction(vm, ui_checkbox, "vise.ui.checkbox");
+    lua_setfield(vm, -2, "checkbox");
+    lua_pushcfunction(vm, ui_slider_float, "vise.ui.slider_float");
+    lua_setfield(vm, -2, "slider_float");
+    lua_pushcfunction(vm, ui_slider_int, "vise.ui.slider_int");
+    lua_setfield(vm, -2, "slider_int");
+    lua_pushcfunction(vm, ui_separator, "vise.ui.separator");
+    lua_setfield(vm, -2, "separator");
+    lua_pushcfunction(vm, ui_same_line, "vise.ui.same_line");
+    lua_setfield(vm, -2, "same_line");
+    lua_pushcfunction(vm, ui_push_color, "vise.ui.push_color");
+    lua_setfield(vm, -2, "push_color");
+    lua_pushcfunction(vm, ui_pop_color, "vise.ui.pop_color");
+    lua_setfield(vm, -2, "pop_color");
+    lua_pushcfunction(vm, ui_draw_rect, "vise.ui.draw_rect");
+    lua_setfield(vm, -2, "draw_rect");
+    lua_pushcfunction(vm, ui_draw_text, "vise.ui.draw_text");
+    lua_setfield(vm, -2, "draw_text");
+    lua_pushcfunction(vm, ui_draw_line, "vise.ui.draw_line");
+    lua_setfield(vm, -2, "draw_line");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "ui");
+
     lua_setreadonly(vm, -1, true);
     lua_setglobal(vm, "vise");
     luaL_sandbox(vm);
@@ -514,6 +756,11 @@ int Script::log(lua_State* vm)
             auto& line = self.init_logs_[self.init_log_count_++];
             std::copy_n(text, length, line.text.data());
             line.length = length;
+        }
+    } else if (self.ui_bridge_active_ != nullptr) {
+        if (self.ui_log_count_ < log_limit) {
+            ++self.ui_log_count_;
+            self.host_.log(VISE_LOG_INFO, std::string_view(text, length));
         }
     } else if (self.tick_log_count_ < log_limit) {
         ++self.tick_log_count_;
@@ -858,6 +1105,295 @@ int Script::input_is_key_down(lua_State* vm)
     return 1;
 }
 
+const vise_luau_ui_bridge_v1& Script::require_ui_bridge(lua_State* vm, const char* fn_name) const
+{
+    if (!ui_bridge_active_)
+        luaL_error(vm, "vise.ui.%s requires an active UI callback", fn_name);
+    return *ui_bridge_active_;
+}
+
+int Script::ui_available(lua_State* vm)
+{
+    const auto& self = script(vm);
+    const bool available = self.ui_bridge_slot_ != nullptr && self.ui_bridge_slot_->has_value();
+    lua_pushboolean(vm, available ? 1 : 0);
+    return 1;
+}
+
+int Script::ui_on_menu(lua_State* vm)
+{
+    auto& self = script(vm);
+    luaL_checktype(vm, 1, LUA_TFUNCTION);
+    if (!self.loading_)
+        luaL_error(vm, "register UI menu handlers during initialization");
+    if (self.menu_handler_count_ == self.menu_handlers_.size())
+        luaL_error(vm, "Luau UI handler limit exceeded");
+
+    self.menu_handlers_[self.menu_handler_count_++] = lua_ref(vm, 1);
+    return 0;
+}
+
+int Script::ui_on_hud(lua_State* vm)
+{
+    auto& self = script(vm);
+    luaL_checktype(vm, 1, LUA_TFUNCTION);
+    if (!self.loading_)
+        luaL_error(vm, "register UI HUD handlers during initialization");
+    if (self.hud_handler_count_ == self.hud_handlers_.size())
+        luaL_error(vm, "Luau UI handler limit exceeded");
+
+    self.hud_handlers_[self.hud_handler_count_++] = lua_ref(vm, 1);
+    return 0;
+}
+
+int Script::ui_window(lua_State* vm)
+{
+    auto& self = script(vm);
+    const auto& bridge = self.require_ui_bridge(vm, "window");
+    const char* title = luaL_checkstring(vm, 1);
+    luaL_checktype(vm, 2, LUA_TFUNCTION);
+
+    float x = -1.0f;
+    float y = -1.0f;
+    float w = -1.0f;
+    float h = -1.0f;
+    uint32_t flags = VISE_LUAU_UI_WINDOW_NONE;
+    bool has_bg = false;
+    std::array<float, 4> bg{0.0f, 0.0f, 0.0f, 1.0f};
+
+    if (!lua_isnoneornil(vm, 3)) {
+        luaL_checktype(vm, 3, LUA_TTABLE);
+        x = read_opt_table_float(vm, 3, "x", x);
+        y = read_opt_table_float(vm, 3, "y", y);
+        w = read_opt_table_float(vm, 3, "w", w);
+        h = read_opt_table_float(vm, 3, "h", h);
+        if (read_opt_table_bool(vm, 3, "no_title"))
+            flags |= VISE_LUAU_UI_WINDOW_NO_TITLE;
+        if (read_opt_table_bool(vm, 3, "no_resize"))
+            flags |= VISE_LUAU_UI_WINDOW_NO_RESIZE;
+        if (read_opt_table_bool(vm, 3, "no_move"))
+            flags |= VISE_LUAU_UI_WINDOW_NO_MOVE;
+        if (read_opt_table_bool(vm, 3, "no_bg"))
+            flags |= VISE_LUAU_UI_WINDOW_NO_BG;
+        if (read_opt_table_bool(vm, 3, "auto_resize"))
+            flags |= VISE_LUAU_UI_WINDOW_AUTO_RESIZE;
+        has_bg = read_opt_bg_color(vm, 3, bg);
+    }
+
+    const int depth_before_bg = self.color_stack_depth_;
+    bool pushed_bg = false;
+    if (has_bg && bridge.push_color) {
+        if (self.color_stack_depth_ >= color_stack_limit)
+            luaL_error(vm, "UI color stack overflow");
+        bridge.push_color(bridge.ctx, VISE_LUAU_UI_COLOR_WINDOW_BG, bg[0], bg[1], bg[2], bg[3]);
+        ++self.color_stack_depth_;
+        pushed_bg = true;
+    }
+
+    const int depth_after_bg = self.color_stack_depth_;
+    const int open =
+        bridge.begin_window ? bridge.begin_window(bridge.ctx, title, x, y, w, h, flags) : 0;
+
+    int status = LUA_OK;
+    if (open != 0) {
+        lua_pushvalue(vm, 2);
+        status = lua_pcall(vm, 0, 0, 0);
+    }
+
+    if (self.color_stack_depth_ > depth_after_bg) {
+        const int leaked = self.color_stack_depth_ - depth_after_bg;
+        if (bridge.pop_color)
+            bridge.pop_color(bridge.ctx, leaked);
+        self.color_stack_depth_ = depth_after_bg;
+    }
+
+    if (bridge.begin_window && bridge.end_window)
+        bridge.end_window(bridge.ctx);
+
+    if (pushed_bg && self.color_stack_depth_ > depth_before_bg) {
+        if (bridge.pop_color)
+            bridge.pop_color(bridge.ctx, 1);
+        --self.color_stack_depth_;
+    }
+
+    if (status != LUA_OK)
+        lua_error(vm);
+    return 0;
+}
+
+int Script::ui_text(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "text");
+    const char* text = luaL_checkstring(vm, 1);
+    if (bridge.text)
+        bridge.text(bridge.ctx, text);
+    return 0;
+}
+
+int Script::ui_button(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "button");
+    const char* label = luaL_checkstring(vm, 1);
+    const int clicked = bridge.button ? bridge.button(bridge.ctx, label) : 0;
+    lua_pushboolean(vm, clicked != 0 ? 1 : 0);
+    return 1;
+}
+
+int Script::ui_checkbox(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "checkbox");
+    const char* label = luaL_checkstring(vm, 1);
+    int checked = luaL_checkboolean(vm, 2) != 0 ? 1 : 0;
+    const int changed = bridge.checkbox ? bridge.checkbox(bridge.ctx, label, &checked) : 0;
+    lua_pushboolean(vm, checked != 0 ? 1 : 0);
+    lua_pushboolean(vm, changed != 0 ? 1 : 0);
+    return 2;
+}
+
+int Script::ui_slider_float(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "slider_float");
+    const char* label = luaL_checkstring(vm, 1);
+    float value = check_finite_float(vm, 2, "slider_float value must be finite");
+    const float min_v = check_finite_float(vm, 3, "slider_float min must be finite");
+    const float max_v = check_finite_float(vm, 4, "slider_float max must be finite");
+    const int changed =
+        bridge.slider_float ? bridge.slider_float(bridge.ctx, label, &value, min_v, max_v) : 0;
+    lua_pushnumber(vm, static_cast<double>(value));
+    lua_pushboolean(vm, changed != 0 ? 1 : 0);
+    return 2;
+}
+
+int Script::ui_slider_int(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "slider_int");
+    const char* label = luaL_checkstring(vm, 1);
+    const double val_d = luaL_checknumber(vm, 2);
+    const double min_d = luaL_checknumber(vm, 3);
+    const double max_d = luaL_checknumber(vm, 4);
+    constexpr double kMinInt = static_cast<double>(std::numeric_limits<int>::min());
+    constexpr double kMaxInt = static_cast<double>(std::numeric_limits<int>::max());
+    if (!std::isfinite(val_d) || val_d < kMinInt || val_d > kMaxInt)
+        luaL_argerror(vm, 2, "slider_int value out of range");
+    if (!std::isfinite(min_d) || min_d < kMinInt || min_d > kMaxInt)
+        luaL_argerror(vm, 3, "slider_int min out of range");
+    if (!std::isfinite(max_d) || max_d < kMinInt || max_d > kMaxInt)
+        luaL_argerror(vm, 4, "slider_int max out of range");
+
+    int value = static_cast<int>(val_d);
+    const int min_v = static_cast<int>(min_d);
+    const int max_v = static_cast<int>(max_d);
+    const int changed =
+        bridge.slider_int ? bridge.slider_int(bridge.ctx, label, &value, min_v, max_v) : 0;
+    lua_pushnumber(vm, static_cast<double>(value));
+    lua_pushboolean(vm, changed != 0 ? 1 : 0);
+    return 2;
+}
+
+int Script::ui_separator(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "separator");
+    if (bridge.separator)
+        bridge.separator(bridge.ctx);
+    return 0;
+}
+
+int Script::ui_same_line(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "same_line");
+    if (bridge.same_line)
+        bridge.same_line(bridge.ctx);
+    return 0;
+}
+
+int Script::ui_push_color(lua_State* vm)
+{
+    auto& self = script(vm);
+    const auto& bridge = self.require_ui_bridge(vm, "push_color");
+    const uint32_t target = parse_ui_color_target(vm, 1);
+    const float r = check_finite_float(vm, 2, "color r must be finite");
+    const float g = check_finite_float(vm, 3, "color g must be finite");
+    const float b = check_finite_float(vm, 4, "color b must be finite");
+    const float a = check_finite_float(vm, 5, "color a must be finite");
+    if (self.color_stack_depth_ >= color_stack_limit)
+        luaL_error(vm, "UI color stack overflow");
+    if (bridge.push_color) {
+        bridge.push_color(bridge.ctx, target, r, g, b, a);
+        ++self.color_stack_depth_;
+    }
+    return 0;
+}
+
+int Script::ui_pop_color(lua_State* vm)
+{
+    auto& self = script(vm);
+    const auto& bridge = self.require_ui_bridge(vm, "pop_color");
+    int count = 1;
+    if (!lua_isnoneornil(vm, 1)) {
+        const double num = luaL_checknumber(vm, 1);
+        if (!std::isfinite(num) || std::trunc(num) != num || num < 0.0 ||
+            num > static_cast<double>(color_stack_limit)) {
+            luaL_argerror(vm, 1, "pop_color count must be a non-negative integer");
+        }
+        count = static_cast<int>(num);
+    }
+    const int to_pop = std::min(count, self.color_stack_depth_);
+    if (to_pop > 0 && bridge.pop_color) {
+        bridge.pop_color(bridge.ctx, to_pop);
+        self.color_stack_depth_ -= to_pop;
+    }
+    return 0;
+}
+
+int Script::ui_draw_rect(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "draw_rect");
+    const float x = check_finite_float(vm, 1, "draw_rect x must be finite");
+    const float y = check_finite_float(vm, 2, "draw_rect y must be finite");
+    const float w = check_finite_float(vm, 3, "draw_rect w must be finite");
+    const float h = check_finite_float(vm, 4, "draw_rect h must be finite");
+    const float r = check_finite_float(vm, 5, "draw_rect r must be finite");
+    const float g = check_finite_float(vm, 6, "draw_rect g must be finite");
+    const float b = check_finite_float(vm, 7, "draw_rect b must be finite");
+    const float a = check_finite_float(vm, 8, "draw_rect a must be finite");
+    const float rounding = opt_finite_float(vm, 9, 0.0f, "draw_rect rounding must be finite");
+    if (bridge.draw_rect)
+        bridge.draw_rect(bridge.ctx, x, y, w, h, r, g, b, a, rounding);
+    return 0;
+}
+
+int Script::ui_draw_text(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "draw_text");
+    const float x = check_finite_float(vm, 1, "draw_text x must be finite");
+    const float y = check_finite_float(vm, 2, "draw_text y must be finite");
+    const char* text = luaL_checkstring(vm, 3);
+    const float r = check_finite_float(vm, 4, "draw_text r must be finite");
+    const float g = check_finite_float(vm, 5, "draw_text g must be finite");
+    const float b = check_finite_float(vm, 6, "draw_text b must be finite");
+    const float a = check_finite_float(vm, 7, "draw_text a must be finite");
+    if (bridge.draw_text)
+        bridge.draw_text(bridge.ctx, x, y, text, r, g, b, a);
+    return 0;
+}
+
+int Script::ui_draw_line(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "draw_line");
+    const float x1 = check_finite_float(vm, 1, "draw_line x1 must be finite");
+    const float y1 = check_finite_float(vm, 2, "draw_line y1 must be finite");
+    const float x2 = check_finite_float(vm, 3, "draw_line x2 must be finite");
+    const float y2 = check_finite_float(vm, 4, "draw_line y2 must be finite");
+    const float r = check_finite_float(vm, 5, "draw_line r must be finite");
+    const float g = check_finite_float(vm, 6, "draw_line g must be finite");
+    const float b = check_finite_float(vm, 7, "draw_line b must be finite");
+    const float a = check_finite_float(vm, 8, "draw_line a must be finite");
+    const float thickness = opt_finite_float(vm, 9, 1.0f, "draw_line thickness must be finite");
+    if (bridge.draw_line)
+        bridge.draw_line(bridge.ctx, x1, y1, x2, y2, r, g, b, a, thickness);
+    return 0;
+}
+
 void Script::report(lua_State* vm, std::string_view phase)
 {
     host_.log(VISE_LOG_ERROR, phase);
@@ -942,36 +1478,88 @@ void Script::tick(double dt)
         step(handlers_[i], elapsed);
 }
 
+void Script::run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& bridge)
+{
+    if (handler_ref == LUA_NOREF)
+        return;
+
+    reset_execution();
+    auto* vm = vm_.get();
+    const int saved_top = lua_gettop(vm);
+    ui_bridge_active_ = &bridge;
+    color_stack_depth_ = 0;
+
+    lua_getref(vm, handler_ref);
+    const int status = lua_pcall(vm, 0, 0, 0);
+
+    if (color_stack_depth_ > 0 && bridge.pop_color)
+        bridge.pop_color(bridge.ctx, color_stack_depth_);
+    color_stack_depth_ = 0;
+    ui_bridge_active_ = nullptr;
+
+    if (status != LUA_OK) {
+        report(vm, "Luau UI failed");
+        lua_unref(vm, handler_ref);
+        handler_ref = LUA_NOREF;
+    }
+    lua_settop(vm, saved_top);
+}
+
+void Script::dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge)
+{
+    ui_log_count_ = 0;
+    if (overlay_open) {
+        for (std::size_t i = 0; i < menu_handler_count_; ++i)
+            run_ui_handler(menu_handlers_[i], bridge);
+    }
+    for (std::size_t i = 0; i < hud_handler_count_; ++i)
+        run_ui_handler(hud_handlers_[i], bridge);
+}
+
 struct Runtime {
     explicit Runtime(const vise_host_api_v1* api) : host(api) {}
 
-    static void VISE_CALL tick(void* userdata, double dt) noexcept
+    static void VISE_CALL tick(void* userdata, double dt) noexcept;
+
+    void tick_locked(double dt) noexcept
     {
-        auto& self = *static_cast<Runtime*>(userdata);
         try {
-            if (self.directory) {
-                self.poll_directory(dt);
-            } else if (self.pending) {
-                auto source = std::move(*self.pending);
-                self.pending.reset();
-                self.replace(self.active, source, "=offline Luau");
+            if (directory) {
+                poll_directory(dt);
+            } else if (pending) {
+                auto source = std::move(*pending);
+                pending.reset();
+                replace(active, source, "=offline Luau");
             }
         } catch (const std::bad_alloc&) {
-            self.host.log(VISE_LOG_ERROR, "Luau reload rejected: allocation failed");
+            host.log(VISE_LOG_ERROR, "Luau reload rejected: allocation failed");
         } catch (const std::filesystem::filesystem_error&) {
-            self.host.log(VISE_LOG_ERROR, "Luau directory scan failed");
+            host.log(VISE_LOG_ERROR, "Luau directory scan failed");
         }
-        if (self.active)
-            self.active->tick(dt);
-        for (auto& entry : self.watched) {
+        if (active)
+            active->tick(dt);
+        for (auto& entry : watched) {
             if (entry.second.active)
                 entry.second.active->tick(dt);
         }
     }
 
+    void dispatch_ui_locked(bool overlay_open) noexcept
+    {
+        if (!ui_bridge)
+            return;
+        const vise_luau_ui_bridge_v1 bridge = *ui_bridge;
+        if (active)
+            active->dispatch_ui(overlay_open, bridge);
+        for (auto& entry : watched) {
+            if (entry.second.active)
+                entry.second.active->dispatch_ui(overlay_open, bridge);
+        }
+    }
+
     bool replace(std::unique_ptr<Script>& script, const std::string& source, const char* chunk)
     {
-        auto candidate = std::make_unique<Script>(host);
+        auto candidate = std::make_unique<Script>(host, &ui_bridge);
         if (!candidate->load(source, chunk))
             return false;
 
@@ -1021,13 +1609,24 @@ struct Runtime {
 
     vise::Host host;
     vise_handle_t tick_handle{};
+    bool shutting_down = false;
+    std::optional<vise_luau_ui_bridge_v1> ui_bridge;
     std::optional<std::string> pending;
     std::unique_ptr<Script> active;
     std::optional<vise::luau::DirectoryWatch> directory;
     std::map<std::u8string, WatchedScript> watched;
 };
 
+LightweightMutex runtime_mutex;
 std::unique_ptr<Runtime> runtime;
+
+void VISE_CALL Runtime::tick(void* userdata, double dt) noexcept
+{
+    ScopedLock lock(runtime_mutex);
+    if (!runtime || runtime.get() != userdata || runtime->shutting_down)
+        return;
+    runtime->tick_locked(dt);
+}
 
 } // namespace
 
@@ -1036,8 +1635,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     const vise::Host api(host);
     if (const auto status = api.check(); status != VISE_OK)
         return status;
-    if (runtime)
-        return VISE_ERR_ALREADY_REGISTERED;
+    {
+        ScopedLock lock(runtime_mutex);
+        if (runtime)
+            return VISE_ERR_ALREADY_REGISTERED;
+    }
     if (!host->register_tick || !host->unregister_tick || !api.has_capability("script_tick"))
         return VISE_ERR_NOT_SUPPORTED;
     if (const auto status = vise::fill_info(info, "vise-luau", "0.1.0", "VISE");
@@ -1047,23 +1649,51 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     auto candidate = std::unique_ptr<Runtime>(new (std::nothrow) Runtime(host));
     if (!candidate)
         return VISE_ERR_OUT_OF_MEMORY;
-    const auto status = api.register_tick(Runtime::tick, candidate.get(), &candidate->tick_handle);
-    if (status == VISE_OK)
+
+    Runtime* raw_runtime = candidate.get();
+    {
+        ScopedLock lock(runtime_mutex);
+        if (runtime)
+            return VISE_ERR_ALREADY_REGISTERED;
         runtime = std::move(candidate);
-    return status;
+    }
+
+    vise_handle_t tick_handle{};
+    const auto status = api.register_tick(Runtime::tick, raw_runtime, &tick_handle);
+    ScopedLock lock(runtime_mutex);
+    if (status != VISE_OK) {
+        if (runtime.get() == raw_runtime)
+            runtime.reset();
+        return status;
+    }
+    if (runtime.get() == raw_runtime)
+        runtime->tick_handle = tick_handle;
+    return VISE_OK;
 }
 
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
 {
-    if (runtime && runtime->host.get() == host) {
-        runtime->host.unregister_tick(runtime->tick_handle);
-        runtime.reset();
+    vise_handle_t tick_handle{};
+    {
+        ScopedLock lock(runtime_mutex);
+        if (!runtime || runtime->host.get() != host || runtime->shutting_down)
+            return;
+        runtime->shutting_down = true;
+        runtime->ui_bridge.reset();
+        tick_handle = runtime->tick_handle;
+    }
+    vise::Host(host).unregister_tick(tick_handle);
+    {
+        ScopedLock lock(runtime_mutex);
+        if (runtime && runtime->host.get() == host)
+            runtime.reset();
     }
 }
 
 VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
 {
-    if (!runtime)
+    ScopedLock lock(runtime_mutex);
+    if (!runtime || runtime->shutting_down)
         return VISE_ERR_UNAVAILABLE;
     if (runtime->directory)
         return VISE_ERR_UNAVAILABLE;
@@ -1080,7 +1710,8 @@ VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
 
 VISE_LUAU_WATCH_DIRECTORY(vise_str_view_t directory)
 {
-    if (!runtime)
+    ScopedLock lock(runtime_mutex);
+    if (!runtime || runtime->shutting_down)
         return VISE_ERR_UNAVAILABLE;
     if (runtime->directory)
         return VISE_ERR_ALREADY_REGISTERED;
@@ -1112,4 +1743,28 @@ VISE_LUAU_WATCH_DIRECTORY(vise_str_view_t directory)
     } catch (const std::filesystem::filesystem_error&) {
         return VISE_ERR_INVALID_ARG;
     }
+}
+
+VISE_LUAU_SET_UI_BRIDGE(const vise_luau_ui_bridge_v1* bridge)
+{
+    ScopedLock lock(runtime_mutex);
+    if (!runtime || runtime->shutting_down)
+        return VISE_ERR_UNAVAILABLE;
+    if (!bridge) {
+        runtime->ui_bridge.reset();
+        return VISE_OK;
+    }
+    if (bridge->size < sizeof(vise_luau_ui_bridge_v1))
+        return VISE_ERR_ABI_MISMATCH;
+    runtime->ui_bridge = *bridge;
+    return VISE_OK;
+}
+
+VISE_LUAU_DISPATCH_UI(int overlay_open)
+{
+    ScopedLock lock(runtime_mutex);
+    if (!runtime || runtime->shutting_down || !runtime->ui_bridge)
+        return VISE_ERR_UNAVAILABLE;
+    runtime->dispatch_ui_locked(overlay_open != 0);
+    return VISE_OK;
 }

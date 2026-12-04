@@ -97,6 +97,13 @@ source leaves that VM and its timers in place. A stable deletion retires
 the script and its timers. An unreadable or oversized snapshot keeps the last
 working scripts active.
 
+For custom script menus and always-on HUD overlays, an overlay-capable host can
+bind a size-tagged `vise_luau_ui_bridge_v1` function table via
+`vise_luau_set_ui_bridge` (pass `NULL` to detach) and call
+`vise_luau_dispatch_ui(overlay_open)` each rendered frame on the render thread.
+`vise-luau.asi` stays free of ImGui or graphics-API links and serializes script
+ticks and UI dispatches internally.
+
 ### Luau script API and limits
 
 - `vise.log(message)` writes to the host console.
@@ -123,6 +130,29 @@ working scripts active.
   interface virtual slot through the same marshaler.
 - `vise.input.is_key_down(vk)` polls a Win32 virtual key state (dynamically
   resolved from `user32.dll` when loaded; returns `false` otherwise).
+- `vise.ui.available()` returns `true` when the host has bound a UI bridge via
+  `vise_luau_set_ui_bridge`.
+- `vise.ui.on_menu(fn)` and `vise.ui.on_hud(fn)` register render-thread UI
+  callbacks during initialization (up to eight each per script). `on_menu`
+  runs while the overlay menu is open; `on_hud` runs every rendered frame.
+  `vise.native.call` and `vise.native.interface_call` remain disallowed
+  (`unavailable`) inside UI callbacks so scripts exchange flags/state with
+  `vise.on_tick` safely.
+- `vise.ui.window(title, fn, opts?)` opens a custom-styled floating window
+  (`opts`: `{x=, y=, w=, h=, no_title=, no_resize=, no_move=, no_bg=, auto_resize=, bg={r,g,b,a}}`)
+  and always balances `end_window` and pushed style colors even if `fn` errors.
+- Widgets inside UI callbacks: `vise.ui.text(s)`, `vise.ui.button(label): boolean`,
+  `vise.ui.checkbox(label, value): (boolean, boolean)`,
+  `vise.ui.slider_float(label, value, min, max): (number, boolean)`,
+  `vise.ui.slider_int(label, value, min, max): (number, boolean)`,
+  `vise.ui.separator()`, `vise.ui.same_line()`,
+  `vise.ui.push_color(target_name_or_id, r, g, b, a)` (`"window_bg"`/`0`,
+  `"text"`/`1`, `"button"`/`2`, `"button_hover"`/`3`, `"border"`/`4`,
+  `"title_bg"`/`5`), `vise.ui.pop_color(count?)`.
+- Screen-space HUD drawing inside UI callbacks:
+  `vise.ui.draw_rect(x, y, w, h, r, g, b, a, rounding?)`,
+  `vise.ui.draw_text(x, y, text, r, g, b, a)`,
+  `vise.ui.draw_line(x1, y1, x2, y2, r, g, b, a, thickness?)`.
 
 Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers

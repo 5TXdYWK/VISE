@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -16,6 +17,8 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -27,6 +30,7 @@ struct Logs {
     unsigned info_count = 0;
     unsigned reload_failures = 0;
     unsigned tick_failures = 0;
+    unsigned ui_failures = 0;
     unsigned execution_limits = 0;
     unsigned memory_limits = 0;
 
@@ -47,6 +51,8 @@ struct Logs {
             ++logs.reload_failures;
         } else if (text.starts_with("Luau tick failed")) {
             ++logs.tick_failures;
+        } else if (text.starts_with("Luau UI failed")) {
+            ++logs.ui_failures;
         } else if (text.find("execution budget exceeded") != std::string_view::npos) {
             ++logs.execution_limits;
         } else if (text.find("memory budget exceeded") != std::string_view::npos) {
@@ -70,6 +76,10 @@ struct Host {
 
     vise_luau_watch_directory_fn watch_directory =
         module.symbol<vise_luau_watch_directory_fn>("vise_luau_watch_directory");
+    vise_luau_set_ui_bridge_fn set_ui_bridge =
+        module.symbol<vise_luau_set_ui_bridge_fn>("vise_luau_set_ui_bridge");
+    vise_luau_dispatch_ui_fn dispatch_ui =
+        module.symbol<vise_luau_dispatch_ui_fn>("vise_luau_dispatch_ui");
 
     bool start()
     {
@@ -794,6 +804,531 @@ bool natives()
     return true;
 }
 
+struct MockUiBridge {
+    struct WindowCall {
+        std::string title;
+        float x = 0.0f;
+        float y = 0.0f;
+        float w = 0.0f;
+        float h = 0.0f;
+        uint32_t flags = 0;
+    };
+
+    struct ColorCall {
+        uint32_t target = 0;
+        float r = 0.0f;
+        float g = 0.0f;
+        float b = 0.0f;
+        float a = 0.0f;
+    };
+
+    struct RectCall {
+        float x = 0.0f;
+        float y = 0.0f;
+        float w = 0.0f;
+        float h = 0.0f;
+        float r = 0.0f;
+        float g = 0.0f;
+        float b = 0.0f;
+        float a = 0.0f;
+        float rounding = 0.0f;
+    };
+
+    struct DrawTextCall {
+        float x = 0.0f;
+        float y = 0.0f;
+        std::string text;
+        float r = 0.0f;
+        float g = 0.0f;
+        float b = 0.0f;
+        float a = 0.0f;
+    };
+
+    struct LineCall {
+        float x1 = 0.0f;
+        float y1 = 0.0f;
+        float x2 = 0.0f;
+        float y2 = 0.0f;
+        float r = 0.0f;
+        float g = 0.0f;
+        float b = 0.0f;
+        float a = 0.0f;
+        float thickness = 0.0f;
+    };
+
+    bool window_open = true;
+    int window_depth = 0;
+    int begin_count = 0;
+    int end_count = 0;
+    int color_depth = 0;
+    int push_color_count = 0;
+    int pop_color_total = 0;
+    int separator_count = 0;
+    int same_line_count = 0;
+
+    std::string click_button_label;
+    std::string click_second_button_label;
+    std::string toggle_checkbox_label;
+    std::string edit_slider_float_label;
+    float edit_slider_float_value = 0.0f;
+    std::string edit_slider_int_label;
+    int edit_slider_int_value = 0;
+
+    std::vector<WindowCall> windows;
+    std::vector<std::string> texts;
+    std::vector<ColorCall> colors;
+    std::vector<RectCall> rects;
+    std::vector<DrawTextCall> draw_texts;
+    std::vector<LineCall> lines;
+
+    void clear_frame()
+    {
+        windows.clear();
+        texts.clear();
+        colors.clear();
+        rects.clear();
+        draw_texts.clear();
+        lines.clear();
+        separator_count = 0;
+        same_line_count = 0;
+    }
+
+    vise_luau_ui_bridge_v1 table() noexcept
+    {
+        vise_luau_ui_bridge_v1 b{};
+        b.size = sizeof(b);
+        b.ctx = this;
+        b.begin_window = &MockUiBridge::begin_window;
+        b.end_window = &MockUiBridge::end_window;
+        b.text = &MockUiBridge::text;
+        b.button = &MockUiBridge::button;
+        b.checkbox = &MockUiBridge::checkbox;
+        b.slider_float = &MockUiBridge::slider_float;
+        b.slider_int = &MockUiBridge::slider_int;
+        b.separator = &MockUiBridge::separator;
+        b.same_line = &MockUiBridge::same_line;
+        b.push_color = &MockUiBridge::push_color;
+        b.pop_color = &MockUiBridge::pop_color;
+        b.draw_rect = &MockUiBridge::draw_rect;
+        b.draw_text = &MockUiBridge::draw_text;
+        b.draw_line = &MockUiBridge::draw_line;
+        return b;
+    }
+
+    static int VISE_CALL begin_window(void* ctx, const char* title, float x, float y, float w,
+                                      float h, uint32_t flags)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        ++self.begin_count;
+        ++self.window_depth;
+        self.windows.push_back({title ? title : "", x, y, w, h, flags});
+        return self.window_open ? 1 : 0;
+    }
+
+    static void VISE_CALL end_window(void* ctx)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        ++self.end_count;
+        --self.window_depth;
+    }
+
+    static void VISE_CALL text(void* ctx, const char* value)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        self.texts.emplace_back(value ? value : "");
+    }
+
+    static int VISE_CALL button(void* ctx, const char* label)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        const std::string_view name(label ? label : "");
+        if (!self.click_button_label.empty() && name == self.click_button_label)
+            return 1;
+        if (!self.click_second_button_label.empty() && name == self.click_second_button_label)
+            return 1;
+        return 0;
+    }
+
+    static int VISE_CALL checkbox(void* ctx, const char* label, int* in_out_checked)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        if (!in_out_checked)
+            return 0;
+        if (!self.toggle_checkbox_label.empty() &&
+            std::string_view(label ? label : "") == self.toggle_checkbox_label) {
+            *in_out_checked = (*in_out_checked == 0) ? 1 : 0;
+            return 1;
+        }
+        return 0;
+    }
+
+    static int VISE_CALL slider_float(void* ctx, const char* label, float* in_out_val,
+                                      float min_v, float max_v)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        if (!in_out_val)
+            return 0;
+        if (!self.edit_slider_float_label.empty() &&
+            std::string_view(label ? label : "") == self.edit_slider_float_label) {
+            *in_out_val = std::clamp(self.edit_slider_float_value, min_v, max_v);
+            return 1;
+        }
+        return 0;
+    }
+
+    static int VISE_CALL slider_int(void* ctx, const char* label, int* in_out_val, int min_v,
+                                    int max_v)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        if (!in_out_val)
+            return 0;
+        if (!self.edit_slider_int_label.empty() &&
+            std::string_view(label ? label : "") == self.edit_slider_int_label) {
+            *in_out_val = std::clamp(self.edit_slider_int_value, min_v, max_v);
+            return 1;
+        }
+        return 0;
+    }
+
+    static void VISE_CALL separator(void* ctx)
+    {
+        ++static_cast<MockUiBridge*>(ctx)->separator_count;
+    }
+
+    static void VISE_CALL same_line(void* ctx)
+    {
+        ++static_cast<MockUiBridge*>(ctx)->same_line_count;
+    }
+
+    static void VISE_CALL push_color(void* ctx, uint32_t target, float r, float g, float b,
+                                     float a)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        ++self.push_color_count;
+        ++self.color_depth;
+        self.colors.push_back({target, r, g, b, a});
+    }
+
+    static void VISE_CALL pop_color(void* ctx, int count)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        self.pop_color_total += count;
+        self.color_depth -= count;
+    }
+
+    static void VISE_CALL draw_rect(void* ctx, float x, float y, float w, float h, float r,
+                                    float g, float b, float a, float rounding)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        self.rects.push_back({x, y, w, h, r, g, b, a, rounding});
+    }
+
+    static void VISE_CALL draw_text(void* ctx, float x, float y, const char* text, float r,
+                                    float g, float b, float a)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        self.draw_texts.push_back({x, y, text ? text : "", r, g, b, a});
+    }
+
+    static void VISE_CALL draw_line(void* ctx, float x1, float y1, float x2, float y2, float r,
+                                    float g, float b, float a, float thickness)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        self.lines.push_back({x1, y1, x2, y2, r, g, b, a, thickness});
+    }
+};
+
+bool ui()
+{
+    std::string hud_example_source;
+    const auto hud_example_path =
+        std::filesystem::path(luau_trainer_script).parent_path() / "custom_hud_example.luau";
+    CHECK(read_file_text(hud_example_path, hud_example_source));
+
+    // Part A: bridge lifecycle, validation, all widgets, HUD drawing, and error containment.
+    {
+        Host host;
+        CHECK(host.set_ui_bridge && host.dispatch_ui);
+        CHECK(host.set_ui_bridge(nullptr) == VISE_ERR_UNAVAILABLE);
+        CHECK(host.dispatch_ui(1) == VISE_ERR_UNAVAILABLE);
+
+        CHECK(host.start());
+
+        // Size-tag rejection and unavailable dispatch when unbound.
+        vise_luau_ui_bridge_v1 undersized{};
+        undersized.size = sizeof(undersized.size);
+        CHECK(host.set_ui_bridge(&undersized) == VISE_ERR_ABI_MISMATCH);
+        CHECK(host.dispatch_ui(1) == VISE_ERR_UNAVAILABLE);
+
+        MockUiBridge mock;
+        mock.click_button_label = "Launch";
+        mock.toggle_checkbox_label = "Boost";
+        mock.edit_slider_float_label = "Scale";
+        mock.edit_slider_float_value = 0.75f;
+        mock.edit_slider_int_label = "Level";
+        mock.edit_slider_int_value = 7;
+
+        CHECK(host.queue(R"(
+            assert(vise.ui.available() == false)
+            local ro_ok = pcall(function() vise.ui.text = nil end)
+            assert(not ro_ok)
+            local outside_ok = pcall(vise.ui.text, "bad")
+            assert(not outside_ok)
+
+            local enabled = false
+            local scale = 0.25
+            local level = 2
+            local menu_runs = 0
+            local hud_runs = 0
+            local button_clicks = 0
+
+            vise.on_tick(function()
+                local tick_ui_ok = pcall(vise.ui.draw_rect, 0, 0, 10, 10, 1, 1, 1, 1)
+                assert(not tick_ui_ok)
+                if vise.ui.available() then
+                    vise.log("avail=true menu=" .. menu_runs .. " hud=" .. hud_runs .. " clicks=" .. button_clicks)
+                else
+                    vise.log("avail=false")
+                end
+            end)
+
+            vise.ui.on_menu(function()
+                menu_runs += 1
+                assert(vise.ui.available() == true)
+
+                -- Natives & WAIT must stay unavailable inside UI callbacks.
+                local nat_ok, nat_err = pcall(vise.native.call, "0xD80958FC74E988A6", "->h")
+                assert(not nat_ok and string.find(tostring(nat_err), "unavailable", 1, true) ~= nil)
+                local wait_ok = pcall(WAIT, 10)
+                assert(not wait_ok)
+
+                vise.ui.push_color("title_bg", 0.2, 0.1, 0.3, 1.0)
+                vise.ui.push_color(4, 0.9, 0.3, 0.6, 0.9)
+                vise.ui.window("Custom Panel", function()
+                    vise.ui.text("hello panel")
+                    vise.ui.separator()
+                    local next_enabled, cb_changed = vise.ui.checkbox("Boost", enabled)
+                    assert(cb_changed == true and next_enabled == true)
+                    enabled = next_enabled
+
+                    local next_scale, sf_changed = vise.ui.slider_float("Scale", scale, 0.0, 1.0)
+                    assert(sf_changed == true and math.abs(next_scale - 0.75) < 0.001)
+                    scale = next_scale
+
+                    local next_level, si_changed = vise.ui.slider_int("Level", level, 1, 10)
+                    assert(si_changed == true and next_level == 7)
+                    level = next_level
+
+                    if vise.ui.button("Launch") then
+                        button_clicks += 1
+                    end
+                    vise.ui.same_line()
+                    assert(vise.ui.button("Other") == false)
+                end, {
+                    x = 12,
+                    y = 34,
+                    w = 240,
+                    h = 180,
+                    no_title = true,
+                    bg = { 0.1, 0.2, 0.3, 0.85 },
+                })
+                vise.ui.pop_color(2)
+                -- Extra pop must be clamped without underflowing the host stack.
+                vise.ui.pop_color(5)
+            end)
+
+            vise.ui.on_hud(function()
+                hud_runs += 1
+                vise.ui.draw_rect(10, 20, 150, 40, 0.1, 0.1, 0.2, 0.8, 6.0)
+                vise.ui.draw_text(18, 28, "HUD OK", 1.0, 1.0, 1.0, 1.0)
+                vise.ui.draw_line(10, 62, 160, 62, 0.9, 0.2, 0.6, 1.0, 2.5)
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last() == "avail=false");
+
+        const auto bridge = mock.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+
+        // Overlay closed: only on_hud runs, not on_menu.
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        CHECK(host.logs.ui_failures == 0);
+        CHECK(mock.windows.empty());
+        CHECK(mock.rects.size() == 1u && mock.rects[0].rounding == 6.0f);
+        CHECK(mock.draw_texts.size() == 1u && mock.draw_texts[0].text == "HUD OK");
+        CHECK(mock.lines.size() == 1u && mock.lines[0].thickness == 2.5f);
+        CHECK(mock.window_depth == 0 && mock.color_depth == 0);
+
+        // Overlay open: both on_menu and on_hud run.
+        mock.clear_frame();
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.logs.ui_failures == 0);
+        CHECK(mock.windows.size() == 1u);
+        CHECK(mock.windows[0].title == "Custom Panel");
+        CHECK(mock.windows[0].x == 12.0f && mock.windows[0].y == 34.0f &&
+              mock.windows[0].w == 240.0f && mock.windows[0].h == 180.0f);
+        CHECK((mock.windows[0].flags & VISE_LUAU_UI_WINDOW_NO_TITLE) != 0u);
+        CHECK(mock.texts.size() == 1u && mock.texts[0] == "hello panel");
+        CHECK(mock.separator_count == 1 && mock.same_line_count == 1);
+        CHECK(mock.colors.size() == 3u);
+        CHECK(mock.colors[0].target == VISE_LUAU_UI_COLOR_TITLE_BG);
+        CHECK(mock.colors[1].target == VISE_LUAU_UI_COLOR_BORDER);
+        CHECK(mock.colors[2].target == VISE_LUAU_UI_COLOR_WINDOW_BG);
+        CHECK(mock.window_depth == 0 && mock.color_depth == 0);
+        CHECK(mock.begin_count == mock.end_count);
+        CHECK(mock.push_color_count == mock.pop_color_total);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.last() == "avail=true menu=1 hud=2 clicks=1");
+
+        // When begin_window returns 0 (collapsed), body is skipped but end_window still balances.
+        mock.clear_frame();
+        mock.window_open = false;
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(mock.windows.size() == 1u && mock.texts.empty());
+        CHECK(mock.window_depth == 0 && mock.color_depth == 0);
+        CHECK(mock.begin_count == mock.end_count);
+        mock.window_open = true;
+
+        // Error containment & execution-budget protection inside UI callbacks.
+        CHECK(host.queue(R"(
+            vise.ui.on_menu(function()
+                vise.ui.push_color("text", 1, 0, 0, 1)
+                vise.ui.window("Exploding", function()
+                    vise.ui.push_color("button", 0, 1, 0, 1)
+                    error("menu boom")
+                end, { bg = { r = 0.2, g = 0.2, b = 0.2, a = 0.9 } })
+            end)
+            vise.ui.on_menu(function()
+                vise.ui.text("peer menu survived")
+            end)
+            vise.ui.on_hud(function()
+                while true do end
+            end)
+            vise.ui.on_hud(function()
+                vise.ui.draw_text(1, 2, "peer hud survived", 1, 1, 1, 1)
+            end)
+        )") == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        mock.clear_frame();
+        const unsigned prior_ui_failures = host.logs.ui_failures;
+        const unsigned prior_exec_limits = host.logs.execution_limits;
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.logs.ui_failures == prior_ui_failures + 2u);
+        CHECK(host.logs.execution_limits == prior_exec_limits + 1u);
+        CHECK(mock.window_depth == 0 && mock.color_depth == 0);
+        CHECK(mock.begin_count == mock.end_count);
+        CHECK(mock.push_color_count == mock.pop_color_total);
+        CHECK(mock.texts.size() == 1u && mock.texts[0] == "peer menu survived");
+        CHECK(mock.draw_texts.size() == 1u && mock.draw_texts[0].text == "peer hud survived");
+
+        // Second frame: failed callbacks were retired, peers still run cleanly.
+        mock.clear_frame();
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.logs.ui_failures == prior_ui_failures + 2u);
+        CHECK(mock.texts.size() == 1u && mock.texts[0] == "peer menu survived");
+        CHECK(mock.draw_texts.size() == 1u && mock.draw_texts[0].text == "peer hud survived");
+
+        // Clearing bridge detaches cleanly.
+        CHECK(host.set_ui_bridge(nullptr) == VISE_OK);
+        CHECK(host.dispatch_ui(1) == VISE_ERR_UNAVAILABLE);
+        host.plugin.stop();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_ERR_UNAVAILABLE);
+    }
+
+    // Part B: custom_hud_example.luau end-to-end with mock NativeRegistry + mock UI bridge,
+    // plus concurrent render-thread / tick-thread safety check.
+    {
+        MockNativeState native_state{};
+        vise::core::NativeRegistry registry;
+        CHECK(registry.register_native(0xD80958FC74E988A6ULL, mock_player_ped_id, &native_state,
+                                       "PLAYER::PLAYER_PED_ID") == VISE_OK);
+        CHECK(registry.register_native(0x3FEF770D40960D5AULL, mock_get_entity_coords, &native_state,
+                                       "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
+        CHECK(registry.register_native(0x06843DA7060A026BULL, mock_set_entity_coords, &native_state,
+                                       "ENTITY::SET_ENTITY_COORDS") == VISE_OK);
+        CHECK(registry.register_native(0x25223CA6B4D20B7FULL, mock_get_clock_hours, &native_state,
+                                       "CLOCK::GET_CLOCK_HOURS") == VISE_OK);
+        CHECK(registry.register_native(0x13D2B8ADD79640F2ULL, mock_get_clock_minutes, &native_state,
+                                       "CLOCK::GET_CLOCK_MINUTES") == VISE_OK);
+        CHECK(registry.register_native(0x47C3B5848C3E45D8ULL, mock_set_clock_time, &native_state,
+                                       "CLOCK::SET_CLOCK_TIME") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&registry);
+        CHECK(host.start());
+
+        MockUiBridge mock;
+        const auto bridge = mock.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+
+        CHECK(host.queue(hud_example_source) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+
+        // Overlay closed: HUD draws telemetry box with live clock & coords.
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        CHECK(host.logs.ui_failures == 0);
+        CHECK(mock.windows.empty());
+        CHECK(mock.rects.size() == 2u);
+        CHECK(mock.lines.size() == 1u);
+        CHECK(mock.draw_texts.size() == 3u);
+        CHECK(mock.draw_texts[0].text.find("14:35") != std::string::npos);
+        CHECK(mock.draw_texts[1].text.find("123.50") != std::string::npos);
+        CHECK(mock.draw_texts[2].text.find("18.75") != std::string::npos);
+
+        // Overlay open: user toggles crosshair, adjusts clock hour to 22, clicks both buttons.
+        mock.clear_frame();
+        mock.toggle_checkbox_label = "Show Center Crosshair";
+        mock.edit_slider_int_label = "Clock Hour";
+        mock.edit_slider_int_value = 22;
+        mock.click_button_label = "Apply Clock";
+        mock.click_second_button_label = "Nudge +3m";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.logs.ui_failures == 0);
+        CHECK(mock.windows.size() == 1u && mock.windows[0].title == "Neon Dusk Telemetry");
+        CHECK(mock.window_depth == 0 && mock.color_depth == 0);
+        CHECK(mock.lines.size() == 3u); // HUD accent line + 2 crosshair lines
+        // Natives must NOT have executed yet on the render thread.
+        CHECK(!native_state.set_clock_called && !native_state.set_coords_called);
+
+        // Next tick executes the queued actions safely on the script thread.
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.tick_failures == 0);
+        CHECK(native_state.set_clock_called && native_state.clock_hours == 22 &&
+              native_state.clock_minutes == 0 && !native_state.clock_paused);
+        CHECK(native_state.set_coords_called && native_state.set_x == 123.5f &&
+              native_state.set_y == -45.25f && native_state.set_z == 21.75f);
+
+        // Concurrent stress: tick thread + render thread serialized cleanly by runtime mutex.
+        mock.click_button_label.clear();
+        mock.click_second_button_label.clear();
+        mock.toggle_checkbox_label.clear();
+        mock.edit_slider_int_label.clear();
+        std::atomic<bool> render_ok{true};
+        std::thread render_thread([&]() {
+            for (int i = 0; i < 60; ++i) {
+                if (host.dispatch_ui(i & 1) != VISE_OK)
+                    render_ok.store(false);
+            }
+        });
+        for (int i = 0; i < 60; ++i) {
+            CHECK(host.core.dispatch(0.016) == VISE_OK);
+        }
+        render_thread.join();
+        CHECK(render_ok.load());
+        CHECK(host.logs.tick_failures == 0 && host.logs.ui_failures == 0);
+        CHECK(mock.window_depth == 0 && mock.color_depth == 0);
+
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -815,7 +1350,9 @@ int main(int argc, char** argv)
     if (scenario == "wait_errors")
         return wait_errors() ? 0 : 1;
     if (scenario == "natives")
-        return natives() ? 0 : 1;
-    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, watch_undo, wait_errors, or natives\n", stderr);
+        return (natives() && ui()) ? 0 : 1;
+    if (scenario == "ui")
+        return ui() ? 0 : 1;
+    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, watch_undo, wait_errors, natives, or ui\n", stderr);
     return 2;
 }
