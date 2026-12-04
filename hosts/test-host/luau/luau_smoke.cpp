@@ -300,6 +300,45 @@ bool watch()
     return true;
 }
 
+bool watch_undo()
+{
+    FixtureDirectory directory;
+    CHECK(!directory.path.empty());
+    constexpr std::string_view original = R"(
+        vise.on_tick(function()
+            vise.log("timer started")
+            WAIT(1000)
+            vise.log("timer resumed")
+        end)
+    )";
+    constexpr std::string_view broken = "vise.on_tick(function(";
+    CHECK(directory.write("z.luau", original));
+
+    Host host;
+    CHECK(host.start() && host.watch_directory);
+    const auto utf8_path = directory.path.u8string();
+    const std::string path(utf8_path.begin(), utf8_path.end());
+    CHECK(host.watch_directory(vise::view(path)) == VISE_OK);
+    CHECK(host.core.dispatch(0) == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.last() == "timer started");
+
+    CHECK(directory.write("z.luau", broken));
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.reload_failures == 1 && host.logs.info_count == 1);
+
+    CHECK(directory.write("z.luau", original));
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 1);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.info_count == 2 && host.logs.last() == "timer resumed");
+
+    CHECK(directory.write("z.luau", broken));
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.reload_failures == 2);
+    return true;
+}
+
 struct RejectedHost {
     bool script_tick = false;
     unsigned register_calls = 0;
@@ -399,6 +438,8 @@ int main(int argc, char** argv)
 
     if (scenario == "lifecycle")
         return lifecycle() ? 0 : 1;
-    std::fputs("Expected reload, scheduling, limits, watch, or lifecycle\n", stderr);
+    if (scenario == "watch_undo")
+        return watch_undo() ? 0 : 1;
+    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, or watch_undo\n", stderr);
     return 2;
 }

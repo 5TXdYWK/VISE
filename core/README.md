@@ -24,6 +24,9 @@ from another dispatch returns `VISE_ERR_UNAVAILABLE`.
 
 Failed init and incompatible plugin metadata roll back that session's
 registrations. Stop clears the session's callbacks and borrowed metadata
-views. The optional shutdown export runs before callback cleanup. A stopped
+views. The optional shutdown export runs before callback cleanup. When a callback
+requests its own session stop through the host, the core finishes shutdown
+after that callback returns and skips that session's remaining callbacks.
+Keep the session and loaded module alive until dispatch returns. A stopped
 session can start again. The offline host provides `script_tick` and reports
 UI registration as unsupported.

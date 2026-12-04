@@ -75,8 +75,14 @@ vise_status_t Core::dispatch(double dt_seconds) noexcept
     const auto pending = order_;
     const auto count = count_;
     for (std::size_t i = 0; i < count; ++i) {
-        if (const auto* slot = find(pending[i]))
+        if (const auto* slot = find(pending[i])) {
+            auto* owner = slot->owner;
+            active_callback_owner_ = owner;
             slot->callback(slot->user, dt_seconds);
+            active_callback_owner_ = nullptr;
+            if (owner->state_ == Plugin::State::stop_requested)
+                owner->stop();
+        }
     }
     dispatching_ = false;
     return VISE_OK;
@@ -134,8 +140,12 @@ vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry,
 
 void Core::Plugin::stop() noexcept
 {
-    if (state_ != State::running)
+    if (state_ != State::running && state_ != State::stop_requested)
         return;
+    if (core_.active_callback_owner_ == this) {
+        state_ = State::stop_requested;
+        return;
+    }
 
     const bool prior = std::exchange(core_.lifecycle_active_, true);
     finish(std::exchange(shutdown_, nullptr));

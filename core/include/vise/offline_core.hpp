@@ -30,14 +30,16 @@ public:
         Plugin& operator=(const Plugin&) = delete;
 
         // Entry and the metadata views belong to the caller's loaded module.
-        // Stop the session and wait for dispatch to return before unloading it.
+        // Keep the session and its module alive until dispatch returns.
         vise_status_t start(vise_plugin_entry_fn entry,
                             vise_plugin_shutdown_fn shutdown = nullptr) noexcept;
+        // A stop from the session's own tick finishes after that callback returns.
         void stop() noexcept;
         const vise_plugin_info_v1* info() const noexcept;
 
     private:
-        enum class State { stopped, starting, running, stopping };
+        friend class Core;
+        enum class State { stopped, starting, running, stop_requested, stopping };
 
         void finish(vise_plugin_shutdown_fn shutdown) noexcept;
 
@@ -78,6 +80,7 @@ private:
     void* log_context_;
     bool lifecycle_active_ = false;
     bool dispatching_ = false;
+    Plugin* active_callback_owner_ = nullptr;
 };
 
 } // namespace vise::offline

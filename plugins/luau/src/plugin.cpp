@@ -318,13 +318,15 @@ struct Runtime {
         }
     }
 
-    void replace(std::unique_ptr<Script>& script, const std::string& source, const char* chunk)
+    bool replace(std::unique_ptr<Script>& script, const std::string& source, const char* chunk)
     {
         auto candidate = std::make_unique<Script>(host);
-        if (candidate->load(source, chunk)) {
-            script = std::move(candidate);
-            script->publish_init_logs();
-        }
+        if (!candidate->load(source, chunk))
+            return false;
+
+        script = std::move(candidate);
+        script->publish_init_logs();
+        return true;
     }
 
     void poll_directory(double dt)
@@ -341,18 +343,28 @@ struct Runtime {
         });
         for (const auto& [name, source] : *sources) {
             auto& entry = watched[name];
-            if (entry.attempted && *entry.attempted == source)
+            if (entry.loaded_source == source) {
+                entry.rejected_source.reset();
                 continue;
-            std::string attempted = source;
+            }
+            if (entry.rejected_source == source)
+                continue;
+
+            std::string candidate_source = source;
             const std::string chunk = "@" + std::string(name.begin(), name.end());
-            replace(entry.active, source, chunk.c_str());
-            entry.attempted = std::move(attempted);
+            if (replace(entry.active, source, chunk.c_str())) {
+                entry.loaded_source = std::move(candidate_source);
+                entry.rejected_source.reset();
+            } else {
+                entry.rejected_source = std::move(candidate_source);
+            }
         }
         directory->accept();
     }
 
     struct WatchedScript {
-        std::optional<std::string> attempted;
+        std::optional<std::string> loaded_source;
+        std::optional<std::string> rejected_source;
         std::unique_ptr<Script> active;
     };
 

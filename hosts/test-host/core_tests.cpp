@@ -299,6 +299,65 @@ bool shutdown()
     return true;
 }
 
+struct DeferredStopTrace {
+    Core::Plugin& session;
+    std::array<char, 4> events{};
+    std::size_t count = 0;
+
+    void record(char event) noexcept
+    {
+        if (count < events.size())
+            events[count] = event;
+        ++count;
+    }
+};
+
+DeferredStopTrace* deferred_trace;
+
+void VISE_CALL request_stop(void* userdata, double)
+{
+    auto& trace = *static_cast<DeferredStopTrace*>(userdata);
+    trace.record('B');
+    trace.session.stop();
+    trace.session.stop();
+    trace.record('E');
+}
+
+void VISE_CALL finish_deferred_stop(const vise_host_api_v1*)
+{
+    deferred_trace->record('S');
+}
+
+bool deferred_stop()
+{
+    Core core;
+    Core::Plugin stopping(core);
+    Core::Plugin survivor(core);
+    DeferredStopTrace trace{stopping};
+    deferred_trace = &trace;
+    CHECK(stopping.start(init_first, finish_deferred_stop) == VISE_OK);
+    CHECK(survivor.start(init_second) == VISE_OK);
+
+    const vise::Host first(first_api);
+    const vise::Host second(second_api);
+    vise_handle_t request{}, skipped{}, peer{};
+    int skipped_count = 0;
+    int peer_count = 0;
+    CHECK(first.register_tick(request_stop, &trace, &request) == VISE_OK);
+    CHECK(first.register_tick(count_tick, &skipped_count, &skipped) == VISE_OK);
+    CHECK(second.register_tick(count_tick, &peer_count, &peer) == VISE_OK);
+
+    CHECK(core.dispatch(1) == VISE_OK);
+    CHECK(trace.count == 3 && std::string_view(trace.events.data(), 3) == "BES");
+    CHECK(stopping.info() == nullptr && skipped_count == 0 && peer_count == 1);
+    CHECK(first.unregister_tick(request) == VISE_ERR_NOT_FOUND);
+    CHECK(first.unregister_tick(skipped) == VISE_ERR_NOT_FOUND);
+    stopping.stop();
+    CHECK(core.dispatch(1) == VISE_OK);
+    CHECK(trace.count == 3 && skipped_count == 0 && peer_count == 2);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -314,6 +373,9 @@ int main(int argc, char** argv)
     if (scenario == "shutdown")
         return shutdown() ? 0 : 1;
 
-    std::fputs("Expected registration, dispatch, lifecycle, or shutdown\n", stderr);
+    if (scenario == "deferred_stop")
+        return deferred_stop() ? 0 : 1;
+
+    std::fputs("Expected registration, dispatch, lifecycle, shutdown, or deferred_stop\n", stderr);
     return 2;
 }

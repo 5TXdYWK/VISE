@@ -91,8 +91,9 @@ absolute UTF-8 directory instead of queueing source. The plugin polls on the
 host tick and confirms changes with two matching snapshots at least 250 ms
 apart. It reads direct regular `.luau` files in filename order, up to eight
 scripts and 64 total directory entries. Edits update individual scripts.
-An invalid script retains its current VM. A stable deletion retires that
-script and its timers. An unreadable or oversized snapshot keeps the last
+An invalid script retains its current VM. Restoring the exact running
+source leaves that VM and its timers in place. A stable deletion retires
+the script and its timers. An unreadable or oversized snapshot keeps the last
 working scripts active.
 
 ### Luau script API and limits
