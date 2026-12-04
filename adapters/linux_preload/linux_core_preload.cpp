@@ -89,7 +89,7 @@ std::mutex g_core_dispatch_mutex{};
 struct LiveScriptBridge {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> in_dispatch{0u};
-    std::atomic_flag dispatch_lock = ATOMIC_FLAG_INIT;
+    std::atomic_flag dispatch_lock{};
     Gta6ScriptInterpFn original_interp = nullptr;
     vise::offline::Core* core = nullptr;
     std::chrono::steady_clock::duration tick_interval{};
@@ -110,7 +110,7 @@ using SignalGuardedFn = void (*)(void* user);
 struct SignalGuardFrame {
     sigjmp_buf env{};
     SignalGuardFrame* prev = nullptr;
-    int caught_signal = 0;
+    volatile int caught_signal = 0;
 };
 
 thread_local SignalGuardFrame* tl_signal_guard = nullptr;
@@ -185,21 +185,25 @@ __attribute__((noinline)) bool invoke_signal_guarded(SignalGuardedFn fn,
 
     install_signal_guard_handlers();
 
+    SignalGuardedFn const volatile guarded_fn = fn;
+    void* const volatile guarded_user = user;
+    int* const volatile guarded_out = out_signal;
+
     SignalGuardFrame frame{};
     frame.prev = tl_signal_guard;
     tl_signal_guard = &frame;
 
     if (sigsetjmp(frame.env, 1) == 0) {
-        fn(user);
+        guarded_fn(guarded_user);
         tl_signal_guard = frame.prev;
-        if (out_signal != nullptr)
-            *out_signal = 0;
+        if (guarded_out != nullptr)
+            *guarded_out = 0;
         return true;
     }
 
     tl_signal_guard = frame.prev;
-    if (out_signal != nullptr)
-        *out_signal = frame.caught_signal;
+    if (guarded_out != nullptr)
+        *guarded_out = frame.caught_signal;
     return false;
 }
 
@@ -456,6 +460,32 @@ void* fn_to_ptr(FnPtr fn) noexcept
     return ptr;
 }
 
+// Non-template helpers for ms_abi function pointers so GCC does not strip
+// __attribute__((ms_abi)) or emit -Wignored-attributes on template arguments.
+Gta6NativeHandlerFn ptr_to_native_handler(void* ptr) noexcept
+{
+    Gta6NativeHandlerFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(void*));
+    std::memcpy(&fn, &ptr, sizeof(fn));
+    return fn;
+}
+
+Gta6ScriptInterpFn ptr_to_script_interp(void* ptr) noexcept
+{
+    Gta6ScriptInterpFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(void*));
+    std::memcpy(&fn, &ptr, sizeof(fn));
+    return fn;
+}
+
+void* script_interp_to_ptr(Gta6ScriptInterpFn fn) noexcept
+{
+    void* ptr = nullptr;
+    static_assert(sizeof(fn) == sizeof(void*));
+    std::memcpy(&ptr, &fn, sizeof(ptr));
+    return ptr;
+}
+
 struct LiveNativeInvokeCtx {
     Gta6NativeHandlerFn handler = nullptr;
     Gta6NativeCallCtx* call_ctx = nullptr;
@@ -470,7 +500,7 @@ void invoke_gta6_native_thunk(void* raw)
 vise_status_t live_gta6_native_trampoline(void* user,
                                           vise::core::NativeCallContext& ctx) noexcept
 {
-    const Gta6NativeHandlerFn handler = ptr_to_fn<Gta6NativeHandlerFn>(user);
+    const Gta6NativeHandlerFn handler = ptr_to_native_handler(user);
     if (!handler)
         return VISE_ERR_INTERNAL;
     if (!has_valid_title_thread_tls())
@@ -1394,12 +1424,12 @@ private:
                 g_script_bridge.original_interp = nullptr;
 
                 if (script_hook.install(target_addr,
-                                        fn_to_ptr(&script_tick_detour),
+                                        script_interp_to_ptr(&script_tick_detour),
                                         hook_cfg.prologue,
                                         hook_cfg.patch_len,
                                         &hook_error)) {
                     g_script_bridge.original_interp =
-                        ptr_to_fn<Gta6ScriptInterpFn>(script_hook.trampoline());
+                        ptr_to_script_interp(script_hook.trampoline());
                     g_script_bridge.active.store(true, std::memory_order_release);
                     using_script_thread_hook = true;
                     log(VISE_LOG_INFO,

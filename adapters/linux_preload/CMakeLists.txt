@@ -5,6 +5,7 @@ add_library(vise_linux_preload_portable STATIC
     linux_inline_hook.cpp
 )
 add_library(vise::linux_preload_portable ALIAS vise_linux_preload_portable)
+set_target_properties(vise_linux_preload_portable PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(vise_linux_preload_portable PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(vise_linux_preload_portable PUBLIC vise::offline_core)
 target_compile_features(vise_linux_preload_portable PUBLIC cxx_std_20)

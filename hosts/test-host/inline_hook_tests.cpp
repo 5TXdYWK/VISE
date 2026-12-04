@@ -46,6 +46,14 @@ int64_t detour_add_100(int64_t x)
     return original_result + 100;
 }
 
+void* fn_to_void_ptr(TargetFn fn) noexcept
+{
+    void* ptr = nullptr;
+    static_assert(sizeof(TargetFn) == sizeof(void*));
+    std::memcpy(&ptr, &fn, sizeof(ptr));
+    return ptr;
+}
+
 bool test_argument_validation()
 {
     InlineHook hook;
@@ -58,7 +66,7 @@ bool test_argument_validation()
 
     // Null target.
     CHECK(!hook.install(nullptr,
-                        reinterpret_cast<void*>(&detour_add_100),
+                        fn_to_void_ptr(&detour_add_100),
                         prologue,
                         prologue.size(),
                         &error));
@@ -71,7 +79,7 @@ bool test_argument_validation()
 
     // Patch length too short (< 14).
     CHECK(!hook.install(prologue.data(),
-                        reinterpret_cast<void*>(&detour_add_100),
+                        fn_to_void_ptr(&detour_add_100),
                         std::span<const uint8_t>(prologue.data(), 13u),
                         13u,
                         &error));
@@ -80,7 +88,7 @@ bool test_argument_validation()
     // Patch length too long (> 64).
     std::array<uint8_t, 65> huge_prologue{};
     CHECK(!hook.install(huge_prologue.data(),
-                        reinterpret_cast<void*>(&detour_add_100),
+                        fn_to_void_ptr(&detour_add_100),
                         huge_prologue,
                         65u,
                         &error));
@@ -88,7 +96,7 @@ bool test_argument_validation()
 
     // Empty prologue.
     CHECK(!hook.install(prologue.data(),
-                        reinterpret_cast<void*>(&detour_add_100),
+                        fn_to_void_ptr(&detour_add_100),
                         std::span<const uint8_t>{},
                         16u,
                         &error));
@@ -96,7 +104,7 @@ bool test_argument_validation()
 
     // Prologue size mismatch vs patch_len.
     CHECK(!hook.install(prologue.data(),
-                        reinterpret_cast<void*>(&detour_add_100),
+                        fn_to_void_ptr(&detour_add_100),
                         std::span<const uint8_t>(prologue.data(), 15u),
                         16u,
                         &error));

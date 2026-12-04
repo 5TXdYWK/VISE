@@ -38,3 +38,27 @@ jobs:
           ./scripts/smoke-offline-luau-demo.ps1 -Archive $packages[0].FullName -ExtractionParent build/dist -VerifyStaticRuntime
           ./scripts/smoke-offline-sdk-consumer.ps1 -Archive $packages[0].FullName -ExtractionParent (Split-Path -Parent $env:GITHUB_WORKSPACE)
           ./scripts/smoke-offline-luau-starter.ps1 -Archive $packages[0].FullName -ExtractionParent build/dist
+
+  linux-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+      - name: Build
+        run: cmake --build build --parallel 4
+      - name: Verify libvise_core.so
+        run: |
+          test -f build/adapters/linux_preload/libvise_core.so
+          file_info="$(file build/adapters/linux_preload/libvise_core.so)"
+          echo "$file_info"
+          echo "$file_info" | grep -q "ELF 64-bit LSB shared object, x86-64"
+          nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_bootstrap_utf8
+          nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_bootstrap
+          nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_shutdown
+          nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_get_status
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error

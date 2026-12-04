@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <string>
 
@@ -105,8 +106,11 @@ public:
         return reinterpret_cast<Function>(
             GetProcAddress(module_, name));
 #else
-        return reinterpret_cast<Function>(
-            dlsym(module_, name));
+        void* raw = dlsym(module_, name);
+        Function fn = nullptr;
+        static_assert(sizeof(Function) == sizeof(void*));
+        std::memcpy(&fn, &raw, sizeof(fn));
+        return fn;
 #endif
     }
 

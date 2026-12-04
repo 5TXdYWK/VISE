@@ -193,8 +193,10 @@ void Core::erase(Slot& slot) noexcept
     const auto end = order_.begin() + count_;
     const auto position = std::find_if(order_.begin(), end,
                                        [id](vise_handle_t handle) { return handle.id == id; });
-    std::move(position + 1, end, position);
-    --count_;
+    if (position != end) {
+        std::move(position + 1, end, position);
+        --count_;
+    }
     slot = Slot{nullptr, nullptr, nullptr, slot.generation};
 }
 
@@ -218,8 +220,10 @@ void Core::erase_ui(UiSlot& slot) noexcept
     const auto end = ui_order_.begin() + ui_count_;
     const auto position = std::find_if(ui_order_.begin(), end,
                                        [id](vise_handle_t handle) { return handle.id == id; });
-    std::move(position + 1, end, position);
-    --ui_count_;
+    if (position != end) {
+        std::move(position + 1, end, position);
+        --ui_count_;
+    }
     const auto generation = slot.generation;
     slot = UiSlot{};
     slot.generation = generation;
