@@ -41,13 +41,13 @@ jobs:
 
   linux-x64:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           persist-credentials: false
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
       - name: Build
         run: cmake --build build --parallel 4
       - name: Verify libvise_core.so
@@ -60,5 +60,17 @@ jobs:
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_bootstrap
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_shutdown
           nm -D --defined-only build/adapters/linux_preload/libvise_core.so | grep -qw vise_core_get_status
+      - name: Verify libvise-luau.so
+        run: |
+          test -f build/plugins/luau/libvise-luau.so
+          file_info="$(file build/plugins/luau/libvise-luau.so)"
+          echo "$file_info"
+          echo "$file_info" | grep -q "ELF 64-bit LSB shared object, x86-64"
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_plugin_init
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_plugin_shutdown
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_queue_source
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_watch_directory
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_set_ui_bridge
+          nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_dispatch_ui
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error

@@ -18,6 +18,7 @@ VISE is MIT-licensed and never patches or redistributes runner binaries or title
 | Calling convention bridge | Native Win64 ABI | `__attribute__((ms_abi))` <-> System V AMD64 ABI |
 | Title TLS thread probe | `__readgsqword(0x58)` -> `slot0 + 0x1454` | `arch_prctl(ARCH_GET_GS)` -> `[gs_base + 0x58][0] + 0x1454` |
 | Plugin loading | `LoadLibraryExW` (`plugins/*.asi`) | `dlopen(..., RTLD_NOW \| RTLD_LOCAL)` (`plugins/*.so`) |
+| Luau scripting plugin | `plugins/vise-luau.asi` (`scripts/*.luau`) | `plugins/libvise-luau.so` (`scripts/*.luau`) |
 
 ### Boot Lifecycle on Linux
 
@@ -33,6 +34,7 @@ LD_PRELOAD=./libvise_core.so ./xmem ...
             ├─ Verifies named native RVAs and discovers all ~6,805 .pdata natives
             ├─ Attaches ABI 1.1 NativeRegistry ({ args, result, arg_count, pad } via ms_abi)
             ├─ Loads <root>/plugins/*.so in lexicographical order via dlopen
+            ├─ Discovers optional vise_luau_watch_directory via dlsym and watches <root>/scripts/
             ├─ Installs script-thread inline detour at RVA 0x03DE2550 (or steady-clock fallback)
             └─ Cleanly drains, unhooks, dlcloses plugins, and flushes vise.log in destructor
 ```
@@ -46,14 +48,16 @@ Place `libvise_core.so` alongside your VISE runtime assets (or point `VISE_ROOT_
 ```text
 <vise-root>/
 ├── libvise_core.so             # Native Linux LD_PRELOAD core runtime
-├── vise.ini                    # Optional runtime config (tick_hz, log_level, poll_interval_ms)
+├── vise.ini                    # Optional runtime config (tick_hz, log_level, poll_interval_ms, enable_luau_watch, scripts_dir)
 ├── vise.log                    # Created at runtime by libvise_core.so
 ├── profiles/
 │   ├── 1.0.2.1.json            # Title PE64 identity + 0x03DE2550 script_tick hook descriptor
 │   └── natives.1.0.2.1.json    # Optional named native catalog (natives*.json)
 ├── plugins/
+│   ├── libvise-luau.so         # First-party Luau hot-reload scripting plugin (optional)
 │   └── my_plugin.so            # Native Linux VISE ABI 1.1 plugins exporting vise_plugin_init
-└── scripts/                    # Optional Luau scripts directory when Luau plugin is loaded
+└── scripts/
+    └── my_mod.luau             # Hot-reloadable Luau scripts watched automatically by libvise-luau.so
 ```
 
 ---
@@ -75,6 +79,8 @@ cmake -S . -B build-linux \
   -DVISE_BUILD_ADAPTERS=ON \
   -DVISE_BUILD_HOSTS=ON \
   -DVISE_BUILD_PLUGINS=OFF \
+  -DVISE_BUILD_LUAU_PLUGIN=ON \
+  -DVISE_BUILD_LUAU_TESTS=ON \
   -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
 cmake --build build-linux
@@ -83,7 +89,9 @@ ctest --test-dir build-linux --output-on-failure
 
 Artifacts produced:
 - `build-linux/adapters/linux_preload/libvise_core.so` — the `LD_PRELOAD` runtime shared library
+- `build-linux/plugins/luau/libvise-luau.so` — the native Linux first-party Luau scripting plugin (`vise_plugin_init`, `vise_luau_watch_directory`, etc.)
 - `build-linux/adapters/linux_preload/vise_linux_portability_tests` — CTest unit suite (`vise.adapter.linux_portability`) verifying `/proc/self/maps` parsing, `rw-p` heap rejection, PE64 `.pdata` scanning, GTA VI short/near `js` hash extraction, and near-RIP detour encoding
+- `build-linux/hosts/test-host/luau/vise_offline_luau` — CTest suite (`vise.offline.luau_*`) verifying Luau sandboxing, coroutine `WAIT()` scheduling, hot-reload directory watching, ABI 1.1 native marshaling, and UI bridge lifecycle
 
 > **Note:** The portable library (`vise_linux_preload_portable`) and `vise.adapter.linux_portability` test suite also build and run on Windows x64 so regressions are caught on both platforms.
 
@@ -115,7 +123,37 @@ LD_PRELOAD=/opt/vise/libvise_core.so \
 
 ---
 
-## 5. Writing Linux `.so` Plugins
+## 5. Running Hot-Reloadable Luau Scripts (`scripts/*.luau`)
+
+You can write and hot-reload `.luau` mods natively on Linux `xmem` without compiling C++ plugins:
+
+1. Copy `build-linux/plugins/luau/libvise-luau.so` into `<vise-root>/plugins/libvise-luau.so`.
+2. Create `<vise-root>/scripts/` and copy one or more `.luau` files into it (for example `scripts/examples/vise_trainer.luau` or `scripts/examples/heartbeat.luau`).
+3. Ensure `enable_luau_watch` is enabled in `<vise-root>/vise.ini` (it defaults to `true`, and `scripts_dir` defaults to `scripts`):
+
+```ini
+[vise]
+enable_luau_watch = true
+scripts_dir = scripts
+```
+
+When `libvise_core.so` matches the title image and loads `plugins/*.so`, it automatically probes loaded plugins with `dlsym(..., "vise_luau_watch_directory")` and binds `<vise-root>/<scripts_dir>` to `libvise-luau.so`. Confirm it in `vise.log`:
+
+```text
+[INFO] loaded plugin 'libvise-luau.so'
+[INFO] luau directory watch active: '/opt/vise/scripts'
+```
+
+### Hot-Reload & Linux Notes
+
+- **Live edits:** Save changes to any direct regular `.luau` file in `<vise-root>/scripts/` while `xmem` is running. `libvise-luau.so` polls the directory on the host tick and commits changes once two consecutive snapshots (250 ms apart) match.
+- **Fault tolerance:** Syntax errors, init errors, and execution/memory budget violations reject the edit and keep the previous working VM running.
+- **Linux input API:** `vise.input.is_key_down(vk)` safely returns `false` on Linux without linking X11 or Win32 libraries. Use `vise.on_tick`, `WAIT(ms)`, `vise.log`, `vise.joaat`, `vise.native.call`, and `vise.native.interface_call` identically to Windows.
+- **Directory constraints:** `<vise-root>/scripts` must be a regular directory (not a symlink) containing direct regular `.luau` files (up to 8 scripts, 64 KiB each).
+
+---
+
+## 6. Writing Linux `.so` Plugins
 
 Linux plugins use the exact same VISE ABI 1.1 header (`<vise.h>` / `<vise.hpp>`) as Windows `.asi` plugins:
 
@@ -153,7 +191,7 @@ g++ -std=c++20 -O2 -shared -fPIC -I sdk/include my_plugin.cpp -o plugins/my_plug
 
 ---
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 - **`vise.log` stays in `WAITING_FOR_IMAGE`:**
   Check that `profiles/1.0.2.1.json` is present under `<root>/profiles/` and that the runner has mapped `game_scarlett_master.exe` with executable (`r-xp` or `rwxp`) permissions on its code section. `proc_maps_parser` intentionally ignores non-executable `rw-p` staging/heap buffers.

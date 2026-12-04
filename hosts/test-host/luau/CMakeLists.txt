@@ -15,6 +15,10 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/luau_fixture.hpp" CO
 target_include_directories(vise_offline_luau PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 target_link_libraries(vise_offline_luau PRIVATE vise::offline_core vise_luau_host_api ${CMAKE_DL_LIBS})
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(vise_offline_luau PRIVATE Threads::Threads)
+endif()
 add_dependencies(vise_offline_luau vise_luau_plugin)
 vise_offline_warnings(vise_offline_luau)
 

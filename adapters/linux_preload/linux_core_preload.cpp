@@ -876,6 +876,7 @@ public:
         for (const auto& plugin : plugins_) {
             if (!plugin.handle)
                 continue;
+            dlerror();
             if (void* sym = dlsym(plugin.handle, symbol_name))
                 return ptr_to_fn<FnPtr>(sym);
         }
@@ -1391,6 +1392,10 @@ private:
                                     "' (status=" + std::string(vise_status_name(watch_status)) +
                                     ")");
                         }
+                    } else {
+                        log(VISE_LOG_INFO,
+                            "luau directory watch skipped; directory unavailable: '" +
+                                path_to_utf8(scripts_dir) + "'");
                     }
                 }
             }

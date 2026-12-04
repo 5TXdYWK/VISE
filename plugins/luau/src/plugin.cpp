@@ -14,12 +14,15 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <limits>
+#include <map>
 #include <memory>
 #include <new>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 #ifdef _WIN32
@@ -428,12 +431,12 @@ float read_opt_table_float(lua_State* vm, int table_idx, const char* field, floa
     }
     if (!lua_isnumber(vm, -1)) {
         lua_pop(vm, 1);
-        luaL_error(vm, "window option '%s' must be a finite number", field);
+        luaL_errorL(vm, "window option '%s' must be a finite number", field);
     }
     const double val = lua_tonumber(vm, -1);
     lua_pop(vm, 1);
     if (!std::isfinite(val))
-        luaL_error(vm, "window option '%s' must be a finite number", field);
+        luaL_errorL(vm, "window option '%s' must be a finite number", field);
     return static_cast<float>(val);
 }
 
@@ -446,7 +449,7 @@ bool read_opt_table_bool(lua_State* vm, int table_idx, const char* field)
     }
     if (!lua_isboolean(vm, -1)) {
         lua_pop(vm, 1);
-        luaL_error(vm, "window option '%s' must be a boolean", field);
+        luaL_errorL(vm, "window option '%s' must be a boolean", field);
     }
     const bool result = lua_toboolean(vm, -1) != 0;
     lua_pop(vm, 1);
@@ -490,7 +493,7 @@ bool read_opt_bg_color(lua_State* vm, int table_idx, std::array<float, 4>& rgba)
     }
     if (!lua_istable(vm, -1)) {
         lua_pop(vm, 1);
-        luaL_error(vm, "window option 'bg' must be a {r, g, b, a} table");
+        luaL_errorL(vm, "window option 'bg' must be a {r, g, b, a} table");
     }
     const int bg_idx = lua_gettop(vm);
     const bool ok = read_color_channel(vm, bg_idx, "r", 1, false, 0.0f, rgba[0]) &&
@@ -499,15 +502,29 @@ bool read_opt_bg_color(lua_State* vm, int table_idx, std::array<float, 4>& rgba)
                     read_color_channel(vm, bg_idx, "a", 4, true, 1.0f, rgba[3]);
     lua_pop(vm, 1);
     if (!ok)
-        luaL_error(vm, "window option 'bg' requires finite numeric r, g, b[, a]");
+        luaL_errorL(vm, "window option 'bg' requires finite numeric r, g, b[, a]");
     return true;
 }
+
+struct FreeDeleter {
+    void operator()(char* ptr) const noexcept
+    {
+        std::free(ptr);
+    }
+};
+
+struct LuaStateDeleter {
+    void operator()(lua_State* vm) const noexcept
+    {
+        lua_close(vm);
+    }
+};
 
 class Script {
 public:
     Script(vise::Host host, const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot)
         : host_(host), ui_bridge_slot_(ui_bridge_slot),
-          vm_(lua_newstate(allocate, this), lua_close)
+          vm_(lua_newstate(allocate, this))
     {
         menu_handlers_.fill(LUA_NOREF);
         hud_handlers_.fill(LUA_NOREF);
@@ -579,7 +596,7 @@ private:
     const vise_luau_ui_bridge_v1* ui_bridge_active_ = nullptr;
     std::size_t used_ = 0;
     bool allocation_denied_ = false;
-    std::unique_ptr<lua_State, decltype(&lua_close)> vm_;
+    std::unique_ptr<lua_State, LuaStateDeleter> vm_;
     std::array<Handler, handler_limit> handlers_{};
     std::size_t handler_count_ = 0;
     std::array<int, handler_limit> menu_handlers_{};
@@ -620,7 +637,7 @@ void* Script::allocate(void* userdata, void* block, std::size_t old_size,
 void Script::interrupt(lua_State* vm, int gc)
 {
     if (gc < 0 && ++script(vm).interrupts_ >= interrupt_limit)
-        luaL_error(vm, "Luau execution budget exceeded");
+        luaL_errorL(vm, "Luau execution budget exceeded");
 }
 
 void Script::reset_execution() noexcept
@@ -637,8 +654,8 @@ bool Script::load(const std::string& source, const char* chunk)
     }
 
     std::size_t length = 0;
-    const std::unique_ptr<char, decltype(&std::free)> bytecode(
-        luau_compile(source.data(), source.size(), nullptr, &length), std::free);
+    const std::unique_ptr<char, FreeDeleter> bytecode(
+        luau_compile(source.data(), source.size(), nullptr, &length));
     if (!bytecode) {
         host_.log(VISE_LOG_ERROR, "Luau reload rejected: cannot allocate bytecode");
         return false;
@@ -774,9 +791,9 @@ int Script::register_tick(lua_State* vm)
     auto& self = script(vm);
     luaL_checktype(vm, 1, LUA_TFUNCTION);
     if (!self.loading_)
-        luaL_error(vm, "register tick handlers during initialization");
+        luaL_errorL(vm, "register tick handlers during initialization");
     if (self.handler_count_ == self.handlers_.size())
-        luaL_error(vm, "Luau tick handler limit exceeded");
+        luaL_errorL(vm, "Luau tick handler limit exceeded");
 
     self.handlers_[self.handler_count_].function = lua_ref(vm, 1);
     ++self.handler_count_;
@@ -787,10 +804,10 @@ int Script::wait(lua_State* vm)
 {
     auto* handler = script(vm).current_;
     if (!handler || handler->thread != vm)
-        luaL_error(vm, "WAIT requires a running tick handler");
+        luaL_errorL(vm, "WAIT requires a running tick handler");
     const auto milliseconds = luaL_checknumber(vm, 1);
     if (!std::isfinite(milliseconds) || milliseconds < 0 || milliseconds > 60000)
-        luaL_error(vm, "WAIT expects 0 to 60000 milliseconds");
+        luaL_errorL(vm, "WAIT expects 0 to 60000 milliseconds");
 
     handler->remaining = milliseconds / 1000.0;
     return lua_yield(vm, 0);
@@ -854,7 +871,7 @@ void pack_native_args(lua_State* vm, const ParsedSignature& sig, int first_arg,
 {
     const int provided = lua_gettop(vm) - (first_arg - 1);
     if (provided != static_cast<int>(sig.arg_lua_count)) {
-        luaL_error(vm, "native signature expects %d arguments, got %d",
+        luaL_errorL(vm, "native signature expects %d arguments, got %d",
                    static_cast<int>(sig.arg_lua_count), provided);
     }
 
@@ -1040,17 +1057,17 @@ int Script::native_call(lua_State* vm)
     } else {
         const vise_status_t resolve_status = self.host_.resolve_native_name(target, &hash);
         if (resolve_status != VISE_OK) {
-            luaL_error(vm, "vise.native.call resolve failed: %s",
+            luaL_errorL(vm, "vise.native.call resolve failed: %s",
                        vise_status_name(resolve_status));
         }
     }
 
     if (self.loading_ || !self.current_)
-        luaL_error(vm, "vise.native.call failed: %s", vise_status_name(VISE_ERR_UNAVAILABLE));
+        luaL_errorL(vm, "vise.native.call failed: %s", vise_status_name(VISE_ERR_UNAVAILABLE));
 
     const vise_status_t status = self.host_.invoke_native(hash, call);
     if (status != VISE_OK)
-        luaL_error(vm, "vise.native.call failed: %s", vise_status_name(status));
+        luaL_errorL(vm, "vise.native.call failed: %s", vise_status_name(status));
 
     return push_native_returns(vm, sig, call);
 }
@@ -1082,14 +1099,14 @@ int Script::native_interface_call(lua_State* vm)
     pack_native_args(vm, sig, 4, call);
 
     if (self.loading_ || !self.current_) {
-        luaL_error(vm, "vise.native.interface_call failed: %s",
+        luaL_errorL(vm, "vise.native.interface_call failed: %s",
                    vise_status_name(VISE_ERR_UNAVAILABLE));
     }
 
     const vise_status_t status = self.host_.invoke_interface(
         static_cast<uint32_t>(type_id_num), static_cast<uint32_t>(slot_num), call);
     if (status != VISE_OK)
-        luaL_error(vm, "vise.native.interface_call failed: %s", vise_status_name(status));
+        luaL_errorL(vm, "vise.native.interface_call failed: %s", vise_status_name(status));
 
     return push_native_returns(vm, sig, call);
 }
@@ -1108,7 +1125,7 @@ int Script::input_is_key_down(lua_State* vm)
 const vise_luau_ui_bridge_v1& Script::require_ui_bridge(lua_State* vm, const char* fn_name) const
 {
     if (!ui_bridge_active_)
-        luaL_error(vm, "vise.ui.%s requires an active UI callback", fn_name);
+        luaL_errorL(vm, "vise.ui.%s requires an active UI callback", fn_name);
     return *ui_bridge_active_;
 }
 
@@ -1125,9 +1142,9 @@ int Script::ui_on_menu(lua_State* vm)
     auto& self = script(vm);
     luaL_checktype(vm, 1, LUA_TFUNCTION);
     if (!self.loading_)
-        luaL_error(vm, "register UI menu handlers during initialization");
+        luaL_errorL(vm, "register UI menu handlers during initialization");
     if (self.menu_handler_count_ == self.menu_handlers_.size())
-        luaL_error(vm, "Luau UI handler limit exceeded");
+        luaL_errorL(vm, "Luau UI handler limit exceeded");
 
     self.menu_handlers_[self.menu_handler_count_++] = lua_ref(vm, 1);
     return 0;
@@ -1138,9 +1155,9 @@ int Script::ui_on_hud(lua_State* vm)
     auto& self = script(vm);
     luaL_checktype(vm, 1, LUA_TFUNCTION);
     if (!self.loading_)
-        luaL_error(vm, "register UI HUD handlers during initialization");
+        luaL_errorL(vm, "register UI HUD handlers during initialization");
     if (self.hud_handler_count_ == self.hud_handlers_.size())
-        luaL_error(vm, "Luau UI handler limit exceeded");
+        luaL_errorL(vm, "Luau UI handler limit exceeded");
 
     self.hud_handlers_[self.hud_handler_count_++] = lua_ref(vm, 1);
     return 0;
@@ -1184,7 +1201,7 @@ int Script::ui_window(lua_State* vm)
     bool pushed_bg = false;
     if (has_bg && bridge.push_color) {
         if (self.color_stack_depth_ >= color_stack_limit)
-            luaL_error(vm, "UI color stack overflow");
+            luaL_errorL(vm, "UI color stack overflow");
         bridge.push_color(bridge.ctx, VISE_LUAU_UI_COLOR_WINDOW_BG, bg[0], bg[1], bg[2], bg[3]);
         ++self.color_stack_depth_;
         pushed_bg = true;
@@ -1316,7 +1333,7 @@ int Script::ui_push_color(lua_State* vm)
     const float b = check_finite_float(vm, 4, "color b must be finite");
     const float a = check_finite_float(vm, 5, "color a must be finite");
     if (self.color_stack_depth_ >= color_stack_limit)
-        luaL_error(vm, "UI color stack overflow");
+        luaL_errorL(vm, "UI color stack overflow");
     if (bridge.push_color) {
         bridge.push_color(bridge.ctx, target, r, g, b, a);
         ++self.color_stack_depth_;
