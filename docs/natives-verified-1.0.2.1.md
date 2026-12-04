@@ -1,10 +1,15 @@
 # GTA VI Xbox Series 1.0.2.1 — Disassembly-Verified Natives
 
-This report catalogs GTA VI `1.0.2.1` (`game_scarlett_master.exe`) native handlers verified directly from x64 disassembly (`dumpbin /disasm`), building on the open-source handler RVA table (`handlers.tsv`) and community research published by **reditec** ([SparkIV](https://github.com/reditec/SparkIV) and [OpenRage](https://github.com/reditec/openrage), MIT).
+This report catalogs GTA VI `1.0.2.1` (`game_scarlett_master.exe`) native handlers verified directly from x64 disassembly (`dumpbin /disasm` and `.pdata`-bounded `.text` audits), building on the open-source handler RVA table (`handlers.tsv`), [`ragetools/vi-natives`](https://rage.tools/#/gta6/natives), and community research published by **reditec** ([SparkIV](https://github.com/reditec/SparkIV) and [OpenRage](https://github.com/reditec/openrage), MIT).
 
-- **Total entries in `profiles/natives.1.0.2.1.json`:** 392
-- **Disassembly-verified entries in this audit:** 324 unique hashes
-- **Verification method:** Every handler entry was cross-checked for exact `cmp dword [rcx+10h], 0` + `js` embedded 64-bit hash (`mov rcx, imm64`), RVA, argument/return cell unpacking (`[rax + offset]` / `[rsi + 8]`), and implementation call target.
+- **Total binary disassembly verification:** **6,829 / 6,829 (100.0%)** unique native handlers across all **58 namespaces** (**0** embedded-hash or RVA mismatches vs `handlers.tsv` and `profiles/natives.1.0.2.1.json`)
+- **Master `ragetools/vi-natives` ABI discrepancy report:** [`docs/ragetools-diff-report.md`](ragetools-diff-report.md) (**1,051** deduplicated discrepancies: **598** structural/ABI/behavioral fixes + **453** pure `Any` -> concrete x64 type upgrades; **11 / 11** upstream `signature-differs` resolved)
+- **Inline baseline catalog below:** **324** core gameplay hashes (`CAMERA`, `HUD`, `PLAYER`, `WANTED`, `PED`, `WEAPON`, `VEHICLE`, `STREAMING`, `WORLD`)
+- **Per-subsystem disassembly shard reports (9 reports completing 6,829 / 6,829):**
+  - [`combat-weapons-law-1.0.2.1.md`](re-shards/combat-weapons-law-1.0.2.1.md) (216) · [`graphics-script-tasks-1.0.2.1.md`](re-shards/graphics-script-tasks-1.0.2.1.md) (366) · [`hud-ui-camera-1.0.2.1.md`](re-shards/hud-ui-camera-1.0.2.1.md) (820)
+  - [`ped-camera-world-1.0.2.1.md`](re-shards/ped-camera-world-1.0.2.1.md) (264) · [`streaming-physics-ai-1.0.2.1.md`](re-shards/streaming-physics-ai-1.0.2.1.md) (719) · [`vehicles-customization-1.0.2.1.md`](re-shards/vehicles-customization-1.0.2.1.md) (296)
+  - [`sweep-ped-entity-player-1.0.2.1.md`](re-shards/sweep-ped-entity-player-1.0.2.1.md) (1,455) · [`sweep-veh-obj-systems-1.0.2.1.md`](re-shards/sweep-veh-obj-systems-1.0.2.1.md) (1,066) · [`sweep-misc-remaining-1.0.2.1.md`](re-shards/sweep-misc-remaining-1.0.2.1.md) (1,534)
+- **Verification method:** Every handler entry was cross-checked for exact `cmp dword [rcx+10h], 0` + `js` embedded 64-bit hash (`mov rcx/r64, imm64`), RVA, argument/return cell unpacking (`[rax + offset]` / `[rsi + 8]`), and implementation call target.
 
 ## Key Corrections Identified vs Earlier Community Labels
 
