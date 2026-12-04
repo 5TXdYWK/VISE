@@ -236,6 +236,16 @@ constexpr auto ui_fixture_path = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
     vise_offline_warnings(vise_dx12_discovery_tests)
     add_test(NAME vise.offline.dx12_discovery COMMAND vise_dx12_discovery_tests)
     set_tests_properties(vise.offline.dx12_discovery PROPERTIES TIMEOUT 30)
+
+    if(VISE_ENABLE_IMGUI_OVERLAY)
+        add_executable(vise_dx12_imgui_overlay_tests dx12_imgui_overlay_tests.cpp)
+        target_include_directories(vise_dx12_imgui_overlay_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+        target_link_libraries(vise_dx12_imgui_overlay_tests PRIVATE vise::dx12_overlay user32)
+        add_dependencies(vise_dx12_imgui_overlay_tests vise_ui_fixture)
+        vise_offline_warnings(vise_dx12_imgui_overlay_tests)
+        add_test(NAME vise.offline.dx12_imgui_overlay COMMAND vise_dx12_imgui_overlay_tests)
+        set_tests_properties(vise.offline.dx12_imgui_overlay PROPERTIES TIMEOUT 30)
+    endif()
 endif()
 
 if(WIN32 AND BUILD_TESTING AND TARGET vise_adapter_xinput1_4 AND TARGET vise_core_dll AND TARGET hello_asi)

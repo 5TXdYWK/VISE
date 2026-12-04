@@ -1,0 +1,250 @@
+#pragma once
+
+#include <vise/dx12_hook_discovery.hpp>
+#include <vise/dx12_overlay_host.hpp>
+#include <vise/offline_core.hpp>
+#include <vise/vtable_hook.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#  define NOMINMAX
+#endif
+
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+
+struct ImGuiContext;
+struct ImGui_ImplDX12_InitInfo;
+
+namespace vise::core {
+
+struct Dx12OverlayStatus {
+    std::string vise_version = "0.1.0";
+    std::string matched_build = "unmatched";
+    uint64_t tick_count = 0u;
+    uint32_t active_plugins = 0u;
+    uint32_t verified_natives = 0u;
+};
+
+struct Dx12ImGuiStats {
+    uint64_t frames_rendered = 0u;
+    uint64_t present_calls = 0u;
+    uint64_t execute_lists_calls = 0u;
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    uint32_t buffer_count = 0u;
+    uint32_t resize_count = 0u;
+    bool imgui_initialized = false;
+    bool visible = false;
+    bool wndproc_hooked = false;
+    HRESULT last_hr = S_OK;
+};
+
+// Self-contained DX12 + Dear ImGui in-game overlay renderer.
+//
+// Hooks IDXGISwapChain::Present (slot 8), IDXGISwapChain::ResizeBuffers
+// (slot 13), and ID3D12CommandQueue::ExecuteCommandLists (slot 10) via COM
+// vtable detours, lazily initializes Dear ImGui Win32 + DX12 on the first
+// Present once both IDXGISwapChain3* and a matching DIRECT ID3D12CommandQueue*
+// are observed, subclasses the swap chain HWND WndProc for VK_INSERT / VK_F2
+// toggling and input gating, and handles ResizeBuffers cleanly.
+class Dx12ImGuiOverlay {
+public:
+    static constexpr uint32_t max_buffers = Dx12OverlayHost::max_buffers;
+    static constexpr uint32_t srv_heap_capacity = 64u;
+    static constexpr std::size_t present_vtable_slot = Dx12SwapChainHook::present_vtable_slot;
+    static constexpr std::size_t resize_buffers_vtable_slot = Dx12SwapChainHook::resize_buffers_vtable_slot;
+    static constexpr std::size_t execute_lists_vtable_slot = Dx12VtableDiscovery::command_queue_execute_lists_slot;
+
+    using RenderCallback = void (*)(void* user);
+    using RenderFn = std::function<void()>;
+    using StatusProvider = std::function<Dx12OverlayStatus()>;
+
+    Dx12ImGuiOverlay() noexcept;
+    ~Dx12ImGuiOverlay() noexcept;
+
+    Dx12ImGuiOverlay(const Dx12ImGuiOverlay&) = delete;
+    Dx12ImGuiOverlay& operator=(const Dx12ImGuiOverlay&) = delete;
+    Dx12ImGuiOverlay(Dx12ImGuiOverlay&&) = delete;
+    Dx12ImGuiOverlay& operator=(Dx12ImGuiOverlay&&) = delete;
+
+    // Discovers DX12 COM vtables via probe_dx12_vtables and installs Present,
+    // ResizeBuffers, and ExecuteCommandLists hooks process-wide.
+    HRESULT install(bool prefer_warp = false) noexcept;
+
+    // Installs hooks on the vtables of a specific swap chain (and optional
+    // command queue). ImGui still initializes lazily on the first Present.
+    HRESULT install_for(IDXGISwapChain3* swap_chain,
+                        ID3D12CommandQueue* command_queue = nullptr) noexcept;
+
+    // Restores all vtable hooks and WndProc, waits for GPU idle, shuts down
+    // Dear ImGui, and releases all DX12 resources. Idempotent.
+    void uninstall() noexcept;
+
+    bool installed() const noexcept;
+
+    void set_visible(bool visible) noexcept;
+    void toggle_visible() noexcept;
+    bool visible() const noexcept;
+
+    void set_toggle_keys(UINT primary_vk, UINT secondary_vk = VK_F2) noexcept;
+
+    void set_status(const Dx12OverlayStatus& status);
+    void set_status_provider(StatusProvider provider);
+
+    void set_render_callback(RenderCallback callback, void* user = nullptr) noexcept;
+    void set_render_fn(RenderFn fn);
+    void set_core(vise::offline::Core* core,
+                  vise::offline::Core::UiTabObserver observer = nullptr,
+                  void* observer_ctx = nullptr) noexcept;
+
+    Dx12ImGuiStats stats() const noexcept;
+    HWND window() const noexcept;
+
+private:
+    struct FrameSlot {
+        Microsoft::WRL::ComPtr<ID3D12Resource> render_target;
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator;
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle{};
+        UINT64 fence_value = 0u;
+    };
+
+    using PresentFn = HRESULT(WINAPI*)(IDXGISwapChain* swap_chain,
+                                       UINT sync_interval,
+                                       UINT flags);
+    using ResizeBuffersFn = HRESULT(WINAPI*)(IDXGISwapChain* swap_chain,
+                                             UINT buffer_count,
+                                             UINT width,
+                                             UINT height,
+                                             DXGI_FORMAT new_format,
+                                             UINT swap_chain_flags);
+    using ExecuteCommandListsFn = void(WINAPI*)(ID3D12CommandQueue* queue,
+                                                UINT num_command_lists,
+                                                ID3D12CommandList* const* command_lists);
+
+    static HRESULT WINAPI detour_present(IDXGISwapChain* swap_chain,
+                                         UINT sync_interval,
+                                         UINT flags);
+    static HRESULT WINAPI detour_resize_buffers(IDXGISwapChain* swap_chain,
+                                                UINT buffer_count,
+                                                UINT width,
+                                                UINT height,
+                                                DXGI_FORMAT new_format,
+                                                UINT swap_chain_flags);
+    static void WINAPI detour_execute_command_lists(ID3D12CommandQueue* queue,
+                                                    UINT num_command_lists,
+                                                    ID3D12CommandList* const* command_lists);
+    static LRESULT CALLBACK detour_wndproc(HWND hwnd,
+                                           UINT message,
+                                           WPARAM wparam,
+                                           LPARAM lparam);
+
+    static void alloc_srv_descriptor(ImGui_ImplDX12_InitInfo* info,
+                                     D3D12_CPU_DESCRIPTOR_HANDLE* out_cpu,
+                                     D3D12_GPU_DESCRIPTOR_HANDLE* out_gpu);
+    static void free_srv_descriptor(ImGui_ImplDX12_InitInfo* info,
+                                    D3D12_CPU_DESCRIPTOR_HANDLE cpu,
+                                    D3D12_GPU_DESCRIPTOR_HANDLE gpu);
+
+    void on_execute_command_lists(ID3D12CommandQueue* queue) noexcept;
+    void on_present(IDXGISwapChain* swap_chain) noexcept;
+    void on_before_resize() noexcept;
+    void on_after_resize_succeeded() noexcept;
+    LRESULT handle_wndproc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+
+    HRESULT initialize_renderer(IDXGISwapChain3* swap_chain,
+                                ID3D12CommandQueue* command_queue) noexcept;
+    HRESULT create_render_targets(uint32_t new_buffer_count) noexcept;
+    HRESULT recreate_render_targets() noexcept;
+    HRESULT render_imgui_frame() noexcept;
+    void draw_overlay_ui() noexcept;
+    HRESULT wait_for_fence_value(UINT64 target_value) noexcept;
+    HRESULT wait_for_gpu() noexcept;
+    void hook_wndproc(HWND hwnd) noexcept;
+    void unhook_wndproc() noexcept;
+    void shutdown_renderer() noexcept;
+    void release_pinned_modules() noexcept;
+    bool matches_swap_chain(IDXGISwapChain* swap_chain) const noexcept;
+
+    VtableHook present_hook_{};
+    VtableHook resize_buffers_hook_{};
+    VtableHook execute_lists_hook_{};
+    HMODULE pinned_swapchain_module_ = nullptr;
+    HMODULE pinned_queue_module_ = nullptr;
+
+    IDXGISwapChain3* target_swap_chain_ = nullptr;
+    ID3D12CommandQueue* target_command_queue_ = nullptr;
+    std::atomic<ID3D12CommandQueue*> observed_queue_{nullptr};
+
+    Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain_;
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> command_queue_;
+    Microsoft::WRL::ComPtr<ID3D12Device> device_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;
+    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> srv_heap_;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list_;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
+    HANDLE fence_event_ = nullptr;
+    UINT64 next_fence_value_ = 0u;
+    UINT rtv_descriptor_size_ = 0u;
+    UINT srv_descriptor_size_ = 0u;
+    uint64_t srv_used_mask_ = 0u;
+    DXGI_FORMAT rtv_format_ = DXGI_FORMAT_UNKNOWN;
+    std::array<FrameSlot, max_buffers> buffers_{};
+    std::array<UINT64, max_buffers> imgui_frame_fences_{};
+    uint32_t buffer_count_ = 0u;
+    uint32_t imgui_frames_in_flight_ = 0u;
+    uint64_t imgui_render_index_ = 0u;
+    bool buffers_need_recreate_ = false;
+
+    ImGuiContext* imgui_ctx_ = nullptr;
+    bool imgui_win32_init_ = false;
+    bool imgui_dx12_init_ = false;
+
+    HWND hwnd_ = nullptr;
+    WNDPROC original_wndproc_ = nullptr;
+    std::atomic<bool> wndproc_hooked_{false};
+
+    CRITICAL_SECTION imgui_lock_{};
+    mutable std::mutex config_mutex_{};
+    Dx12OverlayStatus status_{};
+    StatusProvider status_provider_{};
+    RenderCallback render_callback_ = nullptr;
+    void* render_callback_user_ = nullptr;
+    RenderFn render_fn_{};
+    vise::offline::Core* core_ = nullptr;
+    vise::offline::Core::UiTabObserver core_observer_ = nullptr;
+    void* core_observer_ctx_ = nullptr;
+
+    std::atomic<bool> installed_{false};
+    std::atomic<bool> renderer_ready_{false};
+    std::atomic<bool> visible_{false};
+    std::atomic<UINT> primary_toggle_vk_{VK_INSERT};
+    std::atomic<UINT> secondary_toggle_vk_{VK_F2};
+
+    std::atomic<uint64_t> frames_rendered_{0u};
+    std::atomic<uint64_t> present_calls_{0u};
+    std::atomic<uint64_t> execute_lists_calls_{0u};
+    std::atomic<uint32_t> width_{0u};
+    std::atomic<uint32_t> height_{0u};
+    std::atomic<uint32_t> reported_buffer_count_{0u};
+    std::atomic<uint32_t> resize_count_{0u};
+    std::atomic<HRESULT> last_hr_{S_OK};
+};
+
+} // namespace vise::core
+
+#endif // _WIN32

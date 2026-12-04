@@ -21,14 +21,55 @@ else()
 endif()
 
 if(WIN32)
+    option(VISE_ENABLE_IMGUI_OVERLAY "Build Dear ImGui DX12 in-game overlay renderer" ON)
+
     add_library(vise_dx12_overlay STATIC
         src/dx12_hook_discovery.cpp
+        src/dx12_imgui_overlay.cpp
         src/dx12_overlay_host.cpp
         src/vtable_hook.cpp
     )
     add_library(vise::dx12_overlay ALIAS vise_dx12_overlay)
     target_link_libraries(vise_dx12_overlay PUBLIC vise::offline_core d3d12 dxgi user32)
     target_compile_features(vise_dx12_overlay PUBLIC cxx_std_20)
+
+    if(VISE_ENABLE_IMGUI_OVERLAY)
+        include(FetchContent)
+        FetchContent_Declare(vise_imgui
+            URL "https://github.com/ocornut/imgui/archive/refs/tags/v1.91.6.zip"
+            URL_HASH SHA256=549963a124817c03514ceb9d3f49d4a5a4c10bdc747fdc62d3797b9b2030135f
+            DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+            SOURCE_SUBDIR vise-populate-only
+        )
+        FetchContent_MakeAvailable(vise_imgui)
+
+        add_library(vise_imgui STATIC
+            "${vise_imgui_SOURCE_DIR}/imgui.cpp"
+            "${vise_imgui_SOURCE_DIR}/imgui_draw.cpp"
+            "${vise_imgui_SOURCE_DIR}/imgui_tables.cpp"
+            "${vise_imgui_SOURCE_DIR}/imgui_widgets.cpp"
+            "${vise_imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
+            "${vise_imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp"
+        )
+        target_include_directories(vise_imgui SYSTEM PUBLIC
+            "${vise_imgui_SOURCE_DIR}"
+            "${vise_imgui_SOURCE_DIR}/backends"
+        )
+        target_compile_definitions(vise_imgui PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
+        target_link_libraries(vise_imgui PUBLIC d3d12 dxgi user32 d3dcompiler dwmapi)
+        target_compile_features(vise_imgui PUBLIC cxx_std_11)
+        set_target_properties(vise_imgui PROPERTIES COMPILE_WARNING_AS_ERROR OFF)
+        if(MSVC)
+            target_compile_options(vise_imgui PRIVATE /W0 /utf-8)
+        else()
+            target_compile_options(vise_imgui PRIVATE -w)
+        endif()
+
+        target_link_libraries(vise_dx12_overlay PUBLIC vise_imgui)
+        target_compile_definitions(vise_dx12_overlay PUBLIC VISE_HAS_IMGUI_OVERLAY=1)
+    else()
+        target_compile_definitions(vise_dx12_overlay PUBLIC VISE_HAS_IMGUI_OVERLAY=0)
+    endif()
 
     if(MSVC)
         target_compile_options(vise_dx12_overlay PRIVATE /W4 /permissive- /utf-8)
