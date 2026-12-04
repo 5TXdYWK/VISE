@@ -100,6 +100,27 @@ Use `--check` in CI or local verification to assert that all three generated fil
 python scripts/sync-vi-natives.py --check
 ```
 
+## Upstreaming Verified `1.0.2.1` ABI Fixes (`ragetools/vi-natives`)
+
+In addition to pulling upstream catalog metadata into VISE, our 100.0% static x64 disassembly audit of all **6,829 / 6,829** GTA VI `1.0.2.1` (`xboxsx-930`, `game_scarlett_master.exe`) native handlers across all 58 namespaces is packaged in both human-reviewable and machine-importable formats for upstream PRs to `ragetools/vi-natives`:
+
+| Artifact | Format / Schema | Contents |
+| --- | --- | --- |
+| [`docs/ragetools-diff-report.md`](ragetools-diff-report.md) | Markdown report | Complete engineering breakdown of all **1,051** verified ABI discrepancies (**598** structural + **453** pure `Any` -> concrete x64 type upgrades), all **11 / 11** resolved `signature-differs` entries, and **10** shared-implementation alias groups (**23** natives). |
+| [`docs/ragetools-pr-patches.json`](ragetools-pr-patches.json) | `vise.vi-natives-abi-audit.v1` | Deterministic, deduplicated JSON patch file containing all **1,051** verified fixes sorted by severity (`45` `critical_crash_hazard`, `192` `high_abi_mismatch`, `361` `medium_behavior_stub`, `453` `info_any_upgrade`), with `hash`, `rva`, `namespace`, `name`, `upstream_confidence`, `severity`, `categories`, `upstream_sig`, `verified_x64_sig`, `impl_va` (when non-NOOP), and concise x64 evidence notes. |
+| [`scripts/export-vi-natives-patch.py`](../scripts/export-vi-natives-patch.py) | Python 3 CLI | Reproducible exporter that merges `vi-natives.json`, `handlers.tsv`, and all 15 disassembly shards, cross-validates every category and per-namespace count 100% against `docs/ragetools-diff-report.md`, and regenerates `docs/ragetools-pr-patches.json`. |
+
+To regenerate or verify the upstream patch export deterministically:
+
+```powershell
+python scripts/export-vi-natives-patch.py `
+  --vi-natives path\to\vi-natives.json `
+  --handlers path\to\handlers.tsv `
+  --shards-dir path\to\shards
+
+python scripts/export-vi-natives-patch.py --check
+```
+
 ## Credits & Attribution
 
 - **[`ragetools/vi-natives`](https://rage.tools/#/gta6/natives)** — Community-maintained GTA VI native database, namespaces, parameter metadata, and confidence classifications.
