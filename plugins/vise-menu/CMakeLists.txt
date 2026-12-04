@@ -89,4 +89,53 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
         NAME vise.offline.menu_plugin_smoke
         COMMAND vise_menu_offline_smoke $<TARGET_FILE:vise_menu_asi>
     )
+
+    add_executable(vise_menu_ui_tests
+        tests/menu_ui_tests.cpp
+        src/menu_ui.cpp
+    )
+    target_compile_definitions(vise_menu_ui_tests PRIVATE
+        UNICODE
+        _UNICODE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
+    target_link_libraries(vise_menu_ui_tests PRIVATE vise_menu_imgui)
+    target_compile_features(vise_menu_ui_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vise_menu_ui_tests PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(vise_menu_ui_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(
+        NAME vise.offline.menu_ui_unit
+        COMMAND vise_menu_ui_tests
+    )
+
+    add_executable(vise_menu_render_preview
+        tests/render_preview.cpp
+        src/menu_ui.cpp
+    )
+    set_target_properties(vise_menu_render_preview PROPERTIES
+        OUTPUT_NAME "render_preview"
+    )
+    target_compile_definitions(vise_menu_render_preview PRIVATE
+        UNICODE
+        _UNICODE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
+    target_link_libraries(vise_menu_render_preview PRIVATE
+        vise_menu_imgui
+        d3d11
+        dxgi
+        ole32
+        windowscodecs
+    )
+    target_compile_features(vise_menu_render_preview PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vise_menu_render_preview PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(vise_menu_render_preview PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
 endif()
