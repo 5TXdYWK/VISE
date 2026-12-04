@@ -140,6 +140,34 @@ private:
         float wave_height_scaler = 1.0f;
     };
 
+    struct CameraState {
+        bool freecam = false;
+        bool freeze_player = true;
+        float speed = 30.0f;
+        float look_speed = 90.0f;
+        float fov = 60.0f;
+        float motion_blur = 0.0f;
+        float shake_amplitude = 1.0f;
+    };
+
+    struct VisualFxState {
+        float timecycle_strength = 1.0f;
+        bool night_vision = false;
+        bool thermal_vision = false;
+        bool suspend_postfx = false;
+    };
+
+    struct PopulationState {
+        float traffic_density = 1.0f;
+        float parked_density = 1.0f;
+        float ped_density = 1.0f;
+        float scenario_ped_density = 1.0f;
+        bool disable_road_pop = false;
+        bool random_boats = true;
+        bool random_trains = true;
+        bool random_cops = true;
+    };
+
     struct MiscState {
         bool hide_hud = false;
         bool hide_minimap = false;
@@ -195,6 +223,9 @@ private:
     void apply_self_tick(vise::NativeHandle ped, double dt);
     void apply_noclip_tick(vise::NativeHandle ped, double dt);
     void stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped);
+    void apply_camera_tick(vise::NativeHandle ped, double dt);
+    void stop_freecam_unconditionally(vise::NativeHandle ped);
+    void apply_population_tick();
     void apply_wanted_tick(vise::NativeHandle ped);
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
@@ -224,9 +255,12 @@ private:
     MenuPage build_weapon_category_page(const std::string& category_id);
     MenuPage build_teleport_page();
     MenuPage build_saved_positions_page();
+    MenuPage build_camera_page();
     MenuPage build_world_page();
     MenuPage build_weather_page();
     MenuPage build_water_page();
+    MenuPage build_world_fx_page();
+    MenuPage build_world_pop_page();
     MenuPage build_time_page();
     MenuPage build_misc_page();
     MenuPage build_settings_page();
@@ -259,6 +293,9 @@ private:
     WeaponState weapon_{};
     TeleportState teleport_{};
     WorldState world_{};
+    CameraState camera_{};
+    VisualFxState fx_{};
+    PopulationState pop_{};
     MiscState misc_{};
     MenuSettings settings_{};
     std::vector<SavedLocation> saved_locations_;
@@ -290,6 +327,15 @@ private:
     vise::NativeHandle noclip_target_{};
     vise::Vec3 noclip_pos_{};
     bool noclip_has_pos_ = false;
+
+    int32_t freecam_handle_ = -1;
+    vise::Vec3 freecam_pos_{};
+    vise::Vec3 freecam_rot_{};
+    bool prev_freecam_ = false;
+    bool freecam_has_state_ = false;
+    float last_freecam_fov_ = 60.0f;
+    float last_freecam_blur_ = 0.0f;
+    vise::NativeHandle freecam_frozen_ent_{};
 
     vise::NativeHandle last_veh_handle_{};
     vise::NativeHandle last_spawned_veh_{};

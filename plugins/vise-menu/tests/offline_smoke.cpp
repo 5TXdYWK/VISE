@@ -67,6 +67,9 @@ bool verify_hashes() {
     if (joaat32("weaponspec_autorifle_carbine_default") != 0x298D4E30u) return false;
     if (joaat32("weaponspec_launched_rpg_default") != 0x1FEF3CBDu) return false;
     if (joaat32("weaponspec_melee_machete_default") != 0xED6E6008u) return false;
+    if (joaat32("DEFAULT_SCRIPTED_CAMERA") != 0x019286A9u) return false;
+    if (joaat32("uw_tc_mod") != 0x15493AEBu) return false;
+    if (joaat32("PhotoMode") != 0xE1B6886Fu) return false;
 
     // Standard case-insensitive MurmurHash3_x64_128 (seed 0, low 64 bits) vectors
     // cross-checked against re_vehicles_deep.json and re_ped_world_deep.json.
@@ -98,6 +101,22 @@ bool verify_hashes() {
     static_assert(OVERRIDE_OCEAN_BEAUFORT_SCALE == 0x077EC09603F21411ULL);
     static_assert(SET_GLOBAL_WATER_HEIGHT_OFFSET == 0x0E6AB09603F21411ULL);
     static_assert(SET_PLAYER_MODEL == 0x895CEAF912BFC7FFULL);
+    static_assert(CREATE_CAMERA_WITH_PARAMS == 0xD81D29F467466460ULL);
+    static_assert(SET_CAM_COORD == 0x611B6219061182BEULL);
+    static_assert(SET_CAM_ROT == 0xF52878E69C20597EULL);
+    static_assert(SET_CAM_FOV == 0x77262BD6D89991A6ULL);
+    static_assert(RENDER_SCRIPT_CAMS == 0x1B6BD1B0CCD7EE98ULL);
+    static_assert(DESTROY_CAM == 0x2802AEBAB1981F49ULL);
+    static_assert(DOES_CAM_EXIST == 0x89B028FBEAC52BA8ULL);
+    static_assert(GET_GAMEPLAY_CAM_FOV == 0x311391AF095691A5ULL);
+    static_assert(SET_TIMECYCLE_MODIFIER_STRENGTH == 0x3AB3C0C80248B363ULL);
+    static_assert(SET_NIGHTVISION == 0x2F40D851A5AE175EULL);
+    static_assert(SET_THERMAL_VISION_ACTIVE == 0xC9A1158E603136A2ULL);
+    static_assert(ANIMPOSTFX_STOP_ALL == 0xB39B02DE99A9F5F2ULL);
+    static_assert(SET_VEHICLE_DENSITY_MULT_FRAME == 0x03D84ECC9F9C8B14ULL);
+    static_assert(SET_PED_DENSITY_MULT_FRAME == 0x20E10293D13ADD21ULL);
+    static_assert(DISABLE_AMBIENT_ROAD_POPULATION == 0x577DA37A39233D5CULL);
+    static_assert(ENABLE_AMBIENT_ROAD_POPULATION == 0x1ADD715E436F420BULL);
 
     return true;
 }

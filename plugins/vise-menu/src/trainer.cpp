@@ -314,6 +314,26 @@ constexpr std::array<WeatherPreset, 12> kWeatherPresets = {{
     {"STORM",      "Storm"},
 }};
 
+struct TimecyclePreset {
+    const char* name;
+    const char* display;
+};
+
+// Binary-verified GTA VI 1.0.2.1 postfx / timecycle joaat32 symbols
+// (from re_ped_world_deep.json -> verified_assets.postfx_and_timecycles).
+constexpr std::array<TimecyclePreset, 7> kTimecyclePresets = {{
+    {"uw_tc_mod",        "Underwater Tint"},
+    {"underwater",       "Deep Underwater"},
+    {"PhotoMode",        "Photo Mode"},
+    {"Binoculars",       "Binoculars"},
+    {"drunk",            "Drunk Haze"},
+    {"player_healthlow", "Low Health"},
+    {"damage",           "Damage Flash"},
+}};
+
+// Standard RAGE joaat32("DEFAULT_SCRIPTED_CAMERA").
+constexpr uint32_t kDefaultScriptedCameraHash = 0x019286A9u;
+
 constexpr std::array<int, 4> kToggleKeyVks = {
     VK_F4,     // 0x73
     VK_INSERT, // 0x2D
@@ -678,6 +698,12 @@ void Trainer::detach_host() {
     pending_wp_ = {};
     noclip_target_ = {};
     noclip_has_pos_ = false;
+    freecam_handle_ = -1;
+    freecam_pos_ = {};
+    freecam_rot_ = {};
+    prev_freecam_ = false;
+    freecam_has_state_ = false;
+    freecam_frozen_ent_ = {};
     last_veh_handle_ = {};
     last_spawned_veh_ = {};
     reset_runtime_ext(this);
@@ -823,6 +849,8 @@ void Trainer::on_script_tick(double dt_seconds) {
     advance_waypoint_teleport(ped);
     advance_vehicle_spawn(ped, dt);
     apply_self_tick(ped, dt);
+    apply_camera_tick(ped, dt);
+    apply_population_tick();
     apply_wanted_tick(ped);
     apply_vehicle_tick(ped, dt);
     apply_weapon_tick(ped, dt);
@@ -878,10 +906,12 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     auto& ext = runtime_ext(this);
     bool noclip_enabled = false;
     float noclip_speed = 35.0f;
+    bool freecam_enabled = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         noclip_enabled = self_.noclip;
         noclip_speed = self_.noclip_speed;
+        freecam_enabled = camera_.freecam;
     }
 
     const auto target = get_move_target(ped);
@@ -933,7 +963,7 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
 
     vise::Vec3 move{0.0f, 0.0f, 0.0f};
     float speed_mult = 1.0f;
-    if (is_game_foreground()) {
+    if (!freecam_enabled && is_game_foreground()) {
         if (key_down('W')) {
             move.x += fwd.x; move.y += fwd.y; move.z += fwd.z;
         }
@@ -969,6 +999,235 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
 
     inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
                     target, noclip_pos_, cam_rot.z, false, false, 0.0f);
+}
+
+void Trainer::stop_freecam_unconditionally(vise::NativeHandle ped) {
+    if (!inv_.ready()) {
+        freecam_handle_ = -1;
+        prev_freecam_ = false;
+        freecam_has_state_ = false;
+        freecam_frozen_ent_ = {};
+        return;
+    }
+
+    inv_.call<void>(natives::hash::RENDER_SCRIPT_CAMS,
+                    false, false, static_cast<int32_t>(0), true, false, static_cast<int32_t>(0));
+
+    if (freecam_handle_ >= 0) {
+        if (inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+            inv_.call<void>(natives::hash::SET_CAM_ACTIVE, freecam_handle_, false);
+            inv_.call<void>(natives::hash::DESTROY_CAM, freecam_handle_, false);
+        }
+        freecam_handle_ = -1;
+    }
+
+    if (!pending_wp_.active) {
+        inv_.call<void>(natives::hash::CLEAR_FOCUS);
+    }
+
+    bool noclip_active = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        noclip_active = self_.noclip;
+    }
+
+    if (!noclip_active && !pending_wp_.active) {
+        if (freecam_frozen_ent_.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, freecam_frozen_ent_)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, freecam_frozen_ent_, false);
+        }
+        if (ped.valid()) {
+            const auto target = get_move_target(ped);
+            if (target.valid() && !handles_equal(target, freecam_frozen_ent_) &&
+                inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target)) {
+                inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, false);
+            }
+        }
+    }
+
+    freecam_frozen_ent_ = {};
+    prev_freecam_ = false;
+    freecam_has_state_ = false;
+}
+
+void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
+    CameraState cst{};
+    bool noclip_active = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cst = camera_;
+        noclip_active = self_.noclip;
+    }
+
+    if (!cst.freecam) {
+        if (prev_freecam_ || freecam_handle_ >= 0 || freecam_frozen_ent_.valid()) {
+            stop_freecam_unconditionally(ped);
+        }
+        return;
+    }
+
+    if (freecam_handle_ >= 0 && !inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+        freecam_handle_ = -1;
+        freecam_has_state_ = false;
+    }
+
+    const float fov = std::clamp(cst.fov, 20.0f, 120.0f);
+    const float blur = std::clamp(cst.motion_blur, 0.0f, 1.0f);
+
+    if (freecam_handle_ < 0 || !freecam_has_state_) {
+        freecam_pos_ = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_COORD);
+        freecam_rot_ = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2));
+        freecam_rot_.x = std::clamp(freecam_rot_.x, -89.0f, 89.0f);
+        freecam_rot_.y = 0.0f;
+
+        const int32_t cam = inv_.call<int32_t>(
+            natives::hash::CREATE_CAMERA_WITH_PARAMS,
+            kDefaultScriptedCameraHash, freecam_pos_, freecam_rot_, fov, true, static_cast<int32_t>(2));
+        if (cam < 0 || !inv_.call<bool>(natives::hash::DOES_CAM_EXIST, cam)) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = false;
+            }
+            notify("Failed to create scripted freecam");
+            return;
+        }
+
+        freecam_handle_ = cam;
+        inv_.call<void>(natives::hash::SET_CAM_ACTIVE, freecam_handle_, true);
+        inv_.call<void>(natives::hash::RENDER_SCRIPT_CAMS,
+                        true, false, static_cast<int32_t>(0), true, false, static_cast<int32_t>(0));
+        inv_.call<void>(natives::hash::SET_CAM_MOTION_BLUR_STRENGTH, freecam_handle_, blur);
+        last_freecam_fov_ = fov;
+        last_freecam_blur_ = blur;
+        freecam_has_state_ = true;
+        prev_freecam_ = true;
+    }
+
+    // Freeze player entity while flying freecam so WASD doesn't walk the ped off cliffs.
+    if (cst.freeze_player && !noclip_active && !pending_wp_.active && ped.valid()) {
+        const auto move_ent = get_move_target(ped);
+        if (freecam_frozen_ent_.valid() && !handles_equal(freecam_frozen_ent_, move_ent) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, freecam_frozen_ent_)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, freecam_frozen_ent_, false);
+        }
+        if (move_ent.valid()) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, move_ent, true);
+            freecam_frozen_ent_ = move_ent;
+        }
+    } else if (freecam_frozen_ent_.valid() && !noclip_active && !pending_wp_.active) {
+        if (inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, freecam_frozen_ent_)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, freecam_frozen_ent_, false);
+        }
+        freecam_frozen_ent_ = {};
+    }
+
+    const float dt_f = static_cast<float>(dt);
+    vise::Vec3 move{0.0f, 0.0f, 0.0f};
+    float speed_mult = 1.0f;
+
+    if (is_game_foreground()) {
+        const float look_step = std::clamp(cst.look_speed, 30.0f, 180.0f) * dt_f;
+        if (key_down('I')) {
+            freecam_rot_.x += look_step;
+        }
+        if (key_down('K')) {
+            freecam_rot_.x -= look_step;
+        }
+        if (key_down('J')) {
+            freecam_rot_.z += look_step;
+        }
+        if (key_down('L')) {
+            freecam_rot_.z -= look_step;
+        }
+        if (key_down('Q')) {
+            freecam_rot_.y -= look_step * 0.75f;
+        }
+        if (key_down('E')) {
+            freecam_rot_.y += look_step * 0.75f;
+        }
+        if (key_down('R')) {
+            freecam_rot_.y = 0.0f;
+        }
+
+        freecam_rot_.x = std::clamp(freecam_rot_.x, -89.0f, 89.0f);
+        freecam_rot_.y = std::clamp(freecam_rot_.y, -85.0f, 85.0f);
+        while (freecam_rot_.z > 180.0f)  freecam_rot_.z -= 360.0f;
+        while (freecam_rot_.z < -180.0f) freecam_rot_.z += 360.0f;
+
+        const auto fwd = cam_rot_to_forward(freecam_rot_);
+        const float yaw_rad = freecam_rot_.z * kDegToRad;
+        const vise::Vec3 right{std::cos(yaw_rad), std::sin(yaw_rad), 0.0f};
+
+        if (key_down('W')) {
+            move.x += fwd.x; move.y += fwd.y; move.z += fwd.z;
+        }
+        if (key_down('S')) {
+            move.x -= fwd.x; move.y -= fwd.y; move.z -= fwd.z;
+        }
+        if (key_down('D')) {
+            move.x += right.x; move.y += right.y;
+        }
+        if (key_down('A')) {
+            move.x -= right.x; move.y -= right.y;
+        }
+        if (key_down(VK_SPACE)) {
+            move.z += 1.0f;
+        }
+        if (key_down(VK_CONTROL)) {
+            move.z -= 1.0f;
+        }
+        if (key_down(VK_SHIFT)) {
+            speed_mult = 2.5f;
+        } else if (key_down(VK_MENU)) {
+            speed_mult = 0.35f;
+        }
+    }
+
+    const float len = std::sqrt(move.x * move.x + move.y * move.y + move.z * move.z);
+    if (len > 0.001f) {
+        const float step = (std::clamp(cst.speed, 5.0f, 150.0f) * speed_mult * dt_f) / len;
+        freecam_pos_.x += move.x * step;
+        freecam_pos_.y += move.y * step;
+        freecam_pos_.z += move.z * step;
+    }
+
+    // Verified GTA VI 1.0.2.1 4-cell SET_CAM_COORD and 5-cell SET_CAM_ROT.
+    inv_.call<void>(natives::hash::SET_CAM_COORD, freecam_handle_, freecam_pos_, false);
+    inv_.call<void>(natives::hash::SET_CAM_ROT, freecam_handle_, freecam_rot_, static_cast<int32_t>(2), false);
+
+    if (std::fabs(fov - last_freecam_fov_) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_CAM_FOV, freecam_handle_, fov);
+        last_freecam_fov_ = fov;
+    }
+    if (std::fabs(blur - last_freecam_blur_) > 0.005f) {
+        inv_.call<void>(natives::hash::SET_CAM_MOTION_BLUR_STRENGTH, freecam_handle_, blur);
+        last_freecam_blur_ = blur;
+    }
+    if (!pending_wp_.active) {
+        inv_.call<void>(natives::hash::SET_FOCUS_POS_AND_VEL, freecam_pos_, vise::Vec3{0.0f, 0.0f, 0.0f});
+    }
+}
+
+void Trainer::apply_population_tick() {
+    PopulationState pst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        pst = pop_;
+    }
+
+    if (std::fabs(pst.traffic_density - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME, pst.traffic_density);
+        inv_.call<void>(natives::hash::SET_RANDOM_VEH_DENSITY_MULT_FRAME, pst.traffic_density);
+    }
+    if (std::fabs(pst.parked_density - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_PARKED_VEH_DENSITY_MULT_FRAME, pst.parked_density);
+    }
+    if (std::fabs(pst.ped_density - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_PED_DENSITY_MULT_FRAME, pst.ped_density);
+    }
+    if (std::fabs(pst.scenario_ped_density - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME, pst.scenario_ped_density);
+    }
 }
 
 void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
@@ -1285,8 +1544,13 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         ext.top_speed_veh = {};
     }
 
-    // Horn Boost ('E' key smooth forward acceleration while driving)
-    if (vst.horn_boost && is_game_foreground() && key_down('E')) {
+    // Horn Boost ('E' key smooth forward acceleration while driving; skip during freecam roll)
+    bool freecam_on = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        freecam_on = camera_.freecam;
+    }
+    if (vst.horn_boost && !freecam_on && is_game_foreground() && key_down('E')) {
         const float cur_speed = inv_.call<float>(natives::hash::GET_ENTITY_SPEED, veh);
         const float next_speed = std::min(cur_speed + 55.0f * static_cast<float>(dt), vst.boost_speed);
         inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, veh, std::max(next_speed, 18.0f), false);
@@ -1926,6 +2190,10 @@ void Trainer::shutdown_restore() {
         pending_wp_ = {};
         noclip_target_ = {};
         noclip_has_pos_ = false;
+        freecam_handle_ = -1;
+        prev_freecam_ = false;
+        freecam_has_state_ = false;
+        freecam_frozen_ent_ = {};
         return;
     }
 
@@ -1954,6 +2222,10 @@ void Trainer::shutdown_restore() {
     // and current ped/vehicle (even if ped is temporarily invalid).
     stop_noclip_unconditionally(target, ped);
     prev_noclip_ = false;
+
+    // Cleanly tear down scripted freecam and restore gameplay camera rendering.
+    stop_freecam_unconditionally(ped);
+    inv_.call<void>(natives::hash::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, 1.0f);
 
     // Restore tracked entities even if player swapped ped or exited vehicle before shutdown.
     if (ext.invisible_ped.valid()) {
@@ -2019,13 +2291,23 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, false);
     inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(5));
 
-    // Restore world & UI overrides cleanly.
+    // Restore world, visual FX, population & UI overrides cleanly.
     inv_.call<void>(natives::hash::SET_TIME_SCALE, 1.0f);
     inv_.call<void>(natives::hash::PAUSE_CLOCK, false, false);
     inv_.call<void>(natives::hash::SET_GAME_PAUSED, false);
     inv_.call<void>(natives::hash::SET_HUD_ENABLED, true);
     inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, true);
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
+    inv_.call<void>(natives::hash::SET_NIGHTVISION, false);
+    inv_.call<void>(natives::hash::SET_THERMAL_VISION_ACTIVE, false);
+    inv_.call<void>(natives::hash::ANIMPOSTFX_SUSPEND_UPDATES, false);
+    inv_.call<void>(natives::hash::ANIMPOSTFX_STOP_ALL);
+    inv_.call<void>(natives::hash::CLEAR_TIMECYCLE_MODIFIER);
+    inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_STRENGTH, 1.0f);
+    inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
+    inv_.call<void>(natives::hash::SET_RANDOM_BOATS, true);
+    inv_.call<void>(natives::hash::SET_RANDOM_TRAINS, true);
+    inv_.call<void>(natives::hash::SET_CREATE_RANDOM_COPS, true);
     inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE, static_cast<int32_t>(-1), false);
     inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, 0.0f);
     inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, 1.0f);
@@ -2270,9 +2552,12 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
     if (menu_id == "teleport")        return build_teleport_page();
     if (menu_id == "tp_saved")        return build_saved_positions_page();
+    if (menu_id == "camera")          return build_camera_page();
     if (menu_id == "world")           return build_world_page();
     if (menu_id == "world_weather")   return build_weather_page();
     if (menu_id == "world_water")     return build_water_page();
+    if (menu_id == "world_fx")        return build_world_fx_page();
+    if (menu_id == "world_pop")       return build_world_pop_page();
     if (menu_id == "world_time")      return build_time_page();
     if (menu_id == "misc")            return build_misc_page();
     if (menu_id == "settings")        return build_settings_page();
@@ -2287,8 +2572,9 @@ MenuPage Trainer::build_main_page() {
     p.rows.push_back(make_submenu("Wanted Level",    "Adjust or freeze wanted stars and police awareness.",      "wanted"));
     p.rows.push_back(make_submenu("Vehicle Menu",    "Spawn verified vehicles, repair, boost, and tune.",        "vehicle"));
     p.rows.push_back(make_submenu("Weapon Menu",     "Grant verified weapons, infinite ammo, and special rounds.","weapon"));
-    p.rows.push_back(make_submenu("Teleport Menu",   "Waypoint warp (F6), directional hops, and saved spots.",   "teleport"));
-    p.rows.push_back(make_submenu("World & Time",    "Control weather, clock, slow-mo, and world cleanup.",      "world"));
+    p.rows.push_back(make_submenu("Teleport Menu",    "Waypoint warp (F6), directional hops, and saved spots.",     "teleport"));
+    p.rows.push_back(make_submenu("Camera & Freecam", "6-DoF cinematic freecam, live FOV, blur, and camera warp.",  "camera"));
+    p.rows.push_back(make_submenu("World & Time",     "Weather, water, visual FX, population, and clock controls.", "world"));
     p.rows.push_back(make_submenu("Misc & Radio",    "Radio skip, HUD/minimap visibility, and pause controls.",  "misc"));
     p.rows.push_back(make_submenu("Settings",        "Menu theme, layout position, toggle key, and persistence.","settings"));
     return p;
@@ -3141,6 +3427,194 @@ MenuPage Trainer::build_saved_positions_page() {
     return p;
 }
 
+MenuPage Trainer::build_camera_page() {
+    CameraState cst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cst = camera_;
+    }
+
+    MenuPage p{};
+    p.id = "camera";
+    p.subtitle = "CAMERA & FREECAM";
+
+    p.rows.push_back(make_toggle(
+        "Freecam",
+        "6-DoF scripted camera: WASD move, Space/Ctrl up/down, IJKL look, Q/E roll, R level, Shift/Alt speed.",
+        cst.freecam,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = v;
+            }
+            if (!v) {
+                enqueue([this]() {
+                    stop_freecam_unconditionally(get_player_ped());
+                });
+            }
+            notify(v ? "Freecam ON (WASD / IJKL / QE / Space / Ctrl)" : "Freecam OFF");
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Freecam Speed",
+        "Flight speed in meters per second (5-150 m/s; Shift = 2.5x, Alt = 0.35x).",
+        cst.speed, 5.0f, 150.0f, 5.0f, "%.0f m/s",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            camera_.speed = std::clamp(v, 5.0f, 150.0f);
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Freecam FOV",
+        "Field of view in degrees (20-120 deg; live-updates active freecam via SET_CAM_FOV).",
+        cst.fov, 20.0f, 120.0f, 2.0f, "%.0f deg",
+        [this](float v) {
+            const float clamped = std::clamp(v, 20.0f, 120.0f);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.fov = clamped;
+            }
+            enqueue([this, clamped]() {
+                if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+                    inv_.call<void>(natives::hash::SET_CAM_FOV, freecam_handle_, clamped);
+                    last_freecam_fov_ = clamped;
+                }
+            });
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Look Sensitivity",
+        "Yaw/pitch rotation speed for IJKL and Q/E roll (30-180 deg/s).",
+        cst.look_speed, 30.0f, 180.0f, 15.0f, "%.0f deg/s",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            camera_.look_speed = std::clamp(v, 30.0f, 180.0f);
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Freecam Motion Blur",
+        "Adjusts active freecam motion blur strength (0.0-1.0 via SET_CAM_MOTION_BLUR_STRENGTH).",
+        cst.motion_blur, 0.0f, 1.0f, 0.1f, "%.1f",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 1.0f);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.motion_blur = clamped;
+            }
+            enqueue([this, clamped]() {
+                if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+                    inv_.call<void>(natives::hash::SET_CAM_MOTION_BLUR_STRENGTH, freecam_handle_, clamped);
+                    last_freecam_blur_ = clamped;
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Freeze Player in Freecam",
+        "Keeps your character stationary while flying freecam with WASD.",
+        cst.freeze_player,
+        [this](bool v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            camera_.freeze_player = v;
+        }));
+
+    p.rows.push_back(make_section("CAMERA ACTIONS"));
+
+    p.rows.push_back(make_action(
+        "Sync FOV from Gameplay Cam",
+        "Reads the current gameplay camera FOV via GET_GAMEPLAY_CAM_FOV and applies it to Freecam.",
+        [this]() {
+            enqueue([this]() {
+                const float gp_fov = inv_.call<float>(natives::hash::GET_GAMEPLAY_CAM_FOV);
+                if (std::isfinite(gp_fov) && gp_fov >= 20.0f && gp_fov <= 120.0f) {
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        camera_.fov = gp_fov;
+                    }
+                    if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+                        inv_.call<void>(natives::hash::SET_CAM_FOV, freecam_handle_, gp_fov);
+                        last_freecam_fov_ = gp_fov;
+                    }
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "Synced FOV: %.1f deg", gp_fov);
+                    notify(buf);
+                } else {
+                    notify("Gameplay FOV unavailable");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Level Horizon (Reset Roll)",
+        "Resets freecam roll angle back to 0 degrees.",
+        [this]() {
+            enqueue([this]() {
+                freecam_rot_.y = 0.0f;
+                if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+                    inv_.call<void>(natives::hash::SET_CAM_ROT,
+                                    freecam_handle_, freecam_rot_, static_cast<int32_t>(2), false);
+                }
+                notify("Camera roll reset to 0 deg");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Teleport Player to Camera",
+        "Moves your ped or current vehicle directly to the active freecam (or gameplay camera) position.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                vise::Vec3 pos{};
+                float yaw = 0.0f;
+                if (freecam_handle_ >= 0 && freecam_has_state_) {
+                    pos = freecam_pos_;
+                    yaw = freecam_rot_.z;
+                } else {
+                    pos = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_COORD);
+                    yaw = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2)).z;
+                }
+                teleport_entity_safe(ped, pos, yaw, true);
+                notify("Teleported player to camera");
+            });
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Gameplay Shake Amplitude",
+        "Scales gameplay camera shake intensity (0.0x = no shake, 1.0x = normal, 2.0x = strong).",
+        cst.shake_amplitude, 0.0f, 2.0f, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 2.0f);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.shake_amplitude = clamped;
+            }
+            enqueue([this, clamped]() {
+                inv_.call<void>(natives::hash::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, clamped);
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Reset Gameplay Camera",
+        "Instantly disables freecam, destroys scripted camera, clears focus, and restores normal view.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = false;
+                camera_.fov = 60.0f;
+                camera_.motion_blur = 0.0f;
+                camera_.shake_amplitude = 1.0f;
+            }
+            enqueue([this]() {
+                stop_freecam_unconditionally(get_player_ped());
+                inv_.call<void>(natives::hash::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, 1.0f);
+                notify("Gameplay camera restored");
+            });
+        }));
+
+    return p;
+}
+
 MenuPage Trainer::build_world_page() {
     WorldState wst{};
     {
@@ -3152,9 +3626,11 @@ MenuPage Trainer::build_world_page() {
     p.id = "world";
     p.subtitle = "WORLD & TIME";
 
-    p.rows.push_back(make_submenu("Weather",             "Change weather presets, rain, wind, lightning, and freeze.",     "world_weather"));
-    p.rows.push_back(make_submenu("Ocean Waves & Water", "Beaufort wave scale (-1..12), water height offset, wave calm.",  "world_water"));
-    p.rows.push_back(make_submenu("Time",                "Jump to time presets, step hours, or freeze the clock.",         "world_time"));
+    p.rows.push_back(make_submenu("Weather",                "Change weather presets, rain, wind, lightning, and freeze.",      "world_weather"));
+    p.rows.push_back(make_submenu("Ocean Waves & Water",    "Beaufort wave scale (-1..12), water height offset, wave calm.",   "world_water"));
+    p.rows.push_back(make_submenu("Visual FX & Timecycles", "Night/thermal vision, timecycle strength, presets, screen FX.",   "world_fx"));
+    p.rows.push_back(make_submenu("Population & Traffic",   "Traffic/ped density multipliers, ambient toggles, area cleanup.", "world_pop"));
+    p.rows.push_back(make_submenu("Time",                   "Jump to time presets, step hours, or freeze the clock.",          "world_time"));
 
     p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.1x to 2.0x.",
         wst.time_scale, 0.1f, 2.0f, 0.1f, "%.1fx",
@@ -3393,6 +3869,388 @@ MenuPage Trainer::build_water_page() {
                 inv_.call<void>(natives::hash::CLEAR_WATER_EFFECT_AREAS);
                 inv_.call<void>(natives::hash::RESET_WATER_GRID_CENTRE);
                 notify("All water overrides reset");
+            });
+        }));
+
+    return p;
+}
+
+MenuPage Trainer::build_world_fx_page() {
+    VisualFxState fxst{};
+    bool blackout = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        fxst = fx_;
+        blackout = world_.blackout;
+    }
+
+    MenuPage p{};
+    p.id = "world_fx";
+    p.subtitle = "VISUAL FX & TIMECYCLES";
+
+    p.rows.push_back(make_section("VISION MODES"));
+
+    p.rows.push_back(make_toggle(
+        "Night Vision",
+        "Toggles night vision post-processing via GRAPHICS::SET_NIGHTVISION.",
+        fxst.night_vision,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.night_vision = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_NIGHTVISION, v);
+                notify(v ? "Night Vision ON" : "Night Vision OFF");
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Thermal Vision",
+        "Toggles thermal / heat-signature vision via GRAPHICS::_SET_THERMAL_VISION_ACTIVE.",
+        fxst.thermal_vision,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.thermal_vision = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_THERMAL_VISION_ACTIVE, v);
+                notify(v ? "Thermal Vision ON" : "Thermal Vision OFF");
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Blackout / Disable Far Lights",
+        "Disables distant artificial city lights via GRAPHICS::_DISABLE_FAR_ARTIFICIAL_LIGHTS.",
+        blackout,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                world_.blackout = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, v);
+            });
+        }));
+
+    p.rows.push_back(make_section("TIMECYCLE MODIFIER"));
+
+    p.rows.push_back(make_float_slider(
+        "Timecycle Strength",
+        "Adjusts active timecycle modifier blend weight (0.0 to 2.0 via SET_TIMECYCLE_MODIFIER_STRENGTH).",
+        fxst.timecycle_strength, 0.0f, 2.0f, 0.1f, "%.1f",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 2.0f);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.timecycle_strength = clamped;
+            }
+            enqueue([this, clamped]() {
+                inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_STRENGTH, clamped);
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Clear Timecycle Modifier",
+        "Immediately clears the active timecycle modifier via CLEAR_TIMECYCLE_MODIFIER.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_TIMECYCLE_MODIFIER);
+                notify("Timecycle modifier cleared");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Fade Out Timecycle (2.0s)",
+        "Smoothly transitions out of the active timecycle modifier over 2 seconds.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::SET_TRANSITION_OUT_OF_TIMECYCLE, 2.0f);
+                notify("Fading out timecycle modifier...");
+            });
+        }));
+
+    p.rows.push_back(make_section("VERIFIED TIMECYCLE PRESETS"));
+
+    for (const auto& tc : kTimecyclePresets) {
+        const char* name = tc.name;
+        std::string display = tc.display;
+        p.rows.push_back(make_action(
+            display,
+            std::string("Applies binary-verified timecycle hash '") + name + "' via _SET_TIMECYCLE_MODIFIER_BY_HASH.",
+            [this, name, display]() {
+                enqueue([this, name, display]() {
+                    float strength = 1.0f;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        strength = fx_.timecycle_strength;
+                    }
+                    inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_BY_HASH, natives::joaat32(name));
+                    inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_STRENGTH, strength);
+                    notify("Timecycle: " + display);
+                });
+            },
+            name));
+    }
+
+    p.rows.push_back(make_section("ANIMPOSTFX / SCREEN FX"));
+
+    p.rows.push_back(make_toggle(
+        "Freeze AnimPostFX Updates",
+        "Suspends screen post-FX animation updates via GRAPHICS::_ANIMPOSTFX_SUSPEND_UPDATES.",
+        fxst.suspend_postfx,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.suspend_postfx = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::ANIMPOSTFX_SUSPEND_UPDATES, v);
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Stop All Screen PostFX",
+        "Stops all currently playing AnimPostFX stacks via GRAPHICS::ANIMPOSTFX_STOP_ALL.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::ANIMPOSTFX_STOP_ALL);
+                notify("Stopped all AnimPostFX");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Reset All Visual FX",
+        "Clears night/thermal vision, resumes & stops AnimPostFX, and resets timecycle modifier.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.timecycle_strength = 1.0f;
+                fx_.night_vision = false;
+                fx_.thermal_vision = false;
+                fx_.suspend_postfx = false;
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::SET_NIGHTVISION, false);
+                inv_.call<void>(natives::hash::SET_THERMAL_VISION_ACTIVE, false);
+                inv_.call<void>(natives::hash::ANIMPOSTFX_SUSPEND_UPDATES, false);
+                inv_.call<void>(natives::hash::ANIMPOSTFX_STOP_ALL);
+                inv_.call<void>(natives::hash::CLEAR_TIMECYCLE_MODIFIER);
+                inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_STRENGTH, 1.0f);
+                notify("All visual FX reset");
+            });
+        }));
+
+    return p;
+}
+
+MenuPage Trainer::build_world_pop_page() {
+    PopulationState pst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        pst = pop_;
+    }
+
+    MenuPage p{};
+    p.id = "world_pop";
+    p.subtitle = "POPULATION & TRAFFIC";
+
+    p.rows.push_back(make_section("DENSITY MULTIPLIERS"));
+
+    p.rows.push_back(make_float_slider(
+        "Traffic Density",
+        "Per-frame ambient & random vehicle density multiplier (0.0x = empty roads, 2.0x = dense).",
+        pst.traffic_density, 0.0f, 2.0f, 0.1f, "%.1fx",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.traffic_density = std::clamp(v, 0.0f, 2.0f);
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Parked Vehicle Density",
+        "Per-frame parked vehicle density multiplier (0.0x to 2.0x).",
+        pst.parked_density, 0.0f, 2.0f, 0.1f, "%.1fx",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.parked_density = std::clamp(v, 0.0f, 2.0f);
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Pedestrian Density",
+        "Per-frame ambient pedestrian density multiplier (0.0x to 2.0x).",
+        pst.ped_density, 0.0f, 2.0f, 0.1f, "%.1fx",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.ped_density = std::clamp(v, 0.0f, 2.0f);
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Scenario Ped Density",
+        "Per-frame scenario & sidewalk activity ped density multiplier (0.0x to 2.0x).",
+        pst.scenario_ped_density, 0.0f, 2.0f, 0.1f, "%.1fx",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.scenario_ped_density = std::clamp(v, 0.0f, 2.0f);
+        }));
+
+    p.rows.push_back(make_section("AMBIENT SPAWNERS"));
+
+    p.rows.push_back(make_toggle(
+        "Disable Road Population",
+        "Disables ambient road traffic via POPULATION::DISABLE/ENABLE_AMBIENT_ROAD_POPULATION.",
+        pst.disable_road_pop,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.disable_road_pop = v;
+            }
+            enqueue([this, v]() {
+                if (v) {
+                    inv_.call<void>(natives::hash::DISABLE_AMBIENT_ROAD_POPULATION, true, true);
+                    notify("Ambient road population disabled");
+                } else {
+                    inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
+                    notify("Ambient road population enabled");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Random Boats",
+        "Enables or disables ambient boat traffic via VEHICLE::SET_RANDOM_BOATS.",
+        pst.random_boats,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.random_boats = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_RANDOM_BOATS, v);
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Random Trains",
+        "Enables or disables ambient trains via VEHICLE::SET_RANDOM_TRAINS.",
+        pst.random_trains,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.random_trains = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_RANDOM_TRAINS, v);
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Random Cops",
+        "Enables or disables ambient patrol cops via PED::SET_CREATE_RANDOM_COPS.",
+        pst.random_cops,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.random_cops = v;
+            }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_CREATE_RANDOM_COPS, v);
+            });
+        }));
+
+    p.rows.push_back(make_section("AREA CLEANUP & PRESETS"));
+
+    auto make_clear_all = [&](const char* label, float radius) {
+        p.rows.push_back(make_action(
+            label,
+            "Clears vehicles, peds, and debris around your position via CLEAR_AREA + CLEAR_AREA_OF_PEDS.",
+            [this, radius, label]() {
+                enqueue([this, radius, label]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
+                    inv_.call<void>(natives::hash::CLEAR_AREA, pos, radius, static_cast<uint32_t>(0xFFFFFFFFu));
+                    inv_.call<void>(natives::hash::CLEAR_AREA_OF_PEDS, pos, radius, false, false, false);
+                    notify(std::string("Done: ") + label);
+                });
+            }));
+    };
+    make_clear_all("Clear Vehicles & Peds (50m)",  50.0f);
+    make_clear_all("Clear Vehicles & Peds (150m)", 150.0f);
+    make_clear_all("Clear Vehicles & Peds (300m)", 300.0f);
+
+    p.rows.push_back(make_action(
+        "Clear Ambient Traffic Now",
+        "Clears ambient road & vehicle population immediately.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
+                inv_.call<void>(natives::hash::CLEAR_AMBIENT_ROAD_POPULATION);
+                notify("Ambient traffic cleared");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Clear All Ambient Peds Now",
+        "Clears all ambient pedestrians via PED::_CLEAR_ALL_PED_POPULATION.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_ALL_PED_POPULATION, false, false, false);
+                notify("Ambient peds cleared");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Instantly Repopulate World",
+        "Immediately refills vehicle and pedestrian population around the player.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::INSTANTLY_FILL_VEHICLE_POPULATION);
+                inv_.call<void>(natives::hash::INSTANTLY_FILL_PED_POPULATION);
+                notify("Repopulating traffic & peds...");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Ghost Town Preset (0.0x + Clear 300m)",
+        "Sets all density sliders to 0.0x, disables road population, and clears 300m around you.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.traffic_density = 0.0f;
+                pop_.parked_density = 0.0f;
+                pop_.ped_density = 0.0f;
+                pop_.scenario_ped_density = 0.0f;
+                pop_.disable_road_pop = true;
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::DISABLE_AMBIENT_ROAD_POPULATION, true, true);
+                inv_.call<void>(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
+                inv_.call<void>(natives::hash::CLEAR_AMBIENT_ROAD_POPULATION);
+                const auto ped = get_player_ped();
+                if (ped.valid()) {
+                    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
+                    inv_.call<void>(natives::hash::CLEAR_AREA, pos, 300.0f, static_cast<uint32_t>(0xFFFFFFFFu));
+                    inv_.call<void>(natives::hash::CLEAR_AREA_OF_PEDS, pos, 300.0f, false, false, false);
+                }
+                notify("Ghost Town enabled (0.0x density)");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Reset Population Defaults",
+        "Restores all density sliders to 1.0x and re-enables roads, boats, trains, and cops.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_ = PopulationState{};
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
+                inv_.call<void>(natives::hash::SET_RANDOM_BOATS, true);
+                inv_.call<void>(natives::hash::SET_RANDOM_TRAINS, true);
+                inv_.call<void>(natives::hash::SET_CREATE_RANDOM_COPS, true);
+                notify("Population defaults restored");
             });
         }));
 
