@@ -370,7 +370,8 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [Linux Compatibility Runner Guide (`LD_PRELOAD`)](docs/linux-runner-guide.md) — Building and running `libvise_core.so` on Linux x86_64 (`xmem` / Linux Vesper) and writing Linux `.so` plugins
 - [Luau Mod Starter Pack](scripts/examples/README.md) — Drop-in gameplay mods (`freecam.luau`, `chaos_guns.luau`, `world_director.luau`, `vehicle_sandbox.luau`, `vise_trainer.luau`, `custom_hud_example.luau`)
 - [C++20 Native Mod Template](examples/cpp-native-mod/README.md) — Standalone C++20 `.asi` template with compile-time `vise::natives::*` constants and out-pointer native examples
-- [GTA VI 1.0.2.1 Disassembly-Verified Natives](docs/natives-verified-1.0.2.1.md) — x64 handler disassembly report, exact slot signatures, ABI notes, and community corrections (plus full namespace sweeps in [`docs/re-shards/`](docs/re-shards/))
+- [GTA VI 1.0.2.1 Master ABI Diff Report (`ragetools/vi-natives`)](docs/ragetools-diff-report.md) — **6,829 / 6,829 (100.0%)** x64 disassembly audit across all 58 namespaces cataloging 1,051 PR-ready ABI discrepancies (55 crash/overflow hazards, 119 64-bit hash fixes, 109 NOOP/const stubs, 11/11 `signature-differs` resolved)
+- [GTA VI 1.0.2.1 Disassembly-Verified Natives](docs/natives-verified-1.0.2.1.md) — Executive summary, exact slot signatures, ABI notes, and index of all 9 deep subsystem disassembly reports in [`docs/re-shards/`](docs/re-shards/)
 - [Natives & Interface Invocation (`C ABI 1.1`)](docs/natives-abi-1.1.md) — Append-only native & typed interface dispatch spec and JSON native map format
 - [Architecture Overview](docs/architecture.md) — Process model, boot sequence, profiles, script-thread hook, and overlay design
 - [C ABI Specification](docs/abi.md) — Versioning, calling conventions, entry/shutdown contract, handles, and string views

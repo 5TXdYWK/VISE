@@ -506,8 +506,12 @@ vise_status_t live_gta6_native_trampoline(void* user,
     if (!has_valid_title_thread_tls())
         return VISE_ERR_UNAVAILABLE;
 
-    alignas(16) uint64_t args_buf[vise::core::NativeCallContext::max_native_args]{};
-    alignas(16) uint64_t res_buf[vise::core::NativeCallContext::max_native_returns]{};
+    // Keep 32-byte alignment and 128-byte (16-qword) return scratch capacity to
+    // protect against GTA VI AVX2 multi-cell struct-returning handlers (up to 80B).
+    alignas(32) uint64_t args_buf[vise::core::NativeCallContext::max_native_args]{};
+    alignas(32) uint64_t res_buf[16]{};
+    static_assert(sizeof(res_buf) / sizeof(res_buf[0]) >=
+                  vise::core::NativeCallContext::max_native_returns);
 
     const uint32_t count =
         ctx.arg_count <= vise::core::NativeCallContext::max_native_args
