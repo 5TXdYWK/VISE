@@ -4,6 +4,29 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'windows-offline-tools.ps1')
+
+function Confirm-SdkExports {
+    param(
+        [string]$Dumpbin,
+        [string]$Module,
+        [string[]]$Expected
+    )
+
+    $report = & $Dumpbin /exports $Module
+    if ($LASTEXITCODE -ne 0) { throw "Could not inspect exports for $Module" }
+    $names = @($report | ForEach-Object {
+        if ($_ -match '^[ \t]+\d+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]{8}[ \t]+(\S+)') {
+            $Matches[1]
+        }
+    })
+    if ($names.Count -eq 0 -or
+        (Compare-Object ($names | Sort-Object) ($Expected | Sort-Object) -CaseSensitive)) {
+        throw "Unexpected ABI exports for ${Module}: $($names -join ', ')"
+    }
+    Write-Output "Verified ABI exports for $(Split-Path -Leaf $Module): $($names -join ', ')"
+}
+
 $archiveFile = Get-Item -LiteralPath $Archive
 $parent = Get-Item -LiteralPath $ExtractionParent
 $nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -17,6 +40,18 @@ Expand-Archive -LiteralPath $archiveFile.FullName -DestinationPath $extraction
 $kit = Join-Path $extraction $archiveFile.BaseName
 $source = Join-Path $workspace 'Independent consumer source'
 $build = Join-Path $workspace 'Independent consumer build'
+$versionProbe = Join-Path $workspace 'Reject incompatible SDK version.cmake'
+@(
+    'cmake_minimum_required(VERSION 3.24)'
+    'find_package(VISE 0.2 QUIET CONFIG PATHS "${VISE_TEST_PREFIX}" NO_DEFAULT_PATH)'
+    'if(VISE_FOUND OR NOT VISE_CONSIDERED_VERSIONS)'
+    '    message(FATAL_ERROR "The installed 0.1 SDK should be found and rejected for version 0.2")'
+    'endif()'
+    'message(STATUS "Rejected incompatible SDK 0.2 request")'
+) | Set-Content -LiteralPath $versionProbe -Encoding ASCII
+cmake "-DVISE_TEST_PREFIX=$kit" -P $versionProbe
+if ($LASTEXITCODE -ne 0) { throw 'External SDK version check failed' }
+
 $sample = Join-Path $kit 'examples/sdk-consumer'
 Copy-Item -LiteralPath $sample -Destination $source -Recurse
 
@@ -31,9 +66,15 @@ if ($found.Count -ne 1 -or $found[0] -ne "VISE_DIR:PATH=$expected") {
 cmake --build $build --config Release --parallel 4
 if ($LASTEXITCODE -ne 0) { throw 'External SDK build failed' }
 
+$dumpbin = Get-ViseDumpbin
+$abiExports = @('vise_plugin_init', 'vise_plugin_shutdown')
+$luauExports = $abiExports + @('vise_luau_queue_source', 'vise_luau_watch_directory')
+Confirm-SdkExports -Dumpbin $dumpbin -Module (Join-Path $kit 'bin/vise-luau.asi') -Expected $luauExports
+
 $hostExe = Join-Path $kit 'bin/vise-sdk-host.exe'
 foreach ($language in @(@{ File = 'sdk_c.asi'; Label = 'C' }, @{ File = 'sdk_cpp.asi'; Label = 'C++' })) {
     $plugin = Join-Path $build ("modules/Release/" + $language.File)
+    Confirm-SdkExports -Dumpbin $dumpbin -Module $plugin -Expected $abiExports
     $lines = @(& $hostExe $plugin)
     if ($LASTEXITCODE -ne 0) { throw "Offline host could not load $($language.File)" }
     $lines

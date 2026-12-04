@@ -2,7 +2,7 @@
 
 The public interface is `sdk/include/vise.h`. `vise.hpp` is a header-only C++20 wrapper over the same types. Nothing in the wrapper crosses a DLL boundary as a C++ object: no STL containers, no exceptions, no vtables of our own.
 
-Current version: **1.0** (`VISE_ABI_MAJOR` / `VISE_ABI_MINOR`).
+Current version: **1.0** (`VISE_ABI_MAJOR` / `VISE_ABI_MINOR`). The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks.
 
 ## Versioning
 
