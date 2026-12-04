@@ -164,7 +164,7 @@ static inline int vise_handle_valid(vise_handle_t handle)
 
 static inline int vise_host_compatible(const vise_host_api_v1 *host)
 {
-    if (!host)
+    if (!host || host->size < sizeof(vise_host_api_v1))
         return 0;
     if (host->abi_major != VISE_ABI_MAJOR)
         return 0;
@@ -172,8 +172,6 @@ static inline int vise_host_compatible(const vise_host_api_v1 *host)
     if (host->abi_minor < VISE_ABI_MINOR)
         return 0;
 #endif
-    if (host->size < sizeof(vise_host_api_v1))
-        return 0;
     return 1;
 }
 

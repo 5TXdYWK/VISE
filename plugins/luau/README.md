@@ -4,8 +4,9 @@ Enable `VISE_BUILD_LUAU_PLUGIN=ON` to build `vise-luau.asi`, or enable
 `VISE_BUILD_LUAU_TESTS=ON` with the offline host and CTest to exercise it.
 The plugin links the hash-pinned Luau compiler and interpreter.
 
-A cooperating host calls the public VISE init and shutdown exports. One
-session can run per loaded module. Use the optional `vise_luau_queue_source`
+A cooperating host calls the public VISE init and shutdown exports and
+provides the `script_tick` capability with both registration functions.
+One session can run per loaded module. A failed start can be retried. Use the optional `vise_luau_queue_source`
 export, declared in `include/vise_luau.h`, to send the latest UTF-8 edit to
 the plugin on the host thread. The next tick compiles the edit, runs init in
 a candidate VM, and commits it after successful init. Failed initialization

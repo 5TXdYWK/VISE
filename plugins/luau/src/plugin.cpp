@@ -375,6 +375,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     if (runtime)
         return VISE_ERR_ALREADY_REGISTERED;
+    if (!host->register_tick || !host->unregister_tick || !api.has_capability("script_tick"))
+        return VISE_ERR_NOT_SUPPORTED;
     if (const auto status = vise::fill_info(info, "vise-luau", "0.1.0", "VISE");
         status != VISE_OK)
         return status;

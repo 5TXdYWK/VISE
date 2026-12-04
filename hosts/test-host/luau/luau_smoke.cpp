@@ -300,6 +300,89 @@ bool watch()
     return true;
 }
 
+struct RejectedHost {
+    bool script_tick = false;
+    unsigned register_calls = 0;
+
+    static vise_status_t VISE_CALL query(void* ctx, vise_str_view_t name, int32_t* present)
+    {
+        auto& probe = *static_cast<RejectedHost*>(ctx);
+        *present = probe.script_tick && vise::view(name) == "script_tick";
+        return VISE_OK;
+    }
+
+    static vise_status_t VISE_CALL register_tick(void* ctx, vise_tick_fn, void*, vise_handle_t*)
+    {
+        ++static_cast<RejectedHost*>(ctx)->register_calls;
+        return VISE_ERR_OUT_OF_MEMORY;
+    }
+
+    static vise_status_t VISE_CALL unregister_tick(void*, vise_handle_t)
+    {
+        return VISE_ERR_NOT_FOUND;
+    }
+};
+
+bool lifecycle()
+{
+    Host host;
+    CHECK(host.init && host.shutdown && host.queue_source && host.watch_directory);
+    CHECK(host.queue(sample_source) == VISE_ERR_UNAVAILABLE);
+    CHECK(host.watch_directory({}) == VISE_ERR_UNAVAILABLE);
+
+    RejectedHost probe;
+    vise_host_api_v1 capabilities{};
+    capabilities.size = sizeof(capabilities.size);
+    capabilities.abi_major = VISE_ABI_MAJOR;
+    capabilities.abi_minor = VISE_ABI_MINOR;
+    capabilities.ctx = &probe;
+    capabilities.query_capability = RejectedHost::query;
+    capabilities.register_tick = RejectedHost::register_tick;
+    capabilities.unregister_tick = RejectedHost::unregister_tick;
+    vise_plugin_info_v1 info{};
+
+    CHECK(host.init(&capabilities, &info) == VISE_ERR_ABI_MISMATCH);
+    capabilities.size = sizeof(capabilities);
+    CHECK(host.init(&capabilities, &info) == VISE_ERR_NOT_SUPPORTED);
+    probe.script_tick = true;
+    capabilities.unregister_tick = nullptr;
+    CHECK(host.init(&capabilities, &info) == VISE_ERR_NOT_SUPPORTED);
+    CHECK(probe.register_calls == 0);
+    capabilities.unregister_tick = RejectedHost::unregister_tick;
+    CHECK(host.init(&capabilities, &info) == VISE_ERR_OUT_OF_MEMORY);
+    CHECK(probe.register_calls == 1);
+    CHECK(host.queue(sample_source) == VISE_ERR_UNAVAILABLE);
+
+    CHECK(host.start());
+    Core::Plugin competing(host.core);
+    CHECK(competing.start(host.init, host.shutdown) == VISE_ERR_ALREADY_REGISTERED);
+    competing.stop();
+    host.shutdown(&capabilities);
+
+    CHECK(host.queue(R"(
+        vise.on_tick(function()
+            vise.log("waiting")
+            WAIT(500)
+            vise.log("resumed after rejected edit")
+        end)
+    )") == VISE_OK);
+    CHECK(host.queue_source({nullptr, 1}) == VISE_ERR_INVALID_ARG);
+    CHECK(host.watch_directory(vise::view("unused")) == VISE_ERR_UNAVAILABLE);
+    CHECK(host.core.dispatch(0) == VISE_OK && host.logs.last() == "waiting");
+
+    CHECK(host.queue("local missing; missing()") == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.reload_failures == 1 && host.logs.info_count == 1);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.info_count == 2 && host.logs.last() == "resumed after rejected edit");
+
+    host.plugin.stop();
+    CHECK(host.queue(sample_source) == VISE_ERR_UNAVAILABLE);
+    CHECK(host.start());
+    CHECK(host.core.dispatch(1) == VISE_OK && host.logs.info_count == 2);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -314,6 +397,8 @@ int main(int argc, char** argv)
     if (scenario == "watch")
         return watch() ? 0 : 1;
 
-    std::fputs("Expected reload, scheduling, limits, or watch\n", stderr);
+    if (scenario == "lifecycle")
+        return lifecycle() ? 0 : 1;
+    std::fputs("Expected reload, scheduling, limits, watch, or lifecycle\n", stderr);
     return 2;
 }
