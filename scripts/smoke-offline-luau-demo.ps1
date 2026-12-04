@@ -1,9 +1,41 @@
 param(
     [Parameter(Mandatory = $true)][string]$Archive,
-    [Parameter(Mandatory = $true)][string]$ExtractionParent
+    [Parameter(Mandatory = $true)][string]$ExtractionParent,
+    [switch]$VerifyStaticRuntime
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Confirm-StaticRuntime {
+    param([string[]]$Binaries)
+
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($LASTEXITCODE -ne 0 -or -not $installation) {
+        throw 'Could not find Visual Studio x64 C++ tools for dependency verification'
+    }
+    $versionFile = Join-Path $installation 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt'
+    $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+    $dumpbin = Join-Path $installation "VC/Tools/MSVC/$version/bin/Hostx64/x64/dumpbin.exe"
+
+    foreach ($binary in $Binaries) {
+        $report = & $dumpbin /dependents $binary
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect dependencies for $binary"
+        }
+        $dlls = @($report | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[\w.-]+[.]dll$' })
+        if ($dlls.Count -lt 1) {
+            throw "No imported DLLs found for $binary"
+        }
+        $dynamicRuntime = $dlls | Where-Object {
+            $_ -match '^(MSVCP|MSVCR|VCRUNTIME|CONCRT|VCCORLIB|UCRTBASE|api-ms-win-crt)'
+        }
+        if ($dynamicRuntime) {
+            throw "Dynamic Visual C++ runtime dependency in $binary (${dynamicRuntime})"
+        }
+        Write-Output "Verified runtime imports for $(Split-Path -Leaf $binary): $($dlls -join ', ')"
+    }
+}
 $archiveFile = Get-Item -LiteralPath $Archive
 $parent = Get-Item -LiteralPath $ExtractionParent
 $nonce = [Guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -14,6 +46,10 @@ if (Test-Path -LiteralPath $extraction) {
 Expand-Archive -LiteralPath $archiveFile.FullName -DestinationPath $extraction
 $package = Join-Path $extraction $archiveFile.BaseName
 $demo = Join-Path $package 'bin/vise-offline-demo.exe'
+if ($VerifyStaticRuntime) {
+    $plugin = Join-Path $package 'bin/vise-luau.asi'
+    Confirm-StaticRuntime -Binaries $demo, $plugin
+}
 
 Push-Location -LiteralPath $parent.FullName
 try {

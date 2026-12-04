@@ -69,5 +69,5 @@ To repeat the Windows Release CI archive check locally, run:
 
 ```powershell
 ./scripts/verify-offline-luau-package.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -BuiltPlugin build/package/plugins/luau/Release/vise-luau.asi -BuiltDemo build/package/hosts/offline-demo/Release/vise-offline-demo.exe
-./scripts/smoke-offline-luau-demo.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent build/package/dist
+./scripts/smoke-offline-luau-demo.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent build/package/dist -VerifyStaticRuntime
 ```
