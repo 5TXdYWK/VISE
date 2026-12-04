@@ -37,7 +37,6 @@ if(VISE_BUILD_LUAU_PLUGIN)
         LIBRARY DESTINATION bin
     )
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/README.md" DESTINATION .)
-    install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME VISE.txt)
     install(FILES "${vise_luau_SOURCE_DIR}/LICENSE.txt" DESTINATION licenses RENAME Luau.txt)
     install(FILES "${PROJECT_SOURCE_DIR}/scripts/examples/hello.lua"
         DESTINATION examples RENAME hello.luau)

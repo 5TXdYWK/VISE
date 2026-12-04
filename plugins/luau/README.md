@@ -42,7 +42,7 @@ The package version follows the 0.1 release line. The runtime C ABI is
 The C++ wrapper still uses the C ABI at module boundaries. The included
 loader and examples are verified on Windows x64.
 
-To install only the headers, CMake config, and examples from source, run
+To install the headers, CMake config, examples, and VISE license from source, run
 `cmake -S . -B build/sdk` in a fresh build directory and
 `cmake --install build/sdk --prefix "C:/your path/VISE SDK"`.
 

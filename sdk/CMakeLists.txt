@@ -51,3 +51,4 @@ install(FILES
     examples/consumer/plugin.cpp
     DESTINATION examples/sdk-consumer
 )
+install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME VISE.txt)
