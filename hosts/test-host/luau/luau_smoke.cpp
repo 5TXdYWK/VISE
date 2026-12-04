@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -171,6 +172,37 @@ bool scheduling()
     CHECK(host.queue(sample_source) == VISE_OK);
     CHECK(host.core.dispatch(61) == VISE_OK);
     CHECK(logs.info_count == 10 && logs.last() == "offline Luau tick 1 at 61");
+    return true;
+}
+
+bool wait_errors()
+{
+    Host host;
+    CHECK(host.start());
+    CHECK(host.queue(R"(
+        vise.on_tick(function()
+            vise.log("waiting on finite host time")
+            WAIT(100)
+            vise.log("resumed after finite host time")
+        end)
+        vise.on_tick(function() WAIT(-1) end)
+        vise.on_tick(function() WAIT(60001) end)
+        vise.on_tick(function() WAIT(0 / 0) end)
+    )") == VISE_OK);
+
+    CHECK(host.core.dispatch(0) == VISE_OK);
+    CHECK(host.logs.tick_failures == 3 && host.logs.info_count == 1);
+    CHECK(host.logs.last() == "waiting on finite host time");
+
+    CHECK(host.queue("WAIT(0)") == VISE_OK);
+    CHECK(host.core.dispatch(0) == VISE_OK);
+    CHECK(host.logs.reload_failures == 1 && host.logs.info_count == 1);
+    CHECK(host.core.dispatch(std::numeric_limits<double>::quiet_NaN()) == VISE_OK);
+    CHECK(host.core.dispatch(-1) == VISE_OK);
+    CHECK(host.core.dispatch(0.0625) == VISE_OK && host.logs.info_count == 1);
+    CHECK(host.core.dispatch(0.0625) == VISE_OK);
+    CHECK(host.logs.tick_failures == 3 && host.logs.info_count == 2);
+    CHECK(host.logs.last() == "resumed after finite host time");
     return true;
 }
 
@@ -440,6 +472,8 @@ int main(int argc, char** argv)
         return lifecycle() ? 0 : 1;
     if (scenario == "watch_undo")
         return watch_undo() ? 0 : 1;
-    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, or watch_undo\n", stderr);
+    if (scenario == "wait_errors")
+        return wait_errors() ? 0 : 1;
+    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, watch_undo, or wait_errors\n", stderr);
     return 2;
 }

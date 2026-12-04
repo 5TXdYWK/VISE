@@ -17,7 +17,9 @@ commit. The package serves trusted modules in VISE's cooperating offline host.
   build outputs. Verify runtime imports on the demo, SDK host, and Luau module.
 - [ ] Run the extracted demo from a fresh path with spaces. Observe the
   original script, the successful edit, the rejected edit with the prior
-  script still ticking, and orderly exit.
+  script still ticking, and orderly exit. Exercise the separate reminder
+  starter with real file edits, an invalid save, and a restore that preserves
+  its counter and timer.
 - [ ] Build the C and C++ samples in an independent tree against the
   extracted SDK. Verify installed CMake targets, incompatible package version
   rejection, exact undecorated exports, and init, two ticks, and shutdown

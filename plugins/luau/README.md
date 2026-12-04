@@ -18,8 +18,9 @@ copy and save. Press Enter to load the edit, then advance again to see the
 new reminders. A successful edit starts a fresh counter.
 
 To try error recovery, break the syntax, save, and press Enter. The console
-reports the error and the last working reminder continues. Fix the edit,
-save, and advance again. Type `quit` to stop. Watch mode leaves your files
+reports the error and the last working reminder continues. Undo the broken
+edit, save, and advance again to see the counter carry on. Type `quit` to
+stop. Watch mode leaves your files
 in place.
 
 Each Enter drives two 250 ms host ticks. The reminder measures that host
@@ -111,8 +112,8 @@ continue. A successful replacement starts a fresh interpreter.
 
 Each script can register up to eight handlers. Each interpreter has a
 1 MiB allocator quota and a budget of 20,000 VM safepoints per init or resume.
-The input source is capped at 64 KiB. The host accepts up to 16 lines of
-256 bytes per script tick and 16 buffered init lines. The interpreter
+The input source is capped at 64 KiB. Each script can emit up to 16 log
+messages of 256 bytes per tick and buffer up to 16 messages at init. The interpreter
 starts with these bindings and no standard libraries. The safepoint budget
 applies to interpreted execution.
 
@@ -136,4 +137,5 @@ To repeat the Windows Release CI archive check locally, run:
 ./scripts/verify-offline-luau-package.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -BuiltPlugin build/package/plugins/luau/Release/vise-luau.asi -BuiltDemo build/package/hosts/offline-demo/Release/vise-offline-demo.exe -BuiltSdkHost build/package/hosts/offline-demo/Release/vise-sdk-host.exe
 ./scripts/smoke-offline-luau-demo.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent build/package/dist -VerifyStaticRuntime
 ./scripts/smoke-offline-sdk-consumer.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent (Split-Path -Parent (Get-Location).Path)
+./scripts/smoke-offline-luau-starter.ps1 -Archive build/package/dist/VISE-Offline-Luau-0.1.0-windows-x64.zip -ExtractionParent build/package/dist
 ```

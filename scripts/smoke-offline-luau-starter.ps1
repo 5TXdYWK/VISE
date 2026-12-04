@@ -71,12 +71,16 @@ try {
     Read-Until $process.StandardOutput 'Luau reload rejected'
     Read-Until $process.StandardOutput 'Stretch break: reminder 4'
 
+    [System.IO.File]::WriteAllText($starter, $edited)
+    $process.StandardInput.WriteLine()
+    Read-Until $process.StandardOutput 'Stretch break: reminder 6'
+
     $process.StandardInput.WriteLine('quit')
     Read-Until $process.StandardOutput 'Watch stopped.'
     if (-not $process.WaitForExit(5000) -or $process.ExitCode -ne 0) {
         throw 'The starter host did not stop cleanly'
     }
-    if ([System.IO.File]::ReadAllText($starter) -cne $broken) {
+    if ([System.IO.File]::ReadAllText($starter) -cne $edited) {
         throw 'Watch mode changed the edited user script'
     }
 } finally {
