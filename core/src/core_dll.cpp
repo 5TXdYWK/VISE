@@ -1845,6 +1845,14 @@ private:
 
             vise::core::Dx12ImGuiOverlay overlay{};
             bool overlay_installed = false;
+            const auto luau_set_ui_bridge =
+                manager.find_loaded_symbol<vise_luau_set_ui_bridge_fn>(
+                    "vise_luau_set_ui_bridge");
+            const auto luau_dispatch_ui =
+                manager.find_loaded_symbol<vise_luau_dispatch_ui_fn>(
+                    "vise_luau_dispatch_ui");
+            vise_luau_ui_bridge_v1 luau_ui_bridge{};
+            bool luau_ui_bound = false;
             if (config.enable_overlay) {
                 vise::core::Dx12ImGuiOverlay::Config overlay_cfg{};
                 overlay_cfg.prefer_warp = false;
@@ -1853,11 +1861,42 @@ private:
                 overlay.set_render_fn([&overlay, &core, &overlay_state]() {
                     render_vise_mod_menu(overlay, core, overlay_state);
                 });
+                if (luau_set_ui_bridge != nullptr && luau_dispatch_ui != nullptr) {
+                    const auto imgui_bridge = vise::core::make_imgui_ui_draw_bridge();
+                    luau_ui_bridge.size = sizeof(vise_luau_ui_bridge_v1);
+                    luau_ui_bridge.ctx = imgui_bridge.ctx;
+                    luau_ui_bridge.begin_window = imgui_bridge.begin_window;
+                    luau_ui_bridge.end_window = imgui_bridge.end_window;
+                    luau_ui_bridge.text = imgui_bridge.text;
+                    luau_ui_bridge.button = imgui_bridge.button;
+                    luau_ui_bridge.checkbox = imgui_bridge.checkbox;
+                    luau_ui_bridge.slider_float = imgui_bridge.slider_float;
+                    luau_ui_bridge.slider_int = imgui_bridge.slider_int;
+                    luau_ui_bridge.separator = imgui_bridge.separator;
+                    luau_ui_bridge.same_line = imgui_bridge.same_line;
+                    luau_ui_bridge.push_color = imgui_bridge.push_style_color;
+                    luau_ui_bridge.pop_color = imgui_bridge.pop_style_color;
+                    luau_ui_bridge.draw_rect = imgui_bridge.draw_rect;
+                    luau_ui_bridge.draw_text = imgui_bridge.draw_text;
+                    luau_ui_bridge.draw_line = imgui_bridge.draw_line;
+                    if (luau_set_ui_bridge(&luau_ui_bridge) == VISE_OK) {
+                        luau_ui_bound = true;
+                        overlay.set_hud_fn([&overlay, luau_dispatch_ui]() {
+                            (void)luau_dispatch_ui(overlay.visible() ? 1 : 0);
+                        });
+                        log(VISE_LOG_INFO, "Luau custom UI/HUD bridge bound to DX12 ImGui overlay");
+                    }
+                }
                 const HRESULT overlay_hr = overlay.install_auto_hook(overlay_cfg);
                 if (SUCCEEDED(overlay_hr)) {
                     overlay_installed = true;
                     log(VISE_LOG_INFO, "DX12 ImGui overlay installed (toggle: Insert)");
                 } else {
+                    if (luau_ui_bound) {
+                        (void)luau_set_ui_bridge(nullptr);
+                        luau_ui_bound = false;
+                    }
+                    overlay.set_hud_fn({});
                     overlay.set_render_fn({});
                     log(VISE_LOG_WARN,
                         "DX12 ImGui overlay installation failed (hr=" +
@@ -1978,9 +2017,14 @@ private:
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
             if (overlay_installed) {
                 overlay.uninstall();
+                overlay.set_hud_fn({});
                 overlay.set_render_fn({});
                 overlay_installed = false;
                 log(VISE_LOG_INFO, "DX12 ImGui overlay uninstalled");
+            }
+            if (luau_ui_bound && luau_set_ui_bridge != nullptr) {
+                (void)luau_set_ui_bridge(nullptr);
+                luau_ui_bound = false;
             }
 #endif
 
