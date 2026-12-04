@@ -534,7 +534,7 @@ bool test_load_1021_native_map()
     CHECK(parsed.error == NativeMapError::none);
     CHECK(parsed.schema == "vise.native_map.v1");
     CHECK(parsed.build == "1.0.2.1");
-    CHECK(parsed.entries.size() >= 100u);
+    CHECK(parsed.entries.size() >= 300u);
 
     auto find_by_name = [&](std::string_view name) -> const vise::core::NativeMapEntry* {
         for (const auto& entry : parsed.entries) {
@@ -545,7 +545,13 @@ bool test_load_1021_native_map()
     };
 
     for (std::string_view required_name :
-         {"PLAYER::PLAYER_PED_ID", "ENTITY::GET_ENTITY_COORDS", "WORLD::GET_CLOCK_HOURS"}) {
+         {"PLAYER::PLAYER_PED_ID",
+          "ENTITY::GET_ENTITY_COORDS",
+          "CLOCK::GET_CLOCK_HOURS",
+          "WEAPON::_SET_PED_INFINITE_AMMO_ALL",
+          "MAP::_GET_WAYPOINT_COORDS",
+          "VEHICLE::SET_VEHICLE_FORWARD_SPEED",
+          "MISC::SET_TIME_SCALE"}) {
         const auto* entry = find_by_name(required_name);
         CHECK(entry != nullptr);
         CHECK(entry->hash != 0u);

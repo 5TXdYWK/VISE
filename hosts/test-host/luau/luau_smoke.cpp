@@ -696,11 +696,11 @@ bool natives()
         CHECK(registry.register_native(0x06843DA7060A026BULL, mock_set_entity_coords, &state,
                                        "ENTITY::SET_ENTITY_COORDS") == VISE_OK);
         CHECK(registry.register_native(0x25223CA6B4D20B7FULL, mock_get_clock_hours, &state,
-                                       "WORLD::GET_CLOCK_HOURS") == VISE_OK);
+                                       "CLOCK::GET_CLOCK_HOURS") == VISE_OK);
         CHECK(registry.register_native(0x13D2B8ADD79640F2ULL, mock_get_clock_minutes, &state,
-                                       "WORLD::GET_CLOCK_MINUTES") == VISE_OK);
+                                       "CLOCK::GET_CLOCK_MINUTES") == VISE_OK);
         CHECK(registry.register_native(0x47C3B5848C3E45D8ULL, mock_set_clock_time, &state,
-                                       "WORLD::SET_CLOCK_TIME") == VISE_OK);
+                                       "CLOCK::SET_CLOCK_TIME") == VISE_OK);
         CHECK(registry.register_native(0xABCDEF0123456789ULL, mock_roundtrip_scalars, &state,
                                        "TEST::ROUNDTRIP_SCALARS") == VISE_OK);
         CHECK(registry.register_interface_method({42u, 3u}, mock_interface_method, &state, 0u,
@@ -731,7 +731,7 @@ bool natives()
                 assert(x == 123.5 and y == -45.25 and z == 18.75)
 
                 vise.native.call("ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", ped, x, y, z + 3.0, false, true, false, 1.5)
-                vise.native.call("WORLD::SET_CLOCK_TIME", "i32,i32,i32,b->", 16, 45, 12, true)
+                vise.native.call("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 16, 45, 12, true)
 
                 local r_i32, r_u32, r_b, r_u64 = vise.native.call(
                     "TEST::ROUNDTRIP_SCALARS",
@@ -762,7 +762,7 @@ bool natives()
                 assert(not nf_if_ok and string.find(tostring(nf_if_err), "not_found", 1, true) ~= nil)
 
                 local bad_sig_ok = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "bad_sig")
-                local bad_argc_ok = pcall(vise.native.call, "WORLD::SET_CLOCK_TIME", "i32,i32,i32,b->", 12)
+                local bad_argc_ok = pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 12)
                 local bad_handle_ok = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", "short", true)
                 assert(not bad_sig_ok and not bad_argc_ok and not bad_handle_ok)
 
