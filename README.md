@@ -10,23 +10,20 @@ VISE does not patch the game executable and does not ship a compatibility layer.
 
 - A small proxy DLL (or a runner `mods/` adapter, once a runner is verified) loads `core.dll`. The game binary stays untouched.
 - Native plugins are ordinary `.asi` modules against a stable, versioned C ABI. MSVC, Clang, or anything else that can export a C function will do.
-- Luau is a first-party plugin on that same ABI, with file-watch hot-reload. A broken script should log and unload, not take the process with it.
+- The first-party Luau plugin uses the same ABI and runs in the cooperating offline host.
 - Build-specific data lives in `profiles/*.json`, not hardcoded into the core. Updating a profile should not mean rebuilding every mod.
 - One shared DX12 / ImGui overlay. Plugins register UI; they do not hook `Present` themselves.
 
 ## What a mod looks like
 
-Luau, dropped into `scripts/`:
+Luau, loaded by the cooperating offline host:
 
 ```lua
-vise.log("info", "hello from luau")
-
+vise.log("hello from Luau")
 vise.on_tick(function(dt)
-    -- called once per script-thread tick
+    vise.wait(1000)
+    vise.log("one second of host time elapsed")
 end)
-
-vise.wait(1000)
-vise.log("info", "one second later")
 ```
 
 C++, compiled as an `.asi`:
@@ -63,7 +60,7 @@ scripts/examples/   example Luau scripts
 docs/               architecture and ABI notes
 ```
 
-`adapters/` and `plugins/luau/` are stubs. The offline smoke host exercises the SDK and the standalone core with first-party fixtures.
+The offline smoke host exercises the SDK, the standalone core, and the optional Luau plugin with first-party fixtures.
 
 ## Roadmap
 

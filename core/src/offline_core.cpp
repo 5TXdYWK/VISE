@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 namespace vise::offline {
 
@@ -67,7 +68,7 @@ vise_status_t Core::add(Plugin& owner, vise_tick_fn callback, void* user,
 
 vise_status_t Core::dispatch(double dt_seconds) noexcept
 {
-    if (initializing_ || dispatching_)
+    if (lifecycle_active_ || dispatching_)
         return VISE_ERR_UNAVAILABLE;
 
     dispatching_ = true;
@@ -93,31 +94,34 @@ Core::Plugin::~Plugin()
     stop();
 }
 
-vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry) noexcept
+vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry,
+                                  vise_plugin_shutdown_fn shutdown) noexcept
 {
     if (!entry)
         return VISE_ERR_INVALID_ARG;
     if (state_ != State::stopped)
         return VISE_ERR_ALREADY_REGISTERED;
-    if (core_.initializing_ || core_.dispatching_)
+    if (core_.lifecycle_active_ || core_.dispatching_)
         return VISE_ERR_UNAVAILABLE;
 
     state_ = State::starting;
-    core_.initializing_ = true;
-    auto status = entry(&api_, &info_);
-    core_.initializing_ = false;
-    if (status == VISE_OK && (info_.size < sizeof(info_) ||
-        info_.abi_major != api_.abi_major || info_.abi_minor > api_.abi_minor))
-        status = VISE_ERR_ABI_MISMATCH;
-
+    core_.lifecycle_active_ = true;
+    const auto status = entry(&api_, &info_);
     if (status != VISE_OK) {
-        core_.clear(*this);
-        info_ = {};
-        state_ = State::stopped;
+        finish(nullptr);
+        core_.lifecycle_active_ = false;
         return status;
     }
+    if (info_.size < sizeof(info_) || info_.abi_major != api_.abi_major ||
+        info_.abi_minor > api_.abi_minor) {
+        finish(shutdown);
+        core_.lifecycle_active_ = false;
+        return VISE_ERR_ABI_MISMATCH;
+    }
 
+    shutdown_ = shutdown;
     state_ = State::running;
+    core_.lifecycle_active_ = false;
     return VISE_OK;
 }
 
@@ -126,6 +130,16 @@ void Core::Plugin::stop() noexcept
     if (state_ != State::running)
         return;
 
+    const bool prior = std::exchange(core_.lifecycle_active_, true);
+    finish(std::exchange(shutdown_, nullptr));
+    core_.lifecycle_active_ = prior;
+}
+
+void Core::Plugin::finish(vise_plugin_shutdown_fn shutdown) noexcept
+{
+    state_ = State::stopping;
+    if (shutdown)
+        shutdown(&api_);
     core_.clear(*this);
     info_ = {};
     state_ = State::stopped;
@@ -153,7 +167,7 @@ vise_status_t VISE_CALL Core::Plugin::register_tick(void* ctx, vise_tick_fn call
         return VISE_ERR_INVALID_ARG;
 
     auto& plugin = *static_cast<Plugin*>(ctx);
-    if (plugin.state_ == State::stopped)
+    if (plugin.state_ != State::starting && plugin.state_ != State::running)
         return VISE_ERR_UNAVAILABLE;
     return plugin.core_.add(plugin, callback, user, *out);
 }
@@ -174,7 +188,7 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
     if (!out || (!name.data && name.len))
         return VISE_ERR_INVALID_ARG;
     const auto& plugin = *static_cast<Plugin*>(ctx);
-    *out = plugin.state_ != State::stopped && name.data &&
+    *out = (plugin.state_ == State::starting || plugin.state_ == State::running) && name.data &&
            std::string_view(name.data, name.len) == "script_tick";
     return VISE_OK;
 }

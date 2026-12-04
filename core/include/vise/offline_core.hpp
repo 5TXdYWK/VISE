@@ -31,12 +31,15 @@ public:
 
         // Entry and the metadata views belong to the caller's loaded module.
         // Stop the session and wait for dispatch to return before unloading it.
-        vise_status_t start(vise_plugin_entry_fn entry) noexcept;
+        vise_status_t start(vise_plugin_entry_fn entry,
+                            vise_plugin_shutdown_fn shutdown = nullptr) noexcept;
         void stop() noexcept;
         const vise_plugin_info_v1* info() const noexcept;
 
     private:
-        enum class State { stopped, starting, running };
+        enum class State { stopped, starting, running, stopping };
+
+        void finish(vise_plugin_shutdown_fn shutdown) noexcept;
 
         static void VISE_CALL log(void*, vise_log_level_t, vise_str_view_t) noexcept;
         static vise_status_t VISE_CALL register_tick(void*, vise_tick_fn, void*,
@@ -50,6 +53,7 @@ public:
         Core& core_;
         const vise_host_api_v1 api_;
         vise_plugin_info_v1 info_{};
+        vise_plugin_shutdown_fn shutdown_ = nullptr;
         State state_ = State::stopped;
     };
 
@@ -72,7 +76,7 @@ private:
     std::size_t count_ = 0;
     LogSink sink_;
     void* log_context_;
-    bool initializing_ = false;
+    bool lifecycle_active_ = false;
     bool dispatching_ = false;
 };
 

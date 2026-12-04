@@ -19,11 +19,11 @@ supplied output handle.
 
 Each dispatch forwards the caller's delta in registration order. A callback
 removed during dispatch is skipped if it has yet to run. A callback added
-during dispatch starts on the next tick. Dispatch during initialization or
+during dispatch starts on the next tick. Dispatch during initialization, shutdown, or
 from another dispatch returns `VISE_ERR_UNAVAILABLE`.
 
 Failed init and incompatible plugin metadata roll back that session's
 registrations. Stop clears the session's callbacks and borrowed metadata
-views. A stopped session can be started again. ABI 1.0 has no plugin shutdown
-entry point. The offline host provides `script_tick` and reports UI
-registration as unsupported.
+views. The optional shutdown export runs before callback cleanup. A stopped
+session can start again. The offline host provides `script_tick` and reports
+UI registration as unsupported.

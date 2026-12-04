@@ -7,13 +7,7 @@
 #include <filesystem>
 #include <string_view>
 
-#ifdef _WIN32
-#  define WIN32_LEAN_AND_MEAN
-#  define NOMINMAX
-#  include <windows.h>
-#else
-#  include <dlfcn.h>
-#endif
+#include "fixture_module.hpp"
 
 namespace {
 
@@ -43,56 +37,6 @@ void log(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
     std::fputc('\n', stdout);
 }
 
-class FixtureModule {
-public:
-    explicit FixtureModule(const std::filesystem::path& file) noexcept
-    {
-#ifdef _WIN32
-        module_ = LoadLibraryExW(file.c_str(), nullptr,
-                                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
-                                LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!module_)
-            std::fprintf(stderr, "LoadLibraryExW failed: %lu\n",
-                         static_cast<unsigned long>(GetLastError()));
-#else
-        module_ = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
-        if (!module_)
-            std::fprintf(stderr, "dlopen failed: %s\n", dlerror());
-#endif
-    }
-    ~FixtureModule()
-    {
-        if (!module_)
-            return;
-#ifdef _WIN32
-        FreeLibrary(module_);
-#else
-        dlclose(module_);
-#endif
-    }
-    FixtureModule(const FixtureModule&) = delete;
-    FixtureModule& operator=(const FixtureModule&) = delete;
-
-    vise_plugin_entry_fn entry() const noexcept
-    {
-        if (!module_)
-            return nullptr;
-#ifdef _WIN32
-        return reinterpret_cast<vise_plugin_entry_fn>(
-            GetProcAddress(module_, "vise_plugin_init"));
-#else
-        return reinterpret_cast<vise_plugin_entry_fn>(
-            dlsym(module_, "vise_plugin_init"));
-#endif
-    }
-private:
-#ifdef _WIN32
-    HMODULE module_ = nullptr;
-#else
-    void* module_ = nullptr;
-#endif
-};
-
 int fail(const char* reason)
 {
     std::fprintf(stderr, "VISE smoke: %s\n", reason);
@@ -107,7 +51,7 @@ int run()
         // Declare the session after the module so it is stopped before unload
         // even if a check returns early.
         FixtureModule module(hello_fixture);
-        const auto init = module.entry();
+        const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
         if (!init)
             return fail("could not resolve hello fixture entry");
 
@@ -137,7 +81,7 @@ int run()
     }
     {
         FixtureModule module(rejected_fixture);
-        const auto init = module.entry();
+        const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
         if (!init)
             return fail("could not resolve rejected fixture entry");
 

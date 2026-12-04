@@ -141,6 +141,10 @@ typedef vise_status_t (VISE_CALL *vise_plugin_entry_fn)(
     const vise_host_api_v1 *host,
     vise_plugin_info_v1 *info);
 
+/* Optional vise_plugin_shutdown export. Called with the original host table
+ * after init has returned VISE_OK, before the session or module is destroyed. */
+typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
+
 #ifdef __cplusplus
 #define VISE_PLUGIN_ENTRY_LINKAGE extern "C"
 #else
@@ -149,6 +153,9 @@ typedef vise_status_t (VISE_CALL *vise_plugin_entry_fn)(
 
 #define VISE_PLUGIN_ENTRY \
     VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_plugin_init
+
+#define VISE_PLUGIN_SHUTDOWN \
+    VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_shutdown
 
 static inline int vise_handle_valid(vise_handle_t handle)
 {

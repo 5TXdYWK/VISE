@@ -234,6 +234,56 @@ bool lifecycle()
     return true;
 }
 
+struct ShutdownTrace {
+    Core* core = nullptr;
+    unsigned calls = 0;
+    bool same_api = false;
+    vise_status_t removal = VISE_ERR_INTERNAL;
+    vise_status_t registration = VISE_ERR_INTERNAL;
+    vise_status_t dispatch = VISE_ERR_INTERNAL;
+};
+
+ShutdownTrace shutdown_trace;
+
+void VISE_CALL shutdown_probe(const vise_host_api_v1* host)
+{
+    const vise::Host api(host);
+    ++shutdown_trace.calls;
+    shutdown_trace.same_api = host == first_api;
+    shutdown_trace.removal = api.unregister_tick(rejected_handle);
+    vise_handle_t handle{};
+    shutdown_trace.registration = api.register_tick(count_tick, nullptr, &handle);
+    shutdown_trace.dispatch = shutdown_trace.core->dispatch(1);
+}
+
+bool shutdown()
+{
+    Core core;
+    shutdown_trace.core = &core;
+    {
+        Core::Plugin plugin(core);
+        CHECK(plugin.start(init_rejected, shutdown_probe) == VISE_ERR_INTERNAL);
+        CHECK(shutdown_trace.calls == 0);
+        CHECK(plugin.start(init_bad_metadata, shutdown_probe) == VISE_ERR_ABI_MISMATCH);
+        CHECK(shutdown_trace.calls == 1 && shutdown_trace.same_api);
+        CHECK(shutdown_trace.removal == VISE_OK);
+        CHECK(shutdown_trace.registration == VISE_ERR_UNAVAILABLE);
+        CHECK(shutdown_trace.dispatch == VISE_ERR_UNAVAILABLE);
+
+        CHECK(plugin.start(init_first, shutdown_probe) == VISE_OK);
+        const vise::Host api(first_api);
+        CHECK(api.register_tick(count_tick, &rejected_calls, &rejected_handle) == VISE_OK);
+        plugin.stop();
+        plugin.stop();
+        CHECK(shutdown_trace.calls == 2 && shutdown_trace.removal == VISE_OK);
+        CHECK(api.unregister_tick(rejected_handle) == VISE_ERR_NOT_FOUND);
+        CHECK(plugin.start(init_first, shutdown_probe) == VISE_OK);
+    }
+    CHECK(shutdown_trace.calls == 3);
+    CHECK(core.dispatch(1) == VISE_OK && rejected_calls == 0);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -246,6 +296,9 @@ int main(int argc, char** argv)
     if (scenario == "lifecycle")
         return lifecycle() ? 0 : 1;
 
-    std::fputs("Expected registration, dispatch, or lifecycle\n", stderr);
+    if (scenario == "shutdown")
+        return shutdown() ? 0 : 1;
+
+    std::fputs("Expected registration, dispatch, lifecycle, or shutdown\n", stderr);
     return 2;
 }

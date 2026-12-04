@@ -23,6 +23,14 @@ vise_status_t vise_plugin_init(const vise_host_api_v1 *host,
 
 The `name`, `version`, and `author` views written into `info` must stay valid for as long as the module is loaded — string literals are the easy way. The host may copy them, but plugins should not assume it does.
 
+A plugin may export `vise_plugin_shutdown` with the
+`VISE_PLUGIN_SHUTDOWN` macro. A cooperating host calls it exactly once when
+an init that returned `VISE_OK` is retired, including when its metadata is
+rejected. The host passes the original table and keeps the module loaded
+through shutdown. Dispatch is paused. The callback can log and unregister
+but cannot register new ticks. A failed init must release any resources it
+owns before returning.
+
 On Windows the calling convention is `__cdecl`. On x64 that is the platform default, so MSVC and Clang agree. Use `VISE_PLUGIN_EXPORT` (or the `VISE_PLUGIN_ENTRY` macro) so the function actually shows up in the export table.
 
 ## Strings and handles
