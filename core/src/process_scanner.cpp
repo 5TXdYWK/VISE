@@ -41,6 +41,23 @@ bool is_readable_protection(DWORD protect) noexcept
     }
 }
 
+bool is_executable_protection(DWORD protect) noexcept
+{
+    if ((protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u)
+        return false;
+
+    const DWORD base_protect = protect & 0xFFu;
+    switch (base_protect) {
+    case PAGE_EXECUTE:
+    case PAGE_EXECUTE_READ:
+    case PAGE_EXECUTE_READWRITE:
+    case PAGE_EXECUTE_WRITECOPY:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // Isolated SEH helper with no C++ objects requiring unwinding so another
 // thread unmapping or changing protection on a region mid-scan cannot fault.
 bool try_copy_pe_header_bytes(const void* base_address,
@@ -59,6 +76,41 @@ bool try_copy_pe_header_bytes(const void* base_address,
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+bool try_match_bytes_guarded(const void* address,
+                             const uint8_t* expected,
+                             std::size_t length) noexcept
+{
+    if (!address || !expected || length == 0u)
+        return false;
+
+    __try {
+        return std::memcmp(address, expected, length) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool verify_mapped_code_region(std::uintptr_t image_base, const Profile& profile) noexcept
+{
+    if (!profile.script_tick.has_value())
+        return true;
+
+    const auto& hook = *profile.script_tick;
+    if (hook.rva == 0u || hook.prologue.empty())
+        return true;
+    if (image_base > std::numeric_limits<std::uintptr_t>::max() - hook.rva)
+        return false;
+
+    const auto target_addr = reinterpret_cast<LPCVOID>(image_base + hook.rva);
+    MEMORY_BASIC_INFORMATION code_mbi{};
+    if (VirtualQuery(target_addr, &code_mbi, sizeof(code_mbi)) != sizeof(code_mbi))
+        return false;
+    if (code_mbi.State != MEM_COMMIT || !is_executable_protection(code_mbi.Protect))
+        return false;
+
+    return try_match_bytes_guarded(target_addr, hook.prologue.data(), hook.prologue.size());
 }
 
 } // namespace
@@ -87,7 +139,8 @@ std::optional<MappedImageMatch> find_mapped_pe_for_profile(const Profile& profil
                     std::span<const std::byte>(header_buffer.data(), copy_size));
                 if (pe.has_value() &&
                     pe->image_size == profile.pe_image_size &&
-                    pe->coff_timestamp == profile.coff_timestamp) {
+                    pe->coff_timestamp == profile.coff_timestamp &&
+                    verify_mapped_code_region(region_base, profile)) {
                     return MappedImageMatch{region_base, *pe};
                 }
             }
