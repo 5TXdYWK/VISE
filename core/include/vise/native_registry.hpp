@@ -22,7 +22,7 @@ uint32_t joaat(std::string_view text) noexcept;
 
 // Fixed-capacity, allocation-free invocation context for native and interface calls.
 struct NativeCallContext {
-    static constexpr std::size_t max_native_args = 16;
+    static constexpr std::size_t max_native_args = 32;
     static constexpr std::size_t max_native_returns = 4;
 
     std::array<uint64_t, max_native_args> args{};

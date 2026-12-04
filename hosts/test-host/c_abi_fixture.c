@@ -5,7 +5,7 @@
 _Static_assert(sizeof(vise_handle_t) == 8, "handle uses fixed-width fields");
 #if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(vise_str_view_t) == 16, "x64 string view layout");
-_Static_assert(sizeof(vise_native_ctx_v1) == 176, "x64 native call context layout");
+_Static_assert(sizeof(vise_native_ctx_v1) == 304, "x64 native call context layout");
 _Static_assert(sizeof(vise_host_api_v1) == 88, "x64 host table layout");
 _Static_assert(offsetof(vise_host_api_v1, ctx) == 8, "x64 context offset");
 _Static_assert(offsetof(vise_host_api_v1, unregister_ui) == 56, "x64 ABI 1.0 final function offset");
