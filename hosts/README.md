@@ -32,7 +32,11 @@ numeric bounds, and relative path validation; `vise.offline.core.natives` tests
 `joaat`, `NativeCallContext`, hash and typed interface-slot dispatch in
 `NativeRegistry`, and `parse_native_map_json`; `vise.offline.core.fibers`
 exercises cooperative Win32 fiber scheduling (`FiberScheduler`, `yield_ms`,
-cancellation, slot generation reuse, and non-Windows stubs); and
+cancellation, slot generation reuse, and non-Windows stubs);
+`vise.offline.core.fault_guard` (`vise_fault_guard_tests`) verifies normal and
+null callbacks, fault report formatting, and Windows SEH isolation for
+access-violation and divide-by-zero faults with module RVA resolution and host
+recovery; and
 `vise.offline.plugin_manager` exercises `hosts/offline_plugin_manager.hpp`
 (`vise::offline::PluginManager`) for deterministic non-recursive `.asi` directory
 loading, per-plugin failure isolation, symbol lookup, shared dispatch, and
@@ -41,7 +45,11 @@ orderly reverse teardown. On Windows, `vise.offline.dx12_overlay`
 cleared frames, live `ResizeBuffers` (640x360 -> 800x450), compositing frames,
 and idempotent detach; `vise.offline.dx12_vtable_hook`
 (`vise_vtable_hook_tests`) exercises both synthetic C++ vtable hooking and live
-`Dx12SwapChainHook` `Present`/`ResizeBuffers` interception on DXGI WARP; and
+`Dx12SwapChainHook` `Present`/`ResizeBuffers` interception on DXGI WARP;
+`vise.offline.dx12_discovery` (`vise_dx12_discovery_tests`) exercises
+`probe_dx12_vtables` on DXGI WARP across re-entrant probes and verifies exact
+slot matches against an independent `ID3D12CommandQueue` and `IDXGISwapChain3`;
+and
 `vise.offline.adapter_boot` (`vise_adapter_boot_tests`) allocates a synthetic
 manually-mapped PE32+ image via `VirtualAlloc`, verifies
 `vise::core::find_mapped_pe_for_profile`, stages `xinput1_4.dll`,

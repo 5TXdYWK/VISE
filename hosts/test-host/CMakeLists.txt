@@ -50,6 +50,12 @@ if(BUILD_TESTING)
     vise_offline_warnings(vise_fiber_scheduler_tests)
     add_test(NAME vise.offline.core.fibers COMMAND vise_fiber_scheduler_tests)
     set_tests_properties(vise.offline.core.fibers PROPERTIES TIMEOUT 15)
+
+    add_executable(vise_fault_guard_tests fault_guard_tests.cpp)
+    target_link_libraries(vise_fault_guard_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_fault_guard_tests)
+    add_test(NAME vise.offline.core.fault_guard COMMAND vise_fault_guard_tests)
+    set_tests_properties(vise.offline.core.fault_guard PROPERTIES TIMEOUT 15)
 endif()
 
 if(TARGET hello_asi)
@@ -177,6 +183,12 @@ constexpr auto ui_fixture_path = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
     vise_offline_warnings(vise_vtable_hook_tests)
     add_test(NAME vise.offline.dx12_vtable_hook COMMAND vise_vtable_hook_tests)
     set_tests_properties(vise.offline.dx12_vtable_hook PROPERTIES TIMEOUT 30)
+
+    add_executable(vise_dx12_discovery_tests dx12_discovery_tests.cpp)
+    target_link_libraries(vise_dx12_discovery_tests PRIVATE vise::dx12_overlay user32)
+    vise_offline_warnings(vise_dx12_discovery_tests)
+    add_test(NAME vise.offline.dx12_discovery COMMAND vise_dx12_discovery_tests)
+    set_tests_properties(vise.offline.dx12_discovery PROPERTIES TIMEOUT 30)
 endif()
 
 if(WIN32 AND BUILD_TESTING AND TARGET vise_adapter_xinput1_4 AND TARGET vise_core_dll AND TARGET hello_asi)

@@ -78,12 +78,18 @@ as tick dispatch.
   generation-handled fibers, host-time `yield_ms(ms)` up to 60,000 ms,
   deterministic registration-order execution, safe self-cancel, and pre-existing
   host fiber preservation; returns `VISE_ERR_NOT_SUPPORTED` on non-Windows).
+- **SEH fault guard** (`<vise/fault_guard.hpp>`): `KERNEL32.dll`-only
+  structured exception boundary (`invoke_guarded`, `FaultReport`,
+  `fault_code_name`, `format_fault_report`) isolating unhandled OS faults while
+  passing debugger exceptions (`EXCEPTION_BREAKPOINT`, `EXCEPTION_SINGLE_STEP`)
+  through and resolving faulting module base, RVA, and UTF-8 basename (direct
+  call with `faulted = false` on non-Windows).
 
 ## Windows DirectX 12 overlay host (`vise::dx12_overlay`)
 
 On Windows, `core/CMakeLists.txt` builds a separate static library
 `vise_dx12_overlay` (`vise::dx12_overlay`, linking `vise::offline_core`,
-`d3d12`, and `dxgi`) so packaged CLI binaries (`vise-offline-demo.exe`,
+`d3d12`, `dxgi`, and `user32`) so packaged CLI binaries (`vise-offline-demo.exe`,
 `vise-sdk-host.exe`, `vise-luau.asi`) remain `KERNEL32.dll`-only:
 
 - **Overlay host** (`<vise/dx12_overlay_host.hpp>`): `vise::core::Dx12OverlayHost`
@@ -97,6 +103,13 @@ On Windows, `core/CMakeLists.txt` builds a separate static library
   and `vise::core::Dx12SwapChainHook` hooking `IDXGISwapChain::Present` (slot 8)
   and `IDXGISwapChain::ResizeBuffers` (slot 13) with `SRWLOCK` +
   `CONDITION_VARIABLE` in-flight detour draining.
+- **DX12 vtable discovery** (`<vise/dx12_hook_discovery.hpp>`):
+  `vise::core::probe_dx12_vtables(bool prefer_warp = false)` probes runtime COM
+  vtable entry points for `IDXGISwapChain::Present` (slot 8),
+  `IDXGISwapChain::ResizeBuffers` (slot 13), and
+  `ID3D12CommandQueue::ExecuteCommandLists` (slot 10) via a temporary hidden
+  Win32 window and DX12/DXGI objects, releasing all temporary resources before
+  returning.
 
 ## Windows core runtime DLL (`vise_core.dll`)
 

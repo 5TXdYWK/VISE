@@ -1,5 +1,6 @@
 add_library(vise_offline_core STATIC
     src/core_config.cpp
+    src/fault_guard.cpp
     src/fiber_scheduler.cpp
     src/native_registry.cpp
     src/offline_core.cpp
@@ -20,11 +21,12 @@ endif()
 
 if(WIN32)
     add_library(vise_dx12_overlay STATIC
+        src/dx12_hook_discovery.cpp
         src/dx12_overlay_host.cpp
         src/vtable_hook.cpp
     )
     add_library(vise::dx12_overlay ALIAS vise_dx12_overlay)
-    target_link_libraries(vise_dx12_overlay PUBLIC vise::offline_core d3d12 dxgi)
+    target_link_libraries(vise_dx12_overlay PUBLIC vise::offline_core d3d12 dxgi user32)
     target_compile_features(vise_dx12_overlay PUBLIC cxx_std_20)
 
     if(MSVC)
