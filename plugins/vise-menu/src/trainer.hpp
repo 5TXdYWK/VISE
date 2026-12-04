@@ -1,0 +1,287 @@
+#pragma once
+
+#include "menu_ui.hpp"
+#include "natives.hpp"
+
+#include <vise.hpp>
+
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace vise_menu {
+
+struct SavedLocation {
+    std::string name;
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float heading = 0.0f;
+};
+
+// Clean-room GTA VI 1.0.2.1 trainer engine.
+// All native invocations happen strictly inside on_script_tick() / shutdown_restore()
+// on the game script thread. UI callbacks enqueue actions onto a thread-safe deque.
+class Trainer {
+public:
+    Trainer();
+    ~Trainer();
+
+    Trainer(const Trainer&) = delete;
+    Trainer& operator=(const Trainer&) = delete;
+
+    void attach_host(const vise_host_api_v1* host);
+    void detach_host();
+
+    void set_toast_sink(std::function<void(std::string)> sink);
+    void set_settings_sink(std::function<void(const MenuSettings&)> sink);
+
+    // Must run strictly on VISE's game script thread.
+    void on_script_tick(double dt_seconds);
+
+    // Restores temporary player/entity/world states cleanly on unload.
+    void shutdown_restore();
+
+    // Thread-safe page builder invoked by MenuUi on the overlay render thread.
+    [[nodiscard]] MenuPage build_page(const std::string& menu_id);
+
+    // Thread-safe HUD state snapshot read by MenuUi.
+    [[nodiscard]] HudState hud_snapshot() const;
+
+    // Thread-safe quick action (F6) queuing a safe waypoint teleport.
+    void trigger_quick_waypoint();
+
+    // Settings & saved locations persistence (%LOCALAPPDATA%\VISE\).
+    MenuSettings load_settings();
+    bool save_settings(const MenuSettings& settings);
+    void set_menu_settings(const MenuSettings& settings);
+    [[nodiscard]] MenuSettings menu_settings() const;
+
+    bool load_saved_locations();
+    bool save_saved_locations() const;
+
+private:
+    struct SelfState {
+        bool god_mode = false;
+        bool infinite_health = false;
+        bool bulletproof = false;
+        bool fireproof = false;
+        bool explosionproof = false;
+        bool meleeproof = false;
+        bool no_ragdoll = false;
+        bool invisible = false;
+        bool low_gravity = false;
+        bool super_jump = false;
+        float fast_run_mult = 1.0f;
+        bool infinite_stamina = false;
+        bool noclip = false;
+        float noclip_speed = 35.0f;
+    };
+
+    struct WantedState {
+        bool never_wanted = false;
+        bool police_ignore = false;
+        bool crimes_no_stars = false;
+        int wanted_level = 0;
+        int max_wanted_level = 5;
+    };
+
+    struct VehicleState {
+        bool spawn_inside = true;
+        bool delete_previous_spawn = true;
+        bool spawn_godmode = false;
+
+        bool god_mode = false;
+        bool bulletproof_tyres = false;
+        bool auto_clean = false;
+        bool auto_flip = false;
+        bool no_gravity = false;
+        bool horn_boost = false;
+        float boost_speed = 70.0f;
+        float top_speed_mult = 1.0f;
+        bool engine_on = true;
+        bool doors_locked = false;
+        int speedometer_mode = 0; // 0 = Off, 1 = KM/H, 2 = MPH
+    };
+
+    struct WeaponState {
+        bool infinite_ammo = false;
+        bool no_reload = false;
+        bool explosive_ammo = false;
+        bool teleport_gun = false;
+        bool explosion_gun = false;
+        bool airstrike_gun = false;
+    };
+
+    struct TeleportState {
+        int forward_distance = 15;
+        int up_distance = 50;
+        bool has_undo = false;
+        vise::Vec3 undo_pos{};
+        float undo_heading = 0.0f;
+    };
+
+    struct WorldState {
+        bool freeze_weather = false;
+        float rain_intensity = 0.0f;
+        float wind_speed = 0.0f;
+        bool freeze_time = false;
+        float time_scale = 1.0f;
+        bool blackout = false;
+    };
+
+    struct MiscState {
+        bool hide_hud = false;
+        bool hide_minimap = false;
+        bool game_paused = false;
+    };
+
+    enum class SpawnPhase {
+        Idle,
+        WaitingModel,
+        FindingVehicle,
+    };
+
+    struct AsyncVehicleSpawn {
+        SpawnPhase phase = SpawnPhase::Idle;
+        std::string model_name;
+        std::string display_name;
+        uint64_t model_hash = 0;
+        vise::Vec3 spawn_pos{};
+        float spawn_heading = 0.0f;
+        vise::NativeHandle prev_ped_veh{};
+        double elapsed_sec = 0.0;
+    };
+
+    struct AsyncWaypointTeleport {
+        bool active = false;
+        float target_x = 0.0f;
+        float target_y = 0.0f;
+        int sweep_index = 0;
+        int settle_ticks = 0;
+        vise::NativeHandle target_entity{};
+        bool was_noclip = false;
+    };
+
+    // Internal helpers (thread-safe enqueue + logging/toast).
+    void enqueue(std::function<void()> fn);
+    void log(vise_log_level_t level, const std::string& msg) const;
+    void notify(std::string msg);
+
+    // Script-thread helpers.
+    [[nodiscard]] vise::NativeHandle get_player_ped() const noexcept;
+    [[nodiscard]] vise::NativeHandle get_player_vehicle(vise::NativeHandle ped) const noexcept;
+    [[nodiscard]] vise::NativeHandle get_move_target(vise::NativeHandle ped) const noexcept;
+    [[nodiscard]] bool is_game_foreground() const noexcept;
+
+    void apply_self_tick(vise::NativeHandle ped, double dt);
+    void apply_noclip_tick(vise::NativeHandle ped, double dt);
+    void stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped);
+    void apply_wanted_tick(vise::NativeHandle ped);
+    void apply_vehicle_tick(vise::NativeHandle ped, double dt);
+    void apply_weapon_tick(vise::NativeHandle ped, double dt);
+    void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
+    void advance_waypoint_teleport(vise::NativeHandle ped);
+    void update_hud_snapshot(vise::NativeHandle ped);
+
+    void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name);
+    void give_weapon_spec(vise::NativeHandle ped, const char* weapon_spec);
+    void begin_waypoint_teleport(vise::NativeHandle ped);
+    void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
+    bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
+
+    // Menu page builders.
+    MenuPage build_main_page();
+    MenuPage build_self_page();
+    MenuPage build_wanted_page();
+    MenuPage build_vehicle_page();
+    MenuPage build_vehicle_spawner_page();
+    MenuPage build_vehicle_category_page(const std::string& category_id);
+    MenuPage build_vehicle_spawn_opts_page();
+    MenuPage build_weapon_page();
+    MenuPage build_weapon_give_page();
+    MenuPage build_teleport_page();
+    MenuPage build_saved_positions_page();
+    MenuPage build_world_page();
+    MenuPage build_weather_page();
+    MenuPage build_time_page();
+    MenuPage build_misc_page();
+    MenuPage build_settings_page();
+
+    // Persistence path helpers.
+    static std::filesystem::path config_dir();
+    static std::filesystem::path settings_path();
+    static std::filesystem::path locations_path();
+    static std::filesystem::path crash_guard_path();
+    void clear_crash_guard();
+
+    // Host / native invoker.
+    const vise_host_api_v1* host_ = nullptr;
+    natives::Invoker inv_{};
+
+    // Callbacks (guarded by sink_mutex_).
+    mutable std::mutex sink_mutex_;
+    std::function<void(std::string)> toast_sink_;
+    std::function<void(const MenuSettings&)> settings_sink_;
+
+    // Script action queue.
+    std::mutex queue_mutex_;
+    std::deque<std::function<void()>> action_queue_;
+
+    // Shared trainer configuration/state (guarded by state_mutex_).
+    mutable std::mutex state_mutex_;
+    SelfState self_{};
+    WantedState wanted_{};
+    VehicleState vehicle_{};
+    WeaponState weapon_{};
+    TeleportState teleport_{};
+    WorldState world_{};
+    MiscState misc_{};
+    MenuSettings settings_{};
+    std::vector<SavedLocation> saved_locations_;
+
+    // Thread-safe HUD snapshot.
+    mutable std::mutex hud_mutex_;
+    HudState hud_{};
+
+    // Script-thread-only runtime state.
+    bool prev_invisible_ = false;
+    bool prev_low_gravity_ = false;
+    bool prev_noclip_ = false;
+    bool prev_god_mode_ = false;
+    bool prev_no_ragdoll_ = false;
+    bool prev_inf_stamina_ = false;
+    bool prev_never_wanted_ = false;
+    bool prev_veh_god_ = false;
+    bool prev_veh_no_grav_ = false;
+    bool prev_space_down_ = false;
+    uint32_t last_proofs_mask_ = 0u;
+    float last_fast_run_mult_ = 1.0f;
+
+    double super_jump_cooldown_ = 0.0;
+    double special_ammo_cooldown_ = 0.0;
+    double veh_repair_timer_ = 0.0;
+    double veh_flip_timer_ = 0.0;
+    double hud_clock_timer_ = 0.0;
+
+    vise::NativeHandle noclip_target_{};
+    vise::Vec3 noclip_pos_{};
+    bool noclip_has_pos_ = false;
+
+    vise::NativeHandle last_veh_handle_{};
+    vise::NativeHandle last_spawned_veh_{};
+
+    AsyncVehicleSpawn pending_spawn_{};
+    AsyncWaypointTeleport pending_wp_{};
+
+    double uptime_seconds_ = 0.0;
+    bool crash_guard_active_ = false;
+    std::atomic<bool> shutting_down_{false};
+};
+
+} // namespace vise_menu

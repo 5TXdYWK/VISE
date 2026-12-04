@@ -1,0 +1,42 @@
+# VISE Menu (`vise-menu.asi`)
+
+First-party, clean-room MIT trainer plugin for **GTA VI (1.0.2.1)** built strictly against **VISE C ABI 1.1**.
+
+## Highlights
+
+- **100% Verified 1.0.2.1 Natives** — Every feature calls verified native hashes from `src/natives.hpp` through `vise_host_api_v1::invoke_native` on the game script thread. Zero raw memory offsets and zero game-pointer dereferences.
+- **Classic GTAVMenuBase-Style Overlay** — Pure `ImDrawList` transparent, click-through D3D11 overlay (`OverlayD3D11`) that never steals input focus from the game, with 5 built-in themes (`Classic Blue`, `Vice Dusk`, `Crimson`, `Emerald`, `Midnight`), smooth selection animation, toast notifications, and an optional digital speedometer HUD.
+- **Safe Lifecycle & Crash-Guard Persistence** — Automatically suppresses the overlay in offline hosts (`has_natives() == false`), restores player/entity/world states cleanly on unload, and protects `%LOCALAPPDATA%\VISE\vise-menu.json` with a 60-second `config.applying` crash-guard marker.
+
+## Controls
+
+| Key | Action |
+| :--- | :--- |
+| `F4` / `Insert` | Open / Hide menu (configurable in Settings) |
+| `Arrow Keys` / `Numpad 8 2 4 6` | Navigate rows & adjust sliders/choices |
+| `Enter` / `Numpad 5` | Activate / Toggle / Enter submenu |
+| `Backspace` / `Numpad 0` | Back / Close menu |
+| `F6` | Quick Teleport to active map waypoint |
+| `W A S D` / `Space` / `Ctrl` / `Shift` / `Alt` | Noclip flight (works even while menu is open) |
+| `E` (in vehicle) | Horn Boost when enabled |
+
+## Menu Tree
+
+- **Self Menu**: God Mode, Infinite Health, Bulletproof / Fireproof / Explosionproof / Meleeproof, No Ragdoll, Invisible (visibility + alpha with clean restore), Low / Zero Gravity (with Spacebar float), Super Jump, Fast Run (`1.0x`–`3.0x`), Infinite Stamina, Noclip + Speed (`5`–`150 m/s`), Heal & Full Armor (all 6 armor zones), Clean Ped, Add Cash (`+$1K` / `+$10K` / `+$100K` / `+$1M`), Unstick / Rescue Self.
+- **Wanted Level**: Never Wanted, Police Ignore Me, Crimes Add No Stars, Set Wanted Level (`0`–`5`), Max Wanted Level (`0`–`5`), Clear Wanted Level Now.
+- **Vehicle Menu**: Categorized Spawner (25 verified 1.0.2.1 models across Super, Sports, Muscle, SUV & Off-Road, Bikes, Emergency & Military, Helicopters & Planes) + Spawn Options, Vehicle God Mode, Bulletproof Tyres, Auto-Clean, Auto-Flip Upright, Vehicle No Gravity, Repair & Wash, Speed Boost, Horn Boost, Top Speed Multiplier, Flip Upright, Engine On/Off, Lock Doors, Speedometer HUD (`Off` / `KM/H` / `MPH`), Delete Current Vehicle.
+- **Weapon Menu**: Give All / Individual 15 verified `weaponspec_*` weapons, Infinite Ammo, No Reload, Explosive Ammo, Teleport Gun, Explosion Gun, Airstrike Gun, Refill Current Ammo, Remove All Weapons.
+- **Teleport Menu**: Safe Multi-Frame Waypoint Teleport (`F6`), Undo Last Teleport, Teleport Forward (`5`–`100m`), Teleport Up (`10`–`500m`), Teleport to Space (`4000m`), Saved Positions (`%LOCALAPPDATA%\VISE\locations.json`).
+- **World & Time**: 12 Weather Presets, Freeze Weather, Force Lightning Flash, Rain Intensity, Wind Speed, Clear Weather Override, 6 Time Presets, `+1h` / `-1h`, Freeze Time, Time Scale / Slow-Mo (`0.1x`–`2.0x`), Blackout, Clear Area (`50m` / `150m`), Gravity Well Pulse.
+- **Misc & Radio**: Next Radio Track, Hide HUD, Hide Minimap, Clear Timecycle Modifier, Pause Game.
+- **Settings**: Theme, Menu Width, Position X/Y, Toggle Key, Save / Load / Reset Defaults (`%LOCALAPPDATA%\VISE\vise-menu.json`).
+
+## Building & Testing
+
+Built as part of the root VISE CMake project on Windows x64 when `-DVISE_BUILD_PLUGINS=ON` (with offline smoke test `vise.offline.menu_plugin_smoke` enabled when `-DVISE_BUILD_HOSTS=ON`).
+
+```powershell
+cmake -S . -B build -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_HOSTS=ON
+cmake --build build --config Release --target vise_menu_asi vise_menu_offline_smoke
+ctest --test-dir build -C Release -R vise.offline.menu_plugin_smoke --output-on-failure
+```

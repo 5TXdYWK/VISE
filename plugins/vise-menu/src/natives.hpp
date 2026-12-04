@@ -70,15 +70,17 @@ inline constexpr uint64_t GET_VEHICLE_PED_IS_USING           = 0xE5D157829F6B52F
 inline constexpr uint64_t SET_PED_INTO_VEHICLE               = 0x61E3F9C208A4F29DULL; // (Ped, Vehicle, i32) -> void (5 -> 0)
 inline constexpr uint64_t REMOVE_PED_ALL_WEAPONS             = 0x85733301156C236FULL; // (Ped, b, b) -> void (4 -> 0)
 inline constexpr uint64_t CLEAR_PED_TASKS_IMMEDIATELY        = 0x834CDF67555CB075ULL; // (Ped, b, b) -> void (4 -> 0)
+inline constexpr uint64_t IS_PED_SHOOTING                    = 0x32F80E5ECB9E97D7ULL; // (Ped) -> b (2 -> 1)
 inline constexpr uint64_t CREATE_GRAVITY_WELL                = 0xCF8DF71A16CBEA4CULL; // (i32, Entity, 6x f32, b) -> i32 (10 -> 1)
 
 // Vehicle
 inline constexpr uint64_t CREATE_VEHICLE_ASYNC               = 0xE964952958DEF7B3ULL; // (14 cells) -> u64 (14 -> 1)
-inline constexpr uint64_t GET_CLOSEST_VEHICLE                = 0xC9BAE7E4AD0BA2FCULL; // (Vec3, f32, u32, i32) -> Vehicle (5 -> 2)
+inline constexpr uint64_t GET_CLOSEST_VEHICLE                = 0xC9BAE7E4AD0BA2FCULL; // (Vec3, f32, u64, i32) -> Vehicle (5 -> 2)
 inline constexpr uint64_t SET_VEHICLE_FIXED                  = 0x562E51A9867EED7DULL; // (Vehicle) -> void (2 -> 0)
 inline constexpr uint64_t SET_VEHICLE_DIRT_LEVEL             = 0x116EA2F58A73CB9FULL; // (Vehicle, f32) -> void (3 -> 0)
 inline constexpr uint64_t SET_VEHICLE_TYRES_CAN_BURST        = 0xCAEF901A142F5B16ULL; // (Vehicle, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_VEHICLE_ON_GROUND_PROPERLY     = 0xFE1F80AD8D9CCCDAULL; // (Vehicle, b, i32, b) -> b (5 -> 1)
+inline constexpr uint64_t IS_VEHICLE_ON_ALL_WHEELS           = 0xD69AB11FF2A2EE6AULL; // (Vehicle) -> b (2 -> 1)
 inline constexpr uint64_t SET_VEHICLE_FORWARD_SPEED          = 0x60ED09180606D50BULL; // (Vehicle, f32, b) -> void (4 -> 0)
 inline constexpr uint64_t SET_VEHICLE_ENGINE_ON              = 0x3465D18749B305EBULL; // (Vehicle, b, b, b) -> void (5 -> 0)
 inline constexpr uint64_t SET_VEHICLE_ENGINE_HEALTH          = 0x74B9AB107423A466ULL; // (Vehicle, f32) -> void (3 -> 0)
@@ -106,8 +108,11 @@ inline constexpr uint64_t CLEAR_FOCUS                        = 0x1B6C10417933508
 // Map, Camera, Clock, Weather, World, HUD, Audio
 inline constexpr uint64_t IS_WAYPOINT_ACTIVE                 = 0x3954A11BDFD4E440ULL; // () -> b (0 -> 1)
 inline constexpr uint64_t GET_WAYPOINT_COORDS                = 0x3C0878C4D64CF2F8ULL; // () -> Vec3 (0 -> 2)
-inline constexpr uint64_t GET_GROUND_Z_AND_NORMAL            = 0x9CE61954D5D63565ULL; // (Vec3, f32*, Vec3*) -> b (4 -> 1)
+inline constexpr uint64_t GET_GROUND_Z_AND_NORMAL            = 0x9CE61954D5D63565ULL; // (Vec3, f32*, AlignedVec3*) -> b (4 -> 1)
+inline constexpr uint64_t GET_GAMEPLAY_CAM_COORD             = 0xF467A691A6ACDFDFULL; // () -> Vec3 (0 -> 2)
 inline constexpr uint64_t GET_GAMEPLAY_CAM_ROT               = 0xA7D6A859FDAD2D4AULL; // (i32) -> Vec3 (1 -> 2)
+inline constexpr uint64_t START_EXPENSIVE_SYNC_LOS_PROBE     = 0x5CE1AA79C886F927ULL; // (Vec3, Vec3, i32, Entity, i32) -> i32 (8 -> 1)
+inline constexpr uint64_t GET_SHAPE_TEST_RESULT              = 0xAEF704E212175383ULL; // (i32, i32*, AlignedVec3*, AlignedVec3*, NativeHandle*, b) -> i32 (6 -> 1)
 inline constexpr uint64_t GET_CLOCK_HOURS                    = 0x3D4E6E6637D30DF7ULL; // () -> i32 (0 -> 1)
 inline constexpr uint64_t GET_CLOCK_MINUTES                  = 0x47DC2440B1E9DDCEULL; // () -> i32 (0 -> 1)
 inline constexpr uint64_t SET_CLOCK_TIME                     = 0x04D21127C5AD3A60ULL; // (i32, i32, i32, b) -> void (4 -> 0)
@@ -226,6 +231,17 @@ inline constexpr uint64_t SKIP_RADIO_FORWARD                 = 0x71D163DA9224422
     return h1;
 }
 
+// 16-byte aligned vector buffer required by native out-pointers that store via vmovaps
+// (such as GET_SHAPE_TEST_RESULT and GET_GROUND_Z_AND_NORMAL).
+struct alignas(16) AlignedVec3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float w = 0.0f;
+
+    [[nodiscard]] vise::Vec3 to_vec3() const noexcept { return {x, y, z}; }
+};
+
 class Invoker {
 public:
     void bind(const vise_host_api_v1* host) noexcept {
@@ -285,7 +301,7 @@ public:
         } else if constexpr (std::is_same_v<Ret, int32_t>) {
             return nc.return_i32();
         } else if constexpr (std::is_same_v<Ret, uint32_t>) {
-            return nc.return_u32();
+            return static_cast<uint32_t>(nc.return_u64());
         } else if constexpr (std::is_same_v<Ret, uint64_t>) {
             return nc.return_u64();
         } else if constexpr (std::is_same_v<Ret, float>) {

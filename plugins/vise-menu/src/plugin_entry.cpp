@@ -1,0 +1,150 @@
+#include "menu_ui.hpp"
+#include "overlay_d3d11.hpp"
+#include "trainer.hpp"
+
+#include <vise.hpp>
+
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+
+namespace {
+
+struct PluginRuntime {
+    const vise_host_api_v1* host = nullptr;
+    vise_handle_t tick_handle{};
+    bool overlay_started = false;
+
+    vise_menu::Trainer trainer;
+    vise_menu::MenuUi ui;
+    vise_menu::OverlayD3D11 overlay;
+
+    // Cross-thread bridge: script thread queues toasts/settings; overlay thread drains
+    // them inside the hud_provider callback right before MenuUi::render().
+    std::mutex ui_bridge_mutex;
+    std::deque<std::string> pending_toasts;
+    std::optional<vise_menu::MenuSettings> pending_settings;
+};
+
+std::unique_ptr<PluginRuntime> g_runtime;
+
+void VISE_CALL on_script_tick(void* user, double dt_seconds) {
+    auto* rt = static_cast<PluginRuntime*>(user);
+    if (rt != nullptr) {
+        rt->trainer.on_script_tick(dt_seconds);
+    }
+}
+
+} // namespace
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
+    vise::Host api(host);
+    const auto checked = api.check();
+    if (checked != VISE_OK) {
+        return checked;
+    }
+
+    const auto filled = vise::fill_info(info, "vise-menu", "1.0.0", "VISE");
+    if (filled != VISE_OK) {
+        return filled;
+    }
+
+    if (g_runtime != nullptr) {
+        return VISE_ERR_ALREADY_REGISTERED;
+    }
+
+    auto rt = std::make_unique<PluginRuntime>();
+    rt->host = host;
+    rt->trainer.attach_host(host);
+
+    const auto initial_settings = rt->trainer.load_settings();
+    rt->ui.set_settings(initial_settings);
+    rt->ui.set_page_builder([raw = rt.get()](const std::string& menu_id) {
+        return raw->trainer.build_page(menu_id);
+    });
+
+    rt->trainer.set_toast_sink([raw = rt.get()](std::string msg) {
+        std::lock_guard<std::mutex> lk(raw->ui_bridge_mutex);
+        if (raw->pending_toasts.size() >= 8u) {
+            raw->pending_toasts.pop_front();
+        }
+        raw->pending_toasts.push_back(std::move(msg));
+    });
+
+    rt->trainer.set_settings_sink([raw = rt.get()](const vise_menu::MenuSettings& s) {
+        std::lock_guard<std::mutex> lk(raw->ui_bridge_mutex);
+        raw->pending_settings = s;
+    });
+
+    const auto tick_status = api.register_tick(&on_script_tick, rt.get(), &rt->tick_handle);
+    if (tick_status != VISE_OK) {
+        rt->trainer.detach_host();
+        return tick_status;
+    }
+
+    // Only spin up the D3D11 overlay when live game natives are available.
+    // Offline hosts (such as vise_menu_offline_smoke) suppress the overlay cleanly.
+    if (api.has_natives()) {
+        auto hud_provider = [raw = rt.get()]() -> vise_menu::HudState {
+            std::deque<std::string> toasts;
+            std::optional<vise_menu::MenuSettings> new_settings;
+            {
+                std::lock_guard<std::mutex> lk(raw->ui_bridge_mutex);
+                toasts.swap(raw->pending_toasts);
+                new_settings.swap(raw->pending_settings);
+            }
+            if (new_settings.has_value()) {
+                raw->ui.set_settings(*new_settings);
+            }
+            for (auto& t : toasts) {
+                raw->ui.push_toast(std::move(t));
+            }
+            return raw->trainer.hud_snapshot();
+        };
+
+        auto on_quick_waypoint = [raw = rt.get()]() {
+            raw->trainer.trigger_quick_waypoint();
+        };
+
+        rt->overlay_started = rt->overlay.start(&rt->ui, std::move(hud_provider), std::move(on_quick_waypoint));
+        if (rt->overlay_started) {
+            api.log(VISE_LOG_INFO, "vise-menu loaded (live D3D11 overlay active; press F4 or Insert)");
+        } else {
+            api.log(VISE_LOG_WARN, "vise-menu loaded (live natives active, D3D11 overlay failed to start)");
+        }
+    } else {
+        api.log(VISE_LOG_INFO, "vise-menu loaded (offline mode; D3D11 overlay suppressed)");
+    }
+
+    g_runtime = std::move(rt);
+    return VISE_OK;
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
+    if (!g_runtime) {
+        return;
+    }
+
+    auto rt = std::move(g_runtime);
+
+    // Stop the overlay first so no render callback accesses MenuUi or Trainer during teardown.
+    if (rt->overlay_started) {
+        rt->overlay.stop();
+        rt->overlay_started = false;
+    }
+
+    vise::Host api(host ? host : rt->host);
+    if (vise_handle_valid(rt->tick_handle)) {
+        api.unregister_tick(rt->tick_handle);
+        rt->tick_handle = {};
+    }
+
+    rt->trainer.set_toast_sink({});
+    rt->trainer.set_settings_sink({});
+    rt->trainer.shutdown_restore();
+    rt->trainer.detach_host();
+
+    api.log(VISE_LOG_INFO, "vise-menu unloaded cleanly");
+}
