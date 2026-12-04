@@ -112,11 +112,18 @@ vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry,
         core_.lifecycle_active_ = false;
         return status;
     }
+    const auto valid_view = [](vise_str_view_t view) { return view.data || view.len == 0; };
+    auto metadata_status = VISE_OK;
     if (info_.size < sizeof(info_) || info_.abi_major != api_.abi_major ||
         info_.abi_minor > api_.abi_minor) {
+        metadata_status = VISE_ERR_ABI_MISMATCH;
+    } else if (!valid_view(info_.name) || !valid_view(info_.version) || !valid_view(info_.author)) {
+        metadata_status = VISE_ERR_INVALID_ARG;
+    }
+    if (metadata_status != VISE_OK) {
         finish(shutdown);
         core_.lifecycle_active_ = false;
-        return VISE_ERR_ABI_MISMATCH;
+        return metadata_status;
     }
 
     shutdown_ = shutdown;

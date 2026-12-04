@@ -1,5 +1,20 @@
 # Offline Luau plugin
 
+## Run the Windows demo
+
+Extract the whole ZIP. Open PowerShell in the extracted folder and run
+`.\bin\vise-offline-demo.exe`. The demo uses the included plugin and scripts
+and runs on Windows x64 without a compiler or a separate Visual C++ Redistributable install.
+
+The console starts the original script. Type `edit` to load the working
+revision, then `break` to see a syntax error and the edited script continue
+ticking. Type `reset` to restore the original or `quit` to stop. Press Enter
+to advance two host ticks. For a manual edit, save the temporary script
+whose path the demo prints, then press Enter. The demo removes its temporary
+script on exit and leaves the packaged examples available.
+
+## Host and script API
+
 Enable `VISE_BUILD_LUAU_PLUGIN=ON` to build `vise-luau.asi`, or enable
 `VISE_BUILD_LUAU_TESTS=ON` with the offline host and CTest to exercise it.
 The plugin links the hash-pinned Luau compiler and interpreter.
@@ -35,19 +50,6 @@ safepoints per init or resume. Source is capped at 64 KiB. Log output is
 bounded to 16 lines of 256 bytes per script tick and 16 buffered init lines.
 The VM starts with only the documented bindings. The safepoint budget
 covers interpreted execution. The C++ compiler uses the source size limit.
-
-## Run the Windows demo
-
-Extract the whole ZIP. Open PowerShell in the extracted folder and run
-`.\bin\vise-offline-demo.exe`. The demo uses the included plugin and scripts
-and requires Windows x64.
-
-The console starts the original script. Type `edit` to load the working
-revision, then `break` to see a syntax error and the edited script continue
-ticking. Type `reset` to restore the original or `quit` to stop. Press Enter
-to advance two host ticks. For a manual edit, save the temporary script
-whose path the demo prints, then press Enter. The demo removes its temporary
-script on exit and leaves the packaged examples available.
 
 ## Build a Windows x64 package
 

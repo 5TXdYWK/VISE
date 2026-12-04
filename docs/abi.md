@@ -22,6 +22,8 @@ vise_status_t vise_plugin_init(const vise_host_api_v1 *host,
 ```
 
 The `name`, `version`, and `author` views written into `info` must stay valid for as long as the module is loaded — string literals are the easy way. The host may copy them, but plugins should not assume it does.
+The offline host rejects a metadata view with a null pointer and nonzero length
+and runs the optional shutdown after a successful init.
 
 A plugin may export `vise_plugin_shutdown` with the
 `VISE_PLUGIN_SHUTDOWN` macro. A cooperating host calls it exactly once when

@@ -234,6 +234,16 @@ bool lifecycle()
     return true;
 }
 
+vise_status_t VISE_CALL init_bad_name(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+{
+    const auto status = init_rejected(host, info);
+    if (status != VISE_ERR_INTERNAL)
+        return status;
+
+    info->name = {nullptr, 1};
+    return VISE_OK;
+}
+
 struct ShutdownTrace {
     Core* core = nullptr;
     unsigned calls = 0;
@@ -269,17 +279,22 @@ bool shutdown()
         CHECK(shutdown_trace.removal == VISE_OK);
         CHECK(shutdown_trace.registration == VISE_ERR_UNAVAILABLE);
         CHECK(shutdown_trace.dispatch == VISE_ERR_UNAVAILABLE);
+        CHECK(plugin.start(init_bad_name, shutdown_probe) == VISE_ERR_INVALID_ARG);
+        CHECK(shutdown_trace.calls == 2 && shutdown_trace.removal == VISE_OK);
+        CHECK(plugin.info() == nullptr);
+        CHECK(vise::Host(first_api).unregister_tick(rejected_handle) == VISE_ERR_NOT_FOUND);
+        CHECK(core.dispatch(1) == VISE_OK && rejected_calls == 0);
 
         CHECK(plugin.start(init_first, shutdown_probe) == VISE_OK);
         const vise::Host api(first_api);
         CHECK(api.register_tick(count_tick, &rejected_calls, &rejected_handle) == VISE_OK);
         plugin.stop();
         plugin.stop();
-        CHECK(shutdown_trace.calls == 2 && shutdown_trace.removal == VISE_OK);
+        CHECK(shutdown_trace.calls == 3 && shutdown_trace.removal == VISE_OK);
         CHECK(api.unregister_tick(rejected_handle) == VISE_ERR_NOT_FOUND);
         CHECK(plugin.start(init_first, shutdown_probe) == VISE_OK);
     }
-    CHECK(shutdown_trace.calls == 3);
+    CHECK(shutdown_trace.calls == 4);
     CHECK(core.dispatch(1) == VISE_OK && rejected_calls == 0);
     return true;
 }
