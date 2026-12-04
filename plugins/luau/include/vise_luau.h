@@ -13,4 +13,11 @@ typedef vise_status_t (VISE_CALL *vise_luau_queue_source_fn)(vise_str_view_t sou
 #define VISE_LUAU_QUEUE_SOURCE \
     VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_luau_queue_source
 
+/* Select one trusted, absolute UTF-8 directory on the host thread before
+ * queueing source. Watches regular direct .luau children in filename order. */
+typedef vise_status_t (VISE_CALL *vise_luau_watch_directory_fn)(vise_str_view_t directory);
+
+#define VISE_LUAU_WATCH_DIRECTORY \
+    VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_luau_watch_directory
+
 #endif

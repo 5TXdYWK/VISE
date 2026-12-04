@@ -1,6 +1,8 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
+#include "directory_watch.hpp"
+
 #include <lua.h>
 #include <luacode.h>
 #include <lualib.h>
@@ -29,7 +31,7 @@ public:
     {
     }
 
-    bool load(const std::string& source);
+    bool load(const std::string& source, const char* chunk = "=offline Luau");
     void tick(double dt);
     void publish_init_logs() const noexcept;
 
@@ -111,7 +113,7 @@ void Script::reset_execution() noexcept
     allocation_denied_ = false;
 }
 
-bool Script::load(const std::string& source)
+bool Script::load(const std::string& source, const char* chunk)
 {
     if (!vm_) {
         host_.log(VISE_LOG_ERROR, "Luau reload rejected: cannot create VM");
@@ -132,7 +134,7 @@ bool Script::load(const std::string& source)
     callbacks->interrupt = interrupt;
     reset_execution();
     if (lua_cpcall(vm, install_api, nullptr) != LUA_OK ||
-        luau_load(vm, "=offline Luau", bytecode.get(), length, 0) != LUA_OK ||
+        luau_load(vm, chunk, bytecode.get(), length, 0) != LUA_OK ||
         lua_pcall(vm, 0, 0, 0) != LUA_OK) {
         report(vm, "Luau reload rejected");
         return false;
@@ -295,27 +297,71 @@ struct Runtime {
     static void VISE_CALL tick(void* userdata, double dt) noexcept
     {
         auto& self = *static_cast<Runtime*>(userdata);
-        if (self.pending) {
-            auto source = std::move(*self.pending);
-            self.pending.reset();
-            try {
-                auto candidate = std::make_unique<Script>(self.host);
-                if (candidate->load(source)) {
-                    self.active = std::move(candidate);
-                    self.active->publish_init_logs();
-                }
-            } catch (const std::bad_alloc&) {
-                self.host.log(VISE_LOG_ERROR, "Luau reload rejected: allocation failed");
+        try {
+            if (self.directory) {
+                self.poll_directory(dt);
+            } else if (self.pending) {
+                auto source = std::move(*self.pending);
+                self.pending.reset();
+                self.replace(self.active, source, "=offline Luau");
             }
+        } catch (const std::bad_alloc&) {
+            self.host.log(VISE_LOG_ERROR, "Luau reload rejected: allocation failed");
+        } catch (const std::filesystem::filesystem_error&) {
+            self.host.log(VISE_LOG_ERROR, "Luau directory scan failed");
         }
         if (self.active)
             self.active->tick(dt);
+        for (auto& entry : self.watched) {
+            if (entry.second.active)
+                entry.second.active->tick(dt);
+        }
     }
+
+    void replace(std::unique_ptr<Script>& script, const std::string& source, const char* chunk)
+    {
+        auto candidate = std::make_unique<Script>(host);
+        if (candidate->load(source, chunk)) {
+            script = std::move(candidate);
+            script->publish_init_logs();
+        }
+    }
+
+    void poll_directory(double dt)
+    {
+        const bool was_unavailable = directory->unavailable();
+        const auto* sources = directory->poll(dt);
+        if (!was_unavailable && directory->unavailable())
+            host.log(VISE_LOG_WARN, "Luau directory unavailable or over its limits");
+        if (!sources)
+            return;
+
+        std::erase_if(watched, [sources](const auto& entry) {
+            return !sources->contains(entry.first);
+        });
+        for (const auto& [name, source] : *sources) {
+            auto& entry = watched[name];
+            if (entry.attempted && *entry.attempted == source)
+                continue;
+            std::string attempted = source;
+            const std::string chunk = "@" + std::string(name.begin(), name.end());
+            replace(entry.active, source, chunk.c_str());
+            entry.attempted = std::move(attempted);
+        }
+        directory->accept();
+    }
+
+    struct WatchedScript {
+        std::optional<std::string> attempted;
+        std::unique_ptr<Script> active;
+    };
 
     vise::Host host;
     vise_handle_t tick_handle{};
     std::optional<std::string> pending;
     std::unique_ptr<Script> active;
+    std::optional<vise::luau::DirectoryWatch> directory;
+    std::map<std::u8string, WatchedScript> watched;
 };
 
 std::unique_ptr<Runtime> runtime;
@@ -354,6 +400,8 @@ VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
 {
     if (!runtime)
         return VISE_ERR_UNAVAILABLE;
+    if (runtime->directory)
+        return VISE_ERR_UNAVAILABLE;
     if ((!source.data && source.len) || source.len > VISE_LUAU_MAX_SOURCE_BYTES)
         return VISE_ERR_INVALID_ARG;
     try {
@@ -362,5 +410,41 @@ VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
         return VISE_OK;
     } catch (const std::bad_alloc&) {
         return VISE_ERR_OUT_OF_MEMORY;
+    }
+}
+
+VISE_LUAU_WATCH_DIRECTORY(vise_str_view_t directory)
+{
+    if (!runtime)
+        return VISE_ERR_UNAVAILABLE;
+    if (runtime->directory)
+        return VISE_ERR_ALREADY_REGISTERED;
+    if (runtime->pending || runtime->active)
+        return VISE_ERR_UNAVAILABLE;
+    if (!directory.data || directory.len == 0 || directory.len > 4096)
+        return VISE_ERR_INVALID_ARG;
+
+    const auto utf8 = vise::view(directory);
+    if (utf8.find('\0') != std::string_view::npos)
+        return VISE_ERR_INVALID_ARG;
+
+    try {
+        std::filesystem::path path(std::u8string(utf8.begin(), utf8.end()));
+        if (!path.is_absolute())
+            return VISE_ERR_INVALID_ARG;
+#ifdef _WIN32
+        const auto drive = path.root_name().native();
+        if (drive.size() != 2 || drive[1] != L':')
+            return VISE_ERR_INVALID_ARG;
+#endif
+        std::error_code error;
+        if (!std::filesystem::is_directory(std::filesystem::symlink_status(path, error)) || error)
+            return VISE_ERR_INVALID_ARG;
+        runtime->directory.emplace(std::move(path));
+        return VISE_OK;
+    } catch (const std::bad_alloc&) {
+        return VISE_ERR_OUT_OF_MEMORY;
+    } catch (const std::filesystem::filesystem_error&) {
+        return VISE_ERR_INVALID_ARG;
     }
 }

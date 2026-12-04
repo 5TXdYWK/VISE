@@ -12,6 +12,15 @@ a candidate VM, and commits it after successful init. Failed initialization
 keeps the active VM and timers intact. Successful replacement or shutdown
 releases the previous VM, including any suspended handlers.
 
+For file-based reload, call `vise_luau_watch_directory` with one trusted,
+absolute UTF-8 directory instead of queueing source. The plugin polls on the
+host tick and confirms changes with two matching snapshots at least 250 ms
+apart. It reads direct regular `.luau` files in filename order, up to eight
+scripts and 64 total directory entries. Edits update individual scripts.
+An invalid script retains its current VM. A stable deletion retires that
+script and its timers. An unreadable or oversized snapshot keeps the last
+working scripts active.
+
 Scripts can call `vise.log(message)` and register up to eight handlers with
 `vise.on_tick(function(dt_seconds) ... end)` during initialization. The
 host invokes ready handlers in registration order. `vise.wait(ms)` and

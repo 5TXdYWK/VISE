@@ -8,7 +8,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -61,6 +64,9 @@ struct Host {
         module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown");
     vise_luau_queue_source_fn queue_source =
         module.symbol<vise_luau_queue_source_fn>("vise_luau_queue_source");
+
+    vise_luau_watch_directory_fn watch_directory =
+        module.symbol<vise_luau_watch_directory_fn>("vise_luau_watch_directory");
 
     bool start()
     {
@@ -203,6 +209,97 @@ bool limits()
     return true;
 }
 
+class FixtureDirectory {
+public:
+    FixtureDirectory()
+    {
+        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto root = std::filesystem::path(luau_watch_base) /
+                          ("watch-" + std::to_string(nonce));
+        if (std::filesystem::create_directory(root))
+            path = root;
+    }
+
+    ~FixtureDirectory()
+    {
+        if (path.empty())
+            return;
+        std::error_code error;
+        for (const char* name : {"a.luau", "z.luau", "ignored.txt"})
+            std::filesystem::remove(path / name, error);
+        std::filesystem::remove(path, error);
+    }
+
+    bool write(const char* name, std::string_view source) const
+    {
+        std::ofstream stream(path / name, std::ios::binary | std::ios::trunc);
+        stream.write(source.data(), static_cast<std::streamsize>(source.size()));
+        stream.close();
+        return !!stream;
+    }
+
+    std::filesystem::path path;
+};
+
+bool watch()
+{
+    FixtureDirectory directory;
+    CHECK(!directory.path.empty());
+    CHECK(directory.write("a.luau", R"(
+        local ticks = 0
+        vise.on_tick(function()
+            ticks += 1
+            vise.log("peer " .. ticks)
+        end)
+    )"));
+    CHECK(directory.write("z.luau", sample_source));
+    CHECK(directory.write("ignored.txt", "vise.log('wrong extension')"));
+
+    Host host;
+    CHECK(host.start() && host.watch_directory);
+    CHECK(host.watch_directory(vise::view("relative")) == VISE_ERR_INVALID_ARG);
+    const auto utf8_path = directory.path.u8string();
+    const std::string path(utf8_path.begin(), utf8_path.end());
+    CHECK(host.watch_directory(vise::view(path)) == VISE_OK);
+    CHECK(host.watch_directory(vise::view(path)) == VISE_ERR_ALREADY_REGISTERED);
+    CHECK(host.queue(sample_source) == VISE_ERR_UNAVAILABLE);
+    CHECK(host.core.dispatch(0) == VISE_OK && host.logs.info_count == 0);
+    CHECK(host.core.dispatch(0.125) == VISE_OK && host.logs.info_count == 0);
+    CHECK(host.core.dispatch(0.125) == VISE_OK && host.logs.info_count == 2);
+    CHECK(host.logs.last() == "offline Luau tick 1 at 0.125");
+
+    CHECK(directory.write("z.luau", "vise.log('transient candidate')"));
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 4);
+    CHECK(directory.write("z.luau", "vise.on_tick(function("));
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 6);
+    CHECK(host.logs.reload_failures == 0);
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 8);
+    CHECK(host.logs.reload_failures == 1 && host.logs.last() == "offline Luau tick 4 at 0.25");
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 10);
+    CHECK(host.logs.reload_failures == 1);
+
+    CHECK(directory.write("z.luau", R"(
+        vise.on_tick(function()
+            vise.log("replacement")
+            WAIT(1000)
+            vise.log("removed timer resumed")
+        end)
+    )"));
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 12);
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 14);
+    CHECK(host.logs.last() == "replacement");
+
+    CHECK(std::filesystem::remove(directory.path / "z.luau"));
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.info_count == 15);
+    CHECK(host.core.dispatch(1) == VISE_OK && host.logs.info_count == 16);
+    CHECK(host.logs.last() == "peer 9");
+    CHECK(directory.write("a.luau", std::string(VISE_LUAU_MAX_SOURCE_BYTES + 1, 'x')));
+    CHECK(host.core.dispatch(0.25) == VISE_OK && host.logs.last() == "peer 10");
+    host.plugin.stop();
+    CHECK(host.core.dispatch(1) == VISE_OK && host.logs.info_count == 17);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -214,6 +311,9 @@ int main(int argc, char** argv)
         return scheduling() ? 0 : 1;
     if (scenario == "limits")
         return limits() ? 0 : 1;
-    std::fputs("Expected reload, scheduling, or limits\n", stderr);
+    if (scenario == "watch")
+        return watch() ? 0 : 1;
+
+    std::fputs("Expected reload, scheduling, limits, or watch\n", stderr);
     return 2;
 }

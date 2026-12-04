@@ -22,7 +22,7 @@ add_library(vise_luau_host_api INTERFACE)
 target_include_directories(vise_luau_host_api INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(vise_luau_host_api INTERFACE vise::sdk)
 
-add_library(vise_luau_plugin SHARED src/plugin.cpp)
+add_library(vise_luau_plugin SHARED src/plugin.cpp src/directory_watch.cpp)
 target_link_libraries(vise_luau_plugin PRIVATE vise_luau_host_api Luau.Compiler Luau.VM)
 set_target_properties(vise_luau_plugin PROPERTIES
     PREFIX ""
