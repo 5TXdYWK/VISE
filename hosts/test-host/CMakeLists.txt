@@ -39,11 +39,21 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.config COMMAND vise_core_config_tests)
     set_tests_properties(vise.offline.core.config PROPERTIES TIMEOUT 15)
 
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/native_map_fixture_config.hpp"
+        CONTENT "#pragma once\nconstexpr auto natives_1021_path = u8R\"vise(${PROJECT_SOURCE_DIR}/profiles/natives.1.0.2.1.json)vise\";\n")
+
     add_executable(vise_native_registry_tests native_registry_tests.cpp)
+    target_include_directories(vise_native_registry_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
     target_link_libraries(vise_native_registry_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_native_registry_tests)
     add_test(NAME vise.offline.core.natives COMMAND vise_native_registry_tests)
     set_tests_properties(vise.offline.core.natives PROPERTIES TIMEOUT 15)
+
+    add_executable(vise_inline_hook_tests inline_hook_tests.cpp)
+    target_link_libraries(vise_inline_hook_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_inline_hook_tests)
+    add_test(NAME vise.offline.core.inline_hook COMMAND vise_inline_hook_tests)
+    set_tests_properties(vise.offline.core.inline_hook PROPERTIES TIMEOUT 15)
 
     add_executable(vise_fiber_scheduler_tests fiber_scheduler_tests.cpp)
     target_link_libraries(vise_fiber_scheduler_tests PRIVATE vise::offline_core)

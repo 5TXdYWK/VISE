@@ -502,6 +502,48 @@ bool parse_hex_timestamp_u32(std::string_view raw, uint32_t& out) noexcept
     return true;
 }
 
+bool parse_nonzero_rva_u32(const JsonValue& val, uint32_t& out) noexcept
+{
+    if (val.kind == JsonValue::Kind::number)
+        return parse_positive_u32(val.str_val, out);
+    if (val.kind == JsonValue::Kind::string) {
+        if (val.str_val.size() < 3u || val.str_val.size() > 10u)
+            return false;
+        uint32_t parsed = 0;
+        if (!parse_hex_timestamp_u32(val.str_val, parsed) || parsed == 0u)
+            return false;
+        out = parsed;
+        return true;
+    }
+    return false;
+}
+
+bool parse_hex_byte_sequence(std::string_view text, std::vector<uint8_t>& out)
+{
+    out.clear();
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t'))
+            ++pos;
+        if (pos >= text.size())
+            break;
+
+        const std::size_t token_start = pos;
+        while (pos < text.size() && text[pos] != ' ' && text[pos] != '\t')
+            ++pos;
+        const std::string_view token = text.substr(token_start, pos - token_start);
+        if (token.size() != 2u)
+            return false;
+
+        const int hi = hex_digit_value(token[0]);
+        const int lo = hex_digit_value(token[1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return !out.empty();
+}
+
 bool is_valid_sha256(std::string_view sha256) noexcept
 {
     if (sha256.size() != 64u)
@@ -549,7 +591,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
         }
     }
 
-    static constexpr std::array<std::string_view, 10> allowed_top_level = {
+    static constexpr std::array<std::string_view, 11> allowed_top_level = {
         "schema",
         "build",
         "executable",
@@ -560,6 +602,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
         "host",
         "capabilities",
         "notes",
+        "hooks",
     };
 
     for (const auto& entry : root.object_val) {
@@ -735,6 +778,74 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
         if (notes_val->kind != JsonValue::Kind::string)
             return make_error(ProfileError::invalid_field, "field 'notes' must be a string");
         profile.notes = notes_val->str_val;
+    }
+
+    if (const auto* hooks_val = find_member(root, "hooks")) {
+        if (hooks_val->kind != JsonValue::Kind::object)
+            return make_error(ProfileError::invalid_field, "field 'hooks' must be an object");
+
+        for (const auto& entry : hooks_val->object_val) {
+            if (entry.first != "script_tick") {
+                return make_error(ProfileError::unknown_field,
+                                  "unknown field 'hooks." + entry.first + "'");
+            }
+        }
+
+        if (const auto* st_val = find_member(*hooks_val, "script_tick")) {
+            if (st_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.script_tick' must be an object");
+            }
+
+            for (const auto& entry : st_val->object_val) {
+                if (entry.first != "rva" && entry.first != "prologue" &&
+                    entry.first != "patch_len") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.script_tick." + entry.first + "'");
+                }
+            }
+
+            const auto* rva_val = find_member(*st_val, "rva");
+            if (!rva_val) {
+                return make_error(ProfileError::missing_field,
+                                  "missing required field 'hooks.script_tick.rva'");
+            }
+            const auto* prologue_val = find_member(*st_val, "prologue");
+            if (!prologue_val) {
+                return make_error(ProfileError::missing_field,
+                                  "missing required field 'hooks.script_tick.prologue'");
+            }
+            const auto* patch_len_val = find_member(*st_val, "patch_len");
+            if (!patch_len_val) {
+                return make_error(ProfileError::missing_field,
+                                  "missing required field 'hooks.script_tick.patch_len'");
+            }
+
+            ScriptTickHook hook{};
+            if (!parse_nonzero_rva_u32(*rva_val, hook.rva)) {
+                return make_error(
+                    ProfileError::invalid_field,
+                    "field 'hooks.script_tick.rva' must be a non-zero 32-bit unsigned integer or 0x hex string");
+            }
+
+            if (patch_len_val->kind != JsonValue::Kind::number ||
+                !parse_positive_u32(patch_len_val->str_val, hook.patch_len) ||
+                hook.patch_len < 14u || hook.patch_len > 64u) {
+                return make_error(
+                    ProfileError::invalid_field,
+                    "field 'hooks.script_tick.patch_len' must be an integer between 14 and 64");
+            }
+
+            if (prologue_val->kind != JsonValue::Kind::string ||
+                !parse_hex_byte_sequence(prologue_val->str_val, hook.prologue) ||
+                hook.prologue.size() != static_cast<std::size_t>(hook.patch_len)) {
+                return make_error(
+                    ProfileError::invalid_field,
+                    "field 'hooks.script_tick.prologue' must be space-separated hex bytes matching patch_len");
+            }
+
+            profile.script_tick = std::move(hook);
+        }
     }
 
     return ProfileParseResult{ProfileError::none, std::move(profile), {}};

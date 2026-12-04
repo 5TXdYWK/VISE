@@ -221,6 +221,7 @@ private:
 struct NativeMapEntry {
     uint64_t hash = 0;
     std::string name;
+    std::optional<uint32_t> rva;
     std::optional<uint32_t> interface_type_id;
     std::optional<uint32_t> method_slot;
 

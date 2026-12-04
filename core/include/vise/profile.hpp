@@ -18,6 +18,12 @@ struct PeIdentity {
     std::string sha256;
 };
 
+struct ScriptTickHook {
+    uint32_t rva = 0;
+    std::vector<uint8_t> prologue;
+    uint32_t patch_len = 0;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -31,6 +37,7 @@ struct Profile {
     std::vector<std::string> approved_runner_builds;
     std::vector<std::string> capabilities;
     std::string notes;
+    std::optional<ScriptTickHook> script_tick;
 };
 
 enum class ProfileError {

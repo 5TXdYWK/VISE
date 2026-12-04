@@ -99,6 +99,14 @@ bool test_load_sample_profile()
     CHECK(p.approved_runner_builds.empty());
     CHECK(p.capabilities.empty());
     CHECK(p.notes.empty());
+    CHECK(p.script_tick.has_value());
+    CHECK(p.script_tick->rva == 0x03DE2550u);
+    CHECK(p.script_tick->patch_len == 19u);
+    const std::vector<uint8_t> expected_prologue = {
+        0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x55u, 0x41u, 0x54u, 0x56u, 0x57u,
+        0x55u, 0x53u, 0x48u, 0x81u, 0xECu, 0xD8u, 0x04u, 0x00u, 0x00u,
+    };
+    CHECK(p.script_tick->prologue == expected_prologue);
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -147,6 +155,24 @@ bool test_parse_full_optional_fields()
     CHECK(parsed.profile.capabilities[0] == "script_tick");
     CHECK(parsed.profile.capabilities[1] == "overlay");
     CHECK(parsed.profile.notes == "line1\n\"quoted\" A");
+    CHECK(!parsed.profile.script_tick.has_value());
+
+    // Empty hooks object is also valid and leaves script_tick unset.
+    constexpr std::string_view empty_hooks_json = R"json({
+        "schema": "vise.profile.v1",
+        "build": "2.0.0.1",
+        "executable": "game_test.exe",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "pe_image_size": 4096,
+        "coff_timestamp": "0x0000123a",
+        "validation": {"identity": "unverified", "integration": "not_verified"},
+        "host": {"adapter": null, "approved_runner_builds": []},
+        "capabilities": [],
+        "hooks": {}
+    })json";
+    const auto empty_hooks = parse_profile_json(empty_hooks_json);
+    CHECK(empty_hooks.error == ProfileError::none);
+    CHECK(!empty_hooks.profile.script_tick.has_value());
     return true;
 }
 
@@ -357,6 +383,70 @@ bool test_reject_invalid_profiles()
         "host": {"adapter": null, "approved_runner_builds": []},
         "capabilities": []
     })json").error == ProfileError::invalid_field);
+
+    // Invalid hooks / script_tick configurations.
+    const auto with_hooks = [](std::string_view hooks_json) {
+        return std::string(
+                   "{\"schema\":\"vise.profile.v1\",\"build\":\"1.0.2.1\",\"executable\":\"game.exe\","
+                   "\"sha256\":\"e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993\","
+                   "\"pe_image_size\":100,\"coff_timestamp\":\"0x6AF783D4\","
+                   "\"validation\":{\"identity\":\"unverified\",\"integration\":\"not_verified\"},"
+                   "\"host\":{\"adapter\":null,\"approved_runner_builds\":[]},\"capabilities\":[],"
+                   "\"hooks\":") +
+               std::string(hooks_json) + "}";
+    };
+
+    // hooks non-object / unknown hook key / unknown script_tick field.
+    CHECK(parse_profile_json(with_hooks("[]")).error == ProfileError::invalid_field);
+    CHECK(parse_profile_json(with_hooks("{\"other\":{}}")).error == ProfileError::unknown_field);
+    CHECK(parse_profile_json(with_hooks("{\"script_tick\":123}")).error ==
+          ProfileError::invalid_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14,\"extra\":1}}"))
+              .error == ProfileError::unknown_field);
+
+    // Missing required fields in script_tick.
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14}}"))
+              .error == ProfileError::missing_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"patch_len\":14}}"))
+              .error == ProfileError::missing_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\"}}"))
+              .error == ProfileError::missing_field);
+
+    // patch_len too short (< 14) and too long (> 64).
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":13}}"))
+              .error == ProfileError::invalid_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":65}}"))
+              .error == ProfileError::invalid_field);
+
+    // Prologue size mismatch vs patch_len.
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":15}}"))
+              .error == ProfileError::invalid_field);
+
+    // Invalid prologue tokens (wildcards, bad hex, odd length).
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"?? 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14}}"))
+              .error == ProfileError::invalid_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x10\",\"prologue\":\"ZZ 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14}}"))
+              .error == ProfileError::invalid_field);
+
+    // Zero or invalid rva.
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x0\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14}}"))
+              .error == ProfileError::invalid_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":0,\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14}}"))
+              .error == ProfileError::invalid_field);
+    CHECK(parse_profile_json(with_hooks(
+                                 "{\"script_tick\":{\"rva\":\"0x100000000\",\"prologue\":\"90 90 90 90 90 90 90 90 90 90 90 90 90 90\",\"patch_len\":14}}"))
+              .error == ProfileError::invalid_field);
 
     return true;
 }

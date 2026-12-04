@@ -815,9 +815,10 @@ NativeMapParseResult parse_native_map_json(std::string_view json)
         result.notes = notes_val->str_val;
     }
 
-    static constexpr std::array<std::string_view, 4> allowed_entry_fields = {
+    static constexpr std::array<std::string_view, 5> allowed_entry_fields = {
         "hash",
         "name",
+        "rva",
         "interface_type_id",
         "method_slot",
     };
@@ -858,6 +859,16 @@ NativeMapParseResult parse_native_map_json(std::string_view json)
                                       "entry 'name' must be a non-empty string");
             }
             entry.name = name_val->str_val;
+        }
+
+        if (const auto* rva_val = find_member(item, "rva")) {
+            uint32_t parsed_rva = 0;
+            if (!parse_u32_json(*rva_val, parsed_rva) || parsed_rva == 0) {
+                return make_map_error(
+                    NativeMapError::invalid_field,
+                    "entry 'rva' must be a non-zero 32-bit unsigned integer or 0x hex string");
+            }
+            entry.rva = parsed_rva;
         }
 
         const auto* type_id_val = find_member(item, "interface_type_id");

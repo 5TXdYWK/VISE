@@ -1,9 +1,14 @@
 #include <vise/native_registry.hpp>
 
+#include "native_map_fixture_config.hpp"
+
 #include <bit>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -288,11 +293,13 @@ bool test_parse_native_map_json()
         "natives": [
             {
                 "hash": "0x4F8644AF03D0E0D6",
-                "name": "PLAYER::PLAYER_ID"
+                "name": "PLAYER::PLAYER_ID",
+                "rva": "0x04504480"
             },
             {
                 "hash": 3558367838,
                 "name": "Vehicle::GetChassis",
+                "rva": 63000000,
                 "interface_type_id": "0x1A2B3C4D",
                 "method_slot": 3
             },
@@ -318,6 +325,8 @@ bool test_parse_native_map_json()
 
     CHECK(parsed.entries[0].hash == 0x4F8644AF03D0E0D6ull);
     CHECK(parsed.entries[0].name == "PLAYER::PLAYER_ID");
+    CHECK(parsed.entries[0].rva.has_value());
+    CHECK(*parsed.entries[0].rva == 0x04504480u);
     CHECK(!parsed.entries[0].interface_type_id.has_value());
     CHECK(!parsed.entries[0].method_slot.has_value());
     CHECK(!parsed.entries[0].interface_key().has_value());
@@ -325,18 +334,22 @@ bool test_parse_native_map_json()
     CHECK(parsed.entries[1].hash == 3558367838ull);
     CHECK(parsed.entries[1].hash == static_cast<uint64_t>(joaat("chassis")));
     CHECK(parsed.entries[1].name == "Vehicle::GetChassis");
+    CHECK(parsed.entries[1].rva.has_value());
+    CHECK(*parsed.entries[1].rva == 63000000u);
     CHECK(parsed.entries[1].interface_type_id == 0x1A2B3C4Du);
     CHECK(parsed.entries[1].method_slot == 3u);
     CHECK(parsed.entries[1].interface_key() == InterfaceMethodKey{0x1A2B3C4Du, 3u});
 
     CHECK(parsed.entries[2].hash == 0u);
     CHECK(parsed.entries[2].name == "Entity::GetCoords");
+    CHECK(!parsed.entries[2].rva.has_value());
     CHECK(parsed.entries[2].interface_type_id == 439041101u);
     CHECK(parsed.entries[2].method_slot == 0u);
     CHECK(parsed.entries[2].interface_key() == InterfaceMethodKey{439041101u, 0u});
 
     CHECK(parsed.entries[3].hash == std::numeric_limits<uint64_t>::max());
     CHECK(parsed.entries[3].name.empty());
+    CHECK(!parsed.entries[3].rva.has_value());
 
     // Bind parsed entries into a NativeRegistry to verify end-to-end integration.
     NativeRegistry registry;
@@ -453,6 +466,40 @@ bool test_parse_native_map_json()
         "natives": [123]
     })json").error == NativeMapError::invalid_field);
 
+    // Invalid rva values (zero, overflow, negative, non-hex, wrong type).
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": 0}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": "0x0"}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": "0x00000000"}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": "0x100000000"}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": 4294967296}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": -1}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": "0xZZZZ"}]
+    })json").error == NativeMapError::invalid_field);
+    CHECK(parse_native_map_json(R"json({
+        "schema": "vise.native_map.v1",
+        "natives": [{"hash": "0x1", "rva": true}]
+    })json").error == NativeMapError::invalid_field);
+
     // Duplicate hash and duplicate interface key.
     CHECK(parse_native_map_json(R"json({
         "schema": "vise.native_map.v1",
@@ -472,6 +519,43 @@ bool test_parse_native_map_json()
     return true;
 }
 
+bool test_load_1021_native_map()
+{
+    const auto path = std::filesystem::path(natives_1021_path);
+    std::ifstream stream(path, std::ios::in | std::ios::binary);
+    CHECK(stream.is_open());
+
+    std::ostringstream buffer;
+    buffer << stream.rdbuf();
+    CHECK(!stream.bad());
+
+    const auto parsed = parse_native_map_json(buffer.str());
+    CHECK(static_cast<bool>(parsed));
+    CHECK(parsed.error == NativeMapError::none);
+    CHECK(parsed.schema == "vise.native_map.v1");
+    CHECK(parsed.build == "1.0.2.1");
+    CHECK(parsed.entries.size() >= 100u);
+
+    auto find_by_name = [&](std::string_view name) -> const vise::core::NativeMapEntry* {
+        for (const auto& entry : parsed.entries) {
+            if (entry.name == name)
+                return &entry;
+        }
+        return nullptr;
+    };
+
+    for (std::string_view required_name :
+         {"PLAYER::PLAYER_PED_ID", "ENTITY::GET_ENTITY_COORDS", "WORLD::GET_CLOCK_HOURS"}) {
+        const auto* entry = find_by_name(required_name);
+        CHECK(entry != nullptr);
+        CHECK(entry->hash != 0u);
+        CHECK(entry->rva.has_value());
+        CHECK(*entry->rva != 0u);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -483,6 +567,8 @@ int main()
     if (!test_native_registry())
         return 1;
     if (!test_parse_native_map_json())
+        return 1;
+    if (!test_load_1021_native_map())
         return 1;
 
     std::puts("VISE native registry tests passed");

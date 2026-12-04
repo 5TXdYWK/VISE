@@ -13,5 +13,12 @@
     "adapter": null,
     "approved_runner_builds": []
   },
-  "capabilities": []
+  "capabilities": [],
+  "hooks": {
+    "script_tick": {
+      "rva": "0x03DE2550",
+      "prologue": "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC D8 04 00 00",
+      "patch_len": 19
+    }
+  }
 }
