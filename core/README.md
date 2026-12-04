@@ -23,7 +23,9 @@ during dispatch starts on the next tick. Dispatch during initialization, shutdow
 from another dispatch returns `VISE_ERR_UNAVAILABLE`.
 
 Failed init and incompatible plugin metadata roll back that session's
-registrations. Stop clears the session's callbacks and borrowed metadata
+registrations. `Core::Plugin::start_diagnostic()` records the reason and
+reported ABI values from the most recent `start()` attempt without retaining
+borrowed plugin pointers. Stop clears the session's callbacks and borrowed metadata
 views. The optional shutdown export runs before callback cleanup. When a callback
 requests its own session stop through the host, the core finishes shutdown
 after that callback returns and skips that session's remaining callbacks.

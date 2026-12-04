@@ -11,7 +11,7 @@ if(BUILD_TESTING)
     target_link_libraries(vise_offline_core_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_offline_core_tests)
 
-    foreach(scenario IN ITEMS registration dispatch lifecycle shutdown deferred_stop)
+    foreach(scenario IN ITEMS registration dispatch lifecycle shutdown deferred_stop diagnostics)
         add_test(NAME vise.offline.core.${scenario}
                  COMMAND vise_offline_core_tests ${scenario})
         set_tests_properties(vise.offline.core.${scenario} PROPERTIES TIMEOUT 15)
@@ -33,23 +33,66 @@ if(TARGET hello_asi)
     set_target_properties(vise_c_abi_fixture PROPERTIES PREFIX "" OUTPUT_NAME "c-abi" SUFFIX ".asi")
     vise_offline_warnings(vise_c_abi_fixture)
 
+    add_library(vise_missing_export_fixture SHARED missing_export_fixture.c)
+    target_link_libraries(vise_missing_export_fixture PRIVATE vise::sdk)
+    set_target_properties(vise_missing_export_fixture PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "missing-export"
+        SUFFIX ".asi"
+    )
+    vise_offline_warnings(vise_missing_export_fixture)
+
+    add_library(vise_incompatible_abi_fixture SHARED incompatible_abi_fixture.cpp)
+    target_link_libraries(vise_incompatible_abi_fixture PRIVATE vise::sdk)
+    set_target_properties(vise_incompatible_abi_fixture PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "incompatible-abi"
+        SUFFIX ".asi"
+    )
+    vise_offline_warnings(vise_incompatible_abi_fixture)
+
+    add_library(vise_incompatible_minor_fixture SHARED incompatible_minor_fixture.c)
+    target_link_libraries(vise_incompatible_minor_fixture PRIVATE vise::sdk)
+    set_target_properties(vise_incompatible_minor_fixture PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "incompatible-minor"
+        SUFFIX ".asi"
+    )
+    vise_offline_warnings(vise_incompatible_minor_fixture)
+
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/fixtures.hpp" CONTENT [=[
 #pragma once
 constexpr auto hello_fixture = u8R"vise($<TARGET_FILE:hello_asi>)vise";
 constexpr auto rejected_fixture = u8R"vise($<TARGET_FILE:vise_rejected_fixture>)vise";
 constexpr auto c_fixture = u8R"vise($<TARGET_FILE:vise_c_abi_fixture>)vise";
+constexpr auto missing_export_fixture = u8R"vise($<TARGET_FILE:vise_missing_export_fixture>)vise";
+constexpr auto incompatible_abi_fixture = u8R"vise($<TARGET_FILE:vise_incompatible_abi_fixture>)vise";
+constexpr auto incompatible_minor_fixture = u8R"vise($<TARGET_FILE:vise_incompatible_minor_fixture>)vise";
 ]=])
 
     add_executable(vise_offline_smoke main.cpp)
     target_include_directories(vise_offline_smoke PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
     target_link_libraries(vise_offline_smoke PRIVATE vise::offline_core ${CMAKE_DL_LIBS})
-    add_dependencies(vise_offline_smoke hello_asi vise_rejected_fixture vise_c_abi_fixture)
+    add_dependencies(vise_offline_smoke
+        hello_asi
+        vise_rejected_fixture
+        vise_c_abi_fixture
+        vise_missing_export_fixture
+        vise_incompatible_abi_fixture
+        vise_incompatible_minor_fixture
+    )
     vise_offline_warnings(vise_offline_smoke)
 
     if(BUILD_TESTING)
         add_test(NAME vise.offline.hello_asi COMMAND vise_offline_smoke)
         add_test(NAME vise.offline.c_abi COMMAND vise_offline_smoke c_abi)
-        set_tests_properties(vise.offline.hello_asi vise.offline.c_abi PROPERTIES TIMEOUT 15)
+        add_test(NAME vise.offline.diagnostics COMMAND vise_offline_smoke diagnostics)
+        set_tests_properties(
+            vise.offline.hello_asi
+            vise.offline.c_abi
+            vise.offline.diagnostics
+            PROPERTIES TIMEOUT 15
+        )
     endif()
 endif()
 

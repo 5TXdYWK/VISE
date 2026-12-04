@@ -358,6 +358,240 @@ bool deferred_stop()
     return true;
 }
 
+vise_status_t VISE_CALL init_major_mismatch_full(const vise_host_api_v1*,
+                                                 vise_plugin_info_v1* info)
+{
+    const auto status = vise::fill_info(info, "major-full", "1", "test");
+    if (status != VISE_OK)
+        return status;
+    info->abi_major = static_cast<uint16_t>(VISE_ABI_MAJOR + 1);
+    info->abi_minor = 0;
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL init_major_mismatch_short(const vise_host_api_v1*,
+                                                  vise_plugin_info_v1* info)
+{
+    info->size = 8;
+    info->abi_major = static_cast<uint16_t>(VISE_ABI_MAJOR + 1);
+    info->abi_minor = 2;
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL init_minor_too_new(const vise_host_api_v1*, vise_plugin_info_v1* info)
+{
+    const auto status = vise::fill_info(info, "minor-new", "1", "test");
+    if (status != VISE_OK)
+        return status;
+    info->abi_minor = static_cast<uint16_t>(VISE_ABI_MINOR + 1);
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL init_size_zero(const vise_host_api_v1*, vise_plugin_info_v1* info)
+{
+    info->size = 0;
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL init_size_eight_matching_major(const vise_host_api_v1*,
+                                                       vise_plugin_info_v1* info)
+{
+    info->size = 8;
+    info->abi_major = VISE_ABI_MAJOR;
+    info->abi_minor = VISE_ABI_MINOR;
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL init_reject_host_abi_empty(const vise_host_api_v1*,
+                                                   vise_plugin_info_v1*)
+{
+    return VISE_ERR_ABI_MISMATCH;
+}
+
+vise_status_t VISE_CALL init_reject_host_abi_header(const vise_host_api_v1*,
+                                                    vise_plugin_info_v1* info)
+{
+    info->size = 8;
+    info->abi_major = VISE_ABI_MAJOR;
+    info->abi_minor = static_cast<uint16_t>(VISE_ABI_MINOR + 1);
+    return VISE_ERR_ABI_MISMATCH;
+}
+
+struct BusyStartTrace {
+    Core::Plugin& target;
+    vise_status_t status = VISE_OK;
+    bool called = false;
+};
+
+void VISE_CALL start_from_tick(void* user, double)
+{
+    auto& trace = *static_cast<BusyStartTrace*>(user);
+    trace.called = true;
+    trace.status = trace.target.start(init_second);
+}
+
+bool diagnostics()
+{
+    Core core;
+    Core::Plugin plugin(core);
+
+    // missing_entry
+    CHECK(plugin.start(nullptr) == VISE_ERR_INVALID_ARG);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::missing_entry);
+        CHECK(d.status == VISE_ERR_INVALID_ARG);
+        CHECK(d.expected_info_size == sizeof(vise_plugin_info_v1));
+        CHECK(d.reported_info_size == 0);
+        CHECK(d.host_abi_major == VISE_ABI_MAJOR && d.host_abi_minor == VISE_ABI_MINOR);
+        CHECK(!d.has_reported_abi);
+    }
+
+    // abi_major_mismatch (full info size)
+    CHECK(plugin.start(init_major_mismatch_full) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::abi_major_mismatch);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == sizeof(vise_plugin_info_v1));
+        CHECK(d.reported_abi_major == VISE_ABI_MAJOR + 1);
+        CHECK(d.reported_abi_minor == 0);
+    }
+
+    // abi_major_mismatch (size >= 8 and < sizeof(vise_plugin_info_v1))
+    CHECK(plugin.start(init_major_mismatch_short) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::abi_major_mismatch);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == 8);
+        CHECK(d.reported_abi_major == VISE_ABI_MAJOR + 1);
+        CHECK(d.reported_abi_minor == 2);
+    }
+
+    // abi_minor_too_new
+    CHECK(plugin.start(init_minor_too_new) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::abi_minor_too_new);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == sizeof(vise_plugin_info_v1));
+        CHECK(d.reported_abi_major == VISE_ABI_MAJOR);
+        CHECK(d.reported_abi_minor == VISE_ABI_MINOR + 1);
+    }
+
+    // info_size_too_small (size == 0, without ABI header)
+    CHECK(plugin.start(init_size_zero) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::info_size_too_small);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(!d.has_reported_abi);
+        CHECK(d.reported_info_size == 0);
+        CHECK(d.expected_info_size == sizeof(vise_plugin_info_v1));
+    }
+
+    // info_size_too_small (size == 8 with matching major ABI)
+    CHECK(plugin.start(init_size_eight_matching_major) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::info_size_too_small);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == 8);
+        CHECK(d.reported_abi_major == VISE_ABI_MAJOR);
+        CHECK(d.reported_abi_minor == VISE_ABI_MINOR);
+    }
+
+    // plugin_rejected_host_abi (without ABI header)
+    CHECK(plugin.start(init_reject_host_abi_empty) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::plugin_rejected_host_abi);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(!d.has_reported_abi);
+        CHECK(d.reported_info_size == 0);
+    }
+
+    // plugin_rejected_host_abi (with ABI header)
+    CHECK(plugin.start(init_reject_host_abi_header) == VISE_ERR_ABI_MISMATCH);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::plugin_rejected_host_abi);
+        CHECK(d.status == VISE_ERR_ABI_MISMATCH);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == 8);
+        CHECK(d.reported_abi_major == VISE_ABI_MAJOR);
+        CHECK(d.reported_abi_minor == VISE_ABI_MINOR + 1);
+    }
+
+    // invalid_metadata_view
+    CHECK(plugin.start(init_bad_name) == VISE_ERR_INVALID_ARG);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::invalid_metadata_view);
+        CHECK(d.status == VISE_ERR_INVALID_ARG);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == sizeof(vise_plugin_info_v1));
+    }
+
+    // init_failed
+    CHECK(plugin.start(init_rejected) == VISE_ERR_INTERNAL);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::init_failed);
+        CHECK(d.status == VISE_ERR_INTERNAL);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == sizeof(vise_plugin_info_v1));
+    }
+
+    // none / VISE_OK on success
+    CHECK(plugin.start(init_first) == VISE_OK);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::none);
+        CHECK(d.status == VISE_OK);
+        CHECK(d.has_reported_abi);
+        CHECK(d.reported_info_size == sizeof(vise_plugin_info_v1));
+        CHECK(d.reported_abi_major == VISE_ABI_MAJOR);
+        CHECK(d.reported_abi_minor == VISE_ABI_MINOR);
+        CHECK(d.host_abi_major == VISE_ABI_MAJOR && d.host_abi_minor == VISE_ABI_MINOR);
+    }
+
+    // already_started
+    CHECK(plugin.start(init_second) == VISE_ERR_ALREADY_REGISTERED);
+    {
+        const auto& d = plugin.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::already_started);
+        CHECK(d.status == VISE_ERR_ALREADY_REGISTERED);
+        CHECK(!d.has_reported_abi);
+    }
+
+    // host_busy (calling start from a tick callback)
+    Core::Plugin peer(core);
+    BusyStartTrace busy{peer};
+    vise_handle_t tick{};
+    CHECK(vise::Host(first_api).register_tick(start_from_tick, &busy, &tick) == VISE_OK);
+    CHECK(core.dispatch(0.125) == VISE_OK);
+    CHECK(busy.called);
+    CHECK(busy.status == VISE_ERR_UNAVAILABLE);
+    {
+        const auto& d = peer.start_diagnostic();
+        CHECK(d.failure == Core::StartFailure::host_busy);
+        CHECK(d.status == VISE_ERR_UNAVAILABLE);
+        CHECK(!d.has_reported_abi);
+        CHECK(d.host_abi_major == VISE_ABI_MAJOR && d.host_abi_minor == VISE_ABI_MINOR);
+    }
+
+    CHECK(peer.start(init_second) == VISE_OK);
+    CHECK(peer.start_diagnostic().failure == Core::StartFailure::none);
+    CHECK(peer.start_diagnostic().status == VISE_OK);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -376,6 +610,11 @@ int main(int argc, char** argv)
     if (scenario == "deferred_stop")
         return deferred_stop() ? 0 : 1;
 
-    std::fputs("Expected registration, dispatch, lifecycle, shutdown, or deferred_stop\n", stderr);
+    if (scenario == "diagnostics")
+        return diagnostics() ? 0 : 1;
+
+    std::fputs(
+        "Expected registration, dispatch, lifecycle, shutdown, deferred_stop, or diagnostics\n",
+        stderr);
     return 2;
 }

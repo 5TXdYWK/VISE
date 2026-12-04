@@ -2,7 +2,7 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
-#include "../offline_module.hpp"
+#include "../offline_plugin.hpp"
 
 #include <array>
 #include <chrono>
@@ -81,16 +81,30 @@ int run(const fs::path& directory, const fs::path& script = {})
     const bool walkthrough = !script.empty();
 
     OfflineModule module(bin / "vise-luau.asi");
+    if (!module.loaded())
+        throw std::runtime_error(vise::offline::make_load_error(module).message);
+
     const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
+    if (!init)
+        throw std::runtime_error(
+            vise::offline::make_missing_export_error(module, "vise_plugin_init").message);
+
     const auto stop = module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown");
+    if (!stop)
+        throw std::runtime_error(
+            vise::offline::make_missing_export_error(module, "vise_plugin_shutdown").message);
+
     const auto watch = module.symbol<vise_luau_watch_directory_fn>("vise_luau_watch_directory");
-    if (!init || !stop || !watch)
-        throw std::runtime_error("Could not find the offline Luau plugin in the package's bin directory");
+    if (!watch)
+        throw std::runtime_error(
+            vise::offline::make_missing_export_error(module, "vise_luau_watch_directory").message);
 
     vise::offline::Core core(print_log);
     vise::offline::Core::Plugin session(core);
-    if (const auto status = session.start(init, stop); status != VISE_OK)
-        throw std::runtime_error(std::string("Luau init failed: ") + vise_status_name(status));
+    if (session.start(init, stop) != VISE_OK) {
+        const auto diagnostic = vise::offline::make_start_error(module, session.start_diagnostic());
+        throw std::runtime_error(diagnostic.message);
+    }
 
     const auto utf8 = directory.u8string();
     const std::string watched_path(utf8.begin(), utf8.end());

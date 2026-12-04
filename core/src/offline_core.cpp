@@ -1,6 +1,7 @@
 #include <vise/offline_core.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <limits>
 #include <string_view>
 #include <utility>
@@ -103,35 +104,79 @@ Core::Plugin::~Plugin()
 vise_status_t Core::Plugin::start(vise_plugin_entry_fn entry,
                                   vise_plugin_shutdown_fn shutdown) noexcept
 {
+    const auto record_failure = [this](StartFailure failure, vise_status_t status) noexcept {
+        start_diagnostic_ = StartDiagnostic{};
+        start_diagnostic_.failure = failure;
+        start_diagnostic_.status = status;
+        start_diagnostic_.host_abi_major = api_.abi_major;
+        start_diagnostic_.host_abi_minor = api_.abi_minor;
+        return status;
+    };
+
     if (!entry)
-        return VISE_ERR_INVALID_ARG;
+        return record_failure(StartFailure::missing_entry, VISE_ERR_INVALID_ARG);
     if (state_ != State::stopped)
-        return VISE_ERR_ALREADY_REGISTERED;
+        return record_failure(StartFailure::already_started, VISE_ERR_ALREADY_REGISTERED);
     if (core_.lifecycle_active_ || core_.dispatching_)
-        return VISE_ERR_UNAVAILABLE;
+        return record_failure(StartFailure::host_busy, VISE_ERR_UNAVAILABLE);
 
     state_ = State::starting;
     core_.lifecycle_active_ = true;
+    info_ = {};
     const auto status = entry(&api_, &info_);
+
+    constexpr auto abi_header_size =
+        static_cast<uint32_t>(offsetof(vise_plugin_info_v1, name));
+    StartDiagnostic diagnostic{};
+    diagnostic.host_abi_major = api_.abi_major;
+    diagnostic.host_abi_minor = api_.abi_minor;
+    diagnostic.reported_info_size = info_.size;
+    if (info_.size >= abi_header_size) {
+        diagnostic.has_reported_abi = true;
+        diagnostic.reported_abi_major = info_.abi_major;
+        diagnostic.reported_abi_minor = info_.abi_minor;
+    }
+
     if (status != VISE_OK) {
+        diagnostic.status = status;
+        diagnostic.failure = status == VISE_ERR_ABI_MISMATCH
+                                 ? StartFailure::plugin_rejected_host_abi
+                                 : StartFailure::init_failed;
+        start_diagnostic_ = diagnostic;
         finish(nullptr);
         core_.lifecycle_active_ = false;
         return status;
     }
+
     const auto valid_view = [](vise_str_view_t view) { return view.data || view.len == 0; };
     auto metadata_status = VISE_OK;
-    if (info_.size < sizeof(info_) || info_.abi_major != api_.abi_major ||
-        info_.abi_minor > api_.abi_minor) {
+    if (info_.size < abi_header_size) {
         metadata_status = VISE_ERR_ABI_MISMATCH;
+        diagnostic.failure = StartFailure::info_size_too_small;
+    } else if (info_.abi_major != api_.abi_major) {
+        metadata_status = VISE_ERR_ABI_MISMATCH;
+        diagnostic.failure = StartFailure::abi_major_mismatch;
+    } else if (info_.size < sizeof(info_)) {
+        metadata_status = VISE_ERR_ABI_MISMATCH;
+        diagnostic.failure = StartFailure::info_size_too_small;
+    } else if (info_.abi_minor > api_.abi_minor) {
+        metadata_status = VISE_ERR_ABI_MISMATCH;
+        diagnostic.failure = StartFailure::abi_minor_too_new;
     } else if (!valid_view(info_.name) || !valid_view(info_.version) || !valid_view(info_.author)) {
         metadata_status = VISE_ERR_INVALID_ARG;
+        diagnostic.failure = StartFailure::invalid_metadata_view;
     }
     if (metadata_status != VISE_OK) {
+        diagnostic.status = metadata_status;
+        start_diagnostic_ = diagnostic;
         finish(shutdown);
         core_.lifecycle_active_ = false;
         return metadata_status;
     }
 
+    diagnostic.status = VISE_OK;
+    diagnostic.failure = StartFailure::none;
+    start_diagnostic_ = diagnostic;
     shutdown_ = shutdown;
     state_ = State::running;
     core_.lifecycle_active_ = false;
@@ -165,6 +210,11 @@ void Core::Plugin::finish(vise_plugin_shutdown_fn shutdown) noexcept
 const vise_plugin_info_v1* Core::Plugin::info() const noexcept
 {
     return state_ == State::running ? &info_ : nullptr;
+}
+
+const Core::StartDiagnostic& Core::Plugin::start_diagnostic() const noexcept
+{
+    return start_diagnostic_;
 }
 
 void VISE_CALL Core::Plugin::log(void* ctx, vise_log_level_t level, vise_str_view_t message) noexcept

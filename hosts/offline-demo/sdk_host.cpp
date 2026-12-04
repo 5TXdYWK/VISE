@@ -1,6 +1,6 @@
 #include <vise/offline_core.hpp>
 
-#include "../offline_module.hpp"
+#include "../offline_plugin.hpp"
 
 #include <cstdio>
 #include <exception>
@@ -27,15 +27,11 @@ int run(const std::filesystem::path& path)
         return fail("expected the absolute path to a trusted plugin file");
 
     OfflineModule module(path);
-    const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
-    const auto shutdown = module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown");
-    if (!init)
-        return fail("required vise_plugin_init export was not found");
-
     vise::offline::Core core(print_log);
     vise::offline::Core::Plugin session(core);
-    if (const auto status = session.start(init, shutdown); status != VISE_OK)
-        return fail(vise_status_name(status));
+    const auto diagnostic = vise::offline::start_offline_plugin(module, session);
+    if (diagnostic.error != vise::offline::PluginLoadError::none)
+        return fail(diagnostic.message.c_str());
 
     if (core.dispatch(0.125) != VISE_OK || core.dispatch(0.25) != VISE_OK)
         return fail("host could not dispatch ticks");

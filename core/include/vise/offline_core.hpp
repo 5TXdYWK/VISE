@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 namespace vise::offline {
 
@@ -13,6 +14,31 @@ class Core {
 public:
     static constexpr std::size_t tick_capacity = 16;
     using LogSink = void (*)(void*, vise_log_level_t, vise_str_view_t) noexcept;
+
+    enum class StartFailure {
+        none,
+        missing_entry,
+        already_started,
+        host_busy,
+        init_failed,
+        plugin_rejected_host_abi,
+        info_size_too_small,
+        abi_major_mismatch,
+        abi_minor_too_new,
+        invalid_metadata_view,
+    };
+
+    struct StartDiagnostic {
+        StartFailure failure = StartFailure::none;
+        vise_status_t status = VISE_OK;
+        uint32_t expected_info_size = static_cast<uint32_t>(sizeof(vise_plugin_info_v1));
+        uint32_t reported_info_size = 0;
+        uint16_t host_abi_major = VISE_ABI_MAJOR;
+        uint16_t host_abi_minor = VISE_ABI_MINOR;
+        uint16_t reported_abi_major = 0;
+        uint16_t reported_abi_minor = 0;
+        bool has_reported_abi = false;
+    };
 
     explicit Core(LogSink sink = nullptr, void* log_context = nullptr) noexcept;
     Core(const Core&) = delete;
@@ -36,6 +62,7 @@ public:
         // A stop from the session's own tick finishes after that callback returns.
         void stop() noexcept;
         const vise_plugin_info_v1* info() const noexcept;
+        const StartDiagnostic& start_diagnostic() const noexcept;
 
     private:
         friend class Core;
@@ -55,6 +82,7 @@ public:
         Core& core_;
         const vise_host_api_v1 api_;
         vise_plugin_info_v1 info_{};
+        StartDiagnostic start_diagnostic_{};
         vise_plugin_shutdown_fn shutdown_ = nullptr;
         State state_ = State::stopped;
     };

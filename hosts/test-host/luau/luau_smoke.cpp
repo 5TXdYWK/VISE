@@ -2,7 +2,7 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
-#include "../../offline_module.hpp"
+#include "../../offline_plugin.hpp"
 #include "luau_fixture.hpp"
 #include "tick_source.hpp"
 
@@ -71,7 +71,36 @@ struct Host {
 
     bool start()
     {
-        return init && shutdown && queue_source && plugin.start(init, shutdown) == VISE_OK;
+        if (!module.loaded()) {
+            const auto diagnostic = vise::offline::make_load_error(module);
+            std::fprintf(stderr, "%s\n", diagnostic.message.c_str());
+            return false;
+        }
+        if (!init) {
+            const auto diagnostic =
+                vise::offline::make_missing_export_error(module, "vise_plugin_init");
+            std::fprintf(stderr, "%s\n", diagnostic.message.c_str());
+            return false;
+        }
+        if (!shutdown) {
+            const auto diagnostic =
+                vise::offline::make_missing_export_error(module, "vise_plugin_shutdown");
+            std::fprintf(stderr, "%s\n", diagnostic.message.c_str());
+            return false;
+        }
+        if (!queue_source) {
+            const auto diagnostic =
+                vise::offline::make_missing_export_error(module, "vise_luau_queue_source");
+            std::fprintf(stderr, "%s\n", diagnostic.message.c_str());
+            return false;
+        }
+        if (plugin.start(init, shutdown) != VISE_OK) {
+            const auto diagnostic =
+                vise::offline::make_start_error(module, plugin.start_diagnostic());
+            std::fprintf(stderr, "%s\n", diagnostic.message.c_str());
+            return false;
+        }
+        return true;
     }
 
     vise_status_t queue(std::string_view source)
