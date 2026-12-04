@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a defect in the SDK, offline core, Luau runtime, diagnostics, or DX12 fixture
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact CMake flags, commands, or minimal plugin/Luau snippet.
+      placeholder: |
+        1. Configure with ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Public SDK / C ABI (sdk/)
+        - Offline Core (core/)
+        - Offline Hosts & Diagnostics (hosts/)
+        - Luau Plugin (plugins/luau/)
+        - DX12 Fixture (hosts/dx12-fixture/)
+        - Packaging / CMake
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, compiler version, CMake version, and commit hash.
+      placeholder: "Windows 11 x64, MSVC 19.44, CMake 4.4.3, commit 0b45386"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or logs
+      render: shell

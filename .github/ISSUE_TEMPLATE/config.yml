@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: C ABI Specification
+    url: https://github.com/letilav0/VISE/blob/main/docs/abi.md
+    about: Review versioning, entry points, and handle lifetime rules before proposing ABI changes.
+  - name: Architecture Overview
+    url: https://github.com/letilav0/VISE/blob/main/docs/architecture.md
+    about: Read how core, adapters, native .asi plugins, Luau scripts, and the UI layer fit together.
