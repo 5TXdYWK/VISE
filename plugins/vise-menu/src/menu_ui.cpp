@@ -297,7 +297,7 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
     // Top theme accent hairline
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 2.0f), pal.accent);
 
-    const float kmh = std::max(0.0f, hud.speed_kmh);
+    const float kmh = std::isfinite(hud.speed_kmh) ? std::clamp(hud.speed_kmh, 0.0f, 9999.0f) : 0.0f;
     const float display_speed = hud.use_mph ? (kmh * 0.621371f) : kmh;
     const int speed_int = static_cast<int>(std::round(display_speed));
 
@@ -500,7 +500,7 @@ void MenuUi::clamp_selection() {
 }
 
 void MenuUi::enter_submenu(const std::string& target_id) {
-    if (target_id.empty()) {
+    if (target_id.empty() || nav_stack_.size() >= 32u) {
         return;
     }
     last_selected_[current_menu_id_] = selected_index_;
@@ -564,10 +564,11 @@ void MenuUi::step_row_horizontal(int delta) {
             break;
         }
         case RowKind::IntSlider: {
-            const int step = row.int_step > 0 ? row.int_step : 1;
-            const int lo = std::min(row.int_min, row.int_max);
-            const int hi = std::max(row.int_min, row.int_max);
-            const int next = std::clamp(row.int_val + delta * step, lo, hi);
+            const int64_t step = row.int_step > 0 ? static_cast<int64_t>(row.int_step) : 1;
+            const int64_t lo = static_cast<int64_t>(std::min(row.int_min, row.int_max));
+            const int64_t hi = static_cast<int64_t>(std::max(row.int_min, row.int_max));
+            const int64_t stepped = static_cast<int64_t>(row.int_val) + static_cast<int64_t>(delta) * step;
+            const int next = static_cast<int>(std::clamp(stepped, lo, hi));
             if (row.on_int) {
                 row.on_int(next);
             }
@@ -689,7 +690,8 @@ void MenuUi::nav_back() {
 void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     ImFont* title_font, ImFont* body_font, ImFont* bold_font,
                     const HudState& hud, float dt_sec) {
-    if (!dl || screen_w <= 16.0f || screen_h <= 16.0f) {
+    if (!dl || !std::isfinite(screen_w) || !std::isfinite(screen_h) ||
+        screen_w <= 16.0f || screen_h <= 16.0f) {
         return;
     }
 
@@ -701,7 +703,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         return;
     }
 
-    const float clamped_dt = std::clamp(dt_sec, 0.0f, 0.1f);
+    const float clamped_dt = std::isfinite(dt_sec) ? std::clamp(dt_sec, 0.0f, 0.1f) : 0.0f;
     const ThemePalette pal = palette_for(settings_.theme);
 
     // Tick and snapshot toast state safely across threads.
@@ -725,10 +727,14 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
     if (open_) {
         ensure_page_loaded();
 
-        const float menu_w = snap_px(std::clamp(settings_.width * screen_w, 280.0f, 480.0f));
-        const float menu_x = snap_px(std::clamp(settings_.pos_x * screen_w, 8.0f,
+        const float safe_width = std::isfinite(settings_.width) ? settings_.width : 0.225f;
+        const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
+        const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
+
+        const float menu_w = snap_px(std::clamp(safe_width * screen_w, 280.0f, 480.0f));
+        const float menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
                                                 std::max(8.0f, screen_w - menu_w - 8.0f)));
-        const float menu_y = snap_px(std::clamp(settings_.pos_y * screen_h, 8.0f,
+        const float menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
                                                 std::max(8.0f, screen_h - 220.0f)));
         const float pad_x = 12.0f;
 
@@ -874,7 +880,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             const bool sel_in_view = (sel_vis >= 0 && sel_vis < visible_rows && is_selectable(selected_index_));
             if (sel_in_view) {
                 const float target_y = list_y + static_cast<float>(sel_vis) * row_h;
-                if (smooth_sel_y_ < 0.0f || clamped_dt <= 0.0f ||
+                if (!std::isfinite(smooth_sel_y_) || smooth_sel_y_ < 0.0f || clamped_dt <= 0.0f ||
                     std::fabs(smooth_sel_y_ - target_y) > row_h * 6.0f) {
                     smooth_sel_y_ = target_y;
                 } else {

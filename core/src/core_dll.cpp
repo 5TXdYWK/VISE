@@ -80,12 +80,12 @@ struct LiveScriptBridge {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> in_dispatch{0u};
     std::atomic_flag dispatch_lock = ATOMIC_FLAG_INIT;
-    Gta6ScriptInterpFn original_interp = nullptr;
+    std::atomic<Gta6ScriptInterpFn> original_interp{nullptr};
     vise::offline::Core* core = nullptr;
     std::chrono::steady_clock::duration tick_interval{};
     std::chrono::steady_clock::time_point last_tick{};
     std::chrono::steady_clock::time_point next_tick{};
-    uint64_t total_ticks = 0u;
+    std::atomic<uint64_t> total_ticks{0u};
     bool initialized_clock = false;
 };
 
@@ -422,8 +422,17 @@ vise_status_t live_gta6_native_trampoline(void* user,
     if (!has_valid_title_thread_tls())
         return VISE_ERR_UNAVAILABLE;
 
-    alignas(16) uint64_t args_buf[vise::core::NativeCallContext::max_native_args]{};
-    alignas(16) uint64_t res_buf[vise::core::NativeCallContext::max_native_returns]{};
+    // 32-byte alignment satisfies AVX2 vmovaps/vmovups instructions emitted by GTA VI 1.0.2.1
+    // native handlers. Some struct-returning natives (e.g. OBJECT::_COMPUTE_OBJECT_PATH_POINT
+    // 0xFCE6DF4CC56FA9C8) write up to 80 bytes (10 qwords) via AVX2 vmovups ymm into
+    // Gta6NativeCallCtx::result; a 128-byte (16-qword) zeroed scratch buffer prevents any
+    // stack overflow while preserving ABI 1.1's 4-qword return copy into ctx.returns.
+    constexpr std::size_t kGta6ResultScratchQwords = 16u;
+    static_assert(kGta6ResultScratchQwords * sizeof(uint64_t) >= 128u);
+    static_assert(kGta6ResultScratchQwords >= vise::core::NativeCallContext::max_native_returns);
+
+    alignas(32) uint64_t args_buf[vise::core::NativeCallContext::max_native_args]{};
+    alignas(32) uint64_t res_buf[kGta6ResultScratchQwords]{};
 
     const uint32_t count =
         ctx.arg_count <= vise::core::NativeCallContext::max_native_args
@@ -451,7 +460,7 @@ vise_status_t live_gta6_native_trampoline(void* user,
 
 void script_tick_detour(void* script_thread)
 {
-    auto* orig = g_script_bridge.original_interp;
+    auto* orig = g_script_bridge.original_interp.load(std::memory_order_acquire);
     if (orig)
         orig(script_thread);
 
@@ -466,6 +475,16 @@ void script_tick_detour(void* script_thread)
         return;
 
     g_script_bridge.in_dispatch.fetch_add(1u, std::memory_order_acq_rel);
+    struct DispatchScopeGuard {
+        bool& reentrancy_flag;
+        ~DispatchScopeGuard() noexcept
+        {
+            reentrancy_flag = false;
+            g_script_bridge.in_dispatch.fetch_sub(1u, std::memory_order_acq_rel);
+            g_script_bridge.dispatch_lock.clear(std::memory_order_release);
+        }
+    } guard{in_vise_tick};
+
     if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
         const auto now = std::chrono::steady_clock::now();
         if (!g_script_bridge.initialized_clock) {
@@ -480,19 +499,21 @@ void script_tick_detour(void* script_thread)
             const double dt_seconds = std::clamp(raw_dt, 0.001, 0.25);
 
             in_vise_tick = true;
-            {
+            try {
                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
-                (void)g_script_bridge.core->dispatch(dt_seconds);
+                if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
+                    (void)g_script_bridge.core->dispatch(dt_seconds);
+                }
+            } catch (...) {
             }
             in_vise_tick = false;
 
-            ++g_script_bridge.total_ticks;
-            g_tick_count.store(g_script_bridge.total_ticks, std::memory_order_relaxed);
+            const uint64_t ticks =
+                g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            g_tick_count.store(ticks, std::memory_order_relaxed);
             g_script_bridge.next_tick = now + g_script_bridge.tick_interval;
         }
     }
-    g_script_bridge.in_dispatch.fetch_sub(1u, std::memory_order_acq_rel);
-    g_script_bridge.dispatch_lock.clear(std::memory_order_release);
 }
 
 std::string path_to_utf8(const std::filesystem::path& path)
@@ -1203,9 +1224,10 @@ private:
             }
 #endif
 
+            const uint32_t safe_tick_hz = std::max<uint32_t>(config.tick_hz, 1u);
             const auto tick_interval =
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double>(1.0 / static_cast<double>(config.tick_hz)));
+                    std::chrono::duration<double>(1.0 / static_cast<double>(safe_tick_hz)));
 
             vise::core::InlineHook script_hook{};
             bool using_script_thread_hook = false;
@@ -1219,17 +1241,18 @@ private:
                 g_script_bridge.active.store(false, std::memory_order_relaxed);
                 g_script_bridge.core = &core;
                 g_script_bridge.tick_interval = tick_interval;
-                g_script_bridge.total_ticks = 0u;
+                g_script_bridge.total_ticks.store(0u, std::memory_order_relaxed);
                 g_script_bridge.initialized_clock = false;
-                g_script_bridge.original_interp = nullptr;
+                g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
 
                 if (script_hook.install(target_addr,
                                         reinterpret_cast<void*>(&script_tick_detour),
                                         hook_cfg.prologue,
                                         hook_cfg.patch_len,
                                         &hook_error)) {
-                    g_script_bridge.original_interp =
-                        reinterpret_cast<Gta6ScriptInterpFn>(script_hook.trampoline());
+                    g_script_bridge.original_interp.store(
+                        reinterpret_cast<Gta6ScriptInterpFn>(script_hook.trampoline()),
+                        std::memory_order_release);
                     g_script_bridge.active.store(true, std::memory_order_release);
                     using_script_thread_hook = true;
                     log(VISE_LOG_INFO,
@@ -1238,6 +1261,7 @@ private:
                             " (rva=" + format_hex_u32(hook_cfg.rva) +
                             ", patch_len=" + std::to_string(hook_cfg.patch_len) + ")");
                 } else {
+                    g_script_bridge.core = nullptr;
                     log(VISE_LOG_WARN,
                         "script-thread inline hook skipped (" + hook_error +
                             "); using worker tick loop");
@@ -1251,15 +1275,18 @@ private:
 
                 g_script_bridge.active.store(false, std::memory_order_release);
                 const auto drain_deadline =
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
                 while (g_script_bridge.in_dispatch.load(std::memory_order_acquire) != 0u &&
                        std::chrono::steady_clock::now() < drain_deadline) {
                     std::this_thread::yield();
                 }
                 (void)script_hook.uninstall();
-                g_script_bridge.core = nullptr;
-                g_script_bridge.original_interp = nullptr;
-                total_ticks = g_script_bridge.total_ticks;
+                {
+                    std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
+                    g_script_bridge.core = nullptr;
+                }
+                g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
+                total_ticks = g_script_bridge.total_ticks.load(std::memory_order_relaxed);
                 log(VISE_LOG_INFO, "script-thread inline hook uninstalled");
             } else {
                 auto last_tick = std::chrono::steady_clock::now();
@@ -1317,6 +1344,11 @@ private:
             log(VISE_LOG_INFO, "vise_core worker stopped");
         } catch (...) {
             g_script_bridge.active.store(false, std::memory_order_release);
+            {
+                std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
+                g_script_bridge.core = nullptr;
+            }
+            g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
             log(VISE_LOG_ERROR, "unexpected exception in vise_core worker thread");
             g_luau_watch_active.store(0u, std::memory_order_relaxed);
             g_state.store(VISE_CORE_FAILED, std::memory_order_release);

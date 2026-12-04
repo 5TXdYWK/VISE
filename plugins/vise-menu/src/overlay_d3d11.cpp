@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cwchar>
+#include <mutex>
 #include <string>
 
 namespace vise_menu {
@@ -28,8 +30,26 @@ namespace {
 constexpr wchar_t kOverlayClassName[] = L"ViseMenuTransparentOverlayClass";
 constexpr std::chrono::milliseconds kInitialRepeatDelay{350};
 constexpr std::chrono::milliseconds kHeldRepeatInterval{75};
+constexpr std::int64_t kMinGameWindowWidth = 160;
+constexpr std::int64_t kMinGameWindowHeight = 120;
+
+std::mutex g_overlay_lifecycle_mutex;
 
 using Clock = std::chrono::steady_clock;
+
+bool is_process_foreground() noexcept {
+    const HWND fg = GetForegroundWindow();
+    if (!fg || !IsWindowVisible(fg) || IsIconic(fg)) {
+        return false;
+    }
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    return fg_pid != 0u && fg_pid == GetCurrentProcessId();
+}
+
+bool is_device_lost_hr(HRESULT hr) noexcept {
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET;
+}
 
 struct KeyState {
     bool was_down = false;
@@ -90,15 +110,7 @@ struct InputPoller {
             return;
         }
 
-        const HWND fg = GetForegroundWindow();
-        if (!fg) {
-            reset_all();
-            return;
-        }
-
-        DWORD fg_pid = 0;
-        GetWindowThreadProcessId(fg, &fg_pid);
-        if (fg_pid != GetCurrentProcessId()) {
+        if (!is_process_foreground()) {
             reset_all();
             return;
         }
@@ -161,19 +173,42 @@ BOOL CALLBACK enum_game_windows_proc(HWND hwnd, LPARAM lparam) {
     if (!ctx || hwnd == ctx->overlay_hwnd) {
         return TRUE;
     }
-    if (!IsWindowVisible(hwnd)) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
         return TRUE;
     }
 
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != ctx->pid) {
+    if (pid == 0u || pid != ctx->pid) {
         return TRUE;
     }
 
-    const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if ((ex_style & WS_EX_TOOLWINDOW) != 0) {
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if ((style & WS_CHILD) != 0) {
         return TRUE;
+    }
+
+    // Reject tool, layered, transparent, or non-activating helper/overlay windows
+    // (e.g. ReVIctory/Vesper helper windows or other in-process overlays).
+    const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    constexpr LONG_PTR kExcludedExStyles =
+        WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+    if ((ex_style & kExcludedExStyles) != 0) {
+        return TRUE;
+    }
+
+    // Ignore DWM-cloaked windows that still report IsWindowVisible() == TRUE.
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
+        cloaked != 0u) {
+        return TRUE;
+    }
+
+    wchar_t class_name[128]{};
+    if (GetClassNameW(hwnd, class_name, static_cast<int>(sizeof(class_name) / sizeof(class_name[0]))) > 0) {
+        if (std::wcscmp(class_name, kOverlayClassName) == 0) {
+            return TRUE;
+        }
     }
 
     RECT rc{};
@@ -182,7 +217,8 @@ BOOL CALLBACK enum_game_windows_proc(HWND hwnd, LPARAM lparam) {
     }
     const std::int64_t w = static_cast<std::int64_t>(rc.right - rc.left);
     const std::int64_t h = static_cast<std::int64_t>(rc.bottom - rc.top);
-    if (w < 64 || h < 64) {
+    if (w < kMinGameWindowWidth || h < kMinGameWindowHeight ||
+        w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
         return TRUE;
     }
     const std::int64_t area = w * h;
@@ -256,7 +292,8 @@ LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         case WM_ERASEBKGND:
             return 1;
         case WM_CLOSE:
-            DestroyWindow(hwnd);
+            // Defer DestroyWindow until after D3D11/ImGui shutdown in thread_main().
+            PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -275,6 +312,12 @@ struct D3D11State {
     UINT height = 0;
 
     bool create(HWND hwnd, UINT init_w, UINT init_h) {
+        if (!hwnd || init_w == 0 || init_h == 0 ||
+            init_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+            init_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+            return false;
+        }
+
         DXGI_SWAP_CHAIN_DESC sd{};
         sd.BufferCount = 2;
         sd.BufferDesc.Width = init_w;
@@ -282,7 +325,7 @@ struct D3D11State {
         sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         sd.BufferDesc.RefreshRate.Numerator = 60;
         sd.BufferDesc.RefreshRate.Denominator = 1;
-        sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+        sd.Flags = 0;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         sd.OutputWindow = hwnd;
         sd.SampleDesc.Count = 1;
@@ -331,9 +374,20 @@ struct D3D11State {
             return false;
         }
 
+        // Prevent DXGI from intercepting Alt+Enter or window-state transitions for our overlay.
+        IDXGIFactory* factory = nullptr;
+        if (SUCCEEDED(swap_chain->GetParent(IID_PPV_ARGS(&factory))) && factory) {
+            factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+            factory->Release();
+        }
+
         width = init_w;
         height = init_h;
-        return create_rtv();
+        if (!create_rtv()) {
+            release();
+            return false;
+        }
+        return true;
     }
 
     bool create_rtv() {
@@ -358,8 +412,11 @@ struct D3D11State {
         }
     }
 
-    bool resize(UINT new_w, UINT new_h) {
-        if (!swap_chain || new_w == 0 || new_h == 0) {
+    bool resize(UINT new_w, UINT new_h, bool& out_device_lost) {
+        out_device_lost = false;
+        if (!swap_chain || !context || !device || new_w == 0 || new_h == 0 ||
+            new_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+            new_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
             return false;
         }
         if (new_w == width && new_h == height && rtv != nullptr) {
@@ -369,14 +426,23 @@ struct D3D11State {
         release_rtv();
         const HRESULT hr = swap_chain->ResizeBuffers(0, new_w, new_h, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
         if (FAILED(hr)) {
+            out_device_lost = is_device_lost_hr(hr) ||
+                              is_device_lost_hr(device->GetDeviceRemovedReason());
             return false;
         }
         width = new_w;
         height = new_h;
-        return create_rtv();
+        if (!create_rtv()) {
+            out_device_lost = is_device_lost_hr(device->GetDeviceRemovedReason());
+            return false;
+        }
+        return true;
     }
 
     void release() noexcept {
+        if (context) {
+            context->OMSetRenderTargets(0, nullptr, nullptr);
+        }
         release_rtv();
         if (swap_chain) {
             swap_chain->Release();
@@ -410,9 +476,14 @@ bool OverlayD3D11::start(MenuUi* ui,
         return false;
     }
 
-    bool expected = false;
-    if (!running_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    std::lock_guard<std::mutex> lk(g_overlay_lifecycle_mutex);
+    if (running_.load(std::memory_order_acquire)) {
         return false;
+    }
+
+    // Reap any previously finished worker thread before spawning a new one.
+    if (worker_.joinable()) {
+        worker_.join();
     }
 
     ui_ = ui;
@@ -420,14 +491,21 @@ bool OverlayD3D11::start(MenuUi* ui,
     on_quick_waypoint_ = std::move(on_quick_waypoint);
     stop_requested_.store(false, std::memory_order_release);
     overlay_hwnd_.store(0, std::memory_order_release);
+    running_.store(true, std::memory_order_release);
 
-    worker_ = std::thread([this]() {
-        thread_main();
-    });
+    try {
+        worker_ = std::thread([this]() {
+            thread_main();
+        });
+    } catch (...) {
+        running_.store(false, std::memory_order_release);
+        return false;
+    }
     return true;
 }
 
 void OverlayD3D11::stop() {
+    std::lock_guard<std::mutex> lk(g_overlay_lifecycle_mutex);
     stop_requested_.store(true, std::memory_order_release);
 
     const HWND hwnd = reinterpret_cast<HWND>(overlay_hwnd_.load(std::memory_order_acquire));
@@ -436,7 +514,11 @@ void OverlayD3D11::stop() {
     }
 
     if (worker_.joinable()) {
-        worker_.join();
+        if (worker_.get_id() == std::this_thread::get_id()) {
+            worker_.detach();
+        } else {
+            worker_.join();
+        }
     }
 
     overlay_hwnd_.store(0, std::memory_order_release);
@@ -444,6 +526,11 @@ void OverlayD3D11::stop() {
 }
 
 void OverlayD3D11::thread_main() {
+    if (stop_requested_.load(std::memory_order_acquire)) {
+        running_.store(false, std::memory_order_release);
+        return;
+    }
+
     HINSTANCE hinst = GetModuleHandleW(nullptr);
 
     WNDCLASSEXW wc{};
@@ -482,13 +569,24 @@ void OverlayD3D11::thread_main() {
 
     overlay_hwnd_.store(reinterpret_cast<std::uintptr_t>(hwnd), std::memory_order_release);
 
+    if (stop_requested_.load(std::memory_order_acquire)) {
+        overlay_hwnd_.store(0, std::memory_order_release);
+        DestroyWindow(hwnd);
+        if (registered_class) {
+            UnregisterClassW(kOverlayClassName, hinst);
+        }
+        running_.store(false, std::memory_order_release);
+        return;
+    }
+
     // Enable per-pixel alpha composition via DWM.
     SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 255, LWA_ALPHA);
     const MARGINS margins{-1, -1, -1, -1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
 
     D3D11State d3d{};
-    if (!d3d.create(hwnd, 1280, 720)) {
+    if (!d3d.create(hwnd, 1280, 720) || stop_requested_.load(std::memory_order_acquire)) {
+        d3d.release();
         overlay_hwnd_.store(0, std::memory_order_release);
         DestroyWindow(hwnd);
         if (registered_class) {
@@ -534,17 +632,25 @@ void OverlayD3D11::thread_main() {
         title_font = bold_font;
     }
 
-    ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(d3d.device, d3d.context);
+    bool imgui_win32_inited = false;
+    bool imgui_dx11_inited = false;
+    if (!stop_requested_.load(std::memory_order_acquire)) {
+        imgui_win32_inited = ImGui_ImplWin32_Init(hwnd);
+        if (imgui_win32_inited) {
+            imgui_dx11_inited = ImGui_ImplDX11_Init(d3d.device, d3d.context);
+        }
+    }
 
     InputPoller input{};
     HWND target_hwnd = nullptr;
     RECT last_rect{0, 0, 0, 0};
     bool overlay_visible = false;
+    bool device_lost = false;
     auto last_frame_time = Clock::now();
     auto last_window_scan = Clock::time_point{};
+    auto next_device_retry = Clock::time_point{};
 
-    bool quit = false;
+    bool quit = !(imgui_win32_inited && imgui_dx11_inited);
     while (!quit && !stop_requested_.load(std::memory_order_acquire)) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -565,7 +671,7 @@ void OverlayD3D11::thread_main() {
 
         // Track the game process's primary visible non-overlay window.
         if (!target_hwnd || !IsWindow(target_hwnd) || !IsWindowVisible(target_hwnd) ||
-            (now - last_window_scan) > std::chrono::milliseconds(500)) {
+            IsIconic(target_hwnd) || (now - last_window_scan) > std::chrono::milliseconds(500)) {
             target_hwnd = find_game_window(hwnd);
             last_window_scan = now;
         }
@@ -573,6 +679,7 @@ void OverlayD3D11::thread_main() {
         RECT target_rect{};
         const bool target_ready = target_hwnd && IsWindow(target_hwnd) &&
                                   IsWindowVisible(target_hwnd) && !IsIconic(target_hwnd) &&
+                                  is_process_foreground() &&
                                   get_client_screen_rect(target_hwnd, target_rect);
 
         if (!target_ready) {
@@ -587,8 +694,22 @@ void OverlayD3D11::thread_main() {
 
         const int target_x = target_rect.left;
         const int target_y = target_rect.top;
-        const UINT target_w = static_cast<UINT>(target_rect.right - target_rect.left);
-        const UINT target_h = static_cast<UINT>(target_rect.bottom - target_rect.top);
+        const std::int64_t raw_w = static_cast<std::int64_t>(target_rect.right) - target_rect.left;
+        const std::int64_t raw_h = static_cast<std::int64_t>(target_rect.bottom) - target_rect.top;
+        if (raw_w <= 0 || raw_h <= 0 ||
+            raw_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+            raw_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+            if (overlay_visible) {
+                ShowWindow(hwnd, SW_HIDE);
+                overlay_visible = false;
+            }
+            input.reset_all();
+            Sleep(16);
+            continue;
+        }
+
+        const UINT target_w = static_cast<UINT>(raw_w);
+        const UINT target_h = static_cast<UINT>(raw_h);
 
         const bool rect_changed = (target_rect.left != last_rect.left) ||
                                   (target_rect.top != last_rect.top) ||
@@ -611,11 +732,53 @@ void OverlayD3D11::thread_main() {
             last_rect = target_rect;
         }
 
-        if (target_w != d3d.width || target_h != d3d.height) {
-            if (!d3d.resize(target_w, target_h)) {
+        // Recover cleanly after DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET
+        // (e.g. fullscreen Alt+Tab, display mode switch, or GPU TDR).
+        if (device_lost) {
+            if (now < next_device_retry) {
                 Sleep(16);
                 continue;
             }
+            if (d3d.create(hwnd, target_w, target_h)) {
+                imgui_dx11_inited = ImGui_ImplDX11_Init(d3d.device, d3d.context);
+                if (imgui_dx11_inited) {
+                    device_lost = false;
+                } else {
+                    d3d.release();
+                    next_device_retry = now + std::chrono::milliseconds(250);
+                    Sleep(16);
+                    continue;
+                }
+            } else {
+                next_device_retry = now + std::chrono::milliseconds(250);
+                Sleep(16);
+                continue;
+            }
+        }
+
+        if (target_w != d3d.width || target_h != d3d.height || d3d.rtv == nullptr) {
+            bool resize_device_lost = false;
+            if (!d3d.resize(target_w, target_h, resize_device_lost)) {
+                if (resize_device_lost) {
+                    if (imgui_dx11_inited) {
+                        ImGui_ImplDX11_Shutdown();
+                        imgui_dx11_inited = false;
+                    }
+                    d3d.release();
+                    device_lost = true;
+                    next_device_retry = now + std::chrono::milliseconds(100);
+                }
+                Sleep(16);
+                continue;
+            }
+        }
+
+        RECT ov_client{};
+        if (!GetClientRect(hwnd, &ov_client) ||
+            ov_client.right <= ov_client.left || ov_client.bottom <= ov_client.top ||
+            d3d.rtv == nullptr || d3d.context == nullptr || d3d.swap_chain == nullptr) {
+            Sleep(16);
+            continue;
         }
 
         input.tick(ui_, on_quick_waypoint_);
@@ -652,12 +815,29 @@ void OverlayD3D11::thread_main() {
         d3d.context->ClearRenderTargetView(d3d.rtv, clear_col);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-        d3d.swap_chain->Present(1, 0);
+        const HRESULT present_hr = d3d.swap_chain->Present(1, 0);
+        if (is_device_lost_hr(present_hr)) {
+            if (imgui_dx11_inited) {
+                ImGui_ImplDX11_Shutdown();
+                imgui_dx11_inited = false;
+            }
+            d3d.release();
+            device_lost = true;
+            next_device_retry = Clock::now() + std::chrono::milliseconds(100);
+        } else if (present_hr == DXGI_STATUS_OCCLUDED) {
+            Sleep(16);
+        }
     }
 
-    ImGui_ImplDX11_Shutdown();
-    ImGui_ImplWin32_Shutdown();
-    ImGui::DestroyContext(ctx);
+    if (imgui_dx11_inited) {
+        ImGui_ImplDX11_Shutdown();
+    }
+    if (imgui_win32_inited) {
+        ImGui_ImplWin32_Shutdown();
+    }
+    if (ctx) {
+        ImGui::DestroyContext(ctx);
+    }
     d3d.release();
 
     overlay_hwnd_.store(0, std::memory_order_release);

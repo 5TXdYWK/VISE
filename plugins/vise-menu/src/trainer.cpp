@@ -15,8 +15,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
 
 namespace vise_menu {
 
@@ -331,7 +333,115 @@ constexpr std::array<float, 24> kWaypointSweepZ = {
 }
 
 [[nodiscard]] bool key_down(int vk) noexcept {
+    if (vk <= 0 || vk > 255) {
+        return false;
+    }
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+
+// Per-Trainer script-thread entity-tracking state (keeps Trainer ABI/header stable).
+struct TrainerRuntimeExt {
+    vise::NativeHandle noclip_entity{};
+    vise::NativeHandle invisible_ped{};
+    vise::NativeHandle no_gravity_ped{};
+    vise::NativeHandle no_gravity_veh{};
+    vise::NativeHandle god_mode_ped{};
+    vise::NativeHandle god_mode_veh{};
+    vise::NativeHandle no_ragdoll_ped{};
+    vise::NativeHandle inf_stamina_ped{};
+    vise::NativeHandle proofs_ped{};
+    vise::NativeHandle fast_run_ped{};
+    vise::NativeHandle top_speed_veh{};
+
+    void clear_all() noexcept {
+        *this = TrainerRuntimeExt{};
+    }
+
+    void clear_vehicle_refs(vise::NativeHandle veh) noexcept {
+        if (!veh.valid()) {
+            return;
+        }
+        if (handles_equal(noclip_entity, veh)) noclip_entity = {};
+        if (handles_equal(no_gravity_veh, veh)) no_gravity_veh = {};
+        if (handles_equal(god_mode_veh, veh)) god_mode_veh = {};
+        if (handles_equal(top_speed_veh, veh)) top_speed_veh = {};
+    }
+};
+
+std::mutex g_trainer_ext_mutex;
+std::unordered_map<const Trainer*, std::unique_ptr<TrainerRuntimeExt>> g_trainer_exts;
+
+TrainerRuntimeExt& runtime_ext(const Trainer* self) {
+    std::lock_guard<std::mutex> lk(g_trainer_ext_mutex);
+    auto& slot = g_trainer_exts[self];
+    if (!slot) {
+        slot = std::make_unique<TrainerRuntimeExt>();
+    }
+    return *slot;
+}
+
+void reset_runtime_ext(const Trainer* self) {
+    std::lock_guard<std::mutex> lk(g_trainer_ext_mutex);
+    auto it = g_trainer_exts.find(self);
+    if (it != g_trainer_exts.end() && it->second) {
+        it->second->clear_all();
+    }
+}
+
+void erase_runtime_ext(const Trainer* self) {
+    std::lock_guard<std::mutex> lk(g_trainer_ext_mutex);
+    g_trainer_exts.erase(self);
+}
+
+void restore_entity_noclip_state(const natives::Invoker& inv, vise::NativeHandle ent) noexcept {
+    if (!inv.ready() || !ent.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ent)) {
+        return;
+    }
+    inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ent, false);
+    inv.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, ent, true, true);
+    inv.call<void>(natives::hash::SET_ENTITY_COLLISION, ent, true, true, true);
+    inv.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, vise::Vec3{0.0f, 0.0f, 0.0f});
+}
+
+void restore_ped_visibility_state(const natives::Invoker& inv, vise::NativeHandle ped) noexcept {
+    if (!inv.ready() || !ped.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        return;
+    }
+    inv.call<void>(natives::hash::SET_ENTITY_VISIBLE, ped, true);
+    inv.call<void>(natives::hash::RESET_ENTITY_ALPHA, ped);
+}
+
+void restore_ped_gravity_state(const natives::Invoker& inv, vise::NativeHandle ped) noexcept {
+    if (!inv.ready() || !ped.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        return;
+    }
+    inv.call<void>(natives::hash::SET_PED_GRAVITY, ped, true);
+    inv.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ped, true);
+}
+
+void restore_veh_gravity_state(const natives::Invoker& inv, vise::NativeHandle veh) noexcept {
+    if (!inv.ready() || !veh.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, veh)) {
+        return;
+    }
+    inv.call<void>(natives::hash::SET_VEHICLE_GRAVITY, veh, true);
+    inv.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, veh, true);
+}
+
+bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_text) {
+    constexpr std::uintmax_t kMaxConfigBytes = 1024u * 1024u;
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz > kMaxConfigBytes) {
+        return false;
+    }
+    std::ifstream ifs(path);
+    if (!ifs) {
+        return false;
+    }
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    out_text = ss.str();
+    return true;
 }
 
 [[nodiscard]] vise::Vec3 cam_rot_to_forward(vise::Vec3 rot_deg) noexcept {
@@ -389,7 +499,7 @@ constexpr std::array<float, 24> kWaypointSweepZ = {
     }
     char* end_ptr = nullptr;
     const double v = std::strtod(json.c_str() + pos, &end_ptr);
-    if (end_ptr == json.c_str() + pos) {
+    if (end_ptr == json.c_str() + pos || !std::isfinite(v)) {
         return false;
     }
     out = v;
@@ -438,10 +548,11 @@ constexpr std::array<float, 24> kWaypointSweepZ = {
 }
 
 [[nodiscard]] MenuSettings sanitize_settings(MenuSettings s) noexcept {
+    const MenuSettings defaults{};
     s.theme = std::clamp(s.theme, 0, static_cast<int>(ThemeId::Count) - 1);
-    s.width = std::clamp(s.width, 0.18f, 0.30f);
-    s.pos_x = std::clamp(s.pos_x, 0.01f, 0.75f);
-    s.pos_y = std::clamp(s.pos_y, 0.01f, 0.40f);
+    s.width = std::isfinite(s.width) ? std::clamp(s.width, 0.18f, 0.30f) : defaults.width;
+    s.pos_x = std::isfinite(s.pos_x) ? std::clamp(s.pos_x, 0.01f, 0.75f) : defaults.pos_x;
+    s.pos_y = std::isfinite(s.pos_y) ? std::clamp(s.pos_y, 0.01f, 0.40f) : defaults.pos_y;
     const bool valid_vk = std::find(kToggleKeyVks.begin(), kToggleKeyVks.end(), s.toggle_vk) != kToggleKeyVks.end();
     if (!valid_vk) {
         s.toggle_vk = VK_F4;
@@ -544,6 +655,7 @@ Trainer::Trainer() = default;
 
 Trainer::~Trainer() {
     clear_crash_guard();
+    erase_runtime_ext(this);
 }
 
 void Trainer::attach_host(const vise_host_api_v1* host) {
@@ -551,6 +663,7 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     inv_.bind(host);
     shutting_down_.store(false, std::memory_order_release);
     uptime_seconds_ = 0.0;
+    reset_runtime_ext(this);
     load_saved_locations();
 }
 
@@ -560,6 +673,14 @@ void Trainer::detach_host() {
         std::lock_guard<std::mutex> lk(queue_mutex_);
         action_queue_.clear();
     }
+    pending_spawn_ = {};
+    pending_ped_swap_ = {};
+    pending_wp_ = {};
+    noclip_target_ = {};
+    noclip_has_pos_ = false;
+    last_veh_handle_ = {};
+    last_spawned_veh_ = {};
+    reset_runtime_ext(this);
     inv_.bind(nullptr);
     host_ = nullptr;
     clear_crash_guard();
@@ -602,12 +723,12 @@ void Trainer::notify(std::string msg) {
 
 bool Trainer::is_game_foreground() const noexcept {
     HWND fg = GetForegroundWindow();
-    if (fg == nullptr) {
+    if (fg == nullptr || !IsWindowVisible(fg) || IsIconic(fg)) {
         return false;
     }
     DWORD fg_pid = 0;
     GetWindowThreadProcessId(fg, &fg_pid);
-    return fg_pid == GetCurrentProcessId();
+    return fg_pid != 0u && fg_pid == GetCurrentProcessId();
 }
 
 vise::NativeHandle Trainer::get_player_ped() const noexcept {
@@ -671,6 +792,27 @@ void Trainer::on_script_tick(double dt_seconds) {
 
     const auto ped = get_player_ped();
     if (!ped.valid()) {
+        // Still expire pending async model requests so loading screens / respawns
+        // never leak REQUEST_MODEL references.
+        if (pending_spawn_.phase != SpawnPhase::Idle) {
+            pending_spawn_.elapsed_sec += dt;
+            const double limit = (pending_spawn_.phase == SpawnPhase::WaitingModel) ? 5.0 : 3.0;
+            if (pending_spawn_.elapsed_sec > limit) {
+                if (pending_spawn_.model_hash != 0u) {
+                    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+                }
+                pending_spawn_ = {};
+            }
+        }
+        if (pending_ped_swap_.active) {
+            pending_ped_swap_.elapsed_sec += dt;
+            if (pending_ped_swap_.elapsed_sec > 5.0) {
+                if (pending_ped_swap_.model_hash != 0u) {
+                    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
+                }
+                pending_ped_swap_ = {};
+            }
+        }
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         hud_.natives_ready = true;
         hud_.in_vehicle = false;
@@ -688,27 +830,52 @@ void Trainer::on_script_tick(double dt_seconds) {
 }
 
 void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped) {
+    auto& ext = runtime_ext(this);
     if (!inv_.ready()) {
+        ext.noclip_entity = {};
+        noclip_target_ = {};
+        noclip_has_pos_ = false;
         return;
     }
-    auto restore_entity = [&](vise::NativeHandle ent) {
-        if (!ent.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ent)) {
+
+    // Collect every distinct entity that may have been frozen/collision-disabled:
+    // the tracked noclip_entity, legacy noclip_target_, explicit target, current ped,
+    // and current player vehicle.
+    std::array<vise::NativeHandle, 5> candidates{};
+    std::size_t count = 0u;
+    auto push_unique = [&](vise::NativeHandle ent) {
+        if (!ent.valid()) {
             return;
         }
-        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ent, false);
-        inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, ent, true, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, ent, true, true, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, vise::Vec3{0.0f, 0.0f, 0.0f});
+        for (std::size_t i = 0u; i < count; ++i) {
+            if (handles_equal(candidates[i], ent)) {
+                return;
+            }
+        }
+        if (count < candidates.size()) {
+            candidates[count++] = ent;
+        }
     };
-    restore_entity(target);
-    if (!handles_equal(target, ped)) {
-        restore_entity(ped);
+
+    push_unique(ext.noclip_entity);
+    push_unique(noclip_target_);
+    push_unique(target);
+    push_unique(ped);
+    if (ped.valid()) {
+        push_unique(get_player_vehicle(ped));
     }
+
+    for (std::size_t i = 0u; i < count; ++i) {
+        restore_entity_noclip_state(inv_, candidates[i]);
+    }
+
+    ext.noclip_entity = {};
     noclip_target_ = {};
     noclip_has_pos_ = false;
 }
 
 void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
+    auto& ext = runtime_ext(this);
     bool noclip_enabled = false;
     float noclip_speed = 35.0f;
     {
@@ -720,16 +887,30 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     const auto target = get_move_target(ped);
 
     if (!noclip_enabled) {
-        if (prev_noclip_) {
-            stop_noclip_unconditionally(noclip_target_.valid() ? noclip_target_ : target, ped);
+        if (prev_noclip_ || noclip_target_.valid() || ext.noclip_entity.valid()) {
+            stop_noclip_unconditionally(target, ped);
             prev_noclip_ = false;
         }
         return;
     }
 
-    // If the player entered/exited a vehicle mid-noclip, restore the previous entity cleanly.
-    if (prev_noclip_ && noclip_target_.valid() && !handles_equal(noclip_target_, target)) {
-        stop_noclip_unconditionally(noclip_target_, ped);
+    // Do not fight an active waypoint ground-Z sweep while probing terrain.
+    if (pending_wp_.active) {
+        return;
+    }
+
+    // If the player entered/exited a vehicle or swapped ped mid-noclip, IMMEDIATELY
+    // unfreeze + restore collision on the OLD entity before freezing the new one.
+    const vise::NativeHandle tracked = ext.noclip_entity.valid() ? ext.noclip_entity : noclip_target_;
+    if (tracked.valid() && !handles_equal(tracked, target)) {
+        restore_entity_noclip_state(inv_, tracked);
+        if (noclip_target_.valid() && !handles_equal(noclip_target_, tracked) &&
+            !handles_equal(noclip_target_, target)) {
+            restore_entity_noclip_state(inv_, noclip_target_);
+        }
+        ext.noclip_entity = {};
+        noclip_target_ = {};
+        noclip_has_pos_ = false;
     }
 
     if (!prev_noclip_ || !noclip_has_pos_) {
@@ -737,6 +918,7 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         noclip_has_pos_ = true;
     }
 
+    ext.noclip_entity = target;
     noclip_target_ = target;
     prev_noclip_ = true;
 
@@ -790,6 +972,7 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
 }
 
 void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
+    auto& ext = runtime_ext(this);
     SelfState st{};
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
@@ -798,10 +981,20 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
 
     // God mode
     if (st.god_mode) {
+        if (ext.god_mode_ped.valid() && !handles_equal(ext.god_mode_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
+        }
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, true);
+        ext.god_mode_ped = ped;
         prev_god_mode_ = true;
-    } else if (prev_god_mode_) {
+    } else if (prev_god_mode_ || ext.god_mode_ped.valid()) {
+        if (ext.god_mode_ped.valid() && !handles_equal(ext.god_mode_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
+        }
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
+        ext.god_mode_ped = {};
         prev_god_mode_ = false;
     }
 
@@ -823,47 +1016,97 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         (st.fireproof      ? kProofFire      : 0u) |
         (st.explosionproof ? kProofExplosion : 0u) |
         (st.meleeproof     ? kProofMelee     : 0u);
-    if (proofs_mask != 0u || proofs_mask != last_proofs_mask_) {
+    if (proofs_mask != 0u) {
+        if (ext.proofs_ped.valid() && !handles_equal(ext.proofs_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.proofs_ped)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ext.proofs_ped, static_cast<uint32_t>(0u), false);
+        }
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ped, proofs_mask, false);
+        ext.proofs_ped = ped;
         last_proofs_mask_ = proofs_mask;
+    } else if (last_proofs_mask_ != 0u || ext.proofs_ped.valid()) {
+        if (ext.proofs_ped.valid() && !handles_equal(ext.proofs_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.proofs_ped)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ext.proofs_ped, static_cast<uint32_t>(0u), false);
+        }
+        inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ped, static_cast<uint32_t>(0u), false);
+        ext.proofs_ped = {};
+        last_proofs_mask_ = 0u;
     }
 
     // No ragdoll
     if (st.no_ragdoll) {
+        if (ext.no_ragdoll_ped.valid() && !handles_equal(ext.no_ragdoll_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_ragdoll_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ext.no_ragdoll_ped, true);
+        }
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, false);
+        ext.no_ragdoll_ped = ped;
         prev_no_ragdoll_ = true;
-    } else if (prev_no_ragdoll_) {
+    } else if (prev_no_ragdoll_ || ext.no_ragdoll_ped.valid()) {
+        if (ext.no_ragdoll_ped.valid() && !handles_equal(ext.no_ragdoll_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_ragdoll_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ext.no_ragdoll_ped, true);
+        }
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, true);
+        ext.no_ragdoll_ped = {};
         prev_no_ragdoll_ = false;
     }
 
-    // Invisible (SET_ENTITY_VISIBLE + SET_ENTITY_ALPHA; cleanly restored on OFF)
+    // Invisible (track invisible_ped explicitly so toggling OFF or swapping ped model always restores)
     if (st.invisible) {
+        if (ext.invisible_ped.valid() && !handles_equal(ext.invisible_ped, ped)) {
+            restore_ped_visibility_state(inv_, ext.invisible_ped);
+        }
         inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE, ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_ALPHA, ped, static_cast<int32_t>(0), false);
+        ext.invisible_ped = ped;
         prev_invisible_ = true;
-    } else if (prev_invisible_) {
-        inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE, ped, true);
-        inv_.call<void>(natives::hash::RESET_ENTITY_ALPHA, ped);
+    } else if (prev_invisible_ || ext.invisible_ped.valid()) {
+        if (ext.invisible_ped.valid() && !handles_equal(ext.invisible_ped, ped)) {
+            restore_ped_visibility_state(inv_, ext.invisible_ped);
+        }
+        restore_ped_visibility_state(inv_, ped);
+        ext.invisible_ped = {};
         prev_invisible_ = false;
     }
 
     // Fast run multiplier
     if (st.fast_run_mult > 1.01f) {
+        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
+        }
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, st.fast_run_mult);
+        ext.fast_run_ped = ped;
         last_fast_run_mult_ = st.fast_run_mult;
-    } else if (last_fast_run_mult_ > 1.01f) {
+    } else if (last_fast_run_mult_ > 1.01f || ext.fast_run_ped.valid()) {
+        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
+        }
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, 1.0f);
+        ext.fast_run_ped = {};
         last_fast_run_mult_ = 1.0f;
     }
 
     // Infinite stamina
     if (st.infinite_stamina) {
+        if (ext.inf_stamina_ped.valid() && !handles_equal(ext.inf_stamina_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_stamina_ped)) {
+            inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ext.inf_stamina_ped, 1.0f);
+        }
         inv_.call<void>(natives::hash::RESTORE_PED_STAMINA, ped, 100.0f);
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 0.0f);
+        ext.inf_stamina_ped = ped;
         prev_inf_stamina_ = true;
-    } else if (prev_inf_stamina_) {
+    } else if (prev_inf_stamina_ || ext.inf_stamina_ped.valid()) {
+        if (ext.inf_stamina_ped.valid() && !handles_equal(ext.inf_stamina_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_stamina_ped)) {
+            inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ext.inf_stamina_ped, 1.0f);
+        }
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 1.0f);
+        ext.inf_stamina_ped = {};
         prev_inf_stamina_ = false;
     }
 
@@ -882,8 +1125,12 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     }
 
     if (st.low_gravity) {
+        if (ext.no_gravity_ped.valid() && !handles_equal(ext.no_gravity_ped, ped)) {
+            restore_ped_gravity_state(inv_, ext.no_gravity_ped);
+        }
         inv_.call<void>(natives::hash::SET_PED_GRAVITY, ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ped, false);
+        ext.no_gravity_ped = ped;
         prev_low_gravity_ = true;
 
         if (!in_veh && !st.noclip && space_now) {
@@ -891,9 +1138,12 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
             vel.z = std::clamp(vel.z + 14.0f * static_cast<float>(dt), 2.8f, 9.5f);
             inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ped, vel);
         }
-    } else if (prev_low_gravity_) {
-        inv_.call<void>(natives::hash::SET_PED_GRAVITY, ped, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ped, true);
+    } else if (prev_low_gravity_ || ext.no_gravity_ped.valid()) {
+        if (ext.no_gravity_ped.valid() && !handles_equal(ext.no_gravity_ped, ped)) {
+            restore_ped_gravity_state(inv_, ext.no_gravity_ped);
+        }
+        restore_ped_gravity_state(inv_, ped);
+        ext.no_gravity_ped = {};
         prev_low_gravity_ = false;
     }
 
@@ -933,6 +1183,7 @@ void Trainer::apply_wanted_tick(vise::NativeHandle ped) {
 }
 
 void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
+    auto& ext = runtime_ext(this);
     VehicleState vst{};
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
@@ -940,17 +1191,47 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
     }
 
     const auto veh = get_player_vehicle(ped);
+
+    // Restore tracked vehicle gravity / god mode even if the player has already
+    // exited the vehicle when toggling OFF.
+    if (!vst.no_gravity && (prev_veh_no_grav_ || ext.no_gravity_veh.valid())) {
+        if (ext.no_gravity_veh.valid() && !handles_equal(ext.no_gravity_veh, veh)) {
+            restore_veh_gravity_state(inv_, ext.no_gravity_veh);
+        }
+        if (veh.valid()) {
+            restore_veh_gravity_state(inv_, veh);
+        }
+        ext.no_gravity_veh = {};
+        prev_veh_no_grav_ = false;
+    }
+
+    if (!vst.god_mode && (prev_veh_god_ || ext.god_mode_veh.valid())) {
+        if (ext.god_mode_veh.valid() && !handles_equal(ext.god_mode_veh, veh) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
+        }
+        if (veh.valid()) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, false);
+        }
+        ext.god_mode_veh = {};
+        prev_veh_god_ = false;
+    }
+
     if (!veh.valid()) {
         last_veh_handle_ = {};
         return;
     }
 
-    const bool switched_veh = !handles_equal(veh, last_veh_handle_);
     last_veh_handle_ = veh;
 
     // Vehicle God Mode
     if (vst.god_mode) {
+        if (ext.god_mode_veh.valid() && !handles_equal(ext.god_mode_veh, veh) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
+        }
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, true);
+        ext.god_mode_veh = veh;
         prev_veh_god_ = true;
         veh_repair_timer_ += dt;
         if (veh_repair_timer_ >= 0.5) {
@@ -958,9 +1239,6 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
             inv_.call<void>(natives::hash::SET_VEHICLE_FIXED, veh);
             inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1000.0f);
         }
-    } else if (prev_veh_god_) {
-        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, false);
-        prev_veh_god_ = false;
     }
 
     // Bulletproof tyres
@@ -987,20 +1265,24 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         }
     }
 
-    // Vehicle No Gravity
+    // Vehicle No Gravity (track no_gravity_veh explicitly so switching or toggling OFF restores)
     if (vst.no_gravity) {
+        if (ext.no_gravity_veh.valid() && !handles_equal(ext.no_gravity_veh, veh)) {
+            restore_veh_gravity_state(inv_, ext.no_gravity_veh);
+        }
         inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, veh, false);
         inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, veh, false);
+        ext.no_gravity_veh = veh;
         prev_veh_no_grav_ = true;
-    } else if (prev_veh_no_grav_) {
-        inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, veh, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, veh, true);
-        prev_veh_no_grav_ = false;
     }
 
     // Top speed multiplier
-    if (vst.top_speed_mult > 1.01f || switched_veh) {
+    if (vst.top_speed_mult > 1.01f) {
         inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, veh, vst.top_speed_mult);
+        ext.top_speed_veh = veh;
+    } else if (ext.top_speed_veh.valid() && handles_equal(ext.top_speed_veh, veh)) {
+        inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, veh, 1.0f);
+        ext.top_speed_veh = {};
     }
 
     // Horn Boost ('E' key smooth forward acceleration while driving)
@@ -1154,29 +1436,36 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
     if (pending_spawn_.phase == SpawnPhase::Idle) {
         return;
     }
+    auto& ext = runtime_ext(this);
     pending_spawn_.elapsed_sec += dt;
 
     if (pending_spawn_.phase == SpawnPhase::WaitingModel) {
         if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_spawn_.model_hash)) {
             if (pending_spawn_.elapsed_sec > 5.0) {
-                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+                if (pending_spawn_.model_hash != 0u) {
+                    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+                }
                 notify("Timed out loading " + pending_spawn_.display_name);
                 pending_spawn_ = {};
             }
             return;
         }
 
-        const auto ped_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
-        const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
-        const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+        const auto cur_veh = get_player_vehicle(ped);
+        const auto anchor = cur_veh.valid() ? cur_veh : ped;
+        const float forward_offset = cur_veh.valid() ? 8.5f : 5.0f;
+
+        const auto anchor_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, anchor, false);
+        const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, anchor);
+        const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, anchor);
 
         pending_spawn_.spawn_pos = {
-            ped_pos.x + fwd.x * 5.0f,
-            ped_pos.y + fwd.y * 5.0f,
-            ped_pos.z + 0.5f,
+            anchor_pos.x + fwd.x * forward_offset,
+            anchor_pos.y + fwd.y * forward_offset,
+            anchor_pos.z + 0.5f,
         };
         pending_spawn_.spawn_heading = hdg;
-        pending_spawn_.prev_ped_veh = get_player_vehicle(ped);
+        pending_spawn_.prev_ped_veh = cur_veh;
 
         // Verified 14-cell CREATE_VEHICLE_ASYNC (0xE964952958DEF7B3) call frame:
         //   +0x00 (cell 0):    u64 MurmurHash3-64 modelHash
@@ -1202,7 +1491,14 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
         nc.push_u64(0u);
         nc.push_u64(0u);
         nc.push_i32(0);
-        inv_.call_raw(natives::hash::CREATE_VEHICLE_ASYNC, nc);
+        if (!inv_.call_raw(natives::hash::CREATE_VEHICLE_ASYNC, nc)) {
+            if (pending_spawn_.model_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+            }
+            notify("Failed to spawn " + pending_spawn_.display_name);
+            pending_spawn_ = {};
+            return;
+        }
 
         pending_spawn_.phase = SpawnPhase::FindingVehicle;
         pending_spawn_.elapsed_sec = 0.0;
@@ -1244,26 +1540,51 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
                 inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, found, false);
             }
             if (spawn_inside) {
+                const auto cur_veh = get_player_vehicle(ped);
+                if (cur_veh.valid() && !handles_equal(cur_veh, found)) {
+                    // Cleanly unfreeze/restore old vehicle if noclip was attached to it,
+                    // then detach ped tasks before warping into the new driver seat.
+                    if (handles_equal(ext.noclip_entity, cur_veh) || handles_equal(noclip_target_, cur_veh)) {
+                        restore_entity_noclip_state(inv_, cur_veh);
+                        ext.noclip_entity = {};
+                        noclip_target_ = {};
+                        noclip_has_pos_ = false;
+                    }
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                }
                 inv_.call<void>(natives::hash::SET_PED_INTO_VEHICLE, ped, found, static_cast<int32_t>(-1));
                 inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_ON, found, true, true, false);
             }
 
+            const auto active_veh_after = get_player_vehicle(ped);
             if (delete_prev && last_spawned_veh_.valid() &&
                 !handles_equal(last_spawned_veh_, found) &&
+                !handles_equal(last_spawned_veh_, active_veh_after) &&
                 inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, last_spawned_veh_)) {
+                if (handles_equal(ext.noclip_entity, last_spawned_veh_) ||
+                    handles_equal(noclip_target_, last_spawned_veh_)) {
+                    restore_entity_noclip_state(inv_, last_spawned_veh_);
+                    noclip_target_ = {};
+                    noclip_has_pos_ = false;
+                }
+                ext.clear_vehicle_refs(last_spawned_veh_);
                 inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, last_spawned_veh_, true, true);
                 inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, last_spawned_veh_);
             }
 
             last_spawned_veh_ = found;
-            inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+            if (pending_spawn_.model_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+            }
             notify("Spawned " + pending_spawn_.display_name);
             pending_spawn_ = {};
             return;
         }
 
         if (pending_spawn_.elapsed_sec > 3.0) {
-            inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+            if (pending_spawn_.model_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+            }
             notify("Spawn requested: " + pending_spawn_.display_name);
             pending_spawn_ = {};
         }
@@ -1312,9 +1633,40 @@ void Trainer::advance_ped_model_swap(double dt) {
         return;
     }
 
+    auto& ext = runtime_ext(this);
+    const auto old_ped = get_player_ped();
+    if (ext.invisible_ped.valid()) {
+        restore_ped_visibility_state(inv_, ext.invisible_ped);
+        ext.invisible_ped = {};
+    }
+    if (ext.no_gravity_ped.valid()) {
+        restore_ped_gravity_state(inv_, ext.no_gravity_ped);
+        ext.no_gravity_ped = {};
+    }
+    if (old_ped.valid() && (handles_equal(ext.noclip_entity, old_ped) || handles_equal(noclip_target_, old_ped))) {
+        restore_entity_noclip_state(inv_, old_ped);
+        ext.noclip_entity = {};
+        noclip_target_ = {};
+        noclip_has_pos_ = false;
+    }
+
     const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
     inv_.call<void>(natives::hash::SET_PLAYER_MODEL, pid, pending_ped_swap_.model_hash, false);
     inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
+
+    // Ensure the freshly spawned ped starts visible unless Invisible is still enabled.
+    bool still_invisible = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        still_invisible = self_.invisible;
+    }
+    if (!still_invisible) {
+        const auto new_ped = get_player_ped();
+        if (new_ped.valid()) {
+            restore_ped_visibility_state(inv_, new_ped);
+        }
+    }
+
     notify("Swapped model to " + pending_ped_swap_.display_name);
     pending_ped_swap_ = {};
 }
@@ -1443,11 +1795,16 @@ void Trainer::advance_waypoint_teleport(vise::NativeHandle ped) {
     const bool found_ground = inv_.call<bool>(
         natives::hash::GET_GROUND_Z_AND_NORMAL, probe_pos, &ground_z, &normal);
 
+    auto keep_noclip_frozen = [this]() {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        return self_.noclip;
+    };
+
     if (found_ground && ground_z > -150.0f) {
         const vise::Vec3 land{pending_wp_.target_x, pending_wp_.target_y, ground_z + 1.2f};
         inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET, target, land, false, false, false, 0.0f);
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
-        if (!pending_wp_.was_noclip) {
+        if (!keep_noclip_frozen()) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, false);
         } else {
             noclip_pos_ = land;
@@ -1469,7 +1826,7 @@ void Trainer::advance_waypoint_teleport(vise::NativeHandle ped) {
         const vise::Vec3 fallback{pending_wp_.target_x, pending_wp_.target_y, 200.0f};
         inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET, target, fallback, false, false, false, 0.0f);
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
-        if (!pending_wp_.was_noclip) {
+        if (!keep_noclip_frozen()) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, false);
         } else {
             noclip_pos_ = fallback;
@@ -1503,6 +1860,9 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     float speed_kmh = 0.0f;
     if (in_veh) {
         speed_kmh = inv_.call<float>(natives::hash::GET_ENTITY_SPEED, veh) * 3.6f;
+        if (!std::isfinite(speed_kmh) || speed_kmh < 0.0f) {
+            speed_kmh = 0.0f;
+        }
     }
 
     int clock_h = 12;
@@ -1557,7 +1917,15 @@ void Trainer::shutdown_restore() {
     shutting_down_.store(true, std::memory_order_release);
     clear_crash_guard();
 
+    auto& ext = runtime_ext(this);
+
     if (!inv_.ready()) {
+        ext.clear_all();
+        pending_spawn_ = {};
+        pending_ped_swap_ = {};
+        pending_wp_ = {};
+        noclip_target_ = {};
+        noclip_has_pos_ = false;
         return;
     }
 
@@ -1570,40 +1938,86 @@ void Trainer::shutdown_restore() {
         pending_ped_swap_ = {};
     }
     if (pending_wp_.active) {
+        if (pending_wp_.target_entity.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_wp_.target_entity)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_wp_.target_entity, false);
+        }
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
-        pending_wp_.active = false;
+        pending_wp_ = {};
     }
 
     const auto ped = get_player_ped();
+    const auto veh = ped.valid() ? get_player_vehicle(ped) : vise::NativeHandle{};
+    const auto target = veh.valid() ? veh : ped;
+
+    // Always unconditionally unfreeze & restore collision on BOTH tracked noclip_entity
+    // and current ped/vehicle (even if ped is temporarily invalid).
+    stop_noclip_unconditionally(target, ped);
+    prev_noclip_ = false;
+
+    // Restore tracked entities even if player swapped ped or exited vehicle before shutdown.
+    if (ext.invisible_ped.valid()) {
+        restore_ped_visibility_state(inv_, ext.invisible_ped);
+    }
+    if (ext.no_gravity_ped.valid()) {
+        restore_ped_gravity_state(inv_, ext.no_gravity_ped);
+    }
+    if (ext.no_gravity_veh.valid()) {
+        restore_veh_gravity_state(inv_, ext.no_gravity_veh);
+    }
+    if (ext.god_mode_veh.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
+        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
+    }
+    if (ext.god_mode_ped.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
+        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
+    }
+    if (ext.proofs_ped.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.proofs_ped)) {
+        inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ext.proofs_ped, static_cast<uint32_t>(0u), false);
+    }
+    if (ext.no_ragdoll_ped.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_ragdoll_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ext.no_ragdoll_ped, true);
+    }
+    if (ext.inf_stamina_ped.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_stamina_ped)) {
+        inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ext.inf_stamina_ped, 1.0f);
+    }
+    if (ext.fast_run_ped.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
+    }
+
     if (ped.valid()) {
-        const auto target = get_move_target(ped);
-
-        // Always unconditionally unfreeze & restore collision.
-        stop_noclip_unconditionally(noclip_target_.valid() ? noclip_target_ : target, ped);
-
         // Restore visibility / alpha.
-        inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE, ped, true);
-        inv_.call<void>(natives::hash::RESET_ENTITY_ALPHA, ped);
+        restore_ped_visibility_state(inv_, ped);
 
         // Restore gravity.
-        inv_.call<void>(natives::hash::SET_PED_GRAVITY, ped, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ped, true);
+        restore_ped_gravity_state(inv_, ped);
 
-        // Restore invincibility, proofs, ragdoll, stamina, move rate.
+        // Restore invincibility, proofs, ragdoll, stamina, move rate, wanted, and weapon cheats.
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ped, static_cast<uint32_t>(0u), false);
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, true);
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, 1.0f);
+        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
+        inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, false);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
 
-        const auto veh = get_player_vehicle(ped);
         if (veh.valid()) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, veh, false);
-            inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, veh, true);
-            inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, veh, true);
+            restore_veh_gravity_state(inv_, veh);
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, false);
         }
     }
+
+    const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+    inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, false);
+    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(5));
 
     // Restore world & UI overrides cleanly.
     inv_.call<void>(natives::hash::SET_TIME_SCALE, 1.0f);
@@ -1616,6 +2030,18 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, 0.0f);
     inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, 1.0f);
     inv_.call<void>(natives::hash::RESET_WATER_GRID_CENTRE);
+
+    prev_invisible_ = false;
+    prev_low_gravity_ = false;
+    prev_god_mode_ = false;
+    prev_no_ragdoll_ = false;
+    prev_inf_stamina_ = false;
+    prev_never_wanted_ = false;
+    prev_veh_god_ = false;
+    prev_veh_no_grav_ = false;
+    last_proofs_mask_ = 0u;
+    last_fast_run_mult_ = 1.0f;
+    ext.clear_all();
 }
 
 // ---------------------------------------------------------------------------
@@ -1688,12 +2114,8 @@ MenuSettings Trainer::load_settings() {
         }
     }
 
-    std::ifstream ifs(path);
-    if (ifs) {
-        std::ostringstream ss;
-        ss << ifs.rdbuf();
-        const std::string text = ss.str();
-
+    std::string text;
+    if (read_bounded_text_file(path, text)) {
         double val = 0.0;
         if (json_find_number(text, "theme", val))     loaded.theme = static_cast<int>(val);
         if (json_find_number(text, "pos_x", val))     loaded.pos_x = static_cast<float>(val);
@@ -1762,13 +2184,10 @@ bool Trainer::load_saved_locations() {
         return false;
     }
 
-    std::ifstream ifs(path);
-    if (!ifs) {
+    std::string text;
+    if (!read_bounded_text_file(path, text)) {
         return false;
     }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    const std::string text = ss.str();
 
     std::vector<SavedLocation> parsed;
     size_t pos = 0;
@@ -2000,16 +2419,32 @@ MenuPage Trainer::build_self_page() {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 self_.noclip = false;
                 self_.low_gravity = false;
+                vehicle_.no_gravity = false;
             }
             enqueue([this]() {
+                auto& ext = runtime_ext(this);
                 const auto ped = get_player_ped();
-                if (!ped.valid()) return;
-                const auto target = get_move_target(ped);
+                const auto veh = ped.valid() ? get_player_vehicle(ped) : vise::NativeHandle{};
+                const auto target = veh.valid() ? veh : ped;
                 stop_noclip_unconditionally(target, ped);
                 prev_noclip_ = false;
-                inv_.call<void>(natives::hash::SET_PED_GRAVITY, ped, true);
-                inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ped, true);
-                inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                if (ext.no_gravity_ped.valid()) {
+                    restore_ped_gravity_state(inv_, ext.no_gravity_ped);
+                    ext.no_gravity_ped = {};
+                }
+                if (ext.no_gravity_veh.valid()) {
+                    restore_veh_gravity_state(inv_, ext.no_gravity_veh);
+                    ext.no_gravity_veh = {};
+                }
+                prev_low_gravity_ = false;
+                prev_veh_no_grav_ = false;
+                if (ped.valid()) {
+                    restore_ped_gravity_state(inv_, ped);
+                    if (veh.valid()) {
+                        restore_veh_gravity_state(inv_, veh);
+                    }
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                }
                 notify("Player unstuck & restored");
             });
         }));
@@ -2094,6 +2529,7 @@ MenuPage Trainer::build_wanted_page() {
     p.rows.push_back(make_int_slider("Set Wanted Level", "Immediately sets player wanted stars (0 to 5).",
         wst.wanted_level, 0, 5, 1,
         [this](int lvl) {
+            int max_lvl = 5;
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 wanted_.wanted_level = lvl;
@@ -2101,12 +2537,13 @@ MenuPage Trainer::build_wanted_page() {
                     wanted_.never_wanted = false;
                     if (wanted_.max_wanted_level < lvl) wanted_.max_wanted_level = lvl;
                 }
+                max_lvl = wanted_.max_wanted_level;
             }
-            enqueue([this, lvl]() {
+            enqueue([this, lvl, max_lvl]() {
                 const auto ped = get_player_ped();
                 if (!ped.valid()) return;
                 if (lvl > 0) {
-                    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(std::max(lvl, wanted_.max_wanted_level)));
+                    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(std::max(lvl, max_lvl)));
                 }
                 inv_.call<void>(natives::hash::SET_WANTED_LEVEL_FOR_PED, ped, static_cast<int32_t>(lvl));
             });
@@ -2266,11 +2703,23 @@ MenuPage Trainer::build_vehicle_page() {
     p.rows.push_back(make_action("Delete Current Vehicle", "Removes your current vehicle from the world.",
         [this]() {
             enqueue([this]() {
-                const auto veh = get_player_vehicle(get_player_ped());
+                auto& ext = runtime_ext(this);
+                const auto ped = get_player_ped();
+                const auto veh = get_player_vehicle(ped);
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                if (handles_equal(ext.noclip_entity, veh) || handles_equal(noclip_target_, veh)) {
+                    restore_entity_noclip_state(inv_, veh);
+                    noclip_target_ = {};
+                    noclip_has_pos_ = false;
+                }
+                ext.clear_vehicle_refs(veh);
+                if (ped.valid()) {
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                }
                 inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, veh, true, true);
                 inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, veh);
                 if (handles_equal(veh, last_spawned_veh_)) last_spawned_veh_ = {};
+                if (handles_equal(veh, last_veh_handle_)) last_veh_handle_ = {};
                 notify("Vehicle deleted");
             });
         }));
@@ -2983,8 +3432,9 @@ MenuPage Trainer::build_time_page() {
     p.rows.push_back(make_action("+1 Hour", "Advances the in-game clock by one hour.",
         [this]() {
             enqueue([this]() {
-                const int32_t h = (inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS) + 1) % 24;
-                const int32_t m = inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES);
+                const int32_t cur_h = inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS);
+                const int32_t h = (((cur_h + 1) % 24) + 24) % 24;
+                const int32_t m = std::clamp(inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES), 0, 59);
                 inv_.call<void>(natives::hash::SET_CLOCK_TIME, h, m, static_cast<int32_t>(0), true);
             });
         }));
@@ -2992,8 +3442,9 @@ MenuPage Trainer::build_time_page() {
     p.rows.push_back(make_action("-1 Hour", "Rewinds the in-game clock by one hour.",
         [this]() {
             enqueue([this]() {
-                const int32_t h = (inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS) + 23) % 24;
-                const int32_t m = inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES);
+                const int32_t cur_h = inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS);
+                const int32_t h = (((cur_h + 23) % 24) + 24) % 24;
+                const int32_t m = std::clamp(inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES), 0, 59);
                 inv_.call<void>(natives::hash::SET_CLOCK_TIME, h, m, static_cast<int32_t>(0), true);
             });
         }));
