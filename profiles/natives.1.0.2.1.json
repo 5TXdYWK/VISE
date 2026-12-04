@@ -230,6 +230,11 @@
       "rva": "0x03C06F90"
     },
     {
+      "hash": "0x42E65B68B32C7387",
+      "name": "ENTITY::DELETE_ENTITY_7387",
+      "rva": "0x03C06FF0"
+    },
+    {
       "hash": "0xD1F0E9882BD42914",
       "name": "ENTITY::DOES_ENTITY_EXIST",
       "rva": "0x03C07510"
@@ -375,6 +380,11 @@
       "rva": "0x03C12E90"
     },
     {
+      "hash": "0xE9D4698BB68E2D07",
+      "name": "ENTITY::SET_ENTITY_AS_NO_LONGER_NEEDED",
+      "rva": "0x03C13010"
+    },
+    {
       "hash": "0x46F179E0F2F92ADD",
       "name": "ENTITY::SET_ENTITY_CAN_BE_DAMAGED",
       "rva": "0x03C13310"
@@ -458,6 +468,16 @@
       "hash": "0x37B27ED0E86B4B03",
       "name": "ENTITY::SET_ENTITY_VISIBLE",
       "rva": "0x03C14F80"
+    },
+    {
+      "hash": "0xA45A5C19C51DD214",
+      "name": "ENTITY::SET_OBJECT_AS_NO_LONGER_NEEDED",
+      "rva": "0x03C12FC0"
+    },
+    {
+      "hash": "0xBE729DC69D64058B",
+      "name": "ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED",
+      "rva": "0x03C13060"
     },
     {
       "hash": "0x05EF7715930F2528",
@@ -775,6 +795,11 @@
       "rva": "0x03E85910"
     },
     {
+      "hash": "0x36D40BF6D8EA1B16",
+      "name": "MISC::GET_HASH_KEY",
+      "rva": "0x03E85A60"
+    },
+    {
       "hash": "0x3ECFDDB46CE4A0B3",
       "name": "MISC::GET_RAIN_LEVEL",
       "rva": "0x03E87050"
@@ -830,6 +855,11 @@
       "rva": "0x03E84760"
     },
     {
+      "hash": "0xE6F5EF355D60987E",
+      "name": "MISC::_GET_ARBITRARY_STRING_HASH",
+      "rva": "0x03E84C20"
+    },
+    {
       "hash": "0x0A2C87B322A9F541",
       "name": "MISC::_GET_FORCED_WEATHER",
       "rva": "0x03E88890"
@@ -840,6 +870,11 @@
       "rva": "0x03E857D0"
     },
     {
+      "hash": "0xB328887994A50698",
+      "name": "MISC::_GET_LEGACY_STRING_HASH",
+      "rva": "0x03E865E0"
+    },
+    {
       "hash": "0x09D5557CAEFDE2C9",
       "name": "MISC::_GET_NEXT_WEATHER_TYPE_HASH_NAME",
       "rva": "0x03E86810"
@@ -848,6 +883,11 @@
       "hash": "0x4358CD16B414BD51",
       "name": "MISC::_GET_PREV_WEATHER_TYPE_HASH_NAME",
       "rva": "0x03E86EC0"
+    },
+    {
+      "hash": "0x7E79460914D3E425",
+      "name": "MISC::_GET_STAT_HASH_KEY",
+      "rva": "0x03E87C30"
     },
     {
       "hash": "0x538F38AD956F1774",
@@ -880,9 +920,44 @@
       "rva": "0x03E92150"
     },
     {
+      "hash": "0xB5D931480F975EE7",
+      "name": "OBJECT::CREATE_OBJECT",
+      "rva": "0x04C129C0"
+    },
+    {
+      "hash": "0x62D7F2A8EC299D67",
+      "name": "OBJECT::CREATE_OBJECT_NO_OFFSET",
+      "rva": "0x04C12A70"
+    },
+    {
+      "hash": "0xC22A05A7045F73AF",
+      "name": "OBJECT::CREATE_PICKUP",
+      "rva": "0x04C12CA0"
+    },
+    {
+      "hash": "0x81F5674876E7FB8D",
+      "name": "OBJECT::CREATE_PICKUP_ROTATE",
+      "rva": "0x04C12BA0"
+    },
+    {
+      "hash": "0x78DD3D9C6CE6EBD9",
+      "name": "OBJECT::DELETE_OBJECT",
+      "rva": "0x04C12DE0"
+    },
+    {
       "hash": "0x0BE8DEC0405B71D0",
       "name": "OBJECT::DOES_OBJECT_OF_TYPE_EXIST_AT_COORDS",
       "rva": "0x04C12EB0"
+    },
+    {
+      "hash": "0xB6C9BC961EBC05DD",
+      "name": "OBJECT::GET_CLOSEST_OBJECT_OF_TYPE",
+      "rva": "0x04C132F0"
+    },
+    {
+      "hash": "0x5E25DF8A99A4AFA9",
+      "name": "OBJECT::_CREATE_OBJECT_WITH_PARAMS",
+      "rva": "0x04C12B10"
     },
     {
       "hash": "0xA1607A446D5B2865",
@@ -933,6 +1008,11 @@
       "hash": "0x17CDB10CB8FF5BE9",
       "name": "PED::GET_PED_MAX_HEALTH",
       "rva": "0x04BCD2C0"
+    },
+    {
+      "hash": "0x45784518C096EBA4",
+      "name": "PED::GET_PED_MONEY",
+      "rva": "0x04BCD440"
     },
     {
       "hash": "0xDDD5FF1AB18934A8",
@@ -1030,6 +1110,11 @@
       "rva": "0x04BD9830"
     },
     {
+      "hash": "0x797B3E4A563769F1",
+      "name": "PED::SET_PED_MONEY",
+      "rva": "0x04BDA140"
+    },
+    {
       "hash": "0x5AF5C62EF7A407F0",
       "name": "PED::SET_PED_MOVE_RATE_OVERRIDE",
       "rva": "0x04BD6370"
@@ -1053,6 +1138,11 @@
       "hash": "0x3F1794613C2B48AB",
       "name": "PED::_CHANGE_PED_STAMINA",
       "rva": "0x04BC75B0"
+    },
+    {
+      "hash": "0x8A0D044446E8FB87",
+      "name": "PED::_GET_PED_ARMOUR_ATTRIBUTE",
+      "rva": "0x04BCB960"
     },
     {
       "hash": "0x49EC11AA34BD501D",
@@ -1085,9 +1175,19 @@
       "rva": "0x04BD6260"
     },
     {
+      "hash": "0x2A14D691EE772826",
+      "name": "PED::_SET_FLAK_ARMOUR_TYPE",
+      "rva": "0x04BD6DC0"
+    },
+    {
       "hash": "0x57C5EAAF21E4E6F8",
       "name": "PED::_SET_HEALTH_RECHARGE_MULTIPLIER",
       "rva": "0x04BD71C0"
+    },
+    {
+      "hash": "0xC3357AF4A6E5DEC9",
+      "name": "PED::_SET_PED_ARMOUR_ATTRIBUTE",
+      "rva": "0x04BD79E0"
     },
     {
       "hash": "0x8BC575A37533FAF9",
@@ -1103,6 +1203,11 @@
       "hash": "0xFC4BC5C80947D031",
       "name": "PED::_SET_PED_HEALTH_CONFIG",
       "rva": "0x04BD9160"
+    },
+    {
+      "hash": "0x438EF01B6A17C8D7",
+      "name": "PED::_SET_PED_MAX_HEALTH_SEGMENT",
+      "rva": "0x04BD97A0"
     },
     {
       "hash": "0x52D2DBC84749BCF1",
@@ -1240,6 +1345,16 @@
       "rva": "0x03E91860"
     },
     {
+      "hash": "0xFC2FB742A0E6A6F3",
+      "name": "PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT",
+      "rva": "0x03E90510"
+    },
+    {
+      "hash": "0x080FFE81EDA3499E",
+      "name": "PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG",
+      "rva": "0x03E905E0"
+    },
+    {
       "hash": "0xA3D9B69F43D36D80",
       "name": "SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME",
       "rva": "0x0445E0B0"
@@ -1248,6 +1363,51 @@
       "hash": "0x9410969FAAADA3CB",
       "name": "SCRIPT::GET_ID_OF_THIS_THREAD",
       "rva": "0x04468FF0"
+    },
+    {
+      "hash": "0x518C0B70EE4A192D",
+      "name": "STATS::STAT_ID_GET_BOOL",
+      "rva": "0x04463CC0"
+    },
+    {
+      "hash": "0x63953AB228519363",
+      "name": "STATS::STAT_ID_GET_FLOAT",
+      "rva": "0x04463D80"
+    },
+    {
+      "hash": "0x37FD10C1898043D5",
+      "name": "STATS::STAT_ID_GET_INT",
+      "rva": "0x04463DE0"
+    },
+    {
+      "hash": "0xE368BC003B701E68",
+      "name": "STATS::STAT_ID_IS_VALID",
+      "rva": "0x04463F40"
+    },
+    {
+      "hash": "0xCD98285EC4AEF8CA",
+      "name": "STATS::STAT_ID_SET_BOOL",
+      "rva": "0x04463FA0"
+    },
+    {
+      "hash": "0xEF3A1097B7E42095",
+      "name": "STATS::STAT_ID_SET_FLOAT",
+      "rva": "0x04464000"
+    },
+    {
+      "hash": "0x6A19A1115B220A20",
+      "name": "STATS::STAT_ID_SET_INT",
+      "rva": "0x044640B0"
+    },
+    {
+      "hash": "0x5C29F6C6B5B81C71",
+      "name": "STATS::_STAT_ID_INCREMENT_FLOAT",
+      "rva": "0x04463EA0"
+    },
+    {
+      "hash": "0xFB320DA195FE7B16",
+      "name": "STATS::_STAT_ID_INCREMENT_INT",
+      "rva": "0x04463EF0"
     },
     {
       "hash": "0x622A2E49ED7C4747",
@@ -1380,6 +1540,11 @@
       "rva": "0x04A7F340"
     },
     {
+      "hash": "0xE964952958DEF7B3",
+      "name": "VEHICLE::CREATE_VEHICLE",
+      "rva": "0x04A80260"
+    },
+    {
       "hash": "0x73B58F071DF56F62",
       "name": "VEHICLE::DELETE_VEHICLE",
       "rva": "0x04A80530"
@@ -1445,9 +1610,24 @@
       "rva": "0x04A83090"
     },
     {
+      "hash": "0xB436EC3746CA0CEA",
+      "name": "VEHICLE::HAS_VEHICLE_ASSET_LOADED",
+      "rva": "0x04A883D0"
+    },
+    {
       "hash": "0x2A3EF9B7C56C783A",
       "name": "VEHICLE::IS_RECIPE_AVAILABLE_FOR_VEHICLE",
       "rva": "0x04A89070"
+    },
+    {
+      "hash": "0xA48BC4EA86630383",
+      "name": "VEHICLE::IS_THIS_MODEL_A_BOAT",
+      "rva": "0x04A897E0"
+    },
+    {
+      "hash": "0x3E120E8B03F73707",
+      "name": "VEHICLE::IS_THIS_MODEL_A_TRAIN",
+      "rva": "0x04A89A20"
     },
     {
       "hash": "0xF09D8C864792D64E",
@@ -1575,6 +1755,11 @@
       "rva": "0x04A94DA0"
     },
     {
+      "hash": "0xD726B338CE1546BF",
+      "name": "VEHICLE::_CREATE_TRAIN",
+      "rva": "0x04A801F0"
+    },
+    {
       "hash": "0x20040CD6E8318D64",
       "name": "VEHICLE::_SET_FUEL_CONSUMPTION_SCALE",
       "rva": "0x04A8C300"
@@ -1620,6 +1805,11 @@
       "rva": "0x04A82850"
     },
     {
+      "hash": "0x85DF36CC23E9EDD3",
+      "name": "WEAPON::GET_MAX_AMMO",
+      "rva": "0x04A842E0"
+    },
+    {
       "hash": "0x15769D055C723003",
       "name": "WEAPON::GET_MAX_AMMO_IN_CLIP",
       "rva": "0x04A84280"
@@ -1633,6 +1823,16 @@
       "hash": "0xCD94608B80152C74",
       "name": "WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON",
       "rva": "0x04A84FB0"
+    },
+    {
+      "hash": "0xAE6600DA1235EB35",
+      "name": "WEAPON::GET_WEAPONTYPE_GROUP",
+      "rva": "0x04A87C60"
+    },
+    {
+      "hash": "0xF6B90B9A3B4F8493",
+      "name": "WEAPON::GIVE_WEAPON_TO_PED",
+      "rva": "0x04A87F20"
     },
     {
       "hash": "0x770BD74372134FD0",
@@ -1680,14 +1880,29 @@
       "rva": "0x04A90B70"
     },
     {
+      "hash": "0x369B62E9F091CA37",
+      "name": "WEAPON::_CREATE_WEAPON_OBJECT",
+      "rva": "0x04A803B0"
+    },
+    {
       "hash": "0xA8FED2547BDA3A0F",
       "name": "WEAPON::_GET_PED_CURRENT_HELD_WEAPON",
       "rva": "0x04A85C40"
     },
     {
+      "hash": "0x4BFA2EE339598764",
+      "name": "WEAPON::_GET_WEAPON_OBJECT_FROM_PED",
+      "rva": "0x04A87B70"
+    },
+    {
       "hash": "0x338DA2FB7665FB50",
       "name": "WEAPON::_GIVE_WEAPON_COLLECTION_TO_PED",
       "rva": "0x04A87EA0"
+    },
+    {
+      "hash": "0xCAC8B3FE410DB19E",
+      "name": "WEAPON::_GIVE_WEAPON_ITEM_TO_PED",
+      "rva": "0x04A87E00"
     },
     {
       "hash": "0x21C39C1303337791",
@@ -1708,6 +1923,16 @@
       "hash": "0x14344DEBE47C3F21",
       "name": "WEAPON::_REMOVE_ALL_PED_AMMO",
       "rva": "0x04A8CD80"
+    },
+    {
+      "hash": "0x6E7EEB7AAE3C48EA",
+      "name": "WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID",
+      "rva": "0x04A8D3D0"
+    },
+    {
+      "hash": "0xADC7CC1D3363BC6C",
+      "name": "WEAPON::_SET_AMMO_TYPE_FOR_PED_WEAPON",
+      "rva": "0x04A8E2C0"
     },
     {
       "hash": "0xB97496400434A90C",
