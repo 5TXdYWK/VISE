@@ -1,0 +1,107 @@
+# VISE Luau Mod Starter Pack
+
+Drop-in Luau (`.luau`) example mods for **VISE** (Vice Script Engine), built against VISE C ABI 1.1 and the binary-verified GTA VI `1.0.2.1` native catalog (`profiles/natives.1.0.2.1.json`).
+
+Every script in this folder:
+- Runs cleanly on offline hosts (`vise.native.available() == false`) with zero syntax or runtime errors.
+- Follows VISE's render/script threading contract (all `vise.native.call` calls run inside `vise.on_tick`; `vise.ui.on_menu` / `vise.ui.on_hud` read cached state and queue flags).
+- Hot-reloads automatically when saved in a watched scripts directory.
+
+---
+
+## Quickstart
+
+### 1. Run in GTA VI (live runtime)
+
+Copy any `.luau` file you want into your VISE `scripts/` folder (configured via `scripts_dir` in `vise.ini`, with `enable_luau_watch = true`). Edit and save any file to hot-reload live.
+
+> [!NOTE]
+> `vise-luau.asi` watches up to **8 `.luau` scripts** per directory. If you run multiple scripts at once, check the hotkey table below so you don't overlap keys (for example, `vise_trainer.luau` uses `F4`–`F11`, while the starter pack scripts split `F5`–`F11` across focused mods).
+
+### 2. Test offline with `vise-offline-demo.exe` (no game required)
+
+```powershell
+# Watch the entire examples folder in the offline demo host:
+.\build\luau-x64\hosts\offline-demo\Release\vise-offline-demo.exe --watch .\scripts\examples
+```
+
+Press **Enter** at the `watch>` prompt to advance host ticks (`500 ms` per Enter), edit any script to verify hot-reload, or type `quit` to exit.
+
+### 3. Enable VS Code Luau autocomplete (`luau-lsp`)
+
+Add VISE's generated type definitions to `.vscode/settings.json` for instant IntelliSense on `vise.*` APIs and canonical native names:
+
+```json
+{
+  "luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"]
+}
+```
+
+---
+
+## Included Mods & Hotkey Reference
+
+### Gameplay & Sandbox Starter Pack
+
+| Script | What it does | Hotkeys |
+| :--- | :--- | :--- |
+| [`freecam.luau`](freecam.luau) | Smooth 6-DoF cinematic camera with exponential flight damping, roll, FOV zoom, streaming focus updates, HUD/menu controls, and clean camera restore. | `F7` Toggle · `W/A/S/D` Fly · `Space/Ctrl` Up/Down · `Shift` 3x Boost · `Arrows` Look · `Q/E` Roll · `Alt+Q/E` Speed · `Z/C` FOV · `R` Reset View · `T` Teleport Player to Camera |
+| [`chaos_guns.luau`](chaos_guns.luau) | Weapon effects cycler (**Off / Teleport Gun / Explosion Gun / Lightning Strike Gun**) with aim-range control, cooldown tuning, and color-coded `vise.ui.*` HUD badge. | `F9` Cycle Mode · `PageUp/PageDown` Adjust Aim Range (`10–150 m`) |
+| [`world_director.luau`](world_director.luau) | Real-time Weather, Clock, Slow-Motion, Rain/Wind, and City Blackout controller with a studio menu panel and live `vise.ui.*` status bar. | `F6` Cycle Weather · `F8` +2 Hours · `Shift+F8` Freeze Clock · `F10` Cycle Slow-Mo · `F11` Toggle Blackout · `Home` Lightning Flash · `End` Toggle HUD |
+| [`vehicle_sandbox.luau`](vehicle_sandbox.luau) | Smooth Horn/Nitro Boost, Instant Repair & Wash, automatic rollover Auto-Flip, durability toggles, and a pure-Luau `vise.ui.*` Digital Speedometer HUD. | `Hold E` Smooth Nitro Boost · `F5` Instant Repair & Wash · `G` Manual Flip · `U` Toggle KM/H / MPH |
+
+### Reference & Core Examples
+
+| Script | What it does | Hotkeys |
+| :--- | :--- | :--- |
+| [`vise_trainer.luau`](vise_trainer.luau) | All-in-one showcase trainer (invincibility, never-wanted, vehicle repair/boost, clock advance, waypoint teleport, infinite ammo, slow-mo). | `F4` Status · `F5` Godmode · `F6` Never Wanted · `F7` Repair · `F8` +2h · `F9` +3m Nudge · `F10` Waypoint TP · `F11` Infinite Ammo · `PageUp` Boost · `PageDown` Slow-Mo |
+| [`custom_hud_example.luau`](custom_hud_example.luau) | Custom-styled *Neon Dusk* floating menu window (`vise.ui.on_menu`) paired with a translucent screen-space telemetry HUD (`vise.ui.on_hud`). | Overlay menu toggle (host-configured) |
+| [`heartbeat.luau`](heartbeat.luau) | Minimal `vise.wait(1000)` + `dt` accumulator logging elapsed host time. | None (automatic) |
+| [`state_machine.luau`](state_machine.luau) | Two coordinated `WAIT(ms)` coroutine handlers (four-phase state machine + watchdog). | None (automatic) |
+| [`hello.lua`](hello.lua) | Minimal single-handler greeting script (rename to `.luau` for directory watch). | None (automatic) |
+
+---
+
+## Writing Your Own Luau Mod
+
+Use this 25-line template as a starting point:
+
+```lua
+local VK_F6 = 0x75
+local was_down = false
+local show_badge = true
+
+if not vise.native.available() then
+    vise.log("my_mod: offline mode (natives unavailable)")
+end
+
+vise.on_tick(function(dt: number)
+    if not vise.native.available() then
+        return
+    end
+
+    local down = vise.input.is_key_down(VK_F6)
+    if down and not was_down then
+        local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+        if ok and vise.native.handle_valid(ped) then
+            local ok_pos, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+            if ok_pos then
+                vise.log(string.format("my_mod: (%.1f, %.1f, %.1f) dt=%.3f", x, y, z, dt))
+            end
+        end
+    end
+    was_down = down
+end)
+
+vise.ui.on_hud(function()
+    if show_badge then
+        vise.ui.draw_rect(24, 24, 180, 32, 0.06, 0.08, 0.12, 0.85, 6.0)
+        vise.ui.draw_text(36, 32, "MY MOD ACTIVE", 0.30, 0.92, 0.85, 1.0)
+    end
+end)
+```
+
+### Quick Rules to Remember
+- **Signature tokens** (`"<args>-><rets>"`): `i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle` (16-byte entity handle), `v3`/`vec3` (3 numbers `x, y, z`).
+- **Always wrap native calls in `pcall`** inside `vise.on_tick`; never invoke natives at top-level init or inside `vise.ui.*` callbacks.
+- **Need raw pointer out-parameters** (such as `Vec3*` for `WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD`)? See the standalone C++20 `.asi` template in [`examples/cpp-native-mod/`](../../examples/cpp-native-mod/).
