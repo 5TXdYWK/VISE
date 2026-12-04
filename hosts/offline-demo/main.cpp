@@ -12,6 +12,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace {
@@ -73,13 +74,11 @@ bool advance(vise::offline::Core& core)
     return true;
 }
 
-int run()
+int run(const fs::path& directory, const fs::path& script = {})
 {
     const auto bin = executable_path().parent_path();
     const auto examples = bin.parent_path() / "examples" / "demo";
-    ScriptWorkspace workspace;
-    const auto script = workspace.script();
-    fs::copy_file(examples / "original.luau", script);
+    const bool walkthrough = !script.empty();
 
     OfflineModule module(bin / "vise-luau.asi");
     const auto init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
@@ -93,23 +92,32 @@ int run()
     if (const auto status = session.start(init, stop); status != VISE_OK)
         throw std::runtime_error(std::string("Luau init failed: ") + vise_status_name(status));
 
-    const auto utf8 = workspace.directory().u8string();
+    const auto utf8 = directory.u8string();
     const std::string watched_path(utf8.begin(), utf8.end());
     if (const auto status = watch(vise::view(watched_path)); status != VISE_OK)
         throw std::runtime_error(std::string("Could not watch the demo script: ") + vise_status_name(status));
 
-    const auto script_utf8 = script.u8string();
-    std::cout << "VISE offline Luau demo\n"
-                 "Commands: edit, break, reset, quit. Press Enter to tick.\n"
-                 "You can also edit this temporary script and then press Enter:\n"
-              << std::string(script_utf8.begin(), script_utf8.end()) << '\n';
+    if (walkthrough) {
+        const auto script_utf8 = script.u8string();
+        std::cout << "VISE offline Luau demo\n"
+                     "Commands: edit, break, reset, quit. Press Enter to tick.\n"
+                     "You can also edit this temporary script and then press Enter:\n"
+                  << std::string(script_utf8.begin(), script_utf8.end()) << '\n';
+    } else {
+        std::cout << "VISE offline Luau watch\nWatching: " << watched_path << '\n'
+                  << "Save edits in that folder. Press Enter to advance 500 ms of host time, or type quit.\n";
+    }
     if (!advance(core))
         throw std::runtime_error("Could not run the initial host ticks");
 
     std::string command;
-    while (std::cout << "demo> " && std::getline(std::cin, command)) {
+    while (std::cout << (walkthrough ? "demo> " : "watch> ") && std::getline(std::cin, command)) {
         if (command == "quit")
             break;
+        if (!walkthrough && !command.empty()) {
+            std::cout << "Press Enter to advance host time, or type quit.\n";
+            continue;
+        }
         if (command == "edit") {
             std::cout << "Applying the working edit.\n";
             fs::copy_file(examples / "edited.luau", script, fs::copy_options::overwrite_existing);
@@ -132,16 +140,25 @@ int run()
     }
 
     session.stop();
-    std::cout << "Demo stopped.\n";
+    std::cout << (walkthrough ? "Demo stopped.\n" : "Watch stopped.\n");
     return 0;
 }
 
 } // namespace
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
     try {
-        return run();
+        if (argc == 1) {
+            const auto examples = executable_path().parent_path().parent_path() / "examples" / "demo";
+            ScriptWorkspace workspace;
+            fs::copy_file(examples / "original.luau", workspace.script());
+            return run(workspace.directory(), workspace.script());
+        }
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--watch")
+            return run(fs::absolute(argv[2]));
+        std::cerr << "Usage: vise-offline-demo.exe [--watch <script directory>]\n";
+        return 1;
     } catch (const std::exception& error) {
         std::cerr << "VISE demo: " << error.what() << '\n';
         return 1;

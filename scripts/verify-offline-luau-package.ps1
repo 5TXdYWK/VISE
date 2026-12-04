@@ -60,6 +60,7 @@ $expected = @(
     'examples/hello.luau'
     'examples/demo/original.luau'
     'examples/demo/edited.luau'
+    'examples/starter/reminder.luau'
     'examples/sdk-consumer/CMakeLists.txt'
     'examples/sdk-consumer/plugin.c'
     'examples/sdk-consumer/plugin.cpp'

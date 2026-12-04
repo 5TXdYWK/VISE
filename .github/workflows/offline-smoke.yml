@@ -37,3 +37,4 @@ jobs:
           ./scripts/verify-offline-luau-package.ps1 -Archive $packages[0].FullName -BuiltPlugin build/plugins/luau/Release/vise-luau.asi -BuiltDemo build/hosts/offline-demo/Release/vise-offline-demo.exe -BuiltSdkHost build/hosts/offline-demo/Release/vise-sdk-host.exe
           ./scripts/smoke-offline-luau-demo.ps1 -Archive $packages[0].FullName -ExtractionParent build/dist -VerifyStaticRuntime
           ./scripts/smoke-offline-sdk-consumer.ps1 -Archive $packages[0].FullName -ExtractionParent (Split-Path -Parent $env:GITHUB_WORKSPACE)
+          ./scripts/smoke-offline-luau-starter.ps1 -Archive $packages[0].FullName -ExtractionParent build/dist

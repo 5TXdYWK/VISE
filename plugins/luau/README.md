@@ -1,5 +1,30 @@
 # Offline Luau plugin
 
+## Quickstart: edit the reminder starter
+
+Extract the whole Windows x64 ZIP. In PowerShell, open the extracted folder
+and copy the starter into a writable folder:
+
+```powershell
+New-Item -ItemType Directory -Path '.\my scripts'
+Copy-Item -LiteralPath '.\examples\starter\reminder.luau' -Destination '.\my scripts\reminder.luau'
+.\bin\vise-offline-demo.exe --watch '.\my scripts'
+```
+
+The reminder counts intervals and logs a short message after each one.
+Press Enter twice to advance one second of host time and see the first
+reminder. In your editor, change `label` or `interval_ms` at the top of the
+copy and save. Press Enter to load the edit, then advance again to see the
+new reminders. A successful edit starts a fresh counter.
+
+To try error recovery, break the syntax, save, and press Enter. The console
+reports the error and the last working reminder continues. Fix the edit,
+save, and advance again. Type `quit` to stop. Watch mode leaves your files
+in place.
+
+Each Enter drives two 250 ms host ticks. The reminder measures that host
+time. Time does not advance while you edit or wait at the prompt.
+
 ## Run the Windows demo
 
 Extract the whole ZIP. Open PowerShell in the extracted folder and run
@@ -70,19 +95,25 @@ An invalid script retains its current VM. A stable deletion retires that
 script and its timers. An unreadable or oversized snapshot keeps the last
 working scripts active.
 
-Scripts can call `vise.log(message)` and register up to eight handlers with
-`vise.on_tick(function(dt_seconds) ... end)` during initialization. The
-host invokes ready handlers in registration order. `vise.wait(ms)` and
-`WAIT(ms)` suspend the current handler for 0 to 60,000 milliseconds of
-positive host tick time. Each handler runs at most once per host tick.
-`WAIT(0)` resumes on the following tick. A handler error retires that
-handler and its timer while other handlers continue.
+### Luau script API and limits
 
-Each interpreter has a 1 MiB allocator quota and a budget of 20,000 VM
-safepoints per init or resume. Source is capped at 64 KiB. Log output is
-bounded to 16 lines of 256 bytes per script tick and 16 buffered init lines.
-The VM starts with only the documented bindings. The safepoint budget
-covers interpreted execution. The C++ compiler uses the source size limit.
+- `vise.log(message)` writes to the host console.
+- `vise.on_tick(function(dt_seconds) ... end)` registers a handler during
+  initialization. The host starts ready handlers in registration order.
+- `vise.wait(ms)` and `WAIT(ms)` pause the running handler for 0 to 60,000
+  milliseconds of positive host tick time. A waiting handler resumes where
+  it yielded. `WAIT(0)` still waits for the next tick.
+
+Syntax and init errors reject the candidate and preserve the running script.
+A handler error retires that handler and its timer while other handlers
+continue. A successful replacement starts a fresh interpreter.
+
+Each script can register up to eight handlers. Each interpreter has a
+1 MiB allocator quota and a budget of 20,000 VM safepoints per init or resume.
+The input source is capped at 64 KiB. The host accepts up to 16 lines of
+256 bytes per script tick and 16 buffered init lines. The interpreter
+starts with these bindings and no standard libraries. The safepoint budget
+applies to interpreted execution.
 
 ## Build a Windows x64 package
 
