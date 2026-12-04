@@ -6,6 +6,41 @@ For deeper specifications, see the [C ABI Specification](abi.md), [Natives & Int
 
 ---
 
+## Quick-Start: Generate a Mod in One Command
+
+Scaffold a ready-to-build **C++20**, **strict C11**, or **hot-reloadable Luau** mod with zero external dependencies using [`scripts/create-vise-mod.ps1`](../scripts/create-vise-mod.ps1) (Windows PowerShell 5.1 & 7) or [`scripts/create-vise-mod.sh`](../scripts/create-vise-mod.sh) (Linux / macOS / Git Bash):
+
+**Windows (PowerShell):**
+
+```powershell
+# C++20 native plugin (.asi / .so) with <vise.hpp> + <vise_natives.hpp>
+.\scripts\create-vise-mod.ps1 -Name MyMod -Language cpp -OutDir .\my-mod -Author "YourName"
+
+# Strict C11 native plugin (.asi / .so) with <vise.h>
+.\scripts\create-vise-mod.ps1 -Name MyCMod -Language c -OutDir .\my-c-mod -Author "YourName"
+
+# Hot-reloadable Luau mod with HUD/menu callbacks + luau-lsp VS Code config
+.\scripts\create-vise-mod.ps1 -Name MyLuauMod -Language luau -OutDir .\my-luau-mod -Author "YourName"
+```
+
+**Linux / Bash:**
+
+```bash
+./scripts/create-vise-mod.sh --name MyMod --lang cpp --out ./my-mod --author "YourName"
+./scripts/create-vise-mod.sh --name MyCMod --lang c --out ./my-c-mod --author "YourName"
+./scripts/create-vise-mod.sh --name MyLuauMod --lang luau --out ./my-luau-mod --author "YourName"
+```
+
+| Template (`-Language` / `--lang`) | Generated Files | Highlights |
+| :--- | :--- | :--- |
+| `cpp` | `CMakeLists.txt`, `src/plugin.cpp`, `README.md` | C++20 ABI 1.1 plugin using `find_package(VISE 0.1 CONFIG)` or `VISE_ROOT/sdk/include`, compile-time `PLAYER`/`ENTITY`/`CLOCK` natives, offline-safe guard, `/W4 /WX` clean |
+| `c` | `CMakeLists.txt`, `src/plugin.c`, `README.md` | Strict C11 ABI 1.1 plugin using `VISE_PLUGIN_ENTRY`/`VISE_PLUGIN_SHUTDOWN`, `register_tick`, `log`, and `resolve_native_name` |
+| `luau` | `<slug>.luau`, `.luaurc`, `.vscode/settings.json`, `README.md` | Offline-safe starter with `vise.native.available()`, `vise.on_tick`, `vise.input.is_key_down` edge detection, `vise.ui.on_hud` + `vise.ui.on_menu`, and `luau-lsp` pointing to `sdk/luau/vise.d.luau` |
+
+Both scaffolders validate the mod name, auto-detect the VISE SDK root (overridable via `-ViseRoot` / `--vise-root`), and refuse to overwrite a non-empty target directory unless `-Force` / `--force` is passed.
+
+---
+
 ## 1. Quickstart with Luau
 
 VISE's first-party Luau runtime (`vise-luau.asi`) runs on the same public C ABI as native `.asi` plugins and lets you iterate on scripts without a C/C++ compiler.
