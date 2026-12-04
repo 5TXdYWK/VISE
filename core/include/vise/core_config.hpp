@@ -14,7 +14,7 @@ struct CoreConfig {
     uint32_t poll_interval_ms = 25;
     vise_log_level_t min_log_level = VISE_LOG_INFO;
     bool enable_luau_watch = true;
-    bool enable_overlay = true;
+    bool enable_overlay = false;
     std::string profiles_dir = "profiles";
     std::string plugins_dir = "plugins";
     std::string scripts_dir = "scripts";

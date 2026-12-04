@@ -11,7 +11,6 @@
 
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
 #  include <vise/dx12_imgui_overlay.hpp>
-#  include <imgui.h>
 #endif
 
 #include <offline_plugin_manager.hpp>
@@ -30,12 +29,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -46,11 +43,15 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 static_assert(offsetof(vise_core_status_info_t, tick_count) == VISE_CORE_STATUS_INFO_V1_SIZE);
 static_assert(sizeof(vise_core_status_info_t) == 40u);
+static_assert(vise::core::NativeCallContext::max_native_args == VISE_NATIVE_MAX_ARGS);
+static_assert(VISE_NATIVE_MAX_ARGS == 32u);
 
 namespace {
 
@@ -75,926 +76,12 @@ using Gta6ScriptInterpFn = void (*)(void*);
 
 std::mutex g_core_dispatch_mutex{};
 
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-
-enum class TrainerActionKind : uint8_t {
-    set_godmode,
-    set_never_wanted,
-    set_infinite_ammo,
-    set_freeze_position,
-    set_ragdoll_off,
-    heal_player,
-    teleport_waypoint,
-    nudge_up,
-    teleport_coords,
-    repair_vehicle,
-    boost_vehicle,
-    stop_vehicle,
-    explode_vehicle,
-    set_vehicle_engine,
-    set_clock_time,
-    set_pause_clock,
-    set_time_scale,
-    set_weather,
-};
-
-struct TrainerAction {
-    TrainerActionKind kind = TrainerActionKind::heal_player;
-    bool flag = false;
-    int32_t i0 = 0;
-    float f0 = 0.0f;
-    float f1 = 0.0f;
-    float f2 = 0.0f;
-    char text[32]{};
-};
-
-struct LiveOverlayState {
-    // Immutable metadata populated before overlay install.
-    std::string matched_build;
-    uint32_t verified_natives = 0u;
-    std::vector<std::string> loaded_plugin_names;
-
-    // Telemetry updated on the script thread and read on the DX12 render thread.
-    std::atomic<bool> has_clock{false};
-    std::atomic<int32_t> clock_hour{0};
-    std::atomic<int32_t> clock_minute{0};
-    std::atomic<bool> has_coords{false};
-    std::atomic<float> pos_x{0.0f};
-    std::atomic<float> pos_y{0.0f};
-    std::atomic<float> pos_z{0.0f};
-    std::atomic<bool> in_vehicle{false};
-
-    // Thread-safe action queue: DX12 render thread -> GTA VI script thread.
-    std::mutex queue_mutex;
-    std::vector<TrainerAction> pending_actions;
-
-    // Human-readable feedback string shown in the menu footer.
-    std::mutex status_mutex;
-    std::string last_status = "Ready (press Insert to toggle)";
-
-    // Render-thread-only UI widget state.
-    bool godmode = false;
-    bool never_wanted = false;
-    bool infinite_ammo = false;
-    bool freeze_position = false;
-    bool ragdoll_off = false;
-    bool engine_on = true;
-    bool clock_paused = false;
-    int clock_hour_slider = 12;
-    float time_scale_slider = 1.0f;
-    float tp_x = 0.0f;
-    float tp_y = 0.0f;
-    float tp_z = 30.0f;
-    bool tp_coords_seeded = false;
-
-    void enqueue(const TrainerAction& action)
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex);
-        if (pending_actions.size() < 64u)
-            pending_actions.push_back(action);
-    }
-
-    void drain_into(std::vector<TrainerAction>& out)
-    {
-        out.clear();
-        std::lock_guard<std::mutex> lock(queue_mutex);
-        if (!pending_actions.empty())
-            out.swap(pending_actions);
-    }
-
-    void set_status(std::string_view msg)
-    {
-        std::lock_guard<std::mutex> lock(status_mutex);
-        last_status.assign(msg.data(), msg.size());
-    }
-
-    std::string status_copy()
-    {
-        std::lock_guard<std::mutex> lock(status_mutex);
-        return last_status;
-    }
-};
-
-struct EntityHandle {
-    uint64_t lo = 0u;
-    uint64_t hi = 0u;
-
-    bool valid() const noexcept
-    {
-        return lo != 0u || hi != 0u;
-    }
-};
-
-struct Vec3 {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
-
-void push_handle(vise::core::NativeCallContext& ctx, EntityHandle handle) noexcept
-{
-    (void)ctx.push_u64(handle.lo);
-    (void)ctx.push_u64(handle.hi);
-}
-
-void push_bool(vise::core::NativeCallContext& ctx, bool value) noexcept
-{
-    (void)ctx.push_u64(value ? 1u : 0u);
-}
-
-void push_u32(vise::core::NativeCallContext& ctx, uint32_t value) noexcept
-{
-    (void)ctx.push_u64(static_cast<uint64_t>(value));
-}
-
-void push_vec3(vise::core::NativeCallContext& ctx, Vec3 value) noexcept
-{
-    const uint64_t lo = static_cast<uint64_t>(std::bit_cast<uint32_t>(value.x)) |
-                        (static_cast<uint64_t>(std::bit_cast<uint32_t>(value.y)) << 32u);
-    const uint64_t hi = static_cast<uint64_t>(std::bit_cast<uint32_t>(value.z));
-    (void)ctx.push_u64(lo);
-    (void)ctx.push_u64(hi);
-}
-
-EntityHandle read_handle(const vise::core::NativeCallContext& ctx) noexcept
-{
-    return EntityHandle{ctx.return_u64(0u), ctx.return_u64(1u)};
-}
-
-Vec3 read_vec3(const vise::core::NativeCallContext& ctx) noexcept
-{
-    const uint64_t lo = ctx.return_u64(0u);
-    const uint64_t hi = ctx.return_u64(1u);
-    return Vec3{
-        std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu)),
-        std::bit_cast<float>(static_cast<uint32_t>((lo >> 32u) & 0xFFFFFFFFu)),
-        std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu)),
-    };
-}
-
-vise_status_t invoke_named(const vise::core::NativeRegistry& registry,
-                           std::string_view name,
-                           vise::core::NativeCallContext& ctx) noexcept
-{
-    const auto hash = registry.find_hash_by_name(name);
-    if (!hash.has_value())
-        return VISE_ERR_NOT_FOUND;
-    return registry.invoke(*hash, ctx);
-}
-
-EntityHandle get_player_ped(const vise::core::NativeRegistry& registry) noexcept
-{
-    vise::core::NativeCallContext ctx{};
-    if (invoke_named(registry, "PLAYER::PLAYER_PED_ID", ctx) != VISE_OK)
-        return {};
-    return read_handle(ctx);
-}
-
-EntityHandle get_player_vehicle(const vise::core::NativeRegistry& registry,
-                                EntityHandle ped) noexcept
-{
-    if (!ped.valid())
-        return {};
-    if (const auto hash = registry.find_hash_by_name("PED::GET_VEHICLE_PED_IS_IN");
-        hash.has_value()) {
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, ped);
-        push_bool(ctx, false);
-        if (registry.invoke(*hash, ctx) == VISE_OK)
-            return read_handle(ctx);
-    }
-    if (const auto hash = registry.find_hash_by_name("PED::GET_VEHICLE_PED_IS_USING");
-        hash.has_value()) {
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, ped);
-        if (registry.invoke(*hash, ctx) == VISE_OK)
-            return read_handle(ctx);
-    }
-    return {};
-}
-
-vise_status_t teleport_entity(const vise::core::NativeRegistry& registry,
-                              EntityHandle entity,
-                              float x,
-                              float y,
-                              float z) noexcept
-{
-    vise::core::NativeCallContext ctx{};
-    push_handle(ctx, entity);
-    push_vec3(ctx, Vec3{x, y, z});
-    push_bool(ctx, false);
-    push_bool(ctx, false);
-    push_bool(ctx, false);
-    (void)ctx.push_f32(0.0f);
-    return invoke_named(registry, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", ctx);
-}
-
-void poll_live_telemetry(const vise::core::NativeRegistry& registry,
-                         LiveOverlayState& state) noexcept
-{
-    {
-        vise::core::NativeCallContext h_ctx{};
-        vise::core::NativeCallContext m_ctx{};
-        if (invoke_named(registry, "CLOCK::GET_CLOCK_HOURS", h_ctx) == VISE_OK &&
-            invoke_named(registry, "CLOCK::GET_CLOCK_MINUTES", m_ctx) == VISE_OK) {
-            state.clock_hour.store(h_ctx.return_i32(0u), std::memory_order_relaxed);
-            state.clock_minute.store(m_ctx.return_i32(0u), std::memory_order_relaxed);
-            state.has_clock.store(true, std::memory_order_release);
-        }
-    }
-
-    const EntityHandle ped = get_player_ped(registry);
-    if (!ped.valid())
-        return;
-
-    {
-        vise::core::NativeCallContext pos_ctx{};
-        push_handle(pos_ctx, ped);
-        push_bool(pos_ctx, true);
-        if (invoke_named(registry, "ENTITY::GET_ENTITY_COORDS", pos_ctx) == VISE_OK) {
-            const Vec3 pos = read_vec3(pos_ctx);
-            state.pos_x.store(pos.x, std::memory_order_relaxed);
-            state.pos_y.store(pos.y, std::memory_order_relaxed);
-            state.pos_z.store(pos.z, std::memory_order_relaxed);
-            state.has_coords.store(true, std::memory_order_release);
-        }
-    }
-
-    const EntityHandle veh = get_player_vehicle(registry, ped);
-    state.in_vehicle.store(veh.valid(), std::memory_order_relaxed);
-}
-
-using OverlayLogFn = void (*)(void*, vise_log_level_t, std::string_view);
-
-void execute_trainer_action(const vise::core::NativeRegistry& registry,
-                            const TrainerAction& action,
-                            LiveOverlayState& state,
-                            OverlayLogFn log_fn,
-                            void* log_ctx)
-{
-    const auto report = [&](vise_log_level_t level, std::string_view msg) {
-        state.set_status(msg);
-        if (log_fn != nullptr)
-            log_fn(log_ctx, level, std::string("overlay: ") + std::string(msg));
-    };
-
-    switch (action.kind) {
-    case TrainerActionKind::set_godmode: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Godmode skipped: invalid player ped");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, ped);
-        push_bool(ctx, action.flag);
-        const vise_status_t st = invoke_named(registry, "ENTITY::SET_ENTITY_INVINCIBLE", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Godmode: ON" : "Godmode: OFF");
-        else
-            report(VISE_LOG_WARN, std::string("Godmode failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::set_never_wanted: {
-        vise::core::NativeCallContext max_ctx{};
-        (void)max_ctx.push_i32(action.flag ? 0 : 6);
-        const vise_status_t st = invoke_named(registry, "PLAYER::SET_MAX_WANTED_LEVEL", max_ctx);
-        const EntityHandle ped = get_player_ped(registry);
-        if (ped.valid()) {
-            vise::core::NativeCallContext ign_ctx{};
-            push_handle(ign_ctx, ped);
-            push_bool(ign_ctx, action.flag);
-            (void)invoke_named(registry, "PLAYER::SET_POLICE_IGNORE_PLAYER", ign_ctx);
-            if (action.flag) {
-                vise::core::NativeCallContext clr_ctx{};
-                push_handle(clr_ctx, ped);
-                (void)clr_ctx.push_i32(0);
-                (void)invoke_named(registry, "PLAYER::SET_PLAYER_WANTED_LEVEL", clr_ctx);
-            }
-        }
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Never Wanted: ON" : "Never Wanted: OFF");
-        else
-            report(VISE_LOG_WARN, std::string("Never Wanted failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::set_infinite_ammo: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Infinite Ammo skipped: invalid player ped");
-            return;
-        }
-        vise::core::NativeCallContext all_ctx{};
-        push_handle(all_ctx, ped);
-        push_bool(all_ctx, action.flag);
-        const vise_status_t st1 =
-            invoke_named(registry, "WEAPON::_SET_PED_INFINITE_AMMO_ALL", all_ctx);
-
-        vise::core::NativeCallContext clip_ctx{};
-        push_handle(clip_ctx, ped);
-        push_bool(clip_ctx, action.flag);
-        const vise_status_t st2 =
-            invoke_named(registry, "WEAPON::_SET_PED_INFINITE_AMMO_CLIP", clip_ctx);
-
-        if (st1 == VISE_OK || st2 == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Infinite Ammo: ON" : "Infinite Ammo: OFF");
-        else
-            report(VISE_LOG_WARN, std::string("Infinite Ammo failed: ") + vise_status_name(st1));
-        break;
-    }
-    case TrainerActionKind::set_freeze_position: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Freeze Position skipped: invalid player ped");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, ped);
-        push_bool(ctx, action.flag);
-        const vise_status_t st = invoke_named(registry, "ENTITY::FREEZE_ENTITY_POSITION", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Freeze Position: ON" : "Freeze Position: OFF");
-        else
-            report(VISE_LOG_WARN, std::string("Freeze Position failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::set_ragdoll_off: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Ragdoll Off skipped: invalid player ped");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, ped);
-        push_bool(ctx, !action.flag);
-        const vise_status_t st = invoke_named(registry, "PED::SET_PED_CAN_RAGDOLL", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Ragdoll: DISABLED" : "Ragdoll: ENABLED");
-        else
-            report(VISE_LOG_WARN, std::string("Ragdoll toggle failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::heal_player: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Heal skipped: invalid player ped");
-            return;
-        }
-        int32_t max_hp = 200;
-        {
-            vise::core::NativeCallContext max_ctx{};
-            push_handle(max_ctx, ped);
-            if (invoke_named(registry, "PED::GET_PED_MAX_HEALTH", max_ctx) == VISE_OK) {
-                const int32_t queried = max_ctx.return_i32(0u);
-                if (queried > 0)
-                    max_hp = queried;
-            }
-        }
-        vise::core::NativeCallContext set_ctx{};
-        push_handle(set_ctx, ped);
-        (void)set_ctx.push_i32(max_hp);
-        (void)set_ctx.push_i32(0);
-        const vise_status_t st = invoke_named(registry, "ENTITY::SET_ENTITY_HEALTH", set_ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, "Healed player to " + std::to_string(max_hp) + " HP");
-        else
-            report(VISE_LOG_WARN, std::string("Heal failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::teleport_waypoint: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Waypoint TP skipped: invalid player ped");
-            return;
-        }
-        vise::core::NativeCallContext act_ctx{};
-        if (invoke_named(registry, "MAP::IS_WAYPOINT_ACTIVE", act_ctx) != VISE_OK ||
-            act_ctx.return_u64(0u) == 0u) {
-            report(VISE_LOG_INFO, "No active map waypoint");
-            return;
-        }
-        vise::core::NativeCallContext wp_ctx{};
-        const vise_status_t wp_st = invoke_named(registry, "MAP::_GET_WAYPOINT_COORDS", wp_ctx);
-        if (wp_st != VISE_OK) {
-            report(VISE_LOG_WARN, std::string("Waypoint read failed: ") + vise_status_name(wp_st));
-            return;
-        }
-        const Vec3 wp = read_vec3(wp_ctx);
-        const float target_z = (wp.z > 1.0f) ? (wp.z + 1.5f) : 35.0f;
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        const EntityHandle target = veh.valid() ? veh : ped;
-        const vise_status_t tp_st = teleport_entity(registry, target, wp.x, wp.y, target_z);
-        if (tp_st == VISE_OK) {
-            char buf[96]{};
-            std::snprintf(buf, sizeof(buf), "Teleported to waypoint (%.1f, %.1f, %.1f)",
-                          wp.x, wp.y, target_z);
-            report(VISE_LOG_INFO, buf);
-        } else {
-            report(VISE_LOG_WARN, std::string("Waypoint TP failed: ") + vise_status_name(tp_st));
-        }
-        break;
-    }
-    case TrainerActionKind::nudge_up: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Nudge skipped: invalid player ped");
-            return;
-        }
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        const EntityHandle target = veh.valid() ? veh : ped;
-        vise::core::NativeCallContext pos_ctx{};
-        push_handle(pos_ctx, target);
-        push_bool(pos_ctx, true);
-        const vise_status_t pos_st = invoke_named(registry, "ENTITY::GET_ENTITY_COORDS", pos_ctx);
-        if (pos_st != VISE_OK) {
-            report(VISE_LOG_WARN, std::string("Coords read failed: ") + vise_status_name(pos_st));
-            return;
-        }
-        const Vec3 pos = read_vec3(pos_ctx);
-        const float target_z = pos.z + action.f0;
-        const vise_status_t tp_st = teleport_entity(registry, target, pos.x, pos.y, target_z);
-        if (tp_st == VISE_OK) {
-            char buf[96]{};
-            std::snprintf(buf, sizeof(buf), "Nudged +%.1fm -> (%.1f, %.1f, %.1f)",
-                          action.f0, pos.x, pos.y, target_z);
-            report(VISE_LOG_INFO, buf);
-        } else {
-            report(VISE_LOG_WARN, std::string("Nudge failed: ") + vise_status_name(tp_st));
-        }
-        break;
-    }
-    case TrainerActionKind::teleport_coords: {
-        const EntityHandle ped = get_player_ped(registry);
-        if (!ped.valid()) {
-            report(VISE_LOG_WARN, "Teleport skipped: invalid player ped");
-            return;
-        }
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        const EntityHandle target = veh.valid() ? veh : ped;
-        const vise_status_t tp_st =
-            teleport_entity(registry, target, action.f0, action.f1, action.f2);
-        if (tp_st == VISE_OK) {
-            char buf[96]{};
-            std::snprintf(buf, sizeof(buf), "Teleported to (%.1f, %.1f, %.1f)",
-                          action.f0, action.f1, action.f2);
-            report(VISE_LOG_INFO, buf);
-        } else {
-            report(VISE_LOG_WARN, std::string("Teleport failed: ") + vise_status_name(tp_st));
-        }
-        break;
-    }
-    case TrainerActionKind::repair_vehicle: {
-        const EntityHandle ped = get_player_ped(registry);
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        if (!veh.valid()) {
-            report(VISE_LOG_INFO, "Player is not in a vehicle");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, veh);
-        const vise_status_t st = invoke_named(registry, "VEHICLE::SET_VEHICLE_FIXED", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, "Vehicle repaired");
-        else
-            report(VISE_LOG_WARN, std::string("Vehicle repair failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::boost_vehicle: {
-        const EntityHandle ped = get_player_ped(registry);
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        if (!veh.valid()) {
-            report(VISE_LOG_INFO, "Player is not in a vehicle");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, veh);
-        (void)ctx.push_f32(action.f0);
-        push_bool(ctx, false);
-        const vise_status_t st = invoke_named(registry, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, "Vehicle boosted +45 m/s");
-        else
-            report(VISE_LOG_WARN, std::string("Vehicle boost failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::stop_vehicle: {
-        const EntityHandle ped = get_player_ped(registry);
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        if (!veh.valid()) {
-            report(VISE_LOG_INFO, "Player is not in a vehicle");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, veh);
-        (void)ctx.push_f32(0.1f);
-        (void)ctx.push_i32(1);
-        push_bool(ctx, false);
-        const vise_status_t st = invoke_named(registry, "VEHICLE::BRING_VEHICLE_TO_HALT", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, "Vehicle halted");
-        else
-            report(VISE_LOG_WARN, std::string("Stop vehicle failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::explode_vehicle: {
-        const EntityHandle ped = get_player_ped(registry);
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        if (!veh.valid()) {
-            report(VISE_LOG_INFO, "Player is not in a vehicle");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, veh);
-        push_bool(ctx, true);
-        push_bool(ctx, false);
-        const vise_status_t st = invoke_named(registry, "VEHICLE::EXPLODE_VEHICLE", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, "Vehicle exploded");
-        else
-            report(VISE_LOG_WARN, std::string("Explode vehicle failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::set_vehicle_engine: {
-        const EntityHandle ped = get_player_ped(registry);
-        const EntityHandle veh = get_player_vehicle(registry, ped);
-        if (!veh.valid()) {
-            report(VISE_LOG_INFO, "Player is not in a vehicle");
-            return;
-        }
-        vise::core::NativeCallContext ctx{};
-        push_handle(ctx, veh);
-        push_bool(ctx, action.flag);
-        push_bool(ctx, true);
-        push_bool(ctx, false);
-        const vise_status_t st = invoke_named(registry, "VEHICLE::SET_VEHICLE_ENGINE_ON", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Engine: ON" : "Engine: OFF");
-        else
-            report(VISE_LOG_WARN, std::string("Engine toggle failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::set_clock_time: {
-        const int32_t hour = std::clamp(action.i0, 0, 23);
-        vise::core::NativeCallContext ctx{};
-        (void)ctx.push_i32(hour);
-        (void)ctx.push_i32(0);
-        (void)ctx.push_i32(0);
-        push_bool(ctx, false);
-        const vise_status_t st = invoke_named(registry, "CLOCK::SET_CLOCK_TIME", ctx);
-        if (st == VISE_OK) {
-            char buf[64]{};
-            std::snprintf(buf, sizeof(buf), "Clock set to %02d:00", hour);
-            report(VISE_LOG_INFO, buf);
-        } else {
-            report(VISE_LOG_WARN, std::string("Clock set failed: ") + vise_status_name(st));
-        }
-        break;
-    }
-    case TrainerActionKind::set_pause_clock: {
-        vise::core::NativeCallContext ctx{};
-        push_bool(ctx, action.flag);
-        const vise_status_t st = invoke_named(registry, "CLOCK::PAUSE_CLOCK", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, action.flag ? "Clock: PAUSED" : "Clock: RUNNING");
-        else
-            report(VISE_LOG_WARN, std::string("Clock pause failed: ") + vise_status_name(st));
-        break;
-    }
-    case TrainerActionKind::set_time_scale: {
-        const float scale = std::clamp(action.f0, 0.1f, 1.5f);
-        vise::core::NativeCallContext ctx{};
-        (void)ctx.push_f32(scale);
-        const vise_status_t st = invoke_named(registry, "MISC::SET_TIME_SCALE", ctx);
-        if (st == VISE_OK) {
-            char buf[64]{};
-            std::snprintf(buf, sizeof(buf), "Time scale -> %.2fx", scale);
-            report(VISE_LOG_INFO, buf);
-        } else {
-            report(VISE_LOG_WARN, std::string("Time scale failed: ") + vise_status_name(st));
-        }
-        break;
-    }
-    case TrainerActionKind::set_weather: {
-        const std::string_view weather_name(action.text);
-        const uint32_t weather_hash = vise::core::joaat(weather_name);
-        vise::core::NativeCallContext ctx{};
-        push_u32(ctx, weather_hash);
-        push_bool(ctx, true);
-        push_bool(ctx, true);
-        push_bool(ctx, true);
-        (void)ctx.push_f32(0.0f);
-        push_bool(ctx, false);
-        push_bool(ctx, false);
-        const vise_status_t st = invoke_named(registry, "MISC::SET_WEATHER_TYPE", ctx);
-        if (st == VISE_OK)
-            report(VISE_LOG_INFO, "Weather -> " + std::string(weather_name));
-        else
-            report(VISE_LOG_WARN, std::string("Weather set failed: ") + vise_status_name(st));
-        break;
-    }
-    }
-}
-
-void drain_trainer_actions(const vise::core::NativeRegistry& registry,
-                           LiveOverlayState& state,
-                           OverlayLogFn log_fn,
-                           void* log_ctx)
-{
-    std::vector<TrainerAction> batch;
-    state.drain_into(batch);
-    for (const auto& action : batch) {
-        execute_trainer_action(registry, action, state, log_fn, log_ctx);
-    }
-}
-
-void observe_plugin_ui_tab(void* ctx, vise_str_view_t tab_name) noexcept
-{
-    auto* count = static_cast<uint32_t*>(ctx);
-    if (count != nullptr)
-        ++(*count);
-    if (tab_name.data != nullptr && tab_name.len > 0u) {
-        ImGui::SeparatorText(std::string(tab_name.data, tab_name.len).c_str());
-    }
-}
-
-void render_vise_mod_menu(vise::core::Dx12ImGuiOverlay& overlay,
-                          vise::offline::Core& core,
-                          LiveOverlayState& state)
-{
-    ImGui::SetNextWindowPos(ImVec2(28.0f, 28.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(540.0f, 410.0f), ImGuiCond_FirstUseEver);
-
-    bool open = true;
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse;
-    if (ImGui::Begin("VISE — GTA VI Mod Menu", &open, flags)) {
-        ImGui::TextColored(ImVec4(0.42f, 0.75f, 1.00f, 1.00f), "VISE 0.1.0");
-        ImGui::SameLine();
-        ImGui::TextDisabled("| Build %s | Toggle: Insert",
-                            state.matched_build.empty() ? "unknown" : state.matched_build.c_str());
-        ImGui::Separator();
-
-        if (ImGui::BeginTabBar("ViseMainTabBar")) {
-            if (ImGui::BeginTabItem("Status & Coords")) {
-                const auto ov_stats = overlay.stats();
-                ImGui::Text("Target Build:      %s",
-                            state.matched_build.empty() ? "unmatched" : state.matched_build.c_str());
-                ImGui::Text("Verified Natives:  %u", state.verified_natives);
-                ImGui::Text("Script Ticks:      %llu",
-                            static_cast<unsigned long long>(g_tick_count.load(std::memory_order_relaxed)));
-                ImGui::Text("Loaded Plugins:    %u (failed: %u)",
-                            g_loaded_plugins.load(std::memory_order_relaxed),
-                            g_failed_plugins.load(std::memory_order_relaxed));
-                ImGui::Text("Backbuffer:        %ux%u (%u buffers, %llu frames)",
-                            ov_stats.width, ov_stats.height, ov_stats.buffer_count,
-                            static_cast<unsigned long long>(ov_stats.frames_rendered));
-
-                ImGui::Separator();
-                if (state.has_clock.load(std::memory_order_acquire)) {
-                    ImGui::Text("Game Clock:        %02d:%02d",
-                                state.clock_hour.load(std::memory_order_relaxed),
-                                state.clock_minute.load(std::memory_order_relaxed));
-                } else {
-                    ImGui::TextDisabled("Game Clock:        waiting for script thread...");
-                }
-
-                if (state.has_coords.load(std::memory_order_acquire)) {
-                    const float px = state.pos_x.load(std::memory_order_relaxed);
-                    const float py = state.pos_y.load(std::memory_order_relaxed);
-                    const float pz = state.pos_z.load(std::memory_order_relaxed);
-                    ImGui::Text("Player Position:   X: %.2f   Y: %.2f   Z: %.2f", px, py, pz);
-                    ImGui::Text("In Vehicle:        %s",
-                                state.in_vehicle.load(std::memory_order_relaxed) ? "Yes" : "No");
-                } else {
-                    ImGui::TextDisabled("Player Position:   waiting for script thread...");
-                }
-                ImGui::EndTabItem();
-            }
-
-            if (ImGui::BeginTabItem("Player")) {
-                if (ImGui::Checkbox("Godmode (Invincible)", &state.godmode)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_godmode;
-                    a.flag = state.godmode;
-                    state.enqueue(a);
-                }
-                if (ImGui::Checkbox("Never Wanted + Police Ignore", &state.never_wanted)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_never_wanted;
-                    a.flag = state.never_wanted;
-                    state.enqueue(a);
-                }
-                if (ImGui::Checkbox("Infinite Ammo & Clip", &state.infinite_ammo)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_infinite_ammo;
-                    a.flag = state.infinite_ammo;
-                    state.enqueue(a);
-                }
-                if (ImGui::Checkbox("Freeze Position", &state.freeze_position)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_freeze_position;
-                    a.flag = state.freeze_position;
-                    state.enqueue(a);
-                }
-                if (ImGui::Checkbox("Ragdoll Off", &state.ragdoll_off)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_ragdoll_off;
-                    a.flag = state.ragdoll_off;
-                    state.enqueue(a);
-                }
-                ImGui::Separator();
-                if (ImGui::Button("Heal / Refill Health", ImVec2(200.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::heal_player;
-                    state.enqueue(a);
-                }
-                ImGui::EndTabItem();
-            }
-
-            if (ImGui::BeginTabItem("Teleport")) {
-                if (!state.tp_coords_seeded && state.has_coords.load(std::memory_order_acquire)) {
-                    state.tp_x = state.pos_x.load(std::memory_order_relaxed);
-                    state.tp_y = state.pos_y.load(std::memory_order_relaxed);
-                    state.tp_z = state.pos_z.load(std::memory_order_relaxed);
-                    state.tp_coords_seeded = true;
-                }
-
-                if (ImGui::Button("Teleport to Waypoint", ImVec2(200.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::teleport_waypoint;
-                    state.enqueue(a);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Nudge +3m Up", ImVec2(140.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::nudge_up;
-                    a.f0 = 3.0f;
-                    state.enqueue(a);
-                }
-
-                ImGui::Separator();
-                ImGui::TextUnformatted("Custom Coordinates");
-                ImGui::InputFloat("X", &state.tp_x, 1.0f, 25.0f, "%.2f");
-                ImGui::InputFloat("Y", &state.tp_y, 1.0f, 25.0f, "%.2f");
-                ImGui::InputFloat("Z", &state.tp_z, 1.0f, 10.0f, "%.2f");
-
-                if (ImGui::Button("Teleport", ImVec2(140.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::teleport_coords;
-                    a.f0 = state.tp_x;
-                    a.f1 = state.tp_y;
-                    a.f2 = state.tp_z;
-                    state.enqueue(a);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Use Current Pos", ImVec2(150.0f, 0.0f)) &&
-                    state.has_coords.load(std::memory_order_acquire)) {
-                    state.tp_x = state.pos_x.load(std::memory_order_relaxed);
-                    state.tp_y = state.pos_y.load(std::memory_order_relaxed);
-                    state.tp_z = state.pos_z.load(std::memory_order_relaxed);
-                }
-                ImGui::EndTabItem();
-            }
-
-            if (ImGui::BeginTabItem("Vehicle")) {
-                if (ImGui::Button("Repair Vehicle", ImVec2(180.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::repair_vehicle;
-                    state.enqueue(a);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Boost +45 m/s", ImVec2(180.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::boost_vehicle;
-                    a.f0 = 45.0f;
-                    state.enqueue(a);
-                }
-
-                if (ImGui::Button("Stop Vehicle", ImVec2(180.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::stop_vehicle;
-                    state.enqueue(a);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Explode Vehicle", ImVec2(180.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::explode_vehicle;
-                    state.enqueue(a);
-                }
-
-                ImGui::Separator();
-                if (ImGui::Checkbox("Engine On", &state.engine_on)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_vehicle_engine;
-                    a.flag = state.engine_on;
-                    state.enqueue(a);
-                }
-                ImGui::EndTabItem();
-            }
-
-            if (ImGui::BeginTabItem("World")) {
-                ImGui::SliderInt("Time of Day (Hour)", &state.clock_hour_slider, 0, 23, "%02d:00");
-                if (ImGui::Button("Apply Time", ImVec2(140.0f, 0.0f))) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_clock_time;
-                    a.i0 = state.clock_hour_slider;
-                    state.enqueue(a);
-                }
-                ImGui::SameLine();
-                if (ImGui::Checkbox("Pause Clock", &state.clock_paused)) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_pause_clock;
-                    a.flag = state.clock_paused;
-                    state.enqueue(a);
-                }
-
-                ImGui::Separator();
-                if (ImGui::SliderFloat("Slow-Mo Time Scale", &state.time_scale_slider,
-                                       0.1f, 1.5f, "%.2fx")) {
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_time_scale;
-                    a.f0 = state.time_scale_slider;
-                    state.enqueue(a);
-                }
-                if (ImGui::Button("Reset 1.0x", ImVec2(120.0f, 0.0f))) {
-                    state.time_scale_slider = 1.0f;
-                    TrainerAction a{};
-                    a.kind = TrainerActionKind::set_time_scale;
-                    a.f0 = 1.0f;
-                    state.enqueue(a);
-                }
-
-                ImGui::Separator();
-                ImGui::TextUnformatted("Weather");
-                static constexpr const char* kWeathers[] = {
-                    "EXTRASUNNY", "CLEAR",   "CLOUDS", "OVERCAST",
-                    "RAIN",       "THUNDER", "FOGGY",  "SNOW",
-                };
-                for (std::size_t i = 0u; i < 8u; ++i) {
-                    if (i % 4u != 0u)
-                        ImGui::SameLine();
-                    if (ImGui::Button(kWeathers[i], ImVec2(118.0f, 0.0f))) {
-                        TrainerAction a{};
-                        a.kind = TrainerActionKind::set_weather;
-                        std::snprintf(a.text, sizeof(a.text), "%s", kWeathers[i]);
-                        state.enqueue(a);
-                    }
-                }
-                ImGui::EndTabItem();
-            }
-
-            if (ImGui::BeginTabItem("Plugins")) {
-                ImGui::Text("Loaded .asi Plugins (%zu):", state.loaded_plugin_names.size());
-                if (state.loaded_plugin_names.empty()) {
-                    ImGui::TextDisabled("  (none)");
-                } else {
-                    for (const auto& name : state.loaded_plugin_names) {
-                        ImGui::BulletText("%s", name.c_str());
-                    }
-                }
-
-                ImGui::Separator();
-                uint32_t tab_count = 0u;
-                {
-                    std::unique_lock<std::mutex> core_lock(g_core_dispatch_mutex, std::try_to_lock);
-                    if (core_lock.owns_lock()) {
-                        (void)core.dispatch_ui(&observe_plugin_ui_tab, &tab_count);
-                    } else {
-                        ImGui::TextDisabled("Plugin UI busy on script thread...");
-                    }
-                }
-                if (tab_count == 0u) {
-                    ImGui::TextDisabled("No C++ plugins have registered custom UI tabs.");
-                }
-                ImGui::EndTabItem();
-            }
-
-            ImGui::EndTabBar();
-        }
-
-        ImGui::Separator();
-        const std::string footer = state.status_copy();
-        ImGui::TextColored(ImVec4(0.68f, 0.84f, 0.98f, 1.00f), "Status: %s", footer.c_str());
-    }
-    ImGui::End();
-
-    if (!open)
-        overlay.set_visible(false);
-}
-
-#endif // VISE_CORE_HAS_DX12_OVERLAY
-
 struct LiveScriptBridge {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> in_dispatch{0u};
     std::atomic_flag dispatch_lock = ATOMIC_FLAG_INIT;
     Gta6ScriptInterpFn original_interp = nullptr;
     vise::offline::Core* core = nullptr;
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-    const vise::core::NativeRegistry* native_registry = nullptr;
-    LiveOverlayState* overlay_state = nullptr;
-    OverlayLogFn log_fn = nullptr;
-    void* log_ctx = nullptr;
-#endif
     std::chrono::steady_clock::duration tick_interval{};
     std::chrono::steady_clock::time_point last_tick{};
     std::chrono::steady_clock::time_point next_tick{};
@@ -1033,8 +120,96 @@ bool has_valid_title_thread_tls() noexcept
     return !report.faulted && ctx.thread_id != 0xFFFFFFFFu;
 }
 
+bool extract_gta6_native_hash_from_stub(const uint8_t* entry,
+                                        const uint8_t* image_begin,
+                                        const uint8_t* image_end,
+                                        uint64_t expected_hash,
+                                        uint64_t& out_hash) noexcept
+{
+    if (!entry || !image_begin || !image_end || entry < image_begin || entry >= image_end)
+        return false;
+
+    const auto avail = static_cast<std::size_t>(image_end - entry);
+    if (avail < 6u)
+        return false;
+
+    // Locate `cmp dword ptr [rcx+10h], 0` (83 79 10 00) within the handler prologue.
+    const std::size_t cmp_limit = std::min<std::size_t>(avail, 32u);
+    std::size_t cmp_pos = 0u;
+    bool found_cmp = false;
+    for (std::size_t i = 0u; i + 4u <= cmp_limit; ++i) {
+        if (entry[i] == 0x83u && entry[i + 1u] == 0x79u &&
+            entry[i + 2u] == 0x10u && entry[i + 3u] == 0x00u) {
+            cmp_pos = i + 4u;
+            found_cmp = true;
+            break;
+        }
+    }
+    if (!found_cmp)
+        return false;
+
+    // Follow `js short` (78 rel8) or `js near` (0F 88 rel32) to the embedded hash block.
+    const std::size_t jmp_limit = std::min<std::size_t>(avail, 48u);
+    const auto entry_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry));
+    uint64_t target_addr = 0u;
+    bool found_jmp = false;
+    for (std::size_t i = cmp_pos; i < cmp_pos + 12u && i + 2u <= jmp_limit; ++i) {
+        if (entry[i] == 0x78u) {
+            const auto rel8 = static_cast<int8_t>(entry[i + 1u]);
+            target_addr = entry_addr + static_cast<uint64_t>(i + 2u) +
+                          static_cast<uint64_t>(static_cast<int64_t>(rel8));
+            found_jmp = true;
+            break;
+        }
+        if (i + 6u <= jmp_limit && entry[i] == 0x0Fu && entry[i + 1u] == 0x88u) {
+            int32_t rel32 = 0;
+            std::memcpy(&rel32, entry + i + 2u, sizeof(rel32));
+            target_addr = entry_addr + static_cast<uint64_t>(i + 6u) +
+                          static_cast<uint64_t>(static_cast<int64_t>(rel32));
+            found_jmp = true;
+            break;
+        }
+    }
+    if (!found_jmp)
+        return false;
+
+    const auto img_lo = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(image_begin));
+    const auto img_hi = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(image_end));
+    if (target_addr < img_lo || target_addr >= img_hi)
+        return false;
+
+    const std::size_t hash_block_avail =
+        std::min<std::size_t>(static_cast<std::size_t>(img_hi - target_addr), 24u);
+    if (hash_block_avail < 10u)
+        return false;
+
+    const auto* hash_block =
+        reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(target_addr));
+
+    // Match `mov r64, imm64` (48 B8..BF <u64> or 49 B8..BF <u64>).
+    for (std::size_t i = 0u; i + 10u <= hash_block_avail; ++i) {
+        if ((hash_block[i] == 0x48u || hash_block[i] == 0x49u) &&
+            hash_block[i + 1u] >= 0xB8u && hash_block[i + 1u] <= 0xBFu) {
+            uint64_t imm = 0u;
+            std::memcpy(&imm, hash_block + i + 2u, sizeof(imm));
+            if (expected_hash != 0u) {
+                if (imm == expected_hash) {
+                    out_hash = imm;
+                    return true;
+                }
+            } else if (imm != 0u) {
+                out_hash = imm;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 struct VerifyNativeHandlerContext {
     const uint8_t* entry = nullptr;
+    const uint8_t* image_begin = nullptr;
+    const uint8_t* image_end = nullptr;
     uint64_t expected_hash = 0u;
     bool matched = false;
 };
@@ -1042,66 +217,189 @@ struct VerifyNativeHandlerContext {
 void verify_native_handler_thunk(void* user)
 {
     auto& ctx = *static_cast<VerifyNativeHandlerContext*>(user);
-    const uint8_t* p = ctx.entry;
-    if (!p)
-        return;
-
-    // Locate `cmp dword ptr [rcx+10h], 0` (83 79 10 00) within the handler prologue.
-    std::size_t cmp_pos = 0u;
-    bool found_cmp = false;
-    for (std::size_t i = 0u; i + 4u <= 32u; ++i) {
-        if (p[i] == 0x83u && p[i + 1u] == 0x79u && p[i + 2u] == 0x10u && p[i + 3u] == 0x00u) {
-            cmp_pos = i + 4u;
-            found_cmp = true;
-            break;
-        }
-    }
-    if (!found_cmp)
-        return;
-
-    // Follow `js short` (78 rel8) or `js near` (0F 88 rel32) to the embedded hash block.
-    const uint8_t* hash_block = nullptr;
-    for (std::size_t i = cmp_pos; i < cmp_pos + 12u && i + 2u <= 48u; ++i) {
-        if (p[i] == 0x78u) {
-            const auto rel8 = static_cast<int8_t>(p[i + 1u]);
-            hash_block = p + i + 2u + rel8;
-            break;
-        }
-        if (i + 6u <= 48u && p[i] == 0x0Fu && p[i + 1u] == 0x88u) {
-            int32_t rel32 = 0;
-            std::memcpy(&rel32, p + i + 2u, sizeof(rel32));
-            hash_block = p + i + 6u + rel32;
-            break;
-        }
-    }
-    if (!hash_block)
-        return;
-
-    // Verify `mov r64, imm64` (48 B8..BF <u64> or 49 B8..BF <u64>) matches expected_hash.
-    for (std::size_t i = 0u; i + 10u <= 24u; ++i) {
-        if ((hash_block[i] == 0x48u || hash_block[i] == 0x49u) &&
-            hash_block[i + 1u] >= 0xB8u && hash_block[i + 1u] <= 0xBFu) {
-            uint64_t imm = 0u;
-            std::memcpy(&imm, hash_block + i + 2u, sizeof(imm));
-            if (imm == ctx.expected_hash) {
-                ctx.matched = true;
-                return;
-            }
-        }
-    }
+    uint64_t extracted = 0u;
+    ctx.matched = extract_gta6_native_hash_from_stub(
+        ctx.entry, ctx.image_begin, ctx.image_end, ctx.expected_hash, extracted);
 }
 
-bool verify_gta6_native_handler(const void* handler_addr, uint64_t expected_hash) noexcept
+bool verify_gta6_native_handler(const void* handler_addr,
+                                uint64_t image_base,
+                                uint32_t image_size,
+                                uint64_t expected_hash) noexcept
 {
-    if (!handler_addr || expected_hash == 0u)
+    if (!handler_addr || image_base == 0u || image_size == 0u || expected_hash == 0u)
         return false;
+    const auto* image_begin =
+        reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(image_base));
     VerifyNativeHandlerContext ctx{
         static_cast<const uint8_t*>(handler_addr),
+        image_begin,
+        image_begin + image_size,
         expected_hash,
         false,
     };
     const auto report = vise::core::invoke_guarded(verify_native_handler_thunk, &ctx);
     return !report.faulted && ctx.matched;
+}
+
+struct DiscoveredNativeHandler {
+    uint64_t hash = 0u;
+    void* handler_addr = nullptr;
+};
+
+struct PdataDirectoryContext {
+    const uint8_t* image_begin = nullptr;
+    uint32_t image_size = 0u;
+    uint32_t exception_rva = 0u;
+    uint32_t exception_size = 0u;
+    bool valid = false;
+};
+
+void read_pdata_directory_thunk(void* user)
+{
+    auto& ctx = *static_cast<PdataDirectoryContext*>(user);
+    if (!ctx.image_begin || ctx.image_size < sizeof(IMAGE_DOS_HEADER))
+        return;
+
+    IMAGE_DOS_HEADER dos{};
+    std::memcpy(&dos, ctx.image_begin, sizeof(dos));
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0)
+        return;
+
+    const auto nt_off = static_cast<uint64_t>(dos.e_lfanew);
+    if (nt_off > ctx.image_size || (ctx.image_size - nt_off) < sizeof(IMAGE_NT_HEADERS64))
+        return;
+
+    IMAGE_NT_HEADERS64 nt{};
+    std::memcpy(&nt, ctx.image_begin + nt_off, sizeof(nt));
+    if (nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return;
+    }
+
+    constexpr uint32_t min_opt_size =
+        static_cast<uint32_t>(offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory) +
+                              (IMAGE_DIRECTORY_ENTRY_EXCEPTION + 1u) *
+                                  sizeof(IMAGE_DATA_DIRECTORY));
+    if (nt.FileHeader.SizeOfOptionalHeader < min_opt_size ||
+        nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
+        return;
+    }
+
+    const IMAGE_DATA_DIRECTORY exc_dir =
+        nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (exc_dir.VirtualAddress == 0u ||
+        exc_dir.Size < sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY) ||
+        exc_dir.VirtualAddress >= ctx.image_size ||
+        exc_dir.Size > (ctx.image_size - exc_dir.VirtualAddress)) {
+        return;
+    }
+
+    ctx.exception_rva = exc_dir.VirtualAddress;
+    ctx.exception_size = exc_dir.Size;
+    ctx.valid = true;
+}
+
+struct PdataScanBatchContext {
+    const uint8_t* image_begin = nullptr;
+    const uint8_t* image_end = nullptr;
+    const IMAGE_RUNTIME_FUNCTION_ENTRY* table = nullptr;
+    std::size_t entry_count = 0u;
+    std::atomic<std::size_t> cursor{0u};
+    DiscoveredNativeHandler* out_buffer = nullptr;
+    std::size_t out_capacity = 0u;
+    std::atomic<std::size_t> out_count{0u};
+};
+
+static_assert(std::is_trivially_destructible_v<PdataScanBatchContext>);
+
+void scan_pdata_batch_thunk(void* user)
+{
+    auto& ctx = *static_cast<PdataScanBatchContext*>(user);
+    const auto image_size = static_cast<std::size_t>(ctx.image_end - ctx.image_begin);
+    std::size_t cursor = ctx.cursor.load(std::memory_order_relaxed);
+    std::size_t out_count = ctx.out_count.load(std::memory_order_relaxed);
+
+    while (cursor < ctx.entry_count && out_count < ctx.out_capacity) {
+        const std::size_t idx = cursor++;
+        ctx.cursor.store(cursor, std::memory_order_relaxed);
+
+        IMAGE_RUNTIME_FUNCTION_ENTRY rf{};
+        std::memcpy(&rf, ctx.table + idx, sizeof(rf));
+        if (rf.BeginAddress == 0u || rf.BeginAddress >= image_size)
+            continue;
+
+        const uint8_t* entry_ptr = ctx.image_begin + rf.BeginAddress;
+        uint64_t hash = 0u;
+        if (extract_gta6_native_hash_from_stub(entry_ptr, ctx.image_begin, ctx.image_end, 0u,
+                                               hash)) {
+            ctx.out_buffer[out_count++] = DiscoveredNativeHandler{
+                hash,
+                const_cast<uint8_t*>(entry_ptr),
+            };
+            ctx.out_count.store(out_count, std::memory_order_relaxed);
+        }
+    }
+}
+
+std::vector<DiscoveredNativeHandler> discover_pdata_native_handlers(uint64_t image_base,
+                                                                    uint32_t image_size)
+{
+    std::vector<DiscoveredNativeHandler> discovered;
+    if (image_base == 0u || image_size < sizeof(IMAGE_DOS_HEADER))
+        return discovered;
+
+    const auto* image_begin =
+        reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(image_base));
+    const uint8_t* image_end = image_begin + image_size;
+
+    PdataDirectoryContext dir_ctx{};
+    dir_ctx.image_begin = image_begin;
+    dir_ctx.image_size = image_size;
+    const auto dir_report = vise::core::invoke_guarded(read_pdata_directory_thunk, &dir_ctx);
+    if (dir_report.faulted || !dir_ctx.valid)
+        return discovered;
+
+    const auto* table = reinterpret_cast<const IMAGE_RUNTIME_FUNCTION_ENTRY*>(
+        image_begin + dir_ctx.exception_rva);
+    const std::size_t entry_count =
+        static_cast<std::size_t>(dir_ctx.exception_size) / sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY);
+
+    constexpr std::size_t max_faults = 64u;
+    std::size_t faults = 0u;
+    std::size_t cursor = 0u;
+    std::array<DiscoveredNativeHandler, 256> batch{};
+
+    while (cursor < entry_count && faults < max_faults) {
+        PdataScanBatchContext scan_ctx{};
+        scan_ctx.image_begin = image_begin;
+        scan_ctx.image_end = image_end;
+        scan_ctx.table = table;
+        scan_ctx.entry_count = entry_count;
+        scan_ctx.cursor.store(cursor, std::memory_order_relaxed);
+        scan_ctx.out_buffer = batch.data();
+        scan_ctx.out_capacity = batch.size();
+        scan_ctx.out_count.store(0u, std::memory_order_relaxed);
+
+        const auto report = vise::core::invoke_guarded(scan_pdata_batch_thunk, &scan_ctx);
+        const std::size_t produced =
+            std::min<std::size_t>(scan_ctx.out_count.load(std::memory_order_relaxed),
+                                  batch.size());
+        for (std::size_t i = 0u; i < produced; ++i)
+            discovered.push_back(batch[i]);
+
+        const std::size_t next_cursor = scan_ctx.cursor.load(std::memory_order_relaxed);
+        if (report.faulted) {
+            ++faults;
+            cursor = (next_cursor > cursor) ? next_cursor : (cursor + 1u);
+        } else {
+            cursor = next_cursor;
+            if (produced == 0u && cursor < entry_count)
+                break;
+        }
+    }
+
+    return discovered;
 }
 
 struct LiveNativeInvokeContext {
@@ -1186,20 +484,6 @@ void script_tick_detour(void* script_thread)
                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                 (void)g_script_bridge.core->dispatch(dt_seconds);
             }
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-            if (g_script_bridge.native_registry != nullptr &&
-                g_script_bridge.overlay_state != nullptr) {
-                drain_trainer_actions(*g_script_bridge.native_registry,
-                                      *g_script_bridge.overlay_state,
-                                      g_script_bridge.log_fn,
-                                      g_script_bridge.log_ctx);
-                if (g_script_bridge.total_ticks == 0u ||
-                    ((g_script_bridge.total_ticks + 1u) % 10u) == 0u) {
-                    poll_live_telemetry(*g_script_bridge.native_registry,
-                                        *g_script_bridge.overlay_state);
-                }
-            }
-#endif
             in_vise_tick = false;
 
             ++g_script_bridge.total_ticks;
@@ -1441,11 +725,6 @@ public:
         min_log_level_.store(static_cast<int32_t>(config.min_log_level),
                              std::memory_order_relaxed);
 
-        struct LoadedProfilesAndMaps {
-            std::vector<vise::core::Profile> profiles;
-            std::vector<vise::core::NativeMapParseResult> native_maps;
-        };
-
         auto loaded = load_profiles_and_maps(root_path / utf8_to_path(config.profiles_dir));
 
         g_loaded_plugins.store(0u, std::memory_order_relaxed);
@@ -1546,20 +825,6 @@ private:
         log_stream_.write("\n", 1);
         log_stream_.flush();
     }
-
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-    static void overlay_log_sink(void* context,
-                                 vise_log_level_t level,
-                                 std::string_view message)
-    {
-        if (!context)
-            return;
-        try {
-            static_cast<CoreRuntime*>(context)->log(level, message);
-        } catch (...) {
-        }
-    }
-#endif
 
     static void plugin_log_sink(void* context,
                                 vise_log_level_t level,
@@ -1728,13 +993,18 @@ private:
                     " coff_timestamp=" + format_hex_u32(match->identity.coff_timestamp));
 
             vise::core::NativeRegistry native_registry{};
-            std::size_t verified_natives = 0u;
+            std::unordered_map<uint64_t, std::string_view> known_native_names;
+            std::size_t named_natives = 0u;
             std::size_t unverified_natives = 0u;
             for (const auto& map : native_maps) {
                 if (!map.build.empty() && map.build != matched_profile->build)
                     continue;
                 for (const auto& entry : map.entries) {
-                    if (entry.hash == 0u || !entry.rva.has_value())
+                    if (entry.hash == 0u)
+                        continue;
+                    if (!entry.name.empty())
+                        known_native_names.emplace(entry.hash, std::string_view(entry.name));
+                    if (!entry.rva.has_value())
                         continue;
                     if (*entry.rva >= match->identity.image_size) {
                         ++unverified_natives;
@@ -1742,26 +1012,53 @@ private:
                     }
                     void* handler_addr =
                         reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + *entry.rva));
-                    if (!verify_gta6_native_handler(handler_addr, entry.hash)) {
+                    if (!verify_gta6_native_handler(handler_addr,
+                                                    matched_base,
+                                                    match->identity.image_size,
+                                                    entry.hash)) {
                         ++unverified_natives;
                         continue;
                     }
                     if (native_registry.register_native(
                             entry.hash, &live_gta6_native_trampoline, handler_addr, entry.name) ==
                         VISE_OK) {
-                        ++verified_natives;
+                        if (!entry.name.empty())
+                            ++named_natives;
                     }
                 }
             }
-            if (verified_natives > 0u || unverified_natives > 0u) {
+            if (named_natives > 0u || unverified_natives > 0u) {
                 log(VISE_LOG_INFO,
                     "live native handler verification: verified=" +
-                        std::to_string(verified_natives) +
+                        std::to_string(named_natives) +
                         ", skipped=" + std::to_string(unverified_natives));
             }
 
+            const auto pdata_discovered =
+                discover_pdata_native_handlers(matched_base, match->identity.image_size);
+            for (const auto& item : pdata_discovered) {
+                if (native_registry.contains(item.hash))
+                    continue;
+                std::string_view canonical_name{};
+                if (const auto it = known_native_names.find(item.hash);
+                    it != known_native_names.end()) {
+                    canonical_name = it->second;
+                }
+                if (native_registry.register_native(
+                        item.hash, &live_gta6_native_trampoline, item.handler_addr,
+                        canonical_name) == VISE_OK) {
+                    if (!canonical_name.empty())
+                        ++named_natives;
+                }
+            }
+
+            log(VISE_LOG_INFO,
+                "live native discovery complete: named=" + std::to_string(named_natives) +
+                    ", pdata_total=" + std::to_string(pdata_discovered.size()) +
+                    ", total_registered=" + std::to_string(native_registry.count()));
+
             vise::offline::Core core(&CoreRuntime::plugin_log_sink, this, config.enable_overlay);
-            if (verified_natives > 0u) {
+            if (native_registry.count() > 0u) {
                 core.set_native_registry(&native_registry);
                 log(VISE_LOG_INFO,
                     "native registry attached to core (count=" +
@@ -1837,29 +1134,27 @@ private:
             g_state.store(VISE_CORE_ACTIVE, std::memory_order_release);
 
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-            LiveOverlayState overlay_state{};
-            overlay_state.matched_build = matched_profile->build;
-            overlay_state.verified_natives = static_cast<uint32_t>(
-                std::min<std::size_t>(verified_natives, std::numeric_limits<uint32_t>::max()));
-            overlay_state.loaded_plugin_names = manager.loaded_names();
-
             vise::core::Dx12ImGuiOverlay overlay{};
             bool overlay_installed = false;
-            const auto luau_set_ui_bridge =
-                manager.find_loaded_symbol<vise_luau_set_ui_bridge_fn>(
-                    "vise_luau_set_ui_bridge");
-            const auto luau_dispatch_ui =
-                manager.find_loaded_symbol<vise_luau_dispatch_ui_fn>(
-                    "vise_luau_dispatch_ui");
+            vise_luau_set_ui_bridge_fn luau_set_ui_bridge = nullptr;
             vise_luau_ui_bridge_v1 luau_ui_bridge{};
             bool luau_ui_bound = false;
             if (config.enable_overlay) {
+                luau_set_ui_bridge = manager.find_loaded_symbol<vise_luau_set_ui_bridge_fn>(
+                    "vise_luau_set_ui_bridge");
+                const auto luau_dispatch_ui =
+                    manager.find_loaded_symbol<vise_luau_dispatch_ui_fn>(
+                        "vise_luau_dispatch_ui");
+
                 vise::core::Dx12ImGuiOverlay::Config overlay_cfg{};
                 overlay_cfg.prefer_warp = false;
                 overlay_cfg.enable_f2_toggle = false;
                 overlay_cfg.use_default_window = false;
-                overlay.set_render_fn([&overlay, &core, &overlay_state]() {
-                    render_vise_mod_menu(overlay, core, overlay_state);
+                overlay.set_render_fn([&core]() {
+                    std::unique_lock<std::mutex> core_lock(g_core_dispatch_mutex, std::try_to_lock);
+                    if (core_lock.owns_lock()) {
+                        (void)core.dispatch_ui();
+                    }
                 });
                 if (luau_set_ui_bridge != nullptr && luau_dispatch_ui != nullptr) {
                     const auto imgui_bridge = vise::core::make_imgui_ui_draw_bridge();
@@ -1923,14 +1218,6 @@ private:
 
                 g_script_bridge.active.store(false, std::memory_order_relaxed);
                 g_script_bridge.core = &core;
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-                g_script_bridge.native_registry =
-                    (verified_natives > 0u) ? &native_registry : nullptr;
-                g_script_bridge.overlay_state =
-                    overlay_installed ? &overlay_state : nullptr;
-                g_script_bridge.log_fn = &CoreRuntime::overlay_log_sink;
-                g_script_bridge.log_ctx = this;
-#endif
                 g_script_bridge.tick_interval = tick_interval;
                 g_script_bridge.total_ticks = 0u;
                 g_script_bridge.initialized_clock = false;
@@ -1971,12 +1258,6 @@ private:
                 }
                 (void)script_hook.uninstall();
                 g_script_bridge.core = nullptr;
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-                g_script_bridge.native_registry = nullptr;
-                g_script_bridge.overlay_state = nullptr;
-                g_script_bridge.log_fn = nullptr;
-                g_script_bridge.log_ctx = nullptr;
-#endif
                 g_script_bridge.original_interp = nullptr;
                 total_ticks = g_script_bridge.total_ticks;
                 log(VISE_LOG_INFO, "script-thread inline hook uninstalled");
@@ -2036,12 +1317,6 @@ private:
             log(VISE_LOG_INFO, "vise_core worker stopped");
         } catch (...) {
             g_script_bridge.active.store(false, std::memory_order_release);
-#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-            g_script_bridge.native_registry = nullptr;
-            g_script_bridge.overlay_state = nullptr;
-            g_script_bridge.log_fn = nullptr;
-            g_script_bridge.log_ctx = nullptr;
-#endif
             log(VISE_LOG_ERROR, "unexpected exception in vise_core worker thread");
             g_luau_watch_active.store(0u, std::memory_order_relaxed);
             g_state.store(VISE_CORE_FAILED, std::memory_order_release);

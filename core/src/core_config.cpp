@@ -264,7 +264,7 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
                 return make_error(line_number, "enable_luau_watch must be true, false, 1, or 0");
             parsed.enable_luau_watch = enabled;
         } else if (key == "enable_overlay") {
-            bool enabled = true;
+            bool enabled = false;
             if (!parse_bool(value, enabled))
                 return make_error(line_number, "enable_overlay must be true, false, 1, or 0");
             parsed.enable_overlay = enabled;

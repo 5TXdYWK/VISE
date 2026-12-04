@@ -83,7 +83,7 @@ bool has_default_values(const CoreConfig& cfg) noexcept
            cfg.poll_interval_ms == 25u &&
            cfg.min_log_level == VISE_LOG_INFO &&
            cfg.enable_luau_watch &&
-           cfg.enable_overlay &&
+           !cfg.enable_overlay &&
            cfg.profiles_dir == "profiles" &&
            cfg.plugins_dir == "plugins" &&
            cfg.scripts_dir == "scripts";
@@ -132,7 +132,7 @@ bool test_valid_full_ini_parsing()
         "\tpoll_interval_ms\t=\t15\t# poll interval\r\n"
         "log_level = debug\r\n"
         "enable_luau_watch = 0\r\n"
-        "enable_overlay = false\r\n"
+        "enable_overlay = true\r\n"
         "profiles_dir = custom/profiles\r\n"
         "plugins_dir = mods/asi\r\n"
         "scripts_dir = luau_scripts\r\n";
@@ -148,7 +148,7 @@ bool test_valid_full_ini_parsing()
     CHECK(loaded.config.poll_interval_ms == 15u);
     CHECK(loaded.config.min_log_level == VISE_LOG_DEBUG);
     CHECK(!loaded.config.enable_luau_watch);
-    CHECK(!loaded.config.enable_overlay);
+    CHECK(loaded.config.enable_overlay);
     CHECK(loaded.config.profiles_dir == "custom/profiles");
     CHECK(loaded.config.plugins_dir == "mods/asi");
     CHECK(loaded.config.scripts_dir == "luau_scripts");
@@ -214,6 +214,13 @@ bool test_valid_full_ini_parsing()
             "enable_overlay = 1\n");
         CHECK(overlay_explicit_one.ok);
         CHECK(overlay_explicit_one.config.enable_overlay);
+    }
+
+    {
+        const auto overlay_explicit_false = parse_core_config(
+            "enable_overlay = false\n");
+        CHECK(overlay_explicit_false.ok);
+        CHECK(!overlay_explicit_false.config.enable_overlay);
     }
 
     return true;
