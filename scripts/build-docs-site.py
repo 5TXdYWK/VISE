@@ -2,19 +2,24 @@
 """Build and validate static data & assets for the VISE Developer Portal (site/).
 
 Reads:
-  - profiles/natives.1.0.2.1.json              (6,829 binary-verified 1.0.2.1 natives across 58 namespaces)
-  - docs/ragetools-pr-patches.json             (1,051 verified x64 ABI diffs, NOOPs, crash hazards, aliases)
-  - docs/re-deep/discovered-unnamed-natives.json (349 binary-proven unnamed native discoveries)
-  - docs/re-deep/scarlett-1.0.2.1-assets.json  (329 verified vehicles + Leonida playable map bounds)
-  - docs/re-deep/ecs-components-1.0.2.1.json   (159 fixed-domain + 68 global polymorphic ECS components)
-  - plugins/vise-menu/src/trainer.cpp          (106 verified 32-bit weapon keys)
-  - plugins/vise-menu/src/leonida_landmarks.hpp (27 verified Leonida landmarks)
+  - profiles/natives.1.0.2.1.json                       (6,829 binary-verified 1.0.2.1 natives across 58 namespaces)
+  - docs/ragetools-pr-patches.json                      (1,051 verified x64 ABI diffs, NOOPs, crash hazards, aliases)
+  - docs/re-deep/discovered-unnamed-natives.json        (349 binary-proven unnamed native discoveries)
+  - docs/re-deep/scarlett-1.0.2.1-assets.json           (329 verified vehicles + Leonida playable map bounds)
+  - docs/re-deep/ecs-components-1.0.2.1.json            (159 fixed-domain + 68 global polymorphic ECS components)
+  - docs/re-deep/player-swap-and-mods-1.0.2.1.json      (Jason/Lucia swap, PersChar & 30 vehicle mod slots/parts)
+  - docs/re-deep/explosions-radio-weapons-1.0.2.1.json  (69 eExplosionTag, 79 RadioGenre, 45 weapon/damage/fire enums)
+  - docs/re-deep/interiors-props-timecycles-1.0.2.1.json (17 timecycles, 39 AnimPostFX, interiors/IPLs & props ABI)
+  - plugins/vise-menu/src/trainer.cpp                   (106 verified 32-bit weapon keys)
+  - plugins/vise-menu/src/leonida_landmarks.hpp         (27 verified Leonida landmarks)
   - docs/assets/* (and docs/images/* if present)
 
 Writes:
   - site/data/natives-index.json               (compact deterministic JSON native + discovery index)
   - site/data/assets-index.json                (compact vehicles, weapons & Leonida map index, < 250 KiB)
   - site/data/ecs-index.json                   (compact ECS component & struct field index, < 350 KiB)
+  - site/data/world-systems.json               (compact Wave-2 world/audio/swap/mods/timecycles/props index, < 250 KiB)
+  - site/data/meta.json                        (portal summary metadata & verified counts, < 32 KiB)
   - site/assets/*                              (synchronized showcase imagery)
 
 Usage:
@@ -39,6 +44,9 @@ PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
 DISCOVERIES_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives.json"
 ASSETS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "scarlett-1.0.2.1-assets.json"
 ECS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ecs-components-1.0.2.1.json"
+PLAYER_MODS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "player-swap-and-mods-1.0.2.1.json"
+EXPLOSIONS_RADIO_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "explosions-radio-weapons-1.0.2.1.json"
+INTERIORS_PROPS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "interiors-props-timecycles-1.0.2.1.json"
 TRAINER_CPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "trainer.cpp"
 LANDMARKS_HPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "leonida_landmarks.hpp"
 
@@ -47,6 +55,8 @@ DATA_DIR = SITE_DIR / "data"
 INDEX_OUT_PATH = DATA_DIR / "natives-index.json"
 ASSETS_OUT_PATH = DATA_DIR / "assets-index.json"
 ECS_OUT_PATH = DATA_DIR / "ecs-index.json"
+WORLD_SYSTEMS_OUT_PATH = DATA_DIR / "world-systems.json"
+META_OUT_PATH = DATA_DIR / "meta.json"
 ASSETS_OUT_DIR = SITE_DIR / "assets"
 ASSET_SOURCE_DIRS = [REPO_ROOT / "docs" / "assets", REPO_ROOT / "docs" / "images"]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
@@ -54,6 +64,8 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
 MAX_NATIVES_INDEX_BYTES = 2 * 1024 * 1024   # 2 MiB budget
 MAX_ASSETS_INDEX_BYTES = 250 * 1024         # 250 KiB budget
 MAX_ECS_INDEX_BYTES = 350 * 1024            # 350 KiB budget
+MAX_WORLD_SYSTEMS_BYTES = 250 * 1024        # 250 KiB budget
+MAX_META_BYTES = 32 * 1024                  # 32 KiB budget
 MAX_TOTAL_DATA_BYTES = 2_500_000            # 2.5 MB combined budget
 
 FLAG_OFFICIAL_NAMED = 1 << 0   # Official/non-underscore symbol name
@@ -762,6 +774,529 @@ def build_ecs_payload(ecs_re_doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _format_native_args(raw_args: Any) -> str:
+    if not raw_args:
+        return "void"
+    parts: list[str] = []
+    for item in raw_args:
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict):
+            off = item.get("offset", "")
+            ty = item.get("type", "")
+            nm = item.get("name", "")
+            seg = f"{off} {ty} {nm}".strip()
+            parts.append(seg)
+    return ", ".join(parts) if parts else "void"
+
+
+def _compact_wave2_native(
+    entry: dict[str, Any],
+    group: str,
+    status_override: str | None = None,
+) -> dict[str, Any]:
+    raw_status = status_override or entry.get("status") or entry.get("layer") or "live"
+    status_str = str(raw_status)
+    ret_str = str(entry.get("return_type") or entry.get("return") or "void")
+
+    args_text = ""
+    if "script_cells" in entry:
+        args_text = _format_native_args(entry.get("script_cells"))
+    elif "args" in entry:
+        args_text = _format_native_args(entry.get("args"))
+    elif "cells" in entry:
+        args_text = f"{entry['cells']} cells"
+
+    notes = entry.get("abi_notes") or entry.get("notes") or ""
+    thread_safety = entry.get("thread_safety") or ""
+
+    # Detect ABI warning badge category
+    warn = ""
+    st_upper = status_str.upper()
+    notes_upper = f"{notes} {thread_safety}".upper()
+    if "DEAD" in st_upper or "NOOP" in st_upper:
+        warn = "dead_stub"
+    elif "EVENT_0X24A" in st_upper or "MISNAMED" in st_upper:
+        warn = "misnamed_or_event"
+    elif "UNREAD" in notes_upper or "NEVER -1" in args_text.upper() or "VMOVUPS" in notes_upper or "OVERFLOW" in notes_upper:
+        warn = "crash_trap"
+    elif "NOT RENDER-THREAD SAFE" in notes_upper or "REQUIRES_SCRTHREAD" in st_upper:
+        warn = "thread_trap"
+    elif "ABI BREAK" in notes_upper or "64-BIT" in notes_upper or "MM3-64" in notes_upper:
+        warn = "abi_note"
+
+    obj: dict[str, Any] = {
+        "n": str(entry["name"]),
+        "h": normalize_hex(str(entry["hash"])),
+        "sr": normalize_hex(str(entry.get("stub_rva", "0x0"))),
+        "ir": normalize_hex(str(entry.get("impl_rva", "0x0"))),
+        "g": group,
+        "st": status_str,
+        "rt": ret_str,
+    }
+    if args_text:
+        obj["ag"] = trim_text(args_text, 220)
+    if notes:
+        obj["nt"] = trim_text(str(notes), 260)
+    if thread_safety:
+        obj["ts"] = trim_text(str(thread_safety), 180)
+    if warn:
+        obj["w"] = warn
+    return obj
+
+
+def build_world_systems_payload(
+    player_mods_doc: dict[str, Any],
+    explosions_radio_doc: dict[str, Any],
+    interiors_props_doc: dict[str, Any],
+) -> dict[str, Any]:
+    # --- 1. Explosions, Radio & Weapon Enums ---
+    exp_raw = explosions_radio_doc.get("explosions", {})
+    exp_tags = [
+        {
+            "id": int(t["id"]),
+            "n": t.get("name"),
+            "st": str(t.get("status", "BINARY_HASH_ONLY")),
+            "hl": normalize_hex(str(t["joaat32_lower"])),
+            "hc": normalize_hex(str(t["joaat32_case_sensitive"])),
+            "er": normalize_hex(str(t.get("par_enum_entry_rva", "0x0"))),
+        }
+        for t in sorted(exp_raw.get("tags", []), key=lambda x: int(x["id"]))
+    ]
+    exp_natives = [_compact_wave2_native(n, "explosion") for n in exp_raw.get("natives", [])]
+
+    radio_raw = explosions_radio_doc.get("radio", {})
+    genre_raw = radio_raw.get("radio_genre_enum", {})
+    radio_genres = [
+        {
+            "i": int(g["index"]),
+            "n": g.get("name"),
+            "st": str(g.get("status", "BINARY_HASH_ONLY")),
+            "hl": normalize_hex(str(g["joaat32_lower"])),
+            "hc": normalize_hex(str(g["joaat32_case_sensitive"])),
+        }
+        for g in sorted(genre_raw.get("entries", []), key=lambda x: int(x["index"]))
+    ]
+    radio_stations = [
+        {
+            "n": str(s["name"]),
+            "h": str(s["joaat32_lower"]),
+            "pf": trim_text(str(s.get("proof", "")), 240),
+        }
+        for s in radio_raw.get("binary_verified_station_identifiers", [])
+    ]
+    radio_natives = [_compact_wave2_native(n, "radio") for n in radio_raw.get("natives", [])]
+
+    weap_raw = explosions_radio_doc.get("weapons_and_ammo", {})
+    weap_enums_raw = weap_raw.get("enums", {})
+    weap_enums: dict[str, dict[str, Any]] = {}
+    for enum_key in ("eWeaponAttachPoint", "eDamageType", "eFireType"):
+        ed = weap_enums_raw.get(enum_key, {})
+        entries = [
+            {
+                "i": int(e["index"]),
+                "v": int(e["value"]),
+                "n": e.get("name"),
+                "st": str(e.get("status", "BINARY_HASH_ONLY")),
+                "hc": normalize_hex(str(e["joaat32_case_sensitive"])),
+            }
+            for e in sorted(ed.get("entries", []), key=lambda x: int(x["index"]))
+        ]
+        weap_enums[enum_key] = {
+            "count": len(entries),
+            "rva": normalize_hex(str(ed.get("values_table_rva", "0x0"))),
+            "entries": entries,
+        }
+
+    weap_verified_hashes = [
+        {
+            "n": str(w["name"]),
+            "h": normalize_hex(str(w["joaat32_lower"])),
+            "cnt": int(w.get("text_imm_count", 0)),
+            "fn": normalize_hex(str(w.get("example_fn_rva", "0x0"))),
+        }
+        for w in weap_raw.get("binary_verified_weapon_hashes", [])
+    ]
+    weap_verified_groups = [
+        {
+            "n": str(w["name"]),
+            "h": normalize_hex(str(w["joaat32_lower"])),
+            "sw": w.get("switch_index_0x0049F170"),
+            "cnt": int(w.get("text_imm_count", 0)),
+        }
+        for w in weap_raw.get("binary_verified_weapon_groups", [])
+    ]
+    weap_natives = [_compact_wave2_native(n, "weapon") for n in weap_raw.get("natives", [])]
+
+    # --- 2. Player Swap (Jason <-> Lucia), PersChar & Vehicle Mods ---
+    ps_raw = player_mods_doc.get("player_swap_and_perschar", {})
+    protagonists = [
+        {
+            "n": str(p["name"]),
+            "sn": str(p["short_name"]),
+            "ph": normalize_hex(str(p["perschar_hash"])),
+            "sj": normalize_hex(str(p["short_name_joaat32"])),
+            "slot": normalize_hex(str(p["story_slot_id"])),
+            "sh": normalize_hex(str(p["secondary_hash"])),
+            "m64": normalize_hex(str(p["mm3_lo64"])),
+            "pf": [normalize_hex(x) for x in p.get("binary_proof", [])],
+        }
+        for p in ps_raw.get("protagonists", [])
+    ]
+
+    player_traps: list[dict[str, Any]] = [
+        {
+            "sev": "dead_stub",
+            "title": "PLAYER::SET_PLAYER_MODEL — Dead Write-Only Queue",
+            "native": "PLAYER::SET_PLAYER_MODEL",
+            "hash": "0x895CEAF912BFC7FF",
+            "detail": (
+                "Enqueues into a write-only buffer that is NEVER drained in 1.0.2.1; "
+                "does NOT swap the player ped. Use PLAYER::_CHANGE_PLAYER_TO_PED or "
+                "PLAYER::_CHANGE_PLAYER_PERSCHAR_ASYNC instead."
+            ),
+        },
+    ]
+    for corr in ps_raw.get("critical_corrections", []):
+        nat = str(corr["native"])
+        finding = str(corr["finding"])
+        sev = "crash_trap" if "CRASH" in finding.upper() else (
+            "misnamed_or_event" if "DOES NOT INVOKE" in finding.upper() else "abi_note"
+        )
+        player_traps.append({
+            "sev": sev,
+            "title": nat,
+            "native": nat,
+            "hash": normalize_hex(str(corr["hash"])),
+            "detail": trim_text(finding, 320),
+        })
+
+    player_natives = [_compact_wave2_native(n, "player_swap") for n in ps_raw.get("player_natives", [])]
+    perschar_natives = [_compact_wave2_native(n, "perschar") for n in ps_raw.get("perschar_natives", [])]
+
+    vm_raw = player_mods_doc.get("vehicle_mod_system", {})
+    mod_slots = [
+        {
+            "h": normalize_hex(str(s["hash"])),
+            "n": s.get("name"),
+            "cr": 1 if s.get("cracked") else 0,
+            "rl": str(s.get("role", "")) if s.get("role") else "",
+            "pf": [str(x) for x in s.get("proof", [])[:4]],
+        }
+        for s in vm_raw.get("binary_verified_mod_slots_and_categories", [])
+    ]
+    mod_parts = [
+        {
+            "h": normalize_hex(str(p["hash"])),
+            "n": p.get("name"),
+            "sl": p.get("slot") or "",
+            "cr": 1 if p.get("cracked") else 0,
+            "ti": p.get("tier"),
+            "fm": str(p.get("flag_mask", "")) if p.get("flag_mask") else "",
+            "pf": [str(x) for x in p.get("proof", [])[:4]],
+        }
+        for p in vm_raw.get("binary_verified_mod_parts", [])
+    ]
+    mod_natives = [_compact_wave2_native(n, "vehicle_mod") for n in vm_raw.get("mod_natives", [])]
+
+    ped_raw = player_mods_doc.get("ped_model_discovery_and_enumeration", {})
+    ped_models = [
+        {
+            "lb": str(m.get("label", "")),
+            "n": str(m["name"]),
+            "m64": normalize_hex(str(m["mm3_lo64"])),
+            "rl": str(m.get("role", "")),
+            "pf": trim_text(str(m.get("proof", "")), 180),
+        }
+        for m in ped_raw.get("binary_verified_ped_models", [])
+    ]
+
+    # --- 3. Timecycles, AnimPostFX, Interiors/IPLs & Props/PropSets ---
+    bin_hashes = interiors_props_doc.get("binary", {}).get("hash_functions", {})
+    hash_rules = [
+        {
+            "alg": "MM3-64",
+            "bits": 64,
+            "rva": normalize_hex(str(bin_hashes.get("mm3_64", {}).get("rva", "0x04F66DE0"))),
+            "disp": normalize_hex(str(bin_hashes.get("mm3_64", {}).get("dispatcher_rva", "0x04F66800"))),
+            "formula": str(bin_hashes.get("mm3_64", {}).get("formula", "")),
+            "used_for": [str(u) for u in bin_hashes.get("mm3_64", {}).get("used_for", [])],
+        },
+        {
+            "alg": "JOAAT32",
+            "bits": 32,
+            "rva": normalize_hex(str(bin_hashes.get("joaat32", {}).get("rva", "0x04FC21D0"))),
+            "disp": normalize_hex(str(bin_hashes.get("joaat32", {}).get("dispatcher_rva", "0x04FC2180"))),
+            "formula": "Jenkins one-at-a-time 32-bit lowercase hash",
+            "used_for": [str(u) for u in bin_hashes.get("joaat32", {}).get("used_for", [])],
+        },
+    ]
+
+    tc_raw = interiors_props_doc.get("timecycles_and_postfx", {})
+    timecycles = [
+        {
+            "h": normalize_hex(str(t["joaat32"])),
+            "n": t.get("resolved_name"),
+            "rc": int(t.get("ref_count", 0)),
+            "rl": trim_text(str(t.get("binary_role", "")), 200),
+            "xr": [f"{x.get('api', '')}@{normalize_hex(str(x.get('call_rva', '0x0')))}" for x in t.get("xrefs", [])[:3]],
+        }
+        for t in tc_raw.get("binary_verified_timecycle_hashes", [])
+    ]
+
+    animpostfx = [
+        {
+            "h": normalize_hex(str(fx["joaat32"])),
+            "n": fx.get("resolved_name"),
+            "cf": fx.get("preimage_confidence") or "",
+            "rc": int(fx.get("ref_count", 0)),
+            "rl": trim_text(str(fx.get("binary_role", "")), 200),
+            "xr": [f"{x.get('api', '')}@{normalize_hex(str(x.get('call_rva', '0x0')))}" for x in fx.get("xrefs", [])[:3]],
+        }
+        for fx in tc_raw.get("binary_verified_animpostfx_stack_hashes", [])
+    ]
+    animpostfx_inputs = [
+        {"h": normalize_hex(str(x["joaat32"])), "rc": int(x.get("ref_count", 0))}
+        for x in tc_raw.get("binary_verified_animpostfx_getstack_inputs", [])
+    ]
+    animpostfx_tags = [
+        {"h": normalize_hex(str(x["joaat32"])), "rc": int(x.get("ref_count", 0))}
+        for x in tc_raw.get("binary_verified_animpostfx_tags", [])
+    ]
+
+    tc_natives = [_compact_wave2_native(n, "timecycle") for n in tc_raw.get("timecycle_natives", [])]
+    fx_natives = [_compact_wave2_native(n, "animpostfx") for n in tc_raw.get("animpostfx_and_vision_natives", [])]
+
+    ipl_raw = interiors_props_doc.get("ipls_and_interiors", {})
+    ipl_sum = ipl_raw.get("summary", {})
+    ipl_contradictions = [
+        {
+            "n": str(c["native"]),
+            "h": normalize_hex(str(c["hash"])),
+            "sr": normalize_hex(str(c.get("stub_rva", "0x0"))),
+            "detail": trim_text(str(c.get("actual_behavior", "")), 240),
+        }
+        for c in ipl_sum.get("upstream_naming_contradictions", [])
+    ]
+    ipl_entity_sets = [
+        {
+            "h": normalize_hex(str(es["joaat32"])),
+            "rva": normalize_hex(str(es.get("rdata_rva", "0x0"))),
+            "fn": normalize_hex(str(es.get("func_rva", "0x0"))),
+            "si": int(es.get("state_index", 0)),
+            "nt": trim_text(str(es.get("notes", "")), 200),
+        }
+        for es in ipl_raw.get("binary_verified_interior_entity_sets", [])
+    ]
+    ipl_natives = [_compact_wave2_native(n, "ipl") for n in ipl_raw.get("ipl_natives", [])]
+    interior_natives = [_compact_wave2_native(n, "interior") for n in ipl_raw.get("interior_natives", [])]
+
+    props_raw = interiors_props_doc.get("props_and_objects", {})
+    props_sum = props_raw.get("summary", {})
+    props_warnings = [trim_text(str(w), 280) for w in props_sum.get("critical_abi_warnings", [])]
+    props_arch_raw = props_raw.get("binary_verified_props_and_archetypes", {})
+    verified_props: list[dict[str, Any]] = []
+    for sp in props_arch_raw.get("spawnable_props", []):
+        verified_props.append({
+            "kind": "spawnable_prop",
+            "n": str(sp["name"]),
+            "m64": normalize_hex(str(sp["mm3_64"])),
+            "j32": normalize_hex(str(sp["joaat32"])),
+            "cat": str(sp.get("category", "")),
+            "pf": trim_text(str(sp.get("binary_proof", "")), 200),
+        })
+    for bl in props_arch_raw.get("batchlod_heavy_equipment_archetypes", []):
+        verified_props.append({
+            "kind": "batchlod_archetype",
+            "n": str(bl["name"]),
+            "m64": normalize_hex(str(bl["mm3_64"])),
+            "j32": normalize_hex(str(bl["joaat32"])),
+            "cat": str(bl.get("category", "")),
+            "pf": trim_text(str(bl.get("binary_proof", "")), 200),
+        })
+    for hc in props_arch_raw.get("hardcoded_unhashed_cmodelinfo_lookups", []):
+        verified_props.append({
+            "kind": "unhashed_lookup",
+            "n": hc.get("resolved_name") or "(unhashed CModelInfo lookup)",
+            "m64": normalize_hex(str(hc["mm3_64"])),
+            "j32": "",
+            "cat": "cmodelinfo_mm3_64",
+            "pf": trim_text(str(hc.get("binary_proof", "")), 200),
+        })
+    for pk in props_arch_raw.get("propset_metadata_keys", []):
+        verified_props.append({
+            "kind": "propset_key",
+            "n": str(pk["name"]),
+            "m64": normalize_hex(str(pk["mm3_64"])),
+            "j32": normalize_hex(str(pk["joaat32"])),
+            "cat": "propset_metadata",
+            "pf": trim_text(str(pk.get("role", "")), 200),
+        })
+
+    object_natives = [_compact_wave2_native(n, "object") for n in props_raw.get("object_natives", [])]
+    propset_natives = [_compact_wave2_native(n, "propset") for n in props_raw.get("propset_natives", [])]
+
+    world_traps: list[dict[str, Any]] = []
+    for idx, w in enumerate(props_warnings):
+        sev = "crash_trap" if ("UNREAD" in w.upper() or "OVERFLOW" in w.upper() or "NOT RENDER-THREAD" in w.upper()) else "hash_width"
+        world_traps.append({
+            "sev": sev,
+            "title": f"Props / Object ABI Trap #{idx + 1}",
+            "detail": w,
+        })
+    for c in ipl_contradictions:
+        world_traps.append({
+            "sev": "misnamed_or_event",
+            "title": f"Misnamed Upstream Native: {c['n']}",
+            "native": c["n"],
+            "hash": c["h"],
+            "detail": c["detail"],
+        })
+    for ns_stub in ipl_sum.get("noop_stubs", []):
+        world_traps.append({
+            "sev": "dead_stub",
+            "title": "NOOP Stub (Interior)",
+            "detail": str(ns_stub),
+        })
+
+    weapon_enum_total = sum(v["count"] for v in weap_enums.values())
+    animpostfx_resolved = sum(1 for x in animpostfx if x.get("n"))
+    mod_slots_cracked = sum(1 for x in mod_slots if x["cr"])
+    mod_parts_cracked = sum(1 for x in mod_parts if x["cr"])
+    all_wave2_natives_count = (
+        len(exp_natives) + len(radio_natives) + len(weap_natives)
+        + len(player_natives) + len(perschar_natives) + len(mod_natives)
+        + len(tc_natives) + len(fx_natives) + len(ipl_natives)
+        + len(interior_natives) + len(object_natives) + len(propset_natives)
+    )
+
+    return {
+        "schema": "vise.docs_site_world_systems.v1",
+        "build": player_mods_doc.get("build", "1.0.2.1"),
+        "binary": player_mods_doc.get("binary", {}).get("filename", "game_scarlett_master.exe"),
+        "stats": {
+            "explosion_tags": len(exp_tags),
+            "explosion_dual_verified": int(exp_raw.get("dual_hash_verified_count", 0)),
+            "explosion_hash_only": int(exp_raw.get("hash_only_count", 0)),
+            "radio_genres": len(radio_genres),
+            "radio_dual_verified": int(genre_raw.get("dual_hash_verified_count", 0)),
+            "radio_hash_only": int(genre_raw.get("hash_only_count", 0)),
+            "weapon_attach_points": weap_enums["eWeaponAttachPoint"]["count"],
+            "damage_types": weap_enums["eDamageType"]["count"],
+            "fire_types": weap_enums["eFireType"]["count"],
+            "weapon_enum_entries": weapon_enum_total,
+            "protagonists": len(protagonists),
+            "player_swap_natives": len(player_natives),
+            "perschar_natives": len(perschar_natives),
+            "vehicle_mod_slots": len(mod_slots),
+            "vehicle_mod_slots_cracked": mod_slots_cracked,
+            "vehicle_mod_parts": len(mod_parts),
+            "vehicle_mod_parts_cracked": mod_parts_cracked,
+            "vehicle_mods_total": len(mod_slots) + len(mod_parts),
+            "vehicle_mod_natives": len(mod_natives),
+            "ped_models_verified": len(ped_models),
+            "timecycle_hashes": len(timecycles),
+            "animpostfx_stack_hashes": len(animpostfx),
+            "animpostfx_resolved": animpostfx_resolved,
+            "animpostfx_getstack_inputs": len(animpostfx_inputs),
+            "animpostfx_tags": len(animpostfx_tags),
+            "timecycle_natives": len(tc_natives),
+            "postfx_natives": len(fx_natives),
+            "ipl_natives": len(ipl_natives),
+            "interior_natives": len(interior_natives),
+            "object_natives": len(object_natives),
+            "propset_natives": len(propset_natives),
+            "verified_props_archetypes": len(verified_props),
+            "total_world_natives": all_wave2_natives_count,
+        },
+        "explosions_audio": {
+            "explosions": {
+                "valid_range": exp_raw.get("valid_id_range", [-1, 67]),
+                "par_enum_rva": normalize_hex(str(exp_raw.get("par_enum_values_rva", "0x061FA8F0"))),
+                "hash_table_rva": normalize_hex(str(exp_raw.get("lower_hash_table_rva", "0x061FC9D0"))),
+                "bounds_proof": trim_text(str(exp_raw.get("bounds_check_proof", "")), 220),
+                "migration_warning": trim_text(str(exp_raw.get("gtav_migration_warning", "")), 320),
+                "tags": exp_tags,
+                "natives": exp_natives,
+            },
+            "radio": {
+                "arch": trim_text(str(radio_raw.get("architecture_summary", "")), 320),
+                "enum_recipe": trim_text(str(radio_raw.get("runtime_enumeration_recipe", "")), 320),
+                "genre_enum_rva": normalize_hex(str(genre_raw.get("values_table_rva", "0x061D8A10"))),
+                "stations": radio_stations,
+                "genres": radio_genres,
+                "natives": radio_natives,
+            },
+            "weapons": {
+                "arch": trim_text(str(weap_raw.get("architecture_summary", "")), 320),
+                "recipes": {k: trim_text(str(v), 240) for k, v in weap_raw.get("runtime_enumeration_recipes", {}).items()},
+                "enums": weap_enums,
+                "verified_hashes": weap_verified_hashes,
+                "verified_groups": weap_verified_groups,
+                "natives": weap_natives,
+            },
+        },
+        "player_mods": {
+            "protagonists": protagonists,
+            "traps": player_traps,
+            "player_natives": player_natives,
+            "perschar_natives": perschar_natives,
+            "mod_slots": mod_slots,
+            "mod_parts": mod_parts,
+            "mod_natives": mod_natives,
+            "ped_models": ped_models,
+            "mod_hash_alg": str(player_mods_doc.get("binary", {}).get("mod_and_perschar_hash_algorithm", "JOAAT32")),
+            "model_hash_alg": str(player_mods_doc.get("binary", {}).get("model_hash_algorithm", "MM3-64")),
+        },
+        "timecycles_props": {
+            "hash_rules": hash_rules,
+            "traps": world_traps,
+            "classic_tc_removed": [str(x) for x in tc_raw.get("summary", {}).get("classic_string_natives_removed", [])],
+            "timecycles": timecycles,
+            "animpostfx": animpostfx,
+            "animpostfx_inputs": animpostfx_inputs,
+            "animpostfx_tags": animpostfx_tags,
+            "timecycle_natives": tc_natives,
+            "postfx_natives": fx_natives,
+            "interiors": {
+                "ipl_hash_alg": str(ipl_sum.get("ipl_hash_algorithm", "")),
+                "mlo_hash_alg": str(ipl_sum.get("interior_mlo_name_hash_algorithm", "")),
+                "entity_set_alg": str(ipl_sum.get("interior_entity_set_hash_algorithm", "")),
+                "refresh_removed": bool(ipl_sum.get("refresh_interior_removed", True)),
+                "coordinates_note": trim_text(str(ipl_raw.get("coordinates_note", "")), 260),
+                "entity_sets": ipl_entity_sets,
+                "ipl_natives": ipl_natives,
+                "interior_natives": interior_natives,
+            },
+            "props": {
+                "model_hash_alg": str(props_sum.get("object_model_hash_algorithm", "")),
+                "propset_hash_alg": str(props_sum.get("propset_hash_algorithm", "")),
+                "verified_items": verified_props,
+                "object_natives": object_natives,
+                "propset_natives": propset_natives,
+            },
+        },
+    }
+
+
+def build_meta_payload(
+    natives_payload: dict[str, Any],
+    assets_payload: dict[str, Any],
+    ecs_payload: dict[str, Any],
+    world_payload: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "schema": "vise.docs_site_meta.v1",
+        "build": natives_payload.get("build", "1.0.2.1"),
+        "binary": natives_payload.get("binary", "game_scarlett_master.exe"),
+        "image_base": natives_payload.get("image_base", "0x140000000"),
+        "natives": natives_payload["stats"],
+        "assets": assets_payload["stats"],
+        "ecs": ecs_payload["summary"],
+        "world_systems": world_payload["stats"],
+    }
+
+
 def collect_source_assets() -> dict[str, Path]:
     assets: dict[str, Path] = {}
     for src_dir in ASSET_SOURCE_DIRS:
@@ -788,6 +1323,9 @@ def run_build(check_only: bool) -> int:
         ("unnamed native discoveries", DISCOVERIES_PATH),
         ("Scarlett RE assets catalog", ASSETS_RE_PATH),
         ("ECS components catalog", ECS_RE_PATH),
+        ("player swap & vehicle mods catalog", PLAYER_MODS_RE_PATH),
+        ("explosions, radio & weapon enums catalog", EXPLOSIONS_RADIO_RE_PATH),
+        ("interiors, props & timecycles catalog", INTERIORS_PROPS_RE_PATH),
         ("trainer weapon catalog", TRAINER_CPP_PATH),
         ("Leonida landmarks catalog", LANDMARKS_HPP_PATH),
     ]
@@ -801,21 +1339,34 @@ def run_build(check_only: bool) -> int:
     discoveries_doc = json.loads(DISCOVERIES_PATH.read_text(encoding="utf-8"))
     assets_re_doc = json.loads(ASSETS_RE_PATH.read_text(encoding="utf-8"))
     ecs_re_doc = json.loads(ECS_RE_PATH.read_text(encoding="utf-8"))
+    player_mods_doc = json.loads(PLAYER_MODS_RE_PATH.read_text(encoding="utf-8"))
+    explosions_radio_doc = json.loads(EXPLOSIONS_RADIO_RE_PATH.read_text(encoding="utf-8"))
+    interiors_props_doc = json.loads(INTERIORS_PROPS_RE_PATH.read_text(encoding="utf-8"))
     trainer_cpp_text = TRAINER_CPP_PATH.read_text(encoding="utf-8")
     landmarks_hpp_text = LANDMARKS_HPP_PATH.read_text(encoding="utf-8")
 
     natives_payload = build_index_payload(natives_doc, patches_doc, discoveries_doc)
     assets_payload = build_assets_payload(assets_re_doc, trainer_cpp_text, landmarks_hpp_text)
     ecs_payload = build_ecs_payload(ecs_re_doc)
+    world_payload = build_world_systems_payload(
+        player_mods_doc, explosions_radio_doc, interiors_props_doc
+    )
+    meta_payload = build_meta_payload(
+        natives_payload, assets_payload, ecs_payload, world_payload
+    )
 
     natives_bytes = serialize_compact(natives_payload)
     assets_bytes = serialize_compact(assets_payload)
     ecs_bytes = serialize_compact(ecs_payload)
+    world_bytes = serialize_compact(world_payload)
+    meta_bytes = serialize_compact(meta_payload)
 
     budgets = [
         (INDEX_OUT_PATH, natives_bytes, MAX_NATIVES_INDEX_BYTES),
         (ASSETS_OUT_PATH, assets_bytes, MAX_ASSETS_INDEX_BYTES),
         (ECS_OUT_PATH, ecs_bytes, MAX_ECS_INDEX_BYTES),
+        (WORLD_SYSTEMS_OUT_PATH, world_bytes, MAX_WORLD_SYSTEMS_BYTES),
+        (META_OUT_PATH, meta_bytes, MAX_META_BYTES),
     ]
     for out_path, data_bytes, limit in budgets:
         if len(data_bytes) >= limit:
@@ -826,7 +1377,7 @@ def run_build(check_only: bool) -> int:
             )
             return 1
 
-    total_data_bytes = len(natives_bytes) + len(assets_bytes) + len(ecs_bytes)
+    total_data_bytes = sum(len(b) for _, b, _ in budgets)
     if total_data_bytes >= MAX_TOTAL_DATA_BYTES:
         print(
             f"ERROR: Combined site/data/*.json size {total_data_bytes:,} bytes exceeds "
@@ -872,15 +1423,21 @@ def run_build(check_only: bool) -> int:
         nstats = natives_payload["stats"]
         astats = assets_payload["stats"]
         estats = ecs_payload["summary"]
+        wstats = world_payload["stats"]
         print(
             f"OK: site/data/*.json verified "
             f"(natives={nstats['total']:,}, discovered={nstats['discovered_total']} "
             f"[{nstats['discovered_high']}H/{nstats['discovered_medium']}M], "
             f"vehicles={astats['vehicles']}, weapons={astats['weapons']}, landmarks={astats['landmarks']}, "
-            f"ecs={estats['fixed_domain_unique']}+{estats['global_polymorphic_unique']}; "
+            f"ecs={estats['fixed_domain_unique']}+{estats['global_polymorphic_unique']}, "
+            f"world=[exp={wstats['explosion_tags']}, radio={wstats['radio_genres']}, "
+            f"weap_enums={wstats['weapon_enum_entries']}, mods={wstats['vehicle_mods_total']}, "
+            f"tc={wstats['timecycle_hashes']}, postfx={wstats['animpostfx_stack_hashes']}]; "
             f"sizes: natives={len(natives_bytes) / 1024:.1f} KiB, "
             f"assets={len(assets_bytes) / 1024:.1f} KiB, "
             f"ecs={len(ecs_bytes) / 1024:.1f} KiB, "
+            f"world={len(world_bytes) / 1024:.1f} KiB, "
+            f"meta={len(meta_bytes) / 1024:.1f} KiB, "
             f"total={total_data_bytes / 1024:.1f} KiB) + "
             f"{len(source_assets)} assets up-to-date."
         )
@@ -899,6 +1456,7 @@ def run_build(check_only: bool) -> int:
     nstats = natives_payload["stats"]
     astats = assets_payload["stats"]
     estats = ecs_payload["summary"]
+    wstats = world_payload["stats"]
     print(
         f"Built {INDEX_OUT_PATH.relative_to(REPO_ROOT)}: "
         f"{nstats['total']:,} natives across {nstats['namespaces']} namespaces "
@@ -918,6 +1476,17 @@ def run_build(check_only: bool) -> int:
         f"{estats['fixed_domain_unique']} fixed-domain + {estats['global_polymorphic_unique']} global "
         f"polymorphic ECS components ({estats['natives_touching_ecs']:,} touching natives, "
         f"{estats['observed_struct_fields']:,} observed fields) [{len(ecs_bytes) / 1024:.1f} KiB]."
+    )
+    print(
+        f"Built {WORLD_SYSTEMS_OUT_PATH.relative_to(REPO_ROOT)}: "
+        f"{wstats['explosion_tags']} explosion tags, {wstats['radio_genres']} radio genres, "
+        f"{wstats['weapon_enum_entries']} weapon enums, {wstats['vehicle_mods_total']} vehicle mods, "
+        f"{wstats['timecycle_hashes']} timecycles, {wstats['animpostfx_stack_hashes']} AnimPostFX stacks, "
+        f"{wstats['total_world_natives']} Wave-2 audited natives [{len(world_bytes) / 1024:.1f} KiB]."
+    )
+    print(
+        f"Built {META_OUT_PATH.relative_to(REPO_ROOT)}: "
+        f"unified 1.0.2.1 portal metadata [{len(meta_bytes) / 1024:.1f} KiB]."
     )
     print(
         f"Combined site/data/*.json: {total_data_bytes / 1024:.1f} KiB "
