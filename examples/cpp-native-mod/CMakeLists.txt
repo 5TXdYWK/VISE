@@ -11,14 +11,14 @@ find_package(VISE 0.1 CONFIG QUIET)
 if(NOT TARGET vise::sdk_cpp)
     if(VISE_SDK_INCLUDE_DIR STREQUAL "")
         get_filename_component(_repo_sdk_include "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/include" ABSOLUTE)
-        if(EXISTS "${_repo_sdk_include}/vise.hpp" AND EXISTS "${_repo_sdk_include}/vise_natives.hpp")
+        if(EXISTS "${_repo_sdk_include}/vise.hpp" AND EXISTS "${_repo_sdk_include}/vise_game.hpp")
             set(VISE_SDK_INCLUDE_DIR "${_repo_sdk_include}")
         endif()
     endif()
 
-    if(NOT EXISTS "${VISE_SDK_INCLUDE_DIR}/vise.hpp" OR NOT EXISTS "${VISE_SDK_INCLUDE_DIR}/vise_natives.hpp")
+    if(NOT EXISTS "${VISE_SDK_INCLUDE_DIR}/vise.hpp" OR NOT EXISTS "${VISE_SDK_INCLUDE_DIR}/vise_game.hpp")
         message(FATAL_ERROR
-            "Could not locate VISE SDK headers (vise.hpp + vise_natives.hpp). "
+            "Could not locate VISE SDK headers (vise.hpp + vise_game.hpp). "
             "Pass -DCMAKE_PREFIX_PATH=<sdk-prefix> or -DVISE_SDK_INCLUDE_DIR=<path/to/sdk/include>.")
     endif()
 
