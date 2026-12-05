@@ -17,6 +17,7 @@
   const FLAG_IMPL_ALIAS = 1 << 5;
   const FLAG_BASELINE_CONF = 1 << 6;
   const FLAG_NEWLY_DISCOVERED = 1 << 7;
+  const FLAG_DEEP_RE_NOTE = 1 << 8;
 
   const SEVERITY_META = {
     critical_crash_hazard: { label: "CRASH HAZARD", chipClass: "chip-hazard", rank: 0 },
@@ -117,6 +118,10 @@
     pmQuery: "",
     tpView: "timecycles",
     tpQuery: "",
+    lsView: "wanted_natives",
+    lsQuery: "",
+    chsView: "camera",
+    chsQuery: "",
   };
 
   const els = {
@@ -135,10 +140,10 @@
     statEcsTotal: document.getElementById("stat-ecs-total"),
     statEcsFixed: document.getElementById("stat-ecs-fixed"),
     statEcsGlobal: document.getElementById("stat-ecs-global"),
+    statWsDeep: document.getElementById("stat-ws-deep"),
+    statWsStars: document.getElementById("stat-ws-stars"),
     statWsEnums: document.getElementById("stat-ws-enums"),
     statWsMods: document.getElementById("stat-ws-mods"),
-    statWsExp: document.getElementById("stat-ws-exp"),
-    statWsRadio: document.getElementById("stat-ws-radio"),
     statWsTcFx: document.getElementById("stat-ws-tc-fx"),
 
     nsSidebar: document.getElementById("ns-sidebar"),
@@ -207,6 +212,8 @@
     badgeWsEa: document.getElementById("badge-ws-ea"),
     badgeWsPm: document.getElementById("badge-ws-pm"),
     badgeWsTp: document.getElementById("badge-ws-tp"),
+    badgeWsLs: document.getElementById("badge-ws-ls"),
+    badgeWsChs: document.getElementById("badge-ws-chs"),
 
     wsEaCallouts: document.getElementById("ws-ea-callouts"),
     wsEaSearch: document.getElementById("ws-ea-search"),
@@ -249,6 +256,35 @@
     wsCntTcFxNat: document.getElementById("ws-cnt-tcfx-nat"),
     wsCntIntNat: document.getElementById("ws-cnt-int-nat"),
     wsCntPropNat: document.getElementById("ws-cnt-prop-nat"),
+
+    wsLsCallouts: document.getElementById("ws-ls-callouts"),
+    wsLsTraps: document.getElementById("ws-ls-traps"),
+    wsLsSearch: document.getElementById("ws-ls-search"),
+    wsLsPills: document.getElementById("ws-ls-pills"),
+    wsLsSummary: document.getElementById("ws-ls-summary"),
+    wsLsHint: document.getElementById("ws-ls-hint"),
+    wsLsHead: document.getElementById("ws-ls-head"),
+    wsLsList: document.getElementById("ws-ls-list"),
+    wsCntLsWanted: document.getElementById("ws-cnt-ls-wanted"),
+    wsCntLsSandbox: document.getElementById("ws-cnt-ls-sandbox"),
+    wsCntLsStructs: document.getElementById("ws-cnt-ls-structs"),
+    wsCntLsEnums: document.getElementById("ws-cnt-ls-enums"),
+    wsCntLsRemoved: document.getElementById("ws-cnt-ls-removed"),
+
+    wsChsCallouts: document.getElementById("ws-chs-callouts"),
+    wsChsTraps: document.getElementById("ws-chs-traps"),
+    wsChsRecipe: document.getElementById("ws-chs-recipe"),
+    wsChsSearch: document.getElementById("ws-chs-search"),
+    wsChsPills: document.getElementById("ws-chs-pills"),
+    wsChsSummary: document.getElementById("ws-chs-summary"),
+    wsChsHint: document.getElementById("ws-chs-hint"),
+    wsChsHead: document.getElementById("ws-chs-head"),
+    wsChsList: document.getElementById("ws-chs-list"),
+    wsCntChsCam: document.getElementById("ws-cnt-chs-cam"),
+    wsCntChsHud: document.getElementById("ws-cnt-chs-hud"),
+    wsCntChsStr: document.getElementById("ws-cnt-chs-str"),
+    wsCntChsHashes: document.getElementById("ws-cnt-chs-hashes"),
+    wsCntChsRemoved: document.getElementById("ws-cnt-chs-removed"),
 
     lightbox: document.getElementById("lightbox"),
     lightboxImg: document.getElementById("lightbox-img"),
@@ -560,6 +596,7 @@
     if (fullIdx !== -1) return 4500 - fullIdx * 6;
 
     if (item.discBlob && item.discBlob.includes(qLower)) return 3100;
+    if (item.deepBlob && item.deepBlob.includes(qLower)) return 2900;
     if (item.patchBlob && item.patchBlob.includes(qLower)) return 2600;
 
     if (qLower.length >= 3) {
@@ -766,6 +803,8 @@
         return (item.f & FLAG_NOOP_STUB) !== 0;
       case "hazard":
         return (item.f & FLAG_CRASH_HAZARD) !== 0;
+      case "deep_re":
+        return (item.f & FLAG_DEEP_RE_NOTE) !== 0;
       case "alias":
         return (item.f & FLAG_IMPL_ALIAS) !== 0;
       default:
@@ -783,6 +822,7 @@
       abi: 0,
       noop: 0,
       hazard: 0,
+      deep_re: 0,
       alias: 0,
     };
 
@@ -800,6 +840,7 @@
       if (f & FLAG_ABI_PATCH) counts.abi++;
       if (f & FLAG_NOOP_STUB) counts.noop++;
       if (f & FLAG_CRASH_HAZARD) counts.hazard++;
+      if (f & FLAG_DEEP_RE_NOTE) counts.deep_re++;
       if (f & FLAG_IMPL_ALIAS) counts.alias++;
     }
 
@@ -874,6 +915,7 @@
         discovered: "Newly Discovered (Binary-Proven)",
         abi: "ABI Discrepancies",
         hazard: "Crash Hazards",
+        deep_re: "Wave-3/4 Deep-RE Audited",
         noop: "NOOPs",
         alias: "Impl Aliases",
       };
@@ -923,6 +965,17 @@
     }
     if (item.f & FLAG_IMPL_ALIAS) {
       chips.push('<span class="status-chip chip-alias">ALIAS</span>');
+    }
+    if (item.w && item.w.l) {
+      let wCls = "chip-ped";
+      if (item.w.k === "hazard") wCls = "chip-hazard";
+      else if (item.w.k === "misnamed") wCls = "chip-contradict";
+      else if (item.w.k === "noop") wCls = "chip-noop";
+      else if (item.w.k === "radians") wCls = "chip-veh";
+      else if (item.w.k === "abi_change") wCls = "chip-high";
+      else if (item.w.k === "alias") wCls = "chip-alias";
+      else if (item.w.k === "live") wCls = "chip-disc-med";
+      chips.push('<span class="status-chip ' + wCls + '">' + escapeHtml(item.w.l) + "</span>");
     }
     return chips.join("");
   }
@@ -989,12 +1042,40 @@
     );
   }
 
+  function renderDeepRePanel(item) {
+    const w = item.w;
+    if (!w) return "";
+    const panelCls = w.k === "hazard"
+      ? " is-hazard"
+      : (w.k === "misnamed" ? " is-misnamed" : (w.k === "radians" ? " is-radians" : ""));
+    const tabLabel = w.tab === "law-sandbox" ? "Law, Wanted & Sandbox" : "Camera, HUD & Streaming";
+    const metaParts = [];
+    if (w.ag) metaParts.push("Cells: <code>" + escapeHtml(w.ag) + "</code>");
+    if (w.rt) metaParts.push("Return: <code>" + escapeHtml(w.rt) + "</code>");
+    if (w.ir) metaParts.push("Impl RVA: <code>" + escapeHtml(w.ir) + "</code>");
+
+    return (
+      '<div class="deep-re-panel' + panelCls + '">' +
+        '<div class="abi-panel-head">' +
+          '<span class="abi-panel-title">Wave-3/4 Deep Disassembly ABI Audit</span>' +
+          '<div class="abi-cats">' +
+            '<span class="status-chip ' + (w.k === "hazard" ? "chip-hazard" : (w.k === "misnamed" ? "chip-contradict" : (w.k === "radians" ? "chip-veh" : "chip-high"))) + '">' + escapeHtml(w.l || "DEEP RE") + "</span>" +
+            '<button class="ecs-jump-pill" type="button" data-jump-ws-tab="' + escapeHtml(w.tab) + '">Open in ' + escapeHtml(tabLabel) + " &rarr;</button>" +
+          "</div>" +
+        "</div>" +
+        (metaParts.length ? '<div class="discovery-meta-row">' + metaParts.join(" &middot; ") + "</div>" : "") +
+        (w.nt ? '<p class="abi-note">' + escapeHtml(w.nt) + "</p>" : "") +
+      "</div>"
+    );
+  }
+
   function renderDetailCard(item) {
     const vaHex = computeVaHex(item.rvaNum);
     const cppSnippet = buildCppSnippet(item);
     const luauSnippet = buildLuauSnippet(item);
     const patch = item.p;
     const discoveryHtml = renderDiscoveryPanel(item);
+    const deepReHtml = renderDeepRePanel(item);
 
     let abiHtml = "";
     if (patch) {
@@ -1101,6 +1182,7 @@
       '<div class="native-detail">' +
         '<div class="detail-meta-grid">' + metaCards.join("") + "</div>" +
         discoveryHtml +
+        deepReHtml +
         abiHtml +
         aliasHtml +
         '<div class="snippets-grid">' +
@@ -1266,6 +1348,23 @@
     }
   }
 
+  function jumpToWorldSystemsTab(tabName) {
+    if (!tabName) return;
+    wsState.activeTab = tabName;
+    const wsBtns = document.querySelectorAll(".tab-btn[data-ws-tab]");
+    wsBtns.forEach(function (b) {
+      const active = b.getAttribute("data-ws-tab") === tabName;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll("#world-systems .tab-panel").forEach(function (panel) {
+      panel.classList.toggle("active", panel.id === "ws-panel-" + tabName);
+    });
+    if (els.worldSection) {
+      els.worldSection.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   function jumpToEcsComponent(tag) {
     if (!tag || !ecsState.byTag.has(tag)) return;
     ecsState.domain = "ALL";
@@ -1328,7 +1427,7 @@
       if (ns && state.namespaces.some(function (n) { return n.n === ns; })) {
         state.selectedNs = ns;
       }
-      if (filter && ["all", "discovered", "named", "community", "unnamed", "abi", "noop", "hazard", "alias"].includes(filter)) {
+      if (filter && ["all", "discovered", "named", "community", "unnamed", "abi", "noop", "hazard", "deep_re", "alias"].includes(filter)) {
         state.filter = filter;
         document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
           p.classList.toggle("active", p.getAttribute("data-filter") === filter);
@@ -2597,6 +2696,13 @@
           return;
         }
 
+        const jumpWsBtn = ev.target.closest("[data-jump-ws-tab]");
+        if (jumpWsBtn) {
+          ev.stopPropagation();
+          jumpToWorldSystemsTab(jumpWsBtn.getAttribute("data-jump-ws-tab"));
+          return;
+        }
+
         const toggleBtn = ev.target.closest("[data-toggle-hash]");
         if (toggleBtn) {
           const hash = toggleBtn.getAttribute("data-toggle-hash");
@@ -2683,6 +2789,7 @@
         const rvaNum = parseInt(r, 16) || 0;
         const p = entry.p || null;
         const d = entry.d || null;
+        const w = entry.w || null;
 
         let severityRank = 99;
         if (entry.f & FLAG_CRASH_HAZARD) {
@@ -2724,6 +2831,11 @@
           ].join(" ").toLowerCase();
         }
 
+        let deepBlob = "";
+        if (w) {
+          deepBlob = [w.l || "", w.k || "", w.nt || "", w.ag || "", w.rt || "", w.ir || "", w.tab || ""].join(" ").toLowerCase();
+        }
+
         const item = {
           idx: i,
           ns: ns,
@@ -2742,11 +2854,13 @@
           p: p,
           a: entry.a || null,
           d: d,
+          w: w,
           severityRank: severityRank,
           discRank: discRank,
           patchBlob: patchBlob,
           discBlob: discBlob,
-          searchBlob: (fullName + " " + h + " " + r + " " + patchBlob + " " + discBlob).toLowerCase(),
+          deepBlob: deepBlob,
+          searchBlob: (fullName + " " + h + " " + r + " " + patchBlob + " " + discBlob + " " + deepBlob).toLowerCase(),
         };
 
         hydrated[i] = item;
@@ -2943,6 +3057,12 @@
 
   function renderWsNativeRow(nat, query) {
     const badge = renderWsWarnBadge(nat.w, nat.st);
+    let unitHtml = "";
+    if (nat.u) {
+      const uUp = String(nat.u).toUpperCase();
+      const cls = uUp.includes("RADIANS") ? "ws-unit-rad" : "ws-unit-deg";
+      unitHtml = '<span class="ws-unit-tag ' + cls + '">' + escapeHtml(nat.u) + "</span>";
+    }
     const notesParts = [];
     if (nat.ag) notesParts.push("Args: " + nat.ag);
     if (nat.nt) notesParts.push(nat.nt);
@@ -2957,7 +3077,7 @@
           "</button>" +
           '<span class="ws-cell-sub"><code>stub ' + escapeHtml(nat.sr) + "</code> &middot; <code>impl " + escapeHtml(nat.ir) + "</code> &middot; ret <code>" + escapeHtml(nat.rt || "void") + "</code></span>" +
         "</div>" +
-        '<div class="native-badges">' + badge + "</div>" +
+        '<div class="native-badges">' + badge + unitHtml + "</div>" +
         '<div class="mono-cell">' + escapeHtml(nat.h) + "</div>" +
         '<div class="ws-cell-sub">' + escapeHtml(noteText || "Verified 1.0.2.1 handler") + "</div>" +
         '<div class="copy-actions-group">' +
@@ -3542,6 +3662,387 @@
     els.wsTpList.innerHTML = rows.join("");
   }
 
+  function renderWorldLawSandboxStatic() {
+    if (!wsState.data || !wsState.data.law_sandbox) return;
+    const ls = wsState.data.law_sandbox;
+    const mw = ls.max_wanted || {};
+    const c4a = ls.cped_c4a || {};
+    const cinc = ls.cincident || {};
+
+    if (els.wsLsCallouts) {
+      els.wsLsCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">6-Star Wanted Cap Verified (eWantedLevel 0..6)</span><span class="status-chip chip-hazard">6&#9733; CLAMP @ ' + escapeHtml(mw.clamp_rva || "0x03E960C0") + "</span></div>" +
+          "<p><code>" + escapeHtml(mw.clamp_insn || "") + "</code> &middot; Score&rarr;Level <code>" + escapeHtml(mw.score_rva || "") + "</code> &middot; <strong>" + formatNumber(ls.law_ns_total || 158) + "</strong> <code>LAW::</code> natives &middot; <code>parEnum</code> @ <code>" + escapeHtml(mw.parenum_rva || "") + "</code>.</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CPedECS_C4A (Wanted Component) &amp; CIncident Pool</span><span class="status-chip chip-ped">' + escapeHtml(c4a.tag || "CPedECS_C4A") + " &middot; " + escapeHtml(c4a.local_id || "0x4A") + "</span></div>" +
+          "<p>Getters <code>" + escapeHtml((c4a.getters || []).join(", ")) + "</code> &middot; <code>+0x5F2C</code> m_wantedLevel &middot; <code>+0x5F28</code> m_wantedScore &middot; <code>+0x10</code> 12 law bitflags &middot; <code>g_IncidentPool</code> @ <code>" + escapeHtml(cinc.pool_rva || "0x0A02CEB8") + "</code> (lookup <code>" + escapeHtml(cinc.by_id_rva || "") + "</code>).</p>" +
+        "</div>";
+    }
+
+    if (els.wsLsTraps) {
+      els.wsLsTraps.innerHTML = (ls.traps || []).map(function (t) {
+        return (
+          '<div class="ws-trap-card trap-' + escapeHtml(t.sev) + '">' +
+            '<div class="ws-trap-head">' +
+              '<span class="ws-trap-title">' + escapeHtml(t.title) + "</span>" +
+              renderWsWarnBadge(t.sev, t.sev) +
+            "</div>" +
+            '<p class="ws-trap-detail">' + escapeHtml(t.detail) + "</p>" +
+            (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
+              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+          "</div>"
+        );
+      }).join("");
+    }
+  }
+
+  function renderWorldLawSandbox() {
+    if (!wsState.data || !wsState.data.law_sandbox || !els.wsLsList) return;
+    const ls = wsState.data.law_sandbox;
+    const view = wsState.lsView;
+    const rawQ = wsState.lsQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "wanted_natives" || view === "sandbox_natives") {
+      const src = view === "wanted_natives"
+        ? [].concat(ls.player_wanted_natives || [], ls.law_natives || [])
+        : (ls.sandbox_natives || []);
+      const filtered = src.filter(function (n) {
+        if (!q) return true;
+        return (n.n + " " + n.h + " " + n.st + " " + (n.ag || "") + " " + (n.nt || "") + " " + (n.rt || "")).toLowerCase().includes(q);
+      });
+      if (els.wsLsHead) {
+        els.wsLsHead.className = "asset-table-head ws-native-cols";
+        els.wsLsHead.innerHTML = "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Notes</span><span>1-Click Copy</span>";
+      }
+      if (els.wsLsSummary) {
+        els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> " + (view === "wanted_natives" ? "Law &amp; Wanted" : "Sandbox &amp; Physics") + " deep-disassembled natives";
+      }
+      if (els.wsLsHint) {
+        els.wsLsHint.innerHTML = view === "wanted_natives"
+          ? "Wanted setters/getters take 16B Ped scrGuid; <code>SET_DISPATCH_COPS_FOR_PLAYER</code> takes <code>incidentId</code>"
+          : "Watch <code>PED::SET_PED_ARMOUR</code> (timer trap), <code>vmovaps</code> align16 ground-Z, 3-cell <code>GET_ENTITY_VELOCITY</code> &amp; 4-cell <code>CLEAR_PED_TASKS_IMMEDIATELY</code>";
+      }
+      if (!filtered.length) {
+        els.wsLsList.innerHTML = '<div class="empty-state"><h3>No matching Law / Sandbox natives</h3><p>Try clearing your search query.</p></div>';
+        return;
+      }
+      els.wsLsList.innerHTML = filtered.map(function (n) { return renderWsNativeRow(n, rawQ); }).join("");
+      return;
+    }
+
+    if (view === "structs") {
+      const c4a = ls.cped_c4a || {};
+      const cinc = ls.cincident || {};
+      const combined = []
+        .concat((c4a.fields || []).map(function (f) {
+          return { owner: "CPedECS_C4A", off: f.o, name: f.n, kind: f.t, proof: f.pf, copy: f.o, badge: "chip-ped" };
+        }))
+        .concat((c4a.law_flags || []).map(function (fl) {
+          return { owner: "C4A +0x10 bit " + fl.b, off: fl.m, name: fl.n, kind: fl.sn || "bitflag", proof: "RVA " + fl.rva, copy: fl.m, badge: "chip-high" };
+        }))
+        .concat((cinc.fields || []).map(function (f) {
+          return { owner: "CIncident", off: f.o, name: f.n, kind: f.t, proof: f.pf, copy: f.o, badge: "chip-veh" };
+        }));
+
+      const filtered = combined.filter(function (r) {
+        if (!q) return true;
+        return (r.owner + " " + r.off + " " + r.name + " " + r.kind + " " + r.proof).toLowerCase().includes(q);
+      });
+      if (els.wsLsHead) {
+        els.wsLsHead.className = "asset-table-head ws-struct-cols";
+        els.wsLsHead.innerHTML = "<span>Offset / Mask</span><span>Field / Flag Name</span><span>Struct / Type</span><span>Binary Proof &amp; Setter</span><span>1-Click Copy</span>";
+      }
+      if (els.wsLsSummary) {
+        els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(combined.length) + "</strong> verified <code>CPedECS_C4A</code> &amp; <code>CIncident</code> offsets/flags";
+      }
+      if (els.wsLsHint) {
+        els.wsLsHint.innerHTML = "17 <code>CPedECS_C4A</code> fields + 12 <code>m_lawFlags</code> (+0x10) bits + 14 <code>CIncident</code> fields";
+      }
+      if (!filtered.length) {
+        els.wsLsList.innerHTML = '<div class="empty-state"><h3>No matching struct fields</h3><p>Try searching +0x5F2C, m_wantedLevel, Suppress, or CIncident.</p></div>';
+        return;
+      }
+      els.wsLsList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-struct-cols">' +
+            '<div class="mono-cell"><strong>' + highlightMatch(r.off, rawQ) + "</strong></div>" +
+            '<div class="ws-cell-stack"><span class="native-sym">' + highlightMatch(r.name, rawQ) + '</span><span class="ws-cell-sub">' + escapeHtml(r.kind) + "</span></div>" +
+            '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.owner) + "</span></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(r.proof) + "</div>" +
+            '<div class="copy-actions-group">' +
+              '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="offset/mask">Copy</button>' +
+              '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.name) + '" data-copy-label="field name">Name</button>' +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    if (view === "enums") {
+      const flat = [];
+      (ls.enums || []).forEach(function (en) {
+        (en.vals || []).forEach(function (v) {
+          flat.push({ enumName: en.n, enumRva: en.rva, val: v.v, hash: v.h, sym: v.n });
+        });
+      });
+      const filtered = flat.filter(function (r) {
+        if (!q) return true;
+        return (r.enumName + " " + String(r.val) + " " + (r.sym || "") + " " + r.hash).toLowerCase().includes(q);
+      });
+      if (els.wsLsHead) {
+        els.wsLsHead.className = "asset-table-head ws-ea-cols";
+        els.wsLsHead.innerHTML = "<span>Value</span><span>Enum Entry</span><span>parEnum Table</span><span>atLiteralHashValue (JOAAT32)</span><span>1-Click Copy</span>";
+      }
+      if (els.wsLsSummary) {
+        els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> Law &amp; Dispatch <code>parEnumData</code> values";
+      }
+      if (els.wsLsHint) {
+        els.wsLsHint.innerHTML = "<code>eWantedLevel</code> (0..6) &middot; <code>DispatchType</code> (0..13) &middot; <code>eEvasionState</code> (0..6) &middot; Incident Lifecycle (0..6)";
+      }
+      if (!filtered.length) {
+        els.wsLsList.innerHTML = '<div class="empty-state"><h3>No matching enum entries</h3><p>Try searching WANTED_LEVEL6, DT_Police, ESCAPING, or a 0x hash.</p></div>';
+        return;
+      }
+      els.wsLsList.innerHTML = filtered.map(function (r) {
+        const chipCls = r.enumName === "eWantedLevel" ? "chip-hazard" : (r.enumName === "DispatchType" ? "chip-ped" : "chip-info");
+        return (
+          '<div class="asset-row ws-ea-cols">' +
+            '<div class="mono-cell"><strong>' + r.val + "</strong></div>" +
+            '<div class="ws-cell-stack">' + (r.sym ? '<span class="native-sym">' + highlightMatch(r.sym, rawQ) + "</span>" : '<span class="ws-uncracked">(hash-only value ' + r.val + ")</span>") + '<span class="ws-cell-sub"><code>.rdata ' + escapeHtml(r.enumRva) + "</code></span></div>" +
+            '<div><span class="status-chip ' + chipCls + '">' + escapeHtml(r.enumName) + "</span></div>" +
+            '<div class="mono-cell">' + escapeHtml(r.hash) + "</div>" +
+            '<div class="copy-actions-group">' +
+              '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.hash) + '" data-copy-label="enum hash">Hash</button>' +
+              (r.sym ? '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.sym) + '" data-copy-label="enum symbol">Name</button>' : "") +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    // Removed GTA V natives & Engine Globals
+    const removed = (ls.removed_gtav || []).map(function (r) {
+      return { kind: "REMOVED GTAV", sym: r.gtav, detail: r.rep, copy: r.gtav, badge: "chip-contradict" };
+    });
+    const globals = (ls.globals || []).map(function (g) {
+      return { kind: "ENGINE GLOBAL", sym: g[0], detail: "1.0.2.1 RVA " + g[1] + " (VA 0x14" + g[1].replace(/^0x0?/, "") + ")", copy: g[1], badge: "chip-ped" };
+    });
+    const combined = removed.concat(globals);
+    const filtered = combined.filter(function (r) {
+      if (!q) return true;
+      return (r.kind + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+    });
+    if (els.wsLsHead) {
+      els.wsLsHead.className = "asset-table-head ws-removed-cols";
+      els.wsLsHead.innerHTML = "<span>Category</span><span>Symbol / Global</span><span>1.0.2.1 Replacement / RVA</span><span>1-Click Copy</span>";
+    }
+    if (els.wsLsSummary) {
+      els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(combined.length) + "</strong> Removed GTA V natives &amp; Law engine globals";
+    }
+    if (els.wsLsHint) {
+      els.wsLsHint.innerHTML = "5 classic GTA V natives removed in <code>1.0.2.1</code> + 11 verified Law/Wanted engine globals";
+    }
+    if (!filtered.length) {
+      els.wsLsList.innerHTML = '<div class="empty-state"><h3>No matching entries</h3><p>Try searching SET_GRAVITY_LEVEL, ADD_ARMOUR_TO_PED, or g_MaxWantedLevel.</p></div>';
+      return;
+    }
+    els.wsLsList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+          '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="value">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWorldCamHudStreamingStatic() {
+    if (!wsState.data || !wsState.data.cam_hud_streaming) return;
+    const chs = wsState.data.cam_hud_streaming;
+    const cs = chs.camera_summary || {};
+    const hs = chs.hud_summary || {};
+    const ss = chs.streaming_summary || {};
+
+    if (els.wsChsCallouts) {
+      els.wsChsCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CAMERA:: 100% Radians vs FOV Degrees [1.0..130.0]</span><span class="status-chip chip-veh">' + formatNumber(cs.cam_ns_count || 138) + " NATIVES &middot; " + (cs.handle_bytes || 4) + "B HANDLE</span></div>" +
+          "<p>" + escapeHtml(cs.rot_verdict || "") + " Tile-packed world coords (32m tiles); <code>MatrixToEuler</code> <code>" + escapeHtml(cs.m2e_rva || "") + "</code>, <code>EulerToMatrix</code> <code>" + escapeHtml(cs.e2m_rva || "") + "</code>.</p>" +
+        "</div>" +
+        '<div class="ws-callout callout-warn">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">HUD &amp; MAP:: 4B Blip Handles &amp; Direct Waypoint API</span><span class="status-chip chip-ped">JOAAT32 &middot; RES ' + escapeHtml(hs.res_type || "0x10") + "</span></div>" +
+          "<p>" + escapeHtml(hs.waypoint_verdict || "") + "</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">STREAMING:: 64-bit MM3-64 &amp; Packed 16B Vec3</span><span class="status-chip chip-disc-high">' + formatNumber(ss.ns_count || 120) + " NATIVES &middot; MM3-64</span></div>" +
+          "<p>" + escapeHtml(ss.model_verdict || "") + " Focus global <code>" + escapeHtml(ss.focus_va || "") + "</code> &middot; PlayerSwitch guard <code>" + escapeHtml(ss.switch_guard || "") + "</code>.</p>" +
+        "</div>";
+    }
+
+    if (els.wsChsTraps) {
+      els.wsChsTraps.innerHTML = (chs.traps || []).map(function (t) {
+        return (
+          '<div class="ws-trap-card trap-' + escapeHtml(t.sev) + '">' +
+            '<div class="ws-trap-head">' +
+              '<span class="ws-trap-title">' + escapeHtml(t.title) + "</span>" +
+              renderWsWarnBadge(t.sev, t.sev) +
+            "</div>" +
+            '<p class="ws-trap-detail">' + escapeHtml(t.detail) + "</p>" +
+            (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
+              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+          "</div>"
+        );
+      }).join("");
+    }
+
+    if (els.wsChsRecipe && chs.safe_teleport_recipe && chs.safe_teleport_recipe.length) {
+      const recipeText = chs.safe_teleport_recipe.join("\n");
+      els.wsChsRecipe.innerHTML =
+        '<div class="ws-recipe-card">' +
+          '<div class="ws-recipe-head">' +
+            '<div class="ws-recipe-title"><span>Verified 1.0.2.1 Safe Teleport Streaming Sequence</span><span class="status-chip chip-disc-high">LOAD_SCENE_START_SPHERE + LOAD_SCENE_STOP</span></div>' +
+            '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(recipeText) + '" data-copy-label="safe teleport recipe">Copy 8-Step Recipe</button>' +
+          "</div>" +
+          '<ol class="ws-recipe-list">' +
+            chs.safe_teleport_recipe.map(function (step) {
+              return "<li>" + escapeHtml(step) + "</li>";
+            }).join("") +
+          "</ol>" +
+        "</div>";
+    }
+  }
+
+  function renderWorldCamHudStreaming() {
+    if (!wsState.data || !wsState.data.cam_hud_streaming || !els.wsChsList) return;
+    const chs = wsState.data.cam_hud_streaming;
+    const view = wsState.chsView;
+    const rawQ = wsState.chsQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "camera" || view === "hud_map" || view === "streaming") {
+      const src = view === "camera"
+        ? (chs.camera_natives || [])
+        : (view === "hud_map" ? (chs.hud_map_natives || []) : (chs.streaming_natives || []));
+      const filtered = src.filter(function (n) {
+        if (!q) return true;
+        return (n.n + " " + n.h + " " + n.st + " " + (n.u || "") + " " + (n.ag || "") + " " + (n.nt || "") + " " + (n.rt || "")).toLowerCase().includes(q);
+      });
+      if (els.wsChsHead) {
+        els.wsChsHead.className = "asset-table-head ws-native-cols";
+        els.wsChsHead.innerHTML = "<span>Native Symbol</span><span>Status / Unit</span><span>64-bit Hash</span><span>Arguments &amp; Binary Notes</span><span>1-Click Copy</span>";
+      }
+      const label = view === "camera" ? "CAMERA::" : (view === "hud_map" ? "HUD & MAP::" : "STREAMING::");
+      if (els.wsChsSummary) {
+        els.wsChsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> deep-disassembled <code>" + label + "</code> natives";
+      }
+      if (els.wsChsHint) {
+        els.wsChsHint.innerHTML = view === "camera"
+          ? "100% RADIANS for rot/heading/pitch &middot; DEGREES [1..130] for FOV &middot; 4B camHandle &middot; JOAAT32 cam/shake hashes"
+          : (view === "hud_map"
+            ? "4B blipHandle (res 0x10) &middot; JOAAT32 style/sprite/color hashes &middot; WARNING: <code>_SET_NEW_WAYPOINT_AT_COORD</code> takes 3 unpacked f32 cells!"
+            : "64-bit MM3-64 model hashes &middot; packed 16B Vec3 &middot; Always call <code>LOAD_SCENE_STOP</code> (NEVER <code>NEW_LOAD_SCENE_STOP</code>!)");
+      }
+      if (!filtered.length) {
+        els.wsChsList.innerHTML = '<div class="empty-state"><h3>No matching natives</h3><p>Try clearing your search query.</p></div>';
+        return;
+      }
+      els.wsChsList.innerHTML = filtered.map(function (n) { return renderWsNativeRow(n, rawQ); }).join("");
+      return;
+    }
+
+    if (view === "hashes") {
+      const allHashes = []
+        .concat(chs.cracked_hashes || [])
+        .concat(chs.cam_hashes || [])
+        .concat(chs.rdata_strings || [])
+        .concat(chs.uncracked_hashes || []);
+      const filtered = allHashes.filter(function (h) {
+        if (!q) return true;
+        return ((h.n || "") + " " + h.h + " " + h.k + " " + (h.pf || "")).toLowerCase().includes(q);
+      });
+      if (els.wsChsHead) {
+        els.wsChsHead.className = "asset-table-head ws-pm-cols";
+        els.wsChsHead.innerHTML = "<span>Cracked Name / Symbol</span><span>Kind &amp; Status</span><span>JOAAT32 Hash</span><span>Binary Proof / Xref</span><span>1-Click Copy</span>";
+      }
+      if (els.wsChsSummary) {
+        els.wsChsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(allHashes.length) + "</strong> Camera, Color &amp; Blip JOAAT32 hashes (10 cracked <code>COLOR_*</code>/<code>BLIP_*</code> + 3 Camera + 6 .rdata + 14 uncracked)";
+      }
+      if (els.wsChsHint) {
+        els.wsChsHint.innerHTML = "All <code>CAMERA</code>, <code>MAP</code>, and <code>HUD</code> style/color/shake hashes are 32-bit <code>JOAAT32</code> (<code>0x144FC21D0</code>)";
+      }
+      if (!filtered.length) {
+        els.wsChsList.innerHTML = '<div class="empty-state"><h3>No matching hashes</h3><p>Try searching COLOR_WHITE, BLIP_COMPASS, DRUNK_SHAKE, or a 0x hash.</p></div>';
+        return;
+      }
+      els.wsChsList.innerHTML = filtered.map(function (h) {
+        const badge = h.cr
+          ? '<span class="status-chip chip-disc-high">CRACKED</span>'
+          : '<span class="status-chip chip-medium">HASH ONLY</span>';
+        const kindBadge = '<span class="status-chip chip-ped">' + escapeHtml(h.k) + "</span>";
+        const nameHtml = h.n
+          ? '<span class="native-sym">' + highlightMatch(h.n, rawQ) + "</span>"
+          : '<span class="ws-uncracked">(uncracked binary hash)</span>';
+        return (
+          '<div class="asset-row ws-pm-cols">' +
+            '<div class="ws-cell-stack">' + nameHtml + "</div>" +
+            '<div class="native-badges">' + kindBadge + badge + "</div>" +
+            '<div class="mono-cell">' + escapeHtml(h.h) + "</div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(h.pf || "") + "</div>" +
+            '<div class="copy-actions-group">' +
+              '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(h.h) + '" data-copy-label="JOAAT32 hash">Hash</button>' +
+              (h.n ? '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(h.n) + '" data-copy-label="symbol name">Name</button>' : "") +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    // Removed Classic GTA V Camera / HUD / Streaming natives
+    const src = chs.removed_gtav || [];
+    const filtered = src.filter(function (r) {
+      if (!q) return true;
+      return (r.g + " " + r.n).toLowerCase().includes(q);
+    });
+    if (els.wsChsHead) {
+      els.wsChsHead.className = "asset-table-head ws-removed-cols";
+      els.wsChsHead.innerHTML = "<span>Subsystem</span><span>Removed Classic GTA V Native</span><span>1.0.2.1 Migration Guidance</span><span>1-Click Copy</span>";
+    }
+    if (els.wsChsSummary) {
+      els.wsChsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> classic GTA V Camera, HUD &amp; Streaming natives absent in <code>1.0.2.1</code>";
+    }
+    if (els.wsChsHint) {
+      els.wsChsHint.innerHTML = "Use <code>CAMERA::CREATE_CAMERA</code>, <code>MAP::BLIP_ADD_*</code>, <code>MAP::_GET_WAYPOINT_COORDS</code> &amp; <code>STREAMING::LOAD_SCENE_START_SPHERE</code>";
+    }
+    const hintMap = {
+      "CAMERA": "Replaced by JOAAT32 CAMERA::CREATE_CAMERA(_WITH_PARAMS) & ref-counted _INITIATE/_REVOKE_SCREEN_FADE_OUT.",
+      "HUD / MAP": "Replaced by MAP::IS_WAYPOINT_ACTIVE + MAP::_GET_WAYPOINT_COORDS, MAP::BLIP_ADD_FOR_*, MAP::_BLIP_OVERRIDE_COLOUR, and MAP::_SET_SHOW_MINIMAP_OVERRIDE.",
+      "STREAMING": "Replaced by STREAMING::LOAD_SCENE_START_SPHERE + IS_LOAD_SCENE_LOADED + LOAD_SCENE_STOP (never NEW_LOAD_SCENE_STOP!).",
+    };
+    if (!filtered.length) {
+      els.wsChsList.innerHTML = '<div class="empty-state"><h3>No matching removed natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsChsList.innerHTML = filtered.map(function (r) {
+      const chipCls = r.g === "CAMERA" ? "chip-veh" : (r.g === "STREAMING" ? "chip-ped" : "chip-high");
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip ' + chipCls + '">' + escapeHtml(r.g) + "</span></div>" +
+          '<div class="native-sym">' + highlightMatch(r.n, rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(hintMap[r.g] || "Absent in 1.0.2.1") + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.n) + '" data-copy-label="removed native name">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
   function initWorldSystemsEvents() {
     let eaTimer = null;
     if (els.wsEaSearch) {
@@ -3621,6 +4122,52 @@
       });
     }
 
+    let lsTimer = null;
+    if (els.wsLsSearch) {
+      els.wsLsSearch.addEventListener("input", function () {
+        clearTimeout(lsTimer);
+        lsTimer = setTimeout(function () {
+          wsState.lsQuery = els.wsLsSearch.value;
+          renderWorldLawSandbox();
+        }, 40);
+      });
+    }
+
+    if (els.wsLsPills) {
+      els.wsLsPills.addEventListener("click", function (ev) {
+        const pill = ev.target.closest(".filter-pill[data-ls-view]");
+        if (!pill) return;
+        wsState.lsView = pill.getAttribute("data-ls-view") || "wanted_natives";
+        els.wsLsPills.querySelectorAll(".filter-pill").forEach(function (p) {
+          p.classList.toggle("active", p === pill);
+        });
+        renderWorldLawSandbox();
+      });
+    }
+
+    let chsTimer = null;
+    if (els.wsChsSearch) {
+      els.wsChsSearch.addEventListener("input", function () {
+        clearTimeout(chsTimer);
+        chsTimer = setTimeout(function () {
+          wsState.chsQuery = els.wsChsSearch.value;
+          renderWorldCamHudStreaming();
+        }, 40);
+      });
+    }
+
+    if (els.wsChsPills) {
+      els.wsChsPills.addEventListener("click", function (ev) {
+        const pill = ev.target.closest(".filter-pill[data-chs-view]");
+        if (!pill) return;
+        wsState.chsView = pill.getAttribute("data-chs-view") || "camera";
+        els.wsChsPills.querySelectorAll(".filter-pill").forEach(function (p) {
+          p.classList.toggle("active", p === pill);
+        });
+        renderWorldCamHudStreaming();
+      });
+    }
+
     if (els.worldSection) {
       els.worldSection.addEventListener("click", function (ev) {
         const copyBtn = ev.target.closest("[data-copy-raw]");
@@ -3656,15 +4203,17 @@
       const totalEnums = (st.explosion_tags || 0) + (st.radio_genres || 0) + (st.weapon_enum_entries || 0);
       const totalTcFx = (st.timecycle_hashes || 0) + (st.animpostfx_stack_hashes || 0);
 
+      if (els.statWsDeep) els.statWsDeep.textContent = formatNumber(st.total_world_natives || 365);
+      if (els.statWsStars) els.statWsStars.textContent = formatNumber(st.max_wanted_stars || 6);
       if (els.statWsEnums) els.statWsEnums.textContent = formatNumber(totalEnums);
       if (els.statWsMods) els.statWsMods.textContent = formatNumber(st.vehicle_mods_total || 0);
-      if (els.statWsExp) els.statWsExp.textContent = formatNumber(st.explosion_tags || 0);
-      if (els.statWsRadio) els.statWsRadio.textContent = formatNumber(st.radio_genres || 0);
       if (els.statWsTcFx) els.statWsTcFx.textContent = formatNumber(totalTcFx);
 
       if (els.badgeWsEa) els.badgeWsEa.textContent = formatNumber(totalEnums);
       if (els.badgeWsPm) els.badgeWsPm.textContent = formatNumber(st.vehicle_mods_total || 0);
       if (els.badgeWsTp) els.badgeWsTp.textContent = formatNumber(totalTcFx);
+      if (els.badgeWsLs) els.badgeWsLs.textContent = (st.max_wanted_stars || 6) + "\u2605 \u00b7 " + formatNumber(st.law_sandbox_natives || 63);
+      if (els.badgeWsChs) els.badgeWsChs.textContent = formatNumber(st.cam_hud_streaming_natives || 100);
 
       if (els.wsCntExp) els.wsCntExp.textContent = formatNumber(st.explosion_tags || 0);
       if (els.wsCntRadio) els.wsCntRadio.textContent = formatNumber(st.radio_genres || 0);
@@ -3695,16 +4244,43 @@
         els.wsCntPropNat.textContent = formatNumber(propCount);
       }
 
+      if (data.law_sandbox) {
+        const ls = data.law_sandbox;
+        const structCount = (st.cped_c4a_fields || 0) + (st.cped_c4a_law_flags || 0) + (st.cincident_fields || 0);
+        const enumValCount = (ls.enums || []).reduce(function (acc, e) { return acc + (e.cnt || 0); }, 0);
+        const remCount = (ls.removed_gtav || []).length + (ls.globals || []).length;
+        if (els.wsCntLsWanted) els.wsCntLsWanted.textContent = formatNumber(st.law_wanted_natives || 0);
+        if (els.wsCntLsSandbox) els.wsCntLsSandbox.textContent = formatNumber(st.sandbox_natives || 0);
+        if (els.wsCntLsStructs) els.wsCntLsStructs.textContent = formatNumber(structCount);
+        if (els.wsCntLsEnums) els.wsCntLsEnums.textContent = formatNumber(enumValCount);
+        if (els.wsCntLsRemoved) els.wsCntLsRemoved.textContent = formatNumber(remCount);
+      }
+
+      if (data.cam_hud_streaming) {
+        const chs = data.cam_hud_streaming;
+        if (els.wsCntChsCam) els.wsCntChsCam.textContent = formatNumber(st.camera_natives || 0);
+        if (els.wsCntChsHud) els.wsCntChsHud.textContent = formatNumber(st.hud_map_natives || 0);
+        if (els.wsCntChsStr) els.wsCntChsStr.textContent = formatNumber(st.streaming_natives || 0);
+        if (els.wsCntChsHashes) els.wsCntChsHashes.textContent = formatNumber(st.cracked_color_blip_hashes || 10);
+        if (els.wsCntChsRemoved) els.wsCntChsRemoved.textContent = formatNumber((chs.removed_gtav || []).length);
+      }
+
       renderWorldExplosionsAudio();
       renderWorldPlayerModsStatic();
       renderWorldPlayerMods();
       renderWorldTimecyclesPropsStatic();
       renderWorldTimecyclesProps();
+      renderWorldLawSandboxStatic();
+      renderWorldLawSandbox();
+      renderWorldCamHudStreamingStatic();
+      renderWorldCamHudStreaming();
     } catch (err) {
       const errHtml = '<div class="empty-state"><h3>Failed to load World &amp; Systems index</h3><p>' + escapeHtml(err.message) + "</p></div>";
       if (els.wsEaList) els.wsEaList.innerHTML = errHtml;
       if (els.wsPmList) els.wsPmList.innerHTML = errHtml;
       if (els.wsTpList) els.wsTpList.innerHTML = errHtml;
+      if (els.wsLsList) els.wsLsList.innerHTML = errHtml;
+      if (els.wsChsList) els.wsChsList.innerHTML = errHtml;
     }
   }
 

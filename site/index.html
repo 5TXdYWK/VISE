@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub</title>
-  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 349 unnamed discoveries, 329 vehicles, 106 weapons, 227 ECS components, 69 explosions, 79 radio genres, Jason/Lucia swap, 30 vehicle mods, and 56 Timecycle/PostFX hashes.">
+  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 365 deep-disassembled natives, 6-star wanted &amp; 158 LAW:: natives, 100% radians CAMERA::, 4B blips, 64-bit MM3-64 streaming, 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
   <meta name="theme-color" content="#070911">
   <meta property="og:title" content="VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub">
-  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 349 binary-proven unnamed discoveries, 329 vehicles, 106 weapons, 227 ECS components, 69 explosions, 79 radio genres, Jason/Lucia swap, 30 vehicle mods, and 56 Timecycle/PostFX hashes.">
+  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 365 deep-disassembled natives, 6-star wanted &amp; 158 LAW:: natives, 100% radians CAMERA::, 4B blips, 64-bit MM3-64 streaming, 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
   <meta property="og:image" content="assets/banner.jpg">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2e93'/%3E%3Cstop offset='0.55' stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%2300e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0f1c'/%3E%3Cpath d='M14 16h10l8 24 8-24h10L36 50h-8L14 16z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -78,10 +78,11 @@
           </div>
 
           <div class="hero-badges">
+            <span class="pill-badge">6-Star Wanted &middot; 158 <code>LAW::</code> Natives</span>
+            <span class="pill-badge">365 Deep-Disassembled Natives</span>
+            <span class="pill-badge">100% Radians <code>CAMERA::</code> &amp; MM3-64 Streaming</span>
             <span class="pill-badge">349 Newly Discovered Natives</span>
-            <span class="pill-badge">69 Explosions &middot; 79 Radio Genres</span>
-            <span class="pill-badge">Jason &harr; Lucia Swap &amp; 30 Vehicle Mods</span>
-            <span class="pill-badge">17 Timecycles &middot; 39 AnimPostFX</span>
+            <span class="pill-badge">69 Explosions &middot; 79 Radio &middot; 30 Vehicle Mods</span>
             <span class="pill-badge"><code>&lt;vise_game.hpp&gt;</code> C++20 &amp; Luau 0.748</span>
           </div>
         </div>
@@ -108,7 +109,7 @@
           <div class="stat-card">
             <div class="stat-value accent-amber" id="stat-patches">1,051</div>
             <div class="stat-label">Binary x64 ABI Diffs</div>
-            <div class="stat-meta"><span id="stat-hazards">55</span> crash hazards &middot; <span id="stat-noops">109</span> NOOP stubs</div>
+            <div class="stat-meta"><span id="stat-hazards">59</span> crash hazards &middot; <span id="stat-noops">109</span> NOOP stubs</div>
           </div>
           <div class="stat-card">
             <div class="stat-value accent-cyan"><span id="stat-vehicles">329</span> / <span id="stat-weapons">106</span></div>
@@ -121,9 +122,9 @@
             <div class="stat-meta"><span id="stat-ecs-fixed">159</span> fixed-domain &middot; <span id="stat-ecs-global">68</span> global IDs</div>
           </div>
           <div class="stat-card">
-            <div class="stat-value accent-emerald"><span id="stat-ws-enums">193</span> / <span id="stat-ws-mods">30</span></div>
-            <div class="stat-label">World Enums &amp; Mods</div>
-            <div class="stat-meta"><span id="stat-ws-exp">69</span> exp &middot; <span id="stat-ws-radio">79</span> radio &middot; <span id="stat-ws-tc-fx">56</span> TC/PostFX</div>
+            <div class="stat-value accent-emerald"><span id="stat-ws-deep">365</span> / <span id="stat-ws-stars">6</span>&#9733;</div>
+            <div class="stat-label">Deep-Audited &amp; Wanted Cap</div>
+            <div class="stat-meta"><span id="stat-ws-enums">193</span> enums &middot; <span id="stat-ws-mods">30</span> mods &middot; <span id="stat-ws-tc-fx">56</span> TC/FX</div>
           </div>
         </div>
       </div>
@@ -147,9 +148,9 @@
             <p>Complete reverse-engineered map of <code>CVehicleECS</code>, <code>CPedECS</code>, <code>CObjectECS</code>, and <code>GlobalECS</code> getters, dispatchers, touching natives, and struct field offsets.</p>
           </article>
           <article class="feature-card">
-            <div class="feature-tag tag-amber">Wave-2 Systems</div>
-            <h3>Explosions, Swap, Mods &amp; PostFX</h3>
-            <p>Binary-audited <strong>69</strong> <code>eExplosionTag</code>, <strong>79</strong> <code>RadioGenre</code>, <strong>45</strong> weapon enums, <strong>Jason &harr; Lucia</strong> swap traps, <strong>30</strong> vehicle mods, <strong>17</strong> timecycles, <strong>39</strong> AnimPostFX stacks, and <code>CREATE_OBJECT</code> ABI traps.</p>
+            <div class="feature-tag tag-amber">Wave-2/3/4 Systems</div>
+            <h3>6-Star Law, Camera, Streaming &amp; World</h3>
+            <p><strong>365</strong> deep-disassembled natives across <strong>6-star</strong> <code>LAW::</code> &amp; <code>CPedECS_C4A</code>, 100% radians <code>CAMERA::</code>, 4B blips, 64-bit <strong>MM3-64</strong> streaming, 69 explosions, 79 radio genres, Jason &harr; Lucia swap, 30 mods, and 56 Timecycle/PostFX hashes.</p>
           </article>
         </div>
       </div>
@@ -230,8 +231,11 @@
                   <button class="filter-pill pill-violet" data-filter="noop" type="button" title="Pure NOOP, NOOP+const, or stripped stub handlers in 1.0.2.1">
                     NOOPs <span class="pill-count" data-count="noop">109</span>
                   </button>
-                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="Multi-cell return overflows, out-pointer mismatches, and unzeroed partial returns">
-                    Crash Hazards <span class="pill-count" data-count="hazard">55</span>
+                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="Multi-cell return overflows, out-pointer mismatches, alignment traps, and unzeroed partial returns">
+                    Crash Hazards <span class="pill-count" data-count="hazard">59</span>
+                  </button>
+                  <button class="filter-pill pill-pink" data-filter="deep_re" type="button" title="163 Wave-3/4 deep-disassembled Law, Sandbox, Camera, HUD &amp; Streaming natives with verified ABI notes">
+                    Deep-RE Audit <span class="pill-count" data-count="deep_re">163</span>
                   </button>
                   <button class="filter-pill pill-cyan" data-filter="alias" type="button" title="Natives sharing an identical underlying implementation VA">
                     Impl Aliases <span class="pill-count" data-count="alias">23</span>
@@ -550,10 +554,10 @@
       <div class="container">
         <div class="section-header">
           <div>
-            <span class="section-kicker">Wave-2 Binary Deep-Dive &middot; Build 1.0.2.1</span>
+            <span class="section-kicker">Wave-2/3/4 Binary Deep-Dive &middot; Build 1.0.2.1</span>
             <h2>1.0.2.1 World &amp; Systems Reference</h2>
             <p class="section-desc">
-              Explore all three binary-verified <code>1.0.2.1</code> Wave-2 reverse-engineering datasets: <strong>69</strong> <code>eExplosionTag</code> &amp; <strong>79</strong> <code>RadioGenre</code> enums, <strong>45</strong> weapon/damage/fire enums, <strong>Jason &harr; Lucia</strong> protagonist swap &amp; <strong>30</strong> vehicle mod slots/parts, plus <strong>17</strong> timecycles, <strong>39</strong> AnimPostFX stacks, and critical <strong>ABI crash traps</strong>.
+              Explore all five binary-verified <code>1.0.2.1</code> reverse-engineering datasets (<strong>365</strong> deep-disassembled natives): <strong>69</strong> <code>eExplosionTag</code> &amp; <strong>79</strong> <code>RadioGenre</code> enums, <strong>Jason &harr; Lucia</strong> swap &amp; <strong>30</strong> vehicle mods, <strong>17</strong> timecycles &amp; <strong>39</strong> AnimPostFX stacks, <strong>6-star</strong> <code>LAW::</code> &amp; <code>CPedECS_C4A</code> sandbox ABI traps, plus 100% radians <code>CAMERA::</code>, <strong>4B</strong> blips &amp; <strong>64-bit MM3-64</strong> streaming.
             </p>
           </div>
         </div>
@@ -568,6 +572,12 @@
             </button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-timecycles-props" id="ws-tab-timecycles-props" data-ws-tab="timecycles-props" type="button">
               Timecycles, PostFX &amp; Props <span class="tab-badge" id="badge-ws-tp">56</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-law-sandbox" id="ws-tab-law-sandbox" data-ws-tab="law-sandbox" type="button">
+              Law, Wanted &amp; Sandbox <span class="tab-badge" id="badge-ws-ls">6&#9733; &middot; 63</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-cam-hud-streaming" id="ws-tab-cam-hud-streaming" data-ws-tab="cam-hud-streaming" type="button">
+              Camera, HUD &amp; Streaming <span class="tab-badge" id="badge-ws-chs">100</span>
             </button>
           </div>
 
@@ -729,6 +739,113 @@
                 <div class="loading-state">
                   <div class="spinner" aria-hidden="true"></div>
                   <span>Loading Timecycles, PostFX &amp; Props...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 4: Law, Wanted & Sandbox -->
+          <div class="tab-panel" role="tabpanel" id="ws-panel-law-sandbox" aria-labelledby="ws-tab-law-sandbox">
+            <div class="ws-callout-grid" id="ws-ls-callouts"></div>
+            <div class="ws-traps-grid" id="ws-ls-traps"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-ls-search">Search Law &amp; Wanted natives, CPedECS_C4A offsets, DispatchType enums, sandbox ABI traps, or 0x hashes</label>
+                <input id="ws-ls-search" class="search-input" type="search" placeholder="Search 6-star wanted, DispatchType, CPedECS_C4A (+0x5F2C), SET_PED_ARMOUR, vmovaps, GET_ENTITY_VELOCITY, or 0x hash..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-ls-pills" role="group" aria-label="Law, Wanted and Sandbox views">
+              <button class="filter-pill active" data-ls-view="wanted_natives" type="button">
+                Law &amp; Wanted Natives <span class="pill-count" id="ws-cnt-ls-wanted">35</span>
+              </button>
+              <button class="filter-pill pill-crimson" data-ls-view="sandbox_natives" type="button">
+                Sandbox &amp; Physics ABI <span class="pill-count" id="ws-cnt-ls-sandbox">28</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-ls-view="structs" type="button">
+                <code>CPedECS_C4A</code> &amp; <code>CIncident</code> <span class="pill-count" id="ws-cnt-ls-structs">43</span>
+              </button>
+              <button class="filter-pill pill-pink" data-ls-view="enums" type="button">
+                <code>eWantedLevel</code> &amp; <code>DispatchType</code> <span class="pill-count" id="ws-cnt-ls-enums">35</span>
+              </button>
+              <button class="filter-pill pill-amber" data-ls-view="removed" type="button">
+                Removed GTA V &amp; Globals <span class="pill-count" id="ws-cnt-ls-removed">16</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-ls-summary">Loading Law, Wanted &amp; Sandbox...</div>
+              <div class="sub-hint" id="ws-ls-hint"><code>eWantedLevel</code> 0..6 (<code>cmp ecx, 6</code> @ <code>0x03E960C0</code>) &middot; 158 <code>LAW::</code> natives</div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-native-cols" id="ws-ls-head" aria-hidden="true">
+                <span>Native Symbol</span>
+                <span>Status / ABI</span>
+                <span>64-bit Hash</span>
+                <span>ABI Notes &amp; Cells</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-ls-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading Law, Wanted &amp; Sandbox dataset...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 5: Camera, HUD & Streaming -->
+          <div class="tab-panel" role="tabpanel" id="ws-panel-cam-hud-streaming" aria-labelledby="ws-tab-cam-hud-streaming">
+            <div class="ws-callout-grid" id="ws-chs-callouts"></div>
+            <div class="ws-traps-grid" id="ws-chs-traps"></div>
+            <div id="ws-chs-recipe"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-chs-search">Search CAMERA:: radians natives, 4B blip handles, waypoint traps, COLOR_*/BLIP_* hashes, or MM3-64 streaming natives</label>
+                <input id="ws-chs-search" class="search-input" type="search" placeholder="Search CAMERA:: radians, SET_NEW_WAYPOINT_AT_COORD, NEW_LOAD_SCENE_STOP, COLOR_YELLOW, BLIP_COMPASS, MM3-64, or 0x hash..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-chs-pills" role="group" aria-label="Camera, HUD and Streaming views">
+              <button class="filter-pill active" data-chs-view="camera" type="button">
+                <code>CAMERA::</code> (100% Radians) <span class="pill-count" id="ws-cnt-chs-cam">42</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-chs-view="hud_map" type="button">
+                <code>HUD</code> &amp; <code>MAP::</code> (4B Blips) <span class="pill-count" id="ws-cnt-chs-hud">33</span>
+              </button>
+              <button class="filter-pill pill-pink" data-chs-view="streaming" type="button">
+                <code>STREAMING::</code> (MM3-64) <span class="pill-count" id="ws-cnt-chs-str">25</span>
+              </button>
+              <button class="filter-pill pill-emerald" data-chs-view="hashes" type="button">
+                Cracked <code>COLOR_*</code> &amp; <code>BLIP_*</code> <span class="pill-count" id="ws-cnt-chs-hashes">10</span>
+              </button>
+              <button class="filter-pill pill-amber" data-chs-view="removed" type="button">
+                Removed GTA V Natives <span class="pill-count" id="ws-cnt-chs-removed">17</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-chs-summary">Loading Camera, HUD &amp; Streaming...</div>
+              <div class="sub-hint" id="ws-chs-hint"><code>CAMERA/MAP/HUD</code> = 32-bit <code>JOAAT32</code> &middot; <code>STREAMING</code> models/IPLs = 64-bit <code>MM3-64</code></div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-native-cols" id="ws-chs-head" aria-hidden="true">
+                <span>Native Symbol</span>
+                <span>Unit / ABI</span>
+                <span>64-bit Hash</span>
+                <span>ABI Notes &amp; Cells</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-chs-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading Camera, HUD &amp; Streaming dataset...</span>
                 </div>
               </div>
             </div>
