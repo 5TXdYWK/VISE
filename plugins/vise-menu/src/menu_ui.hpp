@@ -52,6 +52,7 @@ enum class RowKind {
     FloatSlider,
     Choice,
     SectionHeader,
+    SearchTrigger,
 };
 
 struct MenuRow {
@@ -89,6 +90,7 @@ struct MenuPage {
     std::string id;
     std::string subtitle;
     std::vector<MenuRow> rows;
+    bool searchable = false;
 };
 
 struct HudState {
@@ -144,6 +146,19 @@ public:
     void nav_back();
     void nav_secondary();
 
+    // Interactive catalog search / filter controls (activated via '/' or Ctrl+F or SearchTrigger row).
+    void begin_filter();
+    void end_filter(bool clear_query = false);
+    void set_filter_text(std::string text);
+    void filter_push_char(char ch);
+    void filter_backspace();
+    void clear_filter();
+    [[nodiscard]] bool is_filter_active() const noexcept { return filter_active_; }
+    [[nodiscard]] bool is_page_searchable() const noexcept;
+    [[nodiscard]] const std::string& filter_text() const noexcept { return filter_text_; }
+    [[nodiscard]] int filtered_row_count() const noexcept { return static_cast<int>(filtered_indices_.size()); }
+    [[nodiscard]] const MenuRow* selected_row() const noexcept;
+
     // Rebuilds the current page rows from the trainer builder before drawing.
     void set_page_builder(std::function<MenuPage(const std::string& menu_id)> builder);
     void reset_to_root();
@@ -160,6 +175,7 @@ public:
 
 private:
     void ensure_page_loaded();
+    void rebuild_filtered_indices();
     [[nodiscard]] bool is_selectable(int index) const noexcept;
     void clamp_selection();
     void enter_submenu(const std::string& target_id);
@@ -177,6 +193,11 @@ private:
     float smooth_sel_y_ = -1.0f;
     float smooth_scroll_frac_ = -1.0f;
     float smoothed_fps_ = 0.0f;
+
+    bool filter_active_ = false;
+    std::string filter_text_;
+    std::vector<int> filtered_indices_;
+    float filter_blink_sec_ = 0.0f;
 
     std::function<MenuPage(const std::string&)> page_builder_;
     std::function<void(MenuSoundEvent)> feedback_cb_;

@@ -325,6 +325,10 @@ struct InputPoller {
     RepeatButtonState select{};
     RepeatButtonState back{};
     RepeatButtonState secondary{};
+    RepeatButtonState filter_activate{};
+    RepeatButtonState filter_esc{};
+    RepeatButtonState filter_bs{};
+    std::array<RepeatButtonState, 256> filter_keys{};
     GamepadNavPoller gamepad{};
     bool last_input_was_gamepad = false;
 
@@ -335,6 +339,13 @@ struct InputPoller {
         gamepad.reset_all();
     }
 
+    void reset_filter_keys() noexcept {
+        filter_bs.reset();
+        for (auto& k : filter_keys) {
+            k.reset();
+        }
+    }
+
     void reset_kbd_nav() noexcept {
         up.reset();
         down.reset();
@@ -343,6 +354,9 @@ struct InputPoller {
         select.reset();
         back.reset();
         secondary.reset();
+        filter_activate.reset();
+        filter_esc.reset();
+        reset_filter_keys();
     }
 
     static bool vk_down(int vk) noexcept {
@@ -350,6 +364,20 @@ struct InputPoller {
             return false;
         }
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    }
+
+    static char vk_to_filter_char(int vk, bool shift) noexcept {
+        if (vk >= 'A' && vk <= 'Z') {
+            return shift ? static_cast<char>(vk) : static_cast<char>(vk + ('a' - 'A'));
+        }
+        if (vk >= '0' && vk <= '9' && !shift) {
+            return static_cast<char>(vk);
+        }
+        if (vk == VK_SPACE) return ' ';
+        if (vk == VK_OEM_MINUS) return shift ? '_' : '-';
+        if (vk == VK_OEM_PERIOD && !shift) return '.';
+        if (vk == VK_OEM_7 && !shift) return '\'';
+        return '\0';
     }
 
     void tick(MenuUi* ui,
@@ -376,7 +404,8 @@ struct InputPoller {
             ui->toggle_open();
         }
 
-        if (waypoint.poll(vk_down(VK_F6), now_ms, false)) {
+        const bool filter_typing = ui->is_open() && ui->is_filter_active();
+        if (!filter_typing && waypoint.poll(vk_down(VK_F6), now_ms, false)) {
             if (on_quick_waypoint) {
                 on_quick_waypoint();
             }
@@ -413,6 +442,74 @@ struct InputPoller {
             reset_kbd_nav();
             return;
         }
+
+        // Activate interactive catalog search via '/' or Ctrl+F on searchable pages.
+        const bool shift_held = vk_down(VK_SHIFT);
+        const bool ctrl_held = vk_down(VK_CONTROL);
+        const bool slash_chord = (vk_down(VK_OEM_2) && !shift_held && !ctrl_held) || vk_down(VK_DIVIDE);
+        const bool ctrl_f_chord = ctrl_held && vk_down('F');
+        const bool activate_down = slash_chord || ctrl_f_chord;
+        if (filter_activate.poll(activate_down, now_ms, false)) {
+            if (ui->is_page_searchable() && !ui->is_filter_active()) {
+                last_input_was_gamepad = false;
+                ui->begin_filter();
+                reset_filter_keys();
+                // Pre-arm 'F' if Ctrl+F was used so 'f' isn't typed immediately.
+                if (ctrl_f_chord) {
+                    filter_keys[static_cast<std::size_t>('F')].was_down = true;
+                }
+                return;
+            }
+        }
+
+        // Escape clears an active filter or non-empty filter query without closing the menu.
+        if (filter_esc.poll(vk_down(VK_ESCAPE), now_ms, false)) {
+            if (ui->is_filter_active() || !ui->filter_text().empty()) {
+                last_input_was_gamepad = false;
+                ui->clear_filter();
+                reset_filter_keys();
+                return;
+            }
+        }
+
+        if (ui->is_filter_active()) {
+            if (up.poll(vk_down(VK_UP), now_ms, true)) {
+                last_input_was_gamepad = false;
+                ui->nav_up();
+            }
+            if (down.poll(vk_down(VK_DOWN), now_ms, true)) {
+                last_input_was_gamepad = false;
+                ui->nav_down();
+            }
+            if (select.poll(vk_down(VK_RETURN), now_ms, false)) {
+                last_input_was_gamepad = false;
+                ui->nav_select();
+            }
+            if (filter_bs.poll(vk_down(VK_BACK), now_ms, true)) {
+                last_input_was_gamepad = false;
+                ui->filter_backspace();
+            }
+            if (!ctrl_held) {
+                static constexpr int kPrintableVks[] = {
+                    'A','B','C','D','E','F','G','H','I','J','K','L','M',
+                    'N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
+                    '0','1','2','3','4','5','6','7','8','9',
+                    VK_SPACE, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_7,
+                };
+                for (int vk : kPrintableVks) {
+                    if (filter_keys[static_cast<std::size_t>(vk)].poll(vk_down(vk), now_ms, true)) {
+                        const char ch = vk_to_filter_char(vk, shift_held);
+                        if (ch != '\0') {
+                            last_input_was_gamepad = false;
+                            ui->filter_push_char(ch);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        reset_filter_keys();
 
         if (up.poll(vk_down(VK_UP) || vk_down(VK_NUMPAD8), now_ms, true)) {
             last_input_was_gamepad = false;

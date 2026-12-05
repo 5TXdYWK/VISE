@@ -785,6 +785,7 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     diag_last_veh_ = {};
     reset_runtime_ext(this);
     load_favorites();
+    load_loadouts();
 }
 
 void Trainer::detach_host() {
@@ -3108,6 +3109,23 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         return;
     }
 
+    // Record pre-swap position & heading BEFORE switching so the player can safely
+    // teleport back via the explicit multi-tick ground-sweep action if the partner
+    // was inside a locked interior.
+    bool captured_pre_swap = false;
+    vise::Vec3 pre_swap_pos{};
+    float pre_swap_hdg = 0.0f;
+    const auto cur_ped = get_player_ped();
+    if (cur_ped.valid()) {
+        const auto p = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, cur_ped, true);
+        if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z)) {
+            pre_swap_pos = p;
+            const float h = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, cur_ped);
+            pre_swap_hdg = std::isfinite(h) ? h : 0.0f;
+            captured_pre_swap = true;
+        }
+    }
+
     // Exact 5-arg (6-cell) ABI for PLAYER::_CHANGE_PLAYER_TO_PED (0x0AB768C90340657C):
     //   +0x00 playerIndex=0, +0x08..+0x10 Ped (16B), +0x18 bKeepTasks=0, +0x20 p3=0, +0x28 p4=0.
     // Note: do NOT call CLEAR_PED_TASKS_IMMEDIATELY or SET_ENTITY_COORDS_NO_OFFSET
@@ -3120,6 +3138,11 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_protagonist_hash_ = target_perschar_hash;
+            if (captured_pre_swap) {
+                last_pre_swap_pos_ = pre_swap_pos;
+                last_pre_swap_hdg_ = pre_swap_hdg;
+                has_pre_swap_spot_ = true;
+            }
         }
         {
             std::lock_guard<std::mutex> hlk(hud_mutex_);
@@ -3712,6 +3735,131 @@ bool Trainer::save_favorites() const {
     return copy.save_to_file(favorites_path());
 }
 
+std::filesystem::path Trainer::resolved_loadouts_path() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    if (!loadouts_path_override_.empty()) {
+        return loadouts_path_override_;
+    }
+    return config_dir() / std::filesystem::path(kLoadoutFileName);
+}
+
+void Trainer::set_loadouts_file_path(std::filesystem::path path) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    loadouts_path_override_ = std::move(path);
+}
+
+bool Trainer::load_loadouts() {
+    const auto path = resolved_loadouts_path();
+    LoadoutPresetStore loaded{};
+    if (!loaded.load_from_file(path)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    loadouts_ = std::move(loaded);
+    return true;
+}
+
+bool Trainer::save_loadouts() const {
+    const auto path = resolved_loadouts_path();
+    LoadoutPresetStore copy;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        copy = loadouts_;
+    }
+    return copy.save_to_file(path);
+}
+
+std::vector<LoadoutPreset> Trainer::loadout_presets() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return loadouts_.presets();
+}
+
+bool Trainer::has_pre_swap_spot() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return has_pre_swap_spot_;
+}
+
+void Trainer::apply_loadout_preset(const LoadoutPreset& raw_preset) {
+    const LoadoutPreset preset = sanitize_loadout_preset(raw_preset);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        self_.god_mode = preset.god_mode;
+        self_.super_jump = preset.super_jump;
+        self_.fast_run_mult = preset.fast_run_mult;
+        wanted_.never_wanted = preset.never_wanted;
+        weapon_.infinite_ammo = preset.infinite_ammo;
+        weapon_.no_reload = preset.no_reload;
+        vehicle_.god_mode = preset.vehicle_god_mode;
+        vehicle_.bulletproof_tyres = preset.bulletproof_tyres;
+        vehicle_.infinite_nitrous = preset.infinite_nitrous;
+        if (!preset.paint_preset_name.empty()) {
+            vehicle_.last_paint_preset_name = preset.paint_preset_name;
+        }
+    }
+
+    enqueue([this, preset]() {
+        if (!inv_.ready()) {
+            notify("Applied toggles for loadout '" + preset.name + "' (offline)");
+            return;
+        }
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Player ped unavailable");
+            return;
+        }
+
+        // 1. Equip saved primary weapon if owned, or acquire it safely.
+        if (preset.primary_weapon_hash != 0u) {
+            if (inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON, ped, preset.primary_weapon_hash,
+                                static_cast<int32_t>(0), false)) {
+                inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON, ped, preset.primary_weapon_hash,
+                                true, static_cast<int32_t>(0), false, false, static_cast<int32_t>(0));
+            } else {
+                begin_weapon_acquire(ped, preset.primary_weapon_hash, preset.name + " weapon", 250u);
+            }
+        }
+
+        // 2. Apply cosmetics (paints + plate) to current vehicle, or spawn saved model.
+        const auto cur_veh = get_player_vehicle(ped);
+        if (cur_veh.valid()) {
+            if (preset.paint_primary_mod_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, cur_veh,
+                                preset.paint_primary_mod_hash, false);
+            }
+            if (preset.paint_secondary_mod_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, cur_veh,
+                                preset.paint_secondary_mod_hash, false);
+            }
+            if (!preset.plate_text.empty()) {
+                std::string applied_plate;
+                if (scarlett::set_vehicle_plate_text(cur_veh, preset.plate_text, &applied_plate)) {
+                    std::lock_guard<std::mutex> hlk(hud_mutex_);
+                    diag_.license_plate_text = applied_plate;
+                }
+            }
+        } else if (!preset.vehicle_model.empty()) {
+            VehiclePreset vp{};
+            vp.name = preset.name;
+            vp.model = preset.vehicle_model;
+            vp.display_name = preset.vehicle_display_name;
+            vp.god_mode = preset.vehicle_god_mode;
+            vp.bulletproof_tyres = preset.bulletproof_tyres;
+            vp.nitrous = preset.infinite_nitrous;
+            begin_vehicle_spawn(preset.vehicle_model, preset.vehicle_display_name, vp);
+        }
+
+        // 3. Safe multi-tick ground-sweep teleport if preset includes saved coordinates.
+        if (preset.has_position) {
+            begin_ground_sweep_teleport(
+                ped, preset.pos_x, preset.pos_y,
+                "loadout '" + preset.name + "'",
+                preset.pos_z, true, preset.heading_rad);
+        }
+
+        notify("Loaded preset: " + preset.name);
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Hierarchical Menu Page Builders
 // ---------------------------------------------------------------------------
@@ -3749,6 +3897,8 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "luau_examples")   return build_luau_examples_page();
     if (menu_id == "misc")            return build_misc_page();
     if (menu_id == "misc_diagnostics") return build_live_diagnostics_page();
+    if (menu_id == "loadouts")        return build_loadouts_page();
+    if (menu_id == "loadouts_delete") return build_loadouts_delete_page();
     if (menu_id == "settings")        return build_settings_page();
     return build_main_page();
 }
@@ -3775,6 +3925,7 @@ MenuPage Trainer::build_main_page() {
         p.rows.push_back(std::move(luau_row));
     }
     p.rows.push_back(make_submenu("Misc & Radio",    "Radio skip, HUD/minimap visibility, and pause controls.",       "misc"));
+    p.rows.push_back(make_submenu("Loadout Presets", "Save, apply, and delete JSON-backed vehicle/player loadouts.",  "loadouts"));
     p.rows.push_back(make_submenu("Settings",        "Menu theme, layout position, toggle key, and persistence.",     "settings"));
     return p;
 }
@@ -4060,9 +4211,15 @@ MenuPage Trainer::build_self_page() {
 
 MenuPage Trainer::build_protagonist_page() {
     uint32_t cur_protag = 0u;
+    bool has_pre_swap = false;
+    vise::Vec3 pre_swap_pos{};
+    float pre_swap_hdg = 0.0f;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         cur_protag = cached_protagonist_hash_;
+        has_pre_swap = has_pre_swap_spot_;
+        pre_swap_pos = last_pre_swap_pos_;
+        pre_swap_hdg = last_pre_swap_hdg_;
     }
 
     const char* cur_name = scarlett::protagonist_name_from_hash(cur_protag);
@@ -4097,6 +4254,40 @@ MenuPage Trainer::build_protagonist_page() {
             enqueue([this]() { try_swap_protagonist_path_a(scarlett::kPersCharLucia); });
         },
         "0xD058819F"));
+
+    p.rows.push_back(make_section("POST-SWAP RECOVERY"));
+
+    std::string spot_badge = "None";
+    if (has_pre_swap) {
+        spot_badge = std::string(classify_leonida_region(pre_swap_pos.x, pre_swap_pos.y));
+    }
+    p.rows.push_back(make_action(
+        "Teleport to Pre-Swap Spot",
+        "Safely warps your current protagonist back to your recorded pre-swap location via multi-tick ground sweep (handy if the partner was inside an interior).",
+        [this]() {
+            enqueue([this]() {
+                bool valid_spot = false;
+                vise::Vec3 pos{};
+                float hdg = 0.0f;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    valid_spot = has_pre_swap_spot_;
+                    pos = last_pre_swap_pos_;
+                    hdg = last_pre_swap_hdg_;
+                }
+                if (!valid_spot) {
+                    notify("No pre-swap spot recorded yet");
+                    return;
+                }
+                const auto ped = get_player_ped();
+                if (!ped.valid()) {
+                    notify("Player ped unavailable");
+                    return;
+                }
+                begin_ground_sweep_teleport(ped, pos.x, pos.y, "pre-swap spot", pos.z, true, hdg);
+            });
+        },
+        spot_badge));
 
     p.rows.push_back(make_section("LIVE STATUS"));
 
@@ -4571,15 +4762,220 @@ MenuPage Trainer::build_vehicle_page() {
 }
 
 MenuPage Trainer::build_vehicle_mods_page() {
+    VehicleState vst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        vst = vehicle_;
+    }
+
     MenuPage p{};
     p.id = "veh_mods";
-    p.subtitle = "MOD PARTS (1.0.2.1)";
+    p.subtitle = "MOD PARTS & COSMETICS (1.0.2.1)";
+    p.searchable = true;
 
     auto make_hex = [](uint32_t h) {
         char buf[16]{};
         std::snprintf(buf, sizeof(buf), "0x%08X", h);
         return std::string(buf);
     };
+
+    p.rows.push_back(make_section("PAINT PRESETS (g_PaintCatalog + _ADD_MOD_ITEM)"));
+
+    for (const auto& preset : scarlett::kVehiclePaintPresets) {
+        const std::string pname(preset.name);
+        char rgb_badge[24]{};
+        std::snprintf(rgb_badge, sizeof(rgb_badge), "#%02X%02X%02X",
+                      preset.primary_r, preset.primary_g, preset.primary_b);
+        p.rows.push_back(make_action(
+            "Paint: " + pname,
+            preset.description,
+            [this, preset, pname]() {
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    vehicle_.last_paint_preset_name = pname;
+                }
+                enqueue([this, preset, pname]() {
+                    const auto veh = get_player_vehicle(get_player_ped());
+                    if (!veh.valid()) {
+                        notify("Not in a vehicle");
+                        return;
+                    }
+                    const auto paints = scarlett::enumerate_paint_mod_items(inv_);
+                    uint32_t primary_hash = 0u;
+                    uint32_t secondary_hash = 0u;
+                    const bool ok1 = scarlett::find_closest_paint_mod_item(
+                        paints, preset.primary_r, preset.primary_g, preset.primary_b,
+                        scarlett::kSlotPaint1, primary_hash);
+                    const bool ok2 = scarlett::find_closest_paint_mod_item(
+                        paints, preset.secondary_r, preset.secondary_g, preset.secondary_b,
+                        scarlett::kSlotPaint2, secondary_hash);
+                    if (!ok1 && !ok2) {
+                        notify("Paint catalog unavailable (requires live 1.0.2.1 g_ModItemCatalog)");
+                        return;
+                    }
+                    if (ok1) {
+                        inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, primary_hash, false);
+                    }
+                    if (ok2 && secondary_hash != primary_hash) {
+                        inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, secondary_hash, false);
+                    }
+                    notify("Applied paint preset: " + pname);
+                });
+            },
+            rgb_badge));
+    }
+
+    p.rows.push_back(make_section("WINDOW TINT, ROOF, WHEELS & MUD"));
+
+    p.rows.push_back(make_action(
+        "Apply Dark Window Tint",
+        "Installs a loaded trait-0x86 window tint item from g_ModItemCatalog via _ADD_MOD_ITEM_TO_VEHICLE.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const auto tints = scarlett::enumerate_trait_mod_items(scarlett::kTraitWindowTint);
+                if (tints.empty()) {
+                    notify("No loaded trait-0x86 window tint items found");
+                    return;
+                }
+                inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, tints.back(), false);
+                notify("Applied window tint");
+            });
+        },
+        "Trait 0x86"));
+
+    p.rows.push_back(make_action(
+        "Clear Window Tint",
+        "Removes installed trait-0x86 window tint items via _REMOVE_MOD_ITEM_FROM_VEHICLE.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const auto tints = scarlett::enumerate_trait_mod_items(scarlett::kTraitWindowTint);
+                int removed = 0;
+                for (uint32_t h : tints) {
+                    if (inv_.call<bool>(natives::hash::IS_MOD_INSTALLED_ON_VEHICLE, veh, h)) {
+                        inv_.call<void>(natives::hash::SET_VEHICLE_MOD_REMOVE, veh, h);
+                        ++removed;
+                    }
+                }
+                notify(removed > 0 ? "Cleared window tint" : "No window tint installed");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Inspect Window Tint & Plate Type",
+        "Queries _GET_VEHICLE_WINDOW_TINT (1=tinted, -1=clear), GET_VEHICLE_PLATE_TYPE, and wheel count.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const int32_t tint = inv_.call<int32_t>(natives::hash::GET_VEHICLE_WINDOW_TINT, veh);
+                const int32_t plate_type = inv_.call<int32_t>(natives::hash::GET_VEHICLE_PLATE_TYPE, veh);
+                const int32_t wheels = inv_.call<int32_t>(natives::hash::GET_VEHICLE_WHEEL_COUNT, veh);
+                const char* ptype_str = (plate_type == 0) ? "Front+Back"
+                    : (plate_type == 1 ? "Front" : (plate_type == 2 ? "Back" : "None"));
+                char buf[144]{};
+                std::snprintf(buf, sizeof(buf), "Tint: %s | Plates: %s | Wheels: %d",
+                              tint == 1 ? "Tinted" : "Clear", ptype_str, wheels);
+                notify(buf);
+            });
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Mud Level",
+        "Sets normalized vehicle mud level (0.00 clean to 1.00 caked) via _SET_MUD_LEVEL_FOR_VEHICLE.",
+        vst.mud_level, 0.0f, 1.0f, 0.05f, "%.2f",
+        [this](float v) {
+            const float clamped = sanitize_unit_float(v, 0.0f);
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.mud_level = clamped; }
+            enqueue([this, clamped]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_MUD_LEVEL_FOR_VEHICLE, veh, clamped);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Unbreakable Lights",
+        "Prevents headlights and taillights from breaking on impact via SET_VEHICLE_HAS_UNBREAKABLE_LIGHTS.",
+        vst.unbreakable_lights,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.unbreakable_lights = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_HAS_UNBREAKABLE_LIGHTS, veh, v);
+                    notify(v ? "Unbreakable lights ON" : "Unbreakable lights OFF");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Wheels Can Break Off",
+        "Controls whether wheels can detach on heavy impacts via SET_VEHICLE_WHEELS_CAN_BREAK.",
+        vst.wheels_can_break,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.wheels_can_break = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_WHEELS_CAN_BREAK, veh, v);
+                    notify(v ? "Wheels can break: ON" : "Wheels indestructible");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Reset Wheel Physics",
+        "Resets wheel suspension and alignment state on CVehicleECS_C32 via RESET_VEHICLE_WHEELS.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::RESET_VEHICLE_WHEELS, veh, true);
+                notify("Reset vehicle wheels");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Lower Convertible Roof",
+        "Lowers the convertible roof immediately via LOWER_CONVERTIBLE_ROOF (if convertible).",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                if (!inv_.call<bool>(natives::hash::IS_VEHICLE_A_CONVERTIBLE, veh, false)) {
+                    notify("Vehicle is not a convertible");
+                    return;
+                }
+                inv_.call<void>(natives::hash::LOWER_CONVERTIBLE_ROOF, veh, false);
+                notify("Lowering convertible roof");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Raise Convertible Roof",
+        "Raises the convertible roof via RAISE_CONVERTIBLE_ROOF (if convertible).",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                if (!inv_.call<bool>(natives::hash::IS_VEHICLE_A_CONVERTIBLE, veh, false)) {
+                    notify("Vehicle is not a convertible");
+                    return;
+                }
+                inv_.call<void>(natives::hash::RAISE_CONVERTIBLE_ROOF, veh, false);
+                notify("Raising convertible roof");
+            });
+        }));
+
+    p.rows.push_back(make_submenu(
+        "Loadout Presets...",
+        "Save or restore complete vehicle + paint + plate + player loadout presets.",
+        "loadouts"));
 
     p.rows.push_back(make_section("INSTALL VERIFIED MOD PARTS"));
 
@@ -5416,6 +5812,7 @@ MenuPage Trainer::build_vehicle_category_page(const std::string& category_id) {
     p.id = category_id;
     const auto* cat = find_vehicle_category(category_id);
     p.subtitle = cat ? cat->subtitle : "VEHICLES";
+    p.searchable = true;
 
     for (const auto& entry : kVehicleCatalog) {
         if (category_id == entry.category) {
@@ -5660,6 +6057,7 @@ MenuPage Trainer::build_weapon_give_page() {
 MenuPage Trainer::build_weapon_category_page(const std::string& category_id) {
     MenuPage p{};
     p.id = category_id;
+    p.searchable = true;
     if      (category_id == "weap_cat_pistols")     p.subtitle = "PISTOLS";
     else if (category_id == "weap_cat_revolvers")   p.subtitle = "REVOLVERS";
     else if (category_id == "weap_cat_smgs")        p.subtitle = "SMGS";
@@ -5812,6 +6210,7 @@ MenuPage Trainer::build_teleport_presets_page() {
     MenuPage p{};
     p.id = "tp_presets";
     p.subtitle = "LEONIDA LANDMARKS (" + std::to_string(kTeleportPresets.size()) + ")";
+    p.searchable = true;
 
     auto add_preset_section = [&](const char* header, const char* section_key) {
         p.rows.push_back(make_section(header));
@@ -7532,6 +7931,215 @@ MenuPage Trainer::build_live_diagnostics_page() {
             });
         },
         "SAVE"));
+
+    return p;
+}
+
+MenuPage Trainer::build_loadouts_page() {
+    std::vector<LoadoutPreset> presets;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        presets = loadouts_.presets();
+    }
+
+    MenuPage p{};
+    p.id = "loadouts";
+    p.subtitle = "LOADOUT PRESETS (" + std::to_string(presets.size()) + ")";
+    p.searchable = presets.size() >= 6u;
+
+    p.rows.push_back(make_section("CAPTURE & MANAGE"));
+
+    p.rows.push_back(make_action(
+        "Save Current Loadout",
+        "Snapshots current vehicle model, paint slot items, plate, toggles, equipped weapon, and position to loadouts.json.",
+        [this]() {
+            enqueue([this]() {
+                LoadoutPreset snap{};
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    snap.god_mode = self_.god_mode;
+                    snap.super_jump = self_.super_jump;
+                    snap.fast_run_mult = self_.fast_run_mult;
+                    snap.never_wanted = wanted_.never_wanted;
+                    snap.infinite_ammo = weapon_.infinite_ammo;
+                    snap.no_reload = weapon_.no_reload;
+                    snap.vehicle_god_mode = vehicle_.god_mode;
+                    snap.bulletproof_tyres = vehicle_.bulletproof_tyres;
+                    snap.infinite_nitrous = vehicle_.infinite_nitrous;
+                    snap.paint_preset_name = vehicle_.last_paint_preset_name;
+                    snap.vehicle_model = last_spawned_model_;
+                }
+
+                if (inv_.ready()) {
+                    const auto ped = get_player_ped();
+                    if (ped.valid()) {
+                        const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+                        if (std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z)) {
+                            snap.has_position = true;
+                            snap.pos_x = pos.x;
+                            snap.pos_y = pos.y;
+                            snap.pos_z = pos.z;
+                            const float h = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+                            snap.heading_rad = std::isfinite(h) ? h : 0.0f;
+                        }
+                        uint32_t weap = 0u;
+                        if (inv_.call<bool>(natives::hash::GET_CURRENT_PED_WEAPON, ped, &weap,
+                                            static_cast<int32_t>(0), false)) {
+                            snap.primary_weapon_hash = weap;
+                        }
+                        const auto veh = get_player_vehicle(ped);
+                        if (veh.valid()) {
+                            const uint64_t mhash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
+                            if (const auto* entry = find_catalog_vehicle_by_hash(mhash)) {
+                                snap.vehicle_model = entry->model;
+                                snap.vehicle_display_name = entry->display;
+                            }
+                            const uint32_t p1 = inv_.call<uint32_t>(
+                                natives::hash::GET_CURRENT_MOD_ITEM_IN_SLOT, veh, scarlett::kSlotPaint1);
+                            const uint32_t p2 = inv_.call<uint32_t>(
+                                natives::hash::GET_CURRENT_MOD_ITEM_IN_SLOT, veh, scarlett::kSlotPaint2);
+                            if (p1 != 0u && p1 != 0xFFFFFFFFu) {
+                                snap.paint_primary_mod_hash = p1;
+                            }
+                            if (p2 != 0u && p2 != 0xFFFFFFFFu) {
+                                snap.paint_secondary_mod_hash = p2;
+                            }
+                            std::string plate;
+                            if (scarlett::read_vehicle_plate_text(veh, plate)) {
+                                snap.plate_text = std::move(plate);
+                            }
+                        }
+                    }
+                }
+
+                std::string saved_name;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    const std::string hint = !snap.vehicle_display_name.empty()
+                        ? snap.vehicle_display_name
+                        : (snap.has_position ? std::string(classify_leonida_region(snap.pos_x, snap.pos_y))
+                                             : std::string("Loadout"));
+                    snap.name = loadouts_.make_auto_name(hint);
+                    saved_name = loadouts_.upsert(std::move(snap)).name;
+                }
+                const bool ok = save_loadouts();
+                notify(ok ? ("Saved loadout: " + saved_name) : ("Saved loadout (disk write failed): " + saved_name));
+            });
+        },
+        "SAVE"));
+
+    p.rows.push_back(make_submenu(
+        "Delete Loadout...",
+        "Select any saved loadout preset to permanently remove from loadouts.json.",
+        "loadouts_delete"));
+
+    p.rows.push_back(make_section("SAVED LOADOUTS"));
+
+    if (presets.empty()) {
+        p.rows.push_back(make_action(
+            "No Saved Loadouts Yet",
+            "Use 'Save Current Loadout' above to snapshot your vehicle, paints, plate, toggles, and position.",
+            nullptr,
+            "Empty"));
+    } else {
+        for (std::size_t i = 0u; i < presets.size(); ++i) {
+            const LoadoutPreset pr = presets[i];
+            std::string desc = "Apply loadout '" + pr.name + "'";
+            if (!pr.vehicle_display_name.empty()) {
+                desc += " | Vehicle: " + pr.vehicle_display_name;
+            }
+            if (!pr.plate_text.empty()) {
+                desc += " | Plate: " + pr.plate_text;
+            }
+            if (!pr.paint_preset_name.empty()) {
+                desc += " | Paint: " + pr.paint_preset_name;
+            }
+            if (pr.has_position) {
+                desc += " | Teleports to saved spot";
+            }
+            desc += " (Right/F7/X: Delete)";
+
+            std::string badge = !pr.plate_text.empty()
+                ? pr.plate_text
+                : (!pr.vehicle_display_name.empty() ? pr.vehicle_display_name : "LOAD");
+
+            MenuRow row = make_action(
+                pr.name,
+                std::move(desc),
+                [this, pr]() {
+                    apply_loadout_preset(pr);
+                },
+                std::move(badge));
+            row.on_secondary = [this, pname = pr.name]() {
+                bool removed = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    removed = loadouts_.remove_by_name(pname);
+                }
+                if (removed) {
+                    (void)save_loadouts();
+                    notify("Deleted loadout: " + pname);
+                }
+            };
+            p.rows.push_back(std::move(row));
+        }
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_loadouts_delete_page() {
+    std::vector<LoadoutPreset> presets;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        presets = loadouts_.presets();
+    }
+
+    MenuPage p{};
+    p.id = "loadouts_delete";
+    p.subtitle = "DELETE LOADOUT (" + std::to_string(presets.size()) + ")";
+
+    if (presets.empty()) {
+        p.rows.push_back(make_action(
+            "No Saved Loadouts",
+            "There are no saved loadouts to delete.",
+            nullptr,
+            "Empty"));
+        return p;
+    }
+
+    for (std::size_t i = 0u; i < presets.size(); ++i) {
+        const std::string pname = presets[i].name;
+        p.rows.push_back(make_action(
+            "Delete: " + pname,
+            "Permanently deletes loadout '" + pname + "' from loadouts.json.",
+            [this, pname]() {
+                bool removed = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    removed = loadouts_.remove_by_name(pname);
+                }
+                if (removed) {
+                    (void)save_loadouts();
+                    notify("Deleted loadout: " + pname);
+                }
+            },
+            "DEL"));
+    }
+
+    p.rows.push_back(make_section("DANGER ZONE"));
+    p.rows.push_back(make_action(
+        "Clear All Loadouts",
+        "Removes all saved loadout presets from loadouts.json.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                loadouts_.clear();
+            }
+            (void)save_loadouts();
+            notify("Cleared all saved loadouts");
+        },
+        "CLEAR"));
 
     return p;
 }
