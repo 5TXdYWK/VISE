@@ -10,15 +10,17 @@ Reads:
   - docs/re-deep/player-swap-and-mods-1.0.2.1.json      (Jason/Lucia swap, PersChar & 30 vehicle mod slots/parts)
   - docs/re-deep/explosions-radio-weapons-1.0.2.1.json  (69 eExplosionTag, 79 RadioGenre, 45 weapon/damage/fire enums)
   - docs/re-deep/interiors-props-timecycles-1.0.2.1.json (17 timecycles, 39 AnimPostFX, interiors/IPLs & props ABI)
+  - docs/re-deep/law-peds-world-1.0.2.1.json            (6-star wanted cap, 158 LAW:: natives, DispatchType 0..13, CPedECS_C4A, sandbox ABI traps)
+  - docs/re-deep/cam-hud-streaming-1.0.2.1.json         (100% radians CAMERA::, 4B blip handles, unpacked-f32 waypoint trap, 64-bit MM3-64 streaming)
   - plugins/vise-menu/src/trainer.cpp                   (106 verified 32-bit weapon keys)
   - plugins/vise-menu/src/leonida_landmarks.hpp         (27 verified Leonida landmarks)
   - docs/assets/* (and docs/images/* if present)
 
 Writes:
-  - site/data/natives-index.json               (compact deterministic JSON native + discovery index)
+  - site/data/natives-index.json               (compact deterministic JSON native + discovery + deep-RE ABI index)
   - site/data/assets-index.json                (compact vehicles, weapons & Leonida map index, < 250 KiB)
   - site/data/ecs-index.json                   (compact ECS component & struct field index, < 350 KiB)
-  - site/data/world-systems.json               (compact Wave-2 world/audio/swap/mods/timecycles/props index, < 250 KiB)
+  - site/data/world-systems.json               (compact Wave-2/3/4 world/audio/swap/mods/timecycles/law/cam/streaming index, < 350 KiB)
   - site/data/meta.json                        (portal summary metadata & verified counts, < 32 KiB)
   - site/assets/*                              (synchronized showcase imagery)
 
@@ -47,6 +49,8 @@ ECS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ecs-components-1.0.2.1.json"
 PLAYER_MODS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "player-swap-and-mods-1.0.2.1.json"
 EXPLOSIONS_RADIO_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "explosions-radio-weapons-1.0.2.1.json"
 INTERIORS_PROPS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "interiors-props-timecycles-1.0.2.1.json"
+LAW_PEDS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "law-peds-world-1.0.2.1.json"
+CAM_HUD_STREAMING_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "cam-hud-streaming-1.0.2.1.json"
 TRAINER_CPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "trainer.cpp"
 LANDMARKS_HPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "leonida_landmarks.hpp"
 
@@ -64,18 +68,19 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
 MAX_NATIVES_INDEX_BYTES = 2 * 1024 * 1024   # 2 MiB budget
 MAX_ASSETS_INDEX_BYTES = 250 * 1024         # 250 KiB budget
 MAX_ECS_INDEX_BYTES = 350 * 1024            # 350 KiB budget
-MAX_WORLD_SYSTEMS_BYTES = 250 * 1024        # 250 KiB budget
+MAX_WORLD_SYSTEMS_BYTES = 350 * 1024        # 350 KiB budget
 MAX_META_BYTES = 32 * 1024                  # 32 KiB budget
-MAX_TOTAL_DATA_BYTES = 2_500_000            # 2.5 MB combined budget
+MAX_TOTAL_DATA_BYTES = 2_500_000            # 2.5 MB (~2,441 KiB) combined budget
 
 FLAG_OFFICIAL_NAMED = 1 << 0   # Official/non-underscore symbol name
 FLAG_UNNAMED_HEX = 1 << 1      # Raw hex/unnamed symbol (_0x..., 0x..., N_0x...)
 FLAG_ABI_PATCH = 1 << 2        # Present in docs/ragetools-pr-patches.json patches[]
 FLAG_NOOP_STUB = 1 << 3        # noop_or_const_stub category
-FLAG_CRASH_HAZARD = 1 << 4     # critical_crash_hazard or overflow/partial return hazard
+FLAG_CRASH_HAZARD = 1 << 4     # critical_crash_hazard or overflow/partial/alignment hazard
 FLAG_IMPL_ALIAS = 1 << 5       # Member of an impl_aliases shared-implementation group
 FLAG_BASELINE_CONF = 1 << 6    # Present in baseline_signature_differs_confirmations[]
 FLAG_NEWLY_DISCOVERED = 1 << 7 # Present in docs/re-deep/discovered-unnamed-natives.json
+FLAG_DEEP_RE_NOTE = 1 << 8     # Enriched with Wave-3/4 deep disassembly ABI notes/hazards
 
 CRASH_HAZARD_CATEGORIES = {
     "multi_cell_struct_return",
@@ -167,10 +172,144 @@ def trim_text(text: str, max_len: int) -> str:
     return cleaned[: max_len - 1].rstrip() + "…"
 
 
+def build_deep_re_notes_map(
+    law_peds_doc: dict[str, Any],
+    cam_hud_doc: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Build a normalized-hash -> deep-RE ABI badge & note map from Wave-3/4 datasets."""
+    out: dict[str, dict[str, Any]] = {}
+
+    def fmt_args(entry: dict[str, Any]) -> str:
+        if "arg_cells" in entry:
+            return _format_native_args(entry.get("arg_cells"))
+        if "args" in entry:
+            return _format_native_args(entry.get("args"))
+        return ""
+
+    # Curated overrides for flagship Wave-3/4 hazards & traps
+    curated: dict[str, tuple[str, str, bool, bool]] = {
+        # hash -> (kind, badge_label, is_crash_hazard, is_noop_stub)
+        "0x9CE61954D5D63565": ("hazard", "VMOVAPS ALIGN16", True, False),
+        "0x43D5F41AED047FF0": ("hazard", "UNPACKED 3×f32", True, False),
+        "0xACCB24C8CE258313": ("hazard", "SKIPPED +0x28 CELL", True, False),
+        "0x7042B9CCAD69C9EC": ("hazard", "INCIDENT ID ABI", True, False),
+        "0xB8555AB50D3C3625": ("hazard", "4B BLIP PTR", False, False),
+        "0x344739AAF8F29535": ("misnamed", "MISNAMED TIMER", False, False),
+        "0x0027EED4D15D9B32": ("misnamed", "MISNAMED STOP", False, False),
+        "0x21066F23131802B8": ("noop", "NOOP STUB", False, True),
+        "0x742054EA53D89812": ("abi_change", "7-CELL · VEH NO-OP", False, False),
+        "0x7A68274AE9918309": ("abi_change", "VEHICLE NO-OP", False, False),
+        "0x27306B56B7FA2D4E": ("abi_change", "3-CELL (-1 ROOT)", False, False),
+        "0x834CDF67555CB075": ("abi_change", "4-CELL TASK ABI", False, False),
+        "0xE9500D321E10C3ED": ("abi_change", "3-CELL TASK ABI", False, False),
+        "0xAF7AB7A9697D509F": ("abi_change", "VMINSS 1.0 CAP", False, False),
+        "0xD4074D363491668F": ("abi_change", "6-ZONE ARMOUR", False, False),
+        "0xC3357AF4A6E5DEC9": ("abi_change", "6-ZONE ARMOUR", False, False),
+        "0x6FC6758E4241EB7C": ("abi_change", "6-ZONE ARMOUR", False, False),
+        "0x54B629567F80CD9A": ("abi_change", "RAGDOLL STRUCT*", False, False),
+        "0x11DC91E6D75B42D3": ("abi_change", "6-STAR CAP", False, False),
+        "0x611B6219061182BE": ("abi_change", "4-CELL DIRTY BOOL", False, False),
+        "0xF52878E69C20597E": ("radians", "RADIANS · 5-CELL", False, False),
+        "0x4292902F92D3BE57": ("abi_change", "EXTRA FILTER ARG", False, False),
+        "0xF812ADA38B08B2CD": ("abi_change", "3-CELL · JOAAT32", False, False),
+        "0x15B993B9A8320786": ("abi_change", "JOAAT32 · 4B CAM", False, False),
+        "0xD81D29F467466460": ("radians", "RADIANS · JOAAT32", False, False),
+        "0xF9D89F596FC8A650": ("abi_change", "REF-COUNTED FADE", False, False),
+        "0x4CEEDCC24AA10604": ("abi_change", "REF-COUNTED FADE", False, False),
+        "0x63C1863CA574FEE6": ("live", "REAL SCENE STOP", False, False),
+        "0x8E930071290C4928": ("alias", "MM3-64 · ALIAS", False, False),
+        "0xAF2E76B07C5728E9": ("alias", "VEC3 · ALIAS", False, False),
+    }
+
+    # Index extra trap findings by hash from law_peds_doc.sandbox_natives_audit.critical_abi_traps
+    law_trap_text: dict[str, str] = {}
+    for tr in law_peds_doc.get("sandbox_natives_audit", {}).get("critical_abi_traps", []):
+        if tr.get("hash") and tr.get("finding"):
+            law_trap_text[normalize_hex(str(tr["hash"]))] = str(tr["finding"])
+
+    def register(entry: dict[str, Any], tab: str, group: str) -> None:
+        h = normalize_hex(str(entry["hash"]))
+        st = str(entry.get("status") or "live")
+        st_u = st.upper()
+        unit = str(entry.get("angle_or_fov_unit") or "")
+        args_s = fmt_args(entry)
+        ret_s = str(entry.get("return_type") or entry.get("return") or "void")
+        note_s = (
+            law_trap_text.get(h)
+            or entry.get("notes")
+            or entry.get("behavior")
+            or entry.get("clamp_range")
+            or ""
+        )
+        if h in curated:
+            kind, label, is_crash, is_noop = curated[h]
+        else:
+            is_crash = False
+            is_noop = "NOOP" in st_u or "NO-OP" in str(note_s).upper()
+            if is_noop:
+                kind, label = "noop", "NOOP STUB"
+            elif "MISNAMED" in st_u:
+                kind, label = "misnamed", "MISNAMED"
+            elif "ALIAS" in st_u:
+                kind, label = "alias", "IMPL ALIAS"
+            elif "RADIANS" in unit.upper():
+                kind, label = "radians", "RADIANS"
+            elif "DEGREES" in unit.upper():
+                kind, label = "fov_deg", "FOV DEGREES"
+            elif "TAKES_PED_GUID" in st_u:
+                kind, label = "abi_change", "PED GUID ABI"
+            elif "CHANGED_FROM_GTAV" in st_u:
+                kind, label = "abi_change", "1.0.2.1 ABI"
+            elif group == "streaming" and "MM3-64" in args_s.upper():
+                kind, label = "abi_change", "MM3-64 MODEL"
+            elif group == "hud_map" and "4B" in (args_s + " " + ret_s):
+                kind, label = "abi_change", "4B BLIP"
+            else:
+                kind, label = "live", "DEEP RE"
+
+        rec: dict[str, Any] = {
+            "k": kind,
+            "l": label,
+            "tab": tab,
+            "crash": is_crash,
+            "noop": is_noop,
+        }
+        if note_s:
+            rec["nt"] = trim_text(str(note_s), 240)
+        if args_s and args_s != "void":
+            rec["ag"] = trim_text(args_s, 180)
+        if ret_s and ret_s != "void":
+            rec["rt"] = trim_text(ret_s, 60)
+        if entry.get("impl_rva"):
+            rec["ir"] = str(entry["impl_rva"])
+        out[h] = rec
+
+    w_law = law_peds_doc.get("wanted_and_law_system", {})
+    for e in w_law.get("player_wanted_natives", []):
+        register(e, "law-sandbox", "player_wanted")
+    law_ns = w_law.get("law_namespace_summary", {})
+    for e in law_ns.get("stubbed_natives", []):
+        register(e, "law-sandbox", "law")
+    for e in law_ns.get("key_natives", []):
+        register(e, "law-sandbox", "law")
+    for e in law_peds_doc.get("sandbox_natives_audit", {}).get("natives", []):
+        register(e, "law-sandbox", "sandbox")
+
+    for e in cam_hud_doc.get("camera", {}).get("natives", []):
+        register(e, "cam-hud-streaming", "camera")
+    for e in cam_hud_doc.get("hud_and_map", {}).get("natives", []):
+        register(e, "cam-hud-streaming", "hud_map")
+    for e in cam_hud_doc.get("streaming", {}).get("natives", []):
+        register(e, "cam-hud-streaming", "streaming")
+
+    return out
+
+
 def build_index_payload(
     natives_doc: dict[str, Any],
     patches_doc: dict[str, Any],
     discoveries_doc: dict[str, Any],
+    deep_re_notes: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     raw_natives = natives_doc.get("natives", [])
     if not isinstance(raw_natives, list) or not raw_natives:
@@ -247,6 +386,8 @@ def build_index_payload(
     discovered_high = 0
     discovered_medium = 0
     discovered_contradictions = 0
+    deep_re_audited = 0
+    deep_re_map = deep_re_notes or {}
 
     compact_natives: list[dict[str, Any]] = []
 
@@ -400,6 +541,33 @@ def build_index_payload(
 
             entry_obj["d"] = disc_compact
 
+        deep_note = deep_re_map.get(h_norm)
+        if deep_note is not None:
+            flags |= FLAG_DEEP_RE_NOTE
+            deep_re_audited += 1
+            if deep_note.get("crash") and not (flags & FLAG_CRASH_HAZARD):
+                flags |= FLAG_CRASH_HAZARD
+                crash_hazards += 1
+                ns_stat["h"] += 1
+            if deep_note.get("noop") and not (flags & FLAG_NOOP_STUB):
+                flags |= FLAG_NOOP_STUB
+                noops += 1
+                ns_stat["z"] += 1
+            w_compact: dict[str, Any] = {
+                "k": deep_note["k"],
+                "l": deep_note["l"],
+                "tab": deep_note["tab"],
+            }
+            if deep_note.get("nt"):
+                w_compact["nt"] = deep_note["nt"]
+            if deep_note.get("ag"):
+                w_compact["ag"] = deep_note["ag"]
+            if deep_note.get("rt"):
+                w_compact["rt"] = deep_note["rt"]
+            if deep_note.get("ir"):
+                w_compact["ir"] = deep_note["ir"]
+            entry_obj["w"] = w_compact
+
         entry_obj["f"] = flags
         compact_natives.append(entry_obj)
 
@@ -436,6 +604,7 @@ def build_index_payload(
             "discovered_high": discovered_high,
             "discovered_medium": discovered_medium,
             "discovered_contradictions": discovered_contradictions,
+            "deep_re_audited": deep_re_audited,
         },
         "severities": SEVERITY_ORDER,
         "categories": category_list,
@@ -802,34 +971,62 @@ def _compact_wave2_native(
     args_text = ""
     if "script_cells" in entry:
         args_text = _format_native_args(entry.get("script_cells"))
+    elif "arg_cells" in entry:
+        args_text = _format_native_args(entry.get("arg_cells"))
     elif "args" in entry:
         args_text = _format_native_args(entry.get("args"))
     elif "cells" in entry:
         args_text = f"{entry['cells']} cells"
 
-    notes = entry.get("abi_notes") or entry.get("notes") or ""
+    notes = entry.get("abi_notes") or entry.get("notes") or entry.get("behavior") or entry.get("clamp_range") or ""
     thread_safety = entry.get("thread_safety") or ""
+    unit_str = str(entry.get("angle_or_fov_unit") or "")
 
     # Detect ABI warning badge category
     warn = ""
     st_upper = status_str.upper()
     notes_upper = f"{notes} {thread_safety}".upper()
-    if "DEAD" in st_upper or "NOOP" in st_upper:
-        warn = "dead_stub"
+    args_upper = args_text.upper()
+    if "DEAD" in st_upper or "NOOP" in st_upper or "INLINE NO-OP" in notes_upper:
+        if "VEHICLE_NOOP" in st_upper:
+            warn = "abi_note"
+        else:
+            warn = "dead_stub"
     elif "EVENT_0X24A" in st_upper or "MISNAMED" in st_upper:
         warn = "misnamed_or_event"
-    elif "UNREAD" in notes_upper or "NEVER -1" in args_text.upper() or "VMOVUPS" in notes_upper or "OVERFLOW" in notes_upper:
+    elif (
+        "UNREAD" in notes_upper
+        or "NEVER -1" in args_upper
+        or "VMOVUPS" in notes_upper
+        or "VMOVAPS" in notes_upper
+        or "ALIGN16" in st_upper
+        or "UNPACKED" in args_upper
+        or "SKIPPED_CELL" in st_upper
+        or "NOT PLAYERINDEX" in args_upper
+        or "OVERFLOW" in notes_upper
+    ):
         warn = "crash_trap"
     elif "NOT RENDER-THREAD SAFE" in notes_upper or "REQUIRES_SCRTHREAD" in st_upper:
         warn = "thread_trap"
-    elif "ABI BREAK" in notes_upper or "64-BIT" in notes_upper or "MM3-64" in notes_upper:
+    elif (
+        "CHANGED_FROM_GTAV" in st_upper
+        or "ABI BREAK" in notes_upper
+        or "64-BIT" in notes_upper
+        or "MM3-64" in notes_upper
+        or "MM3-64" in args_upper
+        or "NEW TRAILING BOOL" in notes_upper
+        or "NOT STRING" in args_upper
+    ):
         warn = "abi_note"
+
+    impl_raw = str(entry.get("impl_rva") or "0x0")
+    impl_str = impl_raw if "->" in impl_raw else normalize_hex(impl_raw)
 
     obj: dict[str, Any] = {
         "n": str(entry["name"]),
         "h": normalize_hex(str(entry["hash"])),
         "sr": normalize_hex(str(entry.get("stub_rva", "0x0"))),
-        "ir": normalize_hex(str(entry.get("impl_rva", "0x0"))),
+        "ir": impl_str,
         "g": group,
         "st": status_str,
         "rt": ret_str,
@@ -840,6 +1037,8 @@ def _compact_wave2_native(
         obj["nt"] = trim_text(str(notes), 260)
     if thread_safety:
         obj["ts"] = trim_text(str(thread_safety), 180)
+    if unit_str:
+        obj["u"] = unit_str
     if warn:
         obj["w"] = warn
     return obj
@@ -849,6 +1048,8 @@ def build_world_systems_payload(
     player_mods_doc: dict[str, Any],
     explosions_radio_doc: dict[str, Any],
     interiors_props_doc: dict[str, Any],
+    law_peds_doc: dict[str, Any],
+    cam_hud_doc: dict[str, Any],
 ) -> dict[str, Any]:
     # --- 1. Explosions, Radio & Weapon Enums ---
     exp_raw = explosions_radio_doc.get("explosions", {})
@@ -1159,6 +1360,285 @@ def build_world_systems_payload(
             "detail": str(ns_stub),
         })
 
+    # --- 4. Law, Wanted & Sandbox (Wave-3) ---
+    wl_raw = law_peds_doc.get("wanted_and_law_system", {})
+    max_w_raw = wl_raw.get("max_wanted_level_proof", {})
+    c4a_raw = wl_raw.get("cped_ecs_c4a_layout", {})
+    cinc_raw = wl_raw.get("cincident_layout", {})
+    par_enums_raw = wl_raw.get("par_enum_data", {}).get("enums", [])
+    law_ns_raw = wl_raw.get("law_namespace_summary", {})
+    sb_raw = law_peds_doc.get("sandbox_natives_audit", {})
+
+    law_enums: list[dict[str, Any]] = []
+    dispatch_count = 0
+    for pe in par_enums_raw:
+        ename = pe.get("name") or pe.get("role") or "UnnamedEnum"
+        vals = [
+            {
+                "v": int(v["value"]),
+                "h": normalize_hex(str(v["hash"])),
+                "n": v.get("name"),
+            }
+            for v in pe.get("values", [])
+        ]
+        if pe.get("name") == "DispatchType":
+            dispatch_count = len(vals)
+        law_enums.append({
+            "n": str(ename),
+            "nh": normalize_hex(str(pe.get("name_hash", "0x0"))),
+            "rva": normalize_hex(str(pe.get("values_rdata_rva", "0x0"))),
+            "drva": normalize_hex(str(pe.get("data_rva", "0x0"))),
+            "cnt": len(vals),
+            "vals": vals,
+        })
+
+    c4a_fields = [
+        {
+            "o": str(f["offset"]),
+            "t": str(f["type"]),
+            "n": str(f["name"]),
+            "pf": trim_text(str(f.get("proof", "")), 160),
+        }
+        for f in c4a_raw.get("fields", [])
+    ]
+    c4a_flags = [
+        {
+            "b": int(fl["bit"]),
+            "m": normalize_hex(str(fl["mask"])),
+            "n": str(fl["name"]),
+            "sn": str(fl.get("setter_native", "")),
+            "rva": normalize_hex(str(fl.get("proof_rva", "0x0"))),
+        }
+        for fl in c4a_raw.get("law_flags_at_0x10", [])
+    ]
+    cinc_fields = [
+        {
+            "o": str(f["offset"]),
+            "t": str(f["type"]),
+            "n": str(f["name"]),
+            "pf": trim_text(str(f.get("proof", "")), 160),
+        }
+        for f in cinc_raw.get("fields", [])
+    ]
+
+    law_player_natives = [_compact_wave2_native(n, "player_wanted") for n in wl_raw.get("player_wanted_natives", [])]
+    law_stub_natives = [
+        _compact_wave2_native(n, "law_stub", status_override="NOOP_STUB")
+        for n in law_ns_raw.get("stubbed_natives", [])
+    ]
+    law_key_natives = [_compact_wave2_native(n, "law") for n in law_ns_raw.get("key_natives", [])]
+    law_all_ns_natives = law_stub_natives + law_key_natives
+    sandbox_natives = [_compact_wave2_native(n, "sandbox") for n in sb_raw.get("natives", [])]
+
+    law_traps: list[dict[str, Any]] = [
+        {
+            "sev": "abi_note",
+            "title": "Ped-Handle Wanted ABI Breaks (16B Ped GUID)",
+            "native": "PLAYER::SET_PLAYER_WANTED_LEVEL",
+            "hash": "0x88C97E5E37D82C5F",
+            "detail": (
+                "SET/GET/CLEAR_PLAYER_WANTED_LEVEL, SET_POLICE_IGNORE_PLAYER & SET_EVERYONE_IGNORE_PLAYER "
+                "now take 16-byte Ped scrGuid instead of integer playerIndex; SET_PLAYER_WANTED_LEVEL applies "
+                "immediately (replaces absent SET_PLAYER_WANTED_LEVEL_NOW) and auto-raises g_MaxWantedLevel up to 6."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "PLAYER::SET_DISPATCH_COPS_FOR_PLAYER — Takes incidentId!",
+            "native": "PLAYER::SET_DISPATCH_COPS_FOR_PLAYER",
+            "hash": "0x7042B9CCAD69C9EC",
+            "detail": (
+                "CRITICAL: Arg0 (+0x00 i32) is CIncident::m_incidentId (+0x2C2C), NOT playerIndex! "
+                "Obtain it from LAW::_GET_WANTED_INCIDENT_FOR_PED (0xC6083B9EAAA46238)."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "TASK::CLEAR_PED_TASKS_IMMEDIATELY — 4-Cell ABI (+2 BOOLs)",
+            "native": "TASK::CLEAR_PED_TASKS_IMMEDIATELY",
+            "hash": "0x834CDF67555CB075",
+            "detail": (
+                "Expanded from 1 arg to 4 script cells: (Ped 16B, BOOL bClearSecondaryOrKeepAttachments, "
+                "BOOL bResetMotionState). Similarly TASK::CLEAR_PED_TASKS (0xE9500D321E10C3ED) now takes 3 cells."
+            ),
+        },
+    ]
+    for tr in sb_raw.get("critical_abi_traps", []):
+        nat = str(tr["native"])
+        finding = str(tr["finding"])
+        fu = finding.upper()
+        if "MISNAMED" in fu or "REPURPOSED" in fu:
+            sev = "misnamed_or_event"
+        elif "VMOVAPS" in fu or "SKIPPED" in fu or "ALIGNAS(16)" in fu:
+            sev = "crash_trap"
+        else:
+            sev = "abi_note"
+        law_traps.append({
+            "sev": sev,
+            "title": nat,
+            "native": nat,
+            "hash": normalize_hex(str(tr["hash"])),
+            "detail": trim_text(finding, 300),
+        })
+
+    law_removed_gtav = [
+        {
+            "gtav": str(r["gtav_native"]),
+            "rep": trim_text(str(r["replacement"]), 240),
+        }
+        for r in sb_raw.get("removed_from_gtav", [])
+    ]
+    law_globals = [
+        [str(k), normalize_hex(str(v))]
+        for k, v in wl_raw.get("engine_globals", {}).items()
+    ]
+
+    # --- 5. Camera, HUD & Streaming (Wave-4) ---
+    chs_bin = cam_hud_doc.get("binary", {})
+    cam_raw = cam_hud_doc.get("camera", {})
+    cam_sum = cam_raw.get("summary", {})
+    cam_int = cam_raw.get("engine_internals", {})
+    hud_raw = cam_hud_doc.get("hud_and_map", {})
+    hud_sum = hud_raw.get("summary", {})
+    hud_int = hud_raw.get("engine_internals", {})
+    hud_hashes = hud_raw.get("binary_verified_hashes_and_strings", {})
+    str_raw = cam_hud_doc.get("streaming", {})
+    str_sum = str_raw.get("summary", {})
+    str_int = str_raw.get("engine_internals", {})
+
+    camera_natives = [_compact_wave2_native(n, "camera") for n in cam_raw.get("natives", [])]
+    hud_map_natives = [_compact_wave2_native(n, "hud_map") for n in hud_raw.get("natives", [])]
+    streaming_natives = [_compact_wave2_native(n, "streaming") for n in str_raw.get("natives", [])]
+
+    chs_traps: list[dict[str, Any]] = [
+        {
+            "sev": "abi_note",
+            "title": "CAMERA:: 100% RADIANS vs FOV DEGREES [1.0..130.0]",
+            "native": "CAMERA::SET_CAM_ROT",
+            "hash": "0xF52878E69C20597E",
+            "detail": (
+                "100% of CAMERA:: rotation, heading & pitch getters/setters use RAW RADIANS (zero deg conversion). "
+                "FOV remains DEGREES clamped [1.0, 130.0]. SET_CAM_COORD (+0x18) & SET_CAM_ROT (+0x20) gained a new trailing dirty BOOL."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "HUD::_SET_NEW_WAYPOINT_AT_COORD — 3 UNPACKED f32 Cells!",
+            "native": "HUD::_SET_NEW_WAYPOINT_AT_COORD",
+            "hash": "0x43D5F41AED047FF0",
+            "detail": (
+                "CRITICAL ABI TRAP: Takes 3 SEPARATE float cells (+0x00 x, +0x08 y, +0x10 z) + u16/i32 (+0x18), "
+                "NOT a packed 16-byte Vector3! Passing packed Vec3 corrupts Y/Z."
+            ),
+        },
+        {
+            "sev": "misnamed_or_event",
+            "title": "STREAMING::NEW_LOAD_SCENE_STOP — Misnamed! Use LOAD_SCENE_STOP",
+            "native": "STREAMING::NEW_LOAD_SCENE_STOP",
+            "hash": "0x0027EED4D15D9B32",
+            "detail": (
+                "CRITICAL UPSTREAM MISNAMING: NEW_LOAD_SCENE_STOP (0x02761320) does NOT stop the load scene — "
+                "it only zeroes timer 0x09DD7DE0 when flag 0x08 matches owning scrThread. Always call "
+                "STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6 -> 0x02761170)!"
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "4-Byte Blip Handles (MAP::REMOVE_BLIP Zeroes 4B, Not 16B)",
+            "native": "MAP::REMOVE_BLIP",
+            "hash": "0xB8555AB50D3C3625",
+            "detail": (
+                "Blips & Cameras use 4-byte i32 handles (res 0x10 / 0x12). REMOVE_BLIP zeroes 4B dword [rsi]=0. "
+                "GET_BLIP_FROM_ENTITY gained a 2nd arg (+0x10 filter); SET_BLIP_SPRITE gained a 3rd arg (+0x10 BOOL bUpdateLabel)."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "CREATE_CAMERA (JOAAT32) & Ref-Counted Screen Fade",
+            "native": "CAMERA::CREATE_CAMERA",
+            "hash": "0x15B993B9A8320786",
+            "detail": (
+                "CREATE_CAM / DO_SCREEN_FADE_IN / DO_SCREEN_FADE_OUT are removed. Use CREATE_CAMERA(u32 JOAAT32, bActivate) "
+                "and ref-counted _INITIATE_SCREEN_FADE_OUT (8 cells) / _REVOKE_SCREEN_FADE_OUT (3 cells)."
+            ),
+        },
+        {
+            "sev": "hash_width",
+            "title": "64-bit MM3-64 Streaming & Blocking LOAD_SCENE Removed",
+            "native": "STREAMING::LOAD_SCENE_START_SPHERE",
+            "hash": "0x40D0E830AEC0755A",
+            "detail": (
+                "EVERY model streaming native requires 64-bit MM3-64 (32-bit JOAAT32 fails silently). Blocking LOAD_SCENE is absent; "
+                "use LOAD_SCENE_START_SPHERE + IS_LOAD_SCENE_LOADED + LOAD_SCENE_STOP (all blocked during PlayerSwitch 0x051ED070)."
+            ),
+        },
+    ]
+
+    cracked_color_blip: list[dict[str, Any]] = []
+    for c in hud_hashes.get("cracked_colors", []):
+        cracked_color_blip.append({
+            "n": str(c["name"]),
+            "h": normalize_hex(str(c["joaat32"])),
+            "k": "hud_color",
+            "cr": 1,
+            "pf": trim_text(str(c.get("proof", "")), 180),
+        })
+    for b in hud_hashes.get("cracked_blip_styles_and_sprites", []):
+        cracked_color_blip.append({
+            "n": str(b["name"]),
+            "h": normalize_hex(str(b["joaat32"])),
+            "k": str(b.get("kind", "blip_sprite")),
+            "cr": 1,
+            "pf": trim_text(str(b.get("proof", "")), 180),
+        })
+    cracked_color_blip_count = len(cracked_color_blip)
+
+    verified_cam_hashes: list[dict[str, Any]] = [
+        {
+            "n": str(ch["name"]),
+            "h": normalize_hex(str(ch["joaat32"])),
+            "k": str(ch.get("kind", "camera_type")),
+            "cr": 1,
+            "pf": trim_text(str(ch.get("proof", "")), 180),
+        }
+        for ch in cam_raw.get("binary_verified_hashes", [])
+    ]
+    rdata_hud_strings: list[dict[str, Any]] = [
+        {
+            "n": str(rs["string"]),
+            "h": normalize_hex(str(rs["joaat32"])),
+            "k": "rdata_string",
+            "cr": 1,
+            "pf": f".rdata:{normalize_hex(str(rs.get('rdata_rva', '0x0')))}",
+        }
+        for rs in hud_hashes.get("rdata_minimap_and_blip_strings", [])
+    ]
+    uncracked_hud_hashes: list[dict[str, Any]] = [
+        {
+            "n": None,
+            "h": normalize_hex(str(uc["joaat32"])),
+            "k": "uncracked_color",
+            "cr": 0,
+            "pf": f"HudColorMgr::GetColorByHash caller @ {normalize_hex(str(uc.get('caller_rva', '0x0')))}",
+        }
+        for uc in hud_hashes.get("uncracked_binary_color_hashes", [])
+    ] + [
+        {
+            "n": None,
+            "h": normalize_hex(str(ub["joaat32"])),
+            "k": f"uncracked_{ub.get('kind', 'blip')}",
+            "cr": 0,
+            "pf": trim_text(str(ub.get("proof", "")), 180),
+        }
+        for ub in hud_hashes.get("uncracked_binary_blip_hashes", [])
+    ]
+
+    chs_removed_gtav: list[dict[str, str]] = (
+        [{"g": "CAMERA", "n": str(x)} for x in cam_sum.get("removed_classic_gtav_natives", [])]
+        + [{"g": "HUD / MAP", "n": str(x)} for x in hud_sum.get("removed_classic_gtav_natives", [])]
+        + [{"g": "STREAMING", "n": str(x)} for x in str_sum.get("removed_classic_gtav_natives", [])]
+    )
+
     weapon_enum_total = sum(v["count"] for v in weap_enums.values())
     animpostfx_resolved = sum(1 for x in animpostfx if x.get("n"))
     mod_slots_cracked = sum(1 for x in mod_slots if x["cr"])
@@ -1169,9 +1649,12 @@ def build_world_systems_payload(
         + len(tc_natives) + len(fx_natives) + len(ipl_natives)
         + len(interior_natives) + len(object_natives) + len(propset_natives)
     )
+    law_sandbox_natives_count = len(law_player_natives) + len(law_all_ns_natives) + len(sandbox_natives)
+    cam_hud_streaming_natives_count = len(camera_natives) + len(hud_map_natives) + len(streaming_natives)
+    all_world_natives_count = all_wave2_natives_count + law_sandbox_natives_count + cam_hud_streaming_natives_count
 
     return {
-        "schema": "vise.docs_site_world_systems.v1",
+        "schema": "vise.docs_site_world_systems.v2",
         "build": player_mods_doc.get("build", "1.0.2.1"),
         "binary": player_mods_doc.get("binary", {}).get("filename", "game_scarlett_master.exe"),
         "stats": {
@@ -1207,7 +1690,24 @@ def build_world_systems_payload(
             "object_natives": len(object_natives),
             "propset_natives": len(propset_natives),
             "verified_props_archetypes": len(verified_props),
-            "total_world_natives": all_wave2_natives_count,
+            "max_wanted_stars": int(max_w_raw.get("max_stars", 6)),
+            "law_namespace_total": int(law_ns_raw.get("total_natives", 158)),
+            "dispatch_types": dispatch_count,
+            "cped_c4a_fields": len(c4a_fields),
+            "cped_c4a_law_flags": len(c4a_flags),
+            "cincident_fields": len(cinc_fields),
+            "law_wanted_natives": len(law_player_natives) + len(law_all_ns_natives),
+            "sandbox_natives": len(sandbox_natives),
+            "law_sandbox_natives": law_sandbox_natives_count,
+            "camera_natives": len(camera_natives),
+            "hud_map_natives": len(hud_map_natives),
+            "streaming_natives": len(streaming_natives),
+            "cam_hud_streaming_natives": cam_hud_streaming_natives_count,
+            "cracked_color_blip_hashes": cracked_color_blip_count,
+            "verified_cam_hashes": len(verified_cam_hashes),
+            "wave2_natives": all_wave2_natives_count,
+            "wave34_natives": law_sandbox_natives_count + cam_hud_streaming_natives_count,
+            "total_world_natives": all_world_natives_count,
         },
         "explosions_audio": {
             "explosions": {
@@ -1276,6 +1776,88 @@ def build_world_systems_payload(
                 "propset_natives": propset_natives,
             },
         },
+        "law_sandbox": {
+            "max_wanted": {
+                "max_stars": int(max_w_raw.get("max_stars", 6)),
+                "star_range": max_w_raw.get("star_range", [0, 6]),
+                "clamp_rva": normalize_hex(str(max_w_raw.get("clamp_function_rva", "0x03E960C0"))),
+                "clamp_insn": str(max_w_raw.get("clamp_instructions", "")),
+                "score_rva": normalize_hex(str(max_w_raw.get("score_to_level_rva", "0x009B1490"))),
+                "core_rva": normalize_hex(str(max_w_raw.get("set_wanted_core_rva", "0x02367480"))),
+                "parenum_rva": normalize_hex(str(max_w_raw.get("parenum_values_rva", "0x061BFFB0"))),
+                "auto_raises": trim_text(str(max_w_raw.get("auto_raises_max_wanted_level", "")), 200),
+            },
+            "law_ns_total": int(law_ns_raw.get("total_natives", 158)),
+            "traps": law_traps,
+            "enums": law_enums,
+            "cped_c4a": {
+                "tag": str(c4a_raw.get("component_tag", "CPedECS_C4A")),
+                "domain_tag": normalize_hex(str(c4a_raw.get("domain_tag", "0x60000"))),
+                "local_id": normalize_hex(str(c4a_raw.get("local_component_id", "0x4A"))),
+                "getters": [normalize_hex(str(g)) for g in c4a_raw.get("getters", [])],
+                "pool_getter": normalize_hex(str(c4a_raw.get("pool_index_getter", "0x007E0720"))),
+                "presence": normalize_hex(str(c4a_raw.get("presence_check", "0x04FD55E0"))),
+                "fields": c4a_fields,
+                "law_flags": c4a_flags,
+            },
+            "cincident": {
+                "pool_rva": normalize_hex(str(cinc_raw.get("pool_global_rva", "0x0A02CEB8"))),
+                "by_id_rva": normalize_hex(str(cinc_raw.get("lookup_by_id_rva", "0x01397390"))),
+                "by_handle_rva": normalize_hex(str(cinc_raw.get("lookup_by_handle_rva", "0x052FB8A0"))),
+                "fields": cinc_fields,
+            },
+            "globals": law_globals,
+            "removed_gtav": law_removed_gtav,
+            "player_wanted_natives": law_player_natives,
+            "law_natives": law_all_ns_natives,
+            "sandbox_natives": sandbox_natives,
+        },
+        "cam_hud_streaming": {
+            "hash_widths": [
+                [str(k), str(v)]
+                for k, v in chs_bin.get("hash_widths", {}).items()
+            ],
+            "camera_summary": {
+                "cam_ns_count": sum(int(v) for v in cam_sum.get("namespaces", {}).values()),
+                "rot_verdict": trim_text(str(cam_sum.get("rotation_unit_verdict", "")), 220),
+                "fov_verdict": trim_text(str(cam_sum.get("fov_unit_verdict", "")), 220),
+                "handle_bytes": int(cam_sum.get("cam_handle_width_bytes", 4)),
+                "res_type": str(cam_sum.get("cam_script_resource_type", "0x12")),
+                "tile_packing": trim_text(str(cam_int.get("world_tile_coord_packing", "")), 220),
+                "m2e_rva": normalize_hex(str(cam_sum.get("rot_order_support", {}).get("matrix_to_euler_rva", "0x01B4F1D0"))),
+                "e2m_rva": normalize_hex(str(cam_sum.get("rot_order_support", {}).get("euler_to_matrix_rva", "0x01B3AEA0"))),
+                "pool_va": normalize_hex(str(cam_int.get("g_camPool_ptr_va", "0x149A631F0"))),
+            },
+            "hud_summary": {
+                "map_ns_count": int(hud_sum.get("namespaces", {}).get("MAP", 76)),
+                "hud_ns_count": int(hud_sum.get("namespaces", {}).get("HUD", 192)),
+                "handle_bytes": int(hud_sum.get("blip_handle_width_bytes", 4)),
+                "res_type": str(hud_sum.get("blip_script_resource_type", "0x10")),
+                "waypoint_verdict": trim_text(str(hud_sum.get("waypoint_lookup_verdict", "")), 260),
+                "blip_arch": trim_text(str(hud_sum.get("blip_style_and_color_architecture", "")), 260),
+                "waypoint_va": normalize_hex(str(hud_int.get("g_waypointMgr_ptr_va", "0x1474FC268"))),
+                "minimap_va": normalize_hex(str(hud_int.get("g_minimapMgr_ptr_va", "0x1474FC260"))),
+                "blip_pool_va": normalize_hex(str(hud_int.get("g_blipPool_ptr_va", "0x147BC6828"))),
+            },
+            "streaming_summary": {
+                "ns_count": int(str_sum.get("namespace_count", 120)),
+                "model_verdict": trim_text(str(str_sum.get("model_hash_width_verdict", "")), 220),
+                "vec3_verdict": trim_text(str(str_sum.get("packed_vec3_verdict", "")), 240),
+                "res_type": str(str_int.get("model_script_resource_type", "0x0F")),
+                "switch_guard": normalize_hex(str(str_int.get("playerSwitchGuard_rva", "0x051ED070"))),
+                "focus_va": normalize_hex(str(str_int.get("g_streamingFocus_va", "0x14AB56F20"))),
+            },
+            "traps": chs_traps,
+            "cracked_hashes": cracked_color_blip,
+            "cam_hashes": verified_cam_hashes,
+            "rdata_strings": rdata_hud_strings,
+            "uncracked_hashes": uncracked_hud_hashes,
+            "safe_teleport_recipe": [trim_text(str(s), 260) for s in str_raw.get("safe_teleport_sequence", [])],
+            "removed_gtav": chs_removed_gtav,
+            "camera_natives": camera_natives,
+            "hud_map_natives": hud_map_natives,
+            "streaming_natives": streaming_natives,
+        },
     }
 
 
@@ -1326,6 +1908,8 @@ def run_build(check_only: bool) -> int:
         ("player swap & vehicle mods catalog", PLAYER_MODS_RE_PATH),
         ("explosions, radio & weapon enums catalog", EXPLOSIONS_RADIO_RE_PATH),
         ("interiors, props & timecycles catalog", INTERIORS_PROPS_RE_PATH),
+        ("law, wanted & sandbox catalog", LAW_PEDS_RE_PATH),
+        ("camera, HUD & streaming catalog", CAM_HUD_STREAMING_RE_PATH),
         ("trainer weapon catalog", TRAINER_CPP_PATH),
         ("Leonida landmarks catalog", LANDMARKS_HPP_PATH),
     ]
@@ -1342,14 +1926,19 @@ def run_build(check_only: bool) -> int:
     player_mods_doc = json.loads(PLAYER_MODS_RE_PATH.read_text(encoding="utf-8"))
     explosions_radio_doc = json.loads(EXPLOSIONS_RADIO_RE_PATH.read_text(encoding="utf-8"))
     interiors_props_doc = json.loads(INTERIORS_PROPS_RE_PATH.read_text(encoding="utf-8"))
+    law_peds_doc = json.loads(LAW_PEDS_RE_PATH.read_text(encoding="utf-8"))
+    cam_hud_doc = json.loads(CAM_HUD_STREAMING_RE_PATH.read_text(encoding="utf-8"))
     trainer_cpp_text = TRAINER_CPP_PATH.read_text(encoding="utf-8")
     landmarks_hpp_text = LANDMARKS_HPP_PATH.read_text(encoding="utf-8")
 
-    natives_payload = build_index_payload(natives_doc, patches_doc, discoveries_doc)
+    deep_re_notes = build_deep_re_notes_map(law_peds_doc, cam_hud_doc)
+    natives_payload = build_index_payload(
+        natives_doc, patches_doc, discoveries_doc, deep_re_notes
+    )
     assets_payload = build_assets_payload(assets_re_doc, trainer_cpp_text, landmarks_hpp_text)
     ecs_payload = build_ecs_payload(ecs_re_doc)
     world_payload = build_world_systems_payload(
-        player_mods_doc, explosions_radio_doc, interiors_props_doc
+        player_mods_doc, explosions_radio_doc, interiors_props_doc, law_peds_doc, cam_hud_doc
     )
     meta_payload = build_meta_payload(
         natives_payload, assets_payload, ecs_payload, world_payload
@@ -1432,7 +2021,9 @@ def run_build(check_only: bool) -> int:
             f"ecs={estats['fixed_domain_unique']}+{estats['global_polymorphic_unique']}, "
             f"world=[exp={wstats['explosion_tags']}, radio={wstats['radio_genres']}, "
             f"weap_enums={wstats['weapon_enum_entries']}, mods={wstats['vehicle_mods_total']}, "
-            f"tc={wstats['timecycle_hashes']}, postfx={wstats['animpostfx_stack_hashes']}]; "
+            f"tc={wstats['timecycle_hashes']}, postfx={wstats['animpostfx_stack_hashes']}, "
+            f"law={wstats['law_sandbox_natives']}, cam_hud_str={wstats['cam_hud_streaming_natives']}, "
+            f"deep_natives={wstats['total_world_natives']}]; "
             f"sizes: natives={len(natives_bytes) / 1024:.1f} KiB, "
             f"assets={len(assets_bytes) / 1024:.1f} KiB, "
             f"ecs={len(ecs_bytes) / 1024:.1f} KiB, "
@@ -1482,7 +2073,9 @@ def run_build(check_only: bool) -> int:
         f"{wstats['explosion_tags']} explosion tags, {wstats['radio_genres']} radio genres, "
         f"{wstats['weapon_enum_entries']} weapon enums, {wstats['vehicle_mods_total']} vehicle mods, "
         f"{wstats['timecycle_hashes']} timecycles, {wstats['animpostfx_stack_hashes']} AnimPostFX stacks, "
-        f"{wstats['total_world_natives']} Wave-2 audited natives [{len(world_bytes) / 1024:.1f} KiB]."
+        f"{wstats['max_wanted_stars']}-star law/sandbox ({wstats['law_sandbox_natives']} natives), "
+        f"cam/HUD/streaming ({wstats['cam_hud_streaming_natives']} natives), "
+        f"{wstats['total_world_natives']} total deep-disassembled natives [{len(world_bytes) / 1024:.1f} KiB]."
     )
     print(
         f"Built {META_OUT_PATH.relative_to(REPO_ROOT)}: "
