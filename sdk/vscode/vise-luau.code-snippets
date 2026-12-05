@@ -7,7 +7,8 @@
       "-- ${1:My VISE Mod} - GTA VI 1.0.2.1 Hot-Reloadable Luau Mod",
       "-- Threading rule: call vise.native.* ONLY inside vise.on_tick (never inside vise.ui.*).",
       "",
-      "local show_hud: boolean = if type(vise.storage.get(\"show_hud\")) == \"boolean\" then vise.storage.get(\"show_hud\") else true",
+      "local saved_hud = vise.storage.get(\"show_hud\")",
+      "local show_hud: boolean = if type(saved_hud) == \"boolean\" then saved_hud else true",
       "local pending_action = false",
       "local clock_text = \"OFFLINE\"",
       "local pos_x, pos_y, pos_z = 0.0, 0.0, 0.0",
@@ -114,6 +115,66 @@
       "\t${1:setting_value} = value",
       "\tvise.storage.set(\"${4:setting_key}\", value)",
       "end",
+      "$0"
+    ]
+  },
+  "VISE Timer (after / every)": {
+    "scope": "luau,lua",
+    "prefix": ["vise-timer", "vise-timer-after", "vise-timer-every"],
+    "description": "Schedule one-shot or recurring script-tick callbacks via vise.timer (auto-cleaned on reload)",
+    "body": [
+      "local ${1:timer_id}: number? = nil",
+      "",
+      "-- One-shot callback after delay_ms (0..86400000 ms):",
+      "local ${2:once_id} = vise.timer.after(${3:1500}, function()",
+      "\tvise.log(\"${4:One-shot timer fired}\")",
+      "end)",
+      "",
+      "-- Recurring callback every interval_ms (clamped min 1 ms):",
+      "${1:timer_id} = vise.timer.every(${5:5000}, function()",
+      "\t$0",
+      "end)",
+      "",
+      "-- Cancel a specific timer or clear all timers owned by this script:",
+      "-- if ${1:timer_id} ~= nil then vise.timer.cancel(${1:timer_id}) end",
+      "-- vise.timer.clear()"
+    ]
+  },
+  "VISE Hash Helpers (joaat / joaat_lit / mm3_64)": {
+    "scope": "luau,lua",
+    "prefix": ["vise-hash", "vise-joaat", "vise-mm3"],
+    "description": "Compute GTA VI 1.0.2.1 32-bit JOAAT, literal JOAAT, and 64-bit MurmurHash3 model hashes",
+    "body": [
+      "-- Case-insensitive ASCII JOAAT32 (weather, weapon, stat, and RAGE keys):",
+      "local ${1:weather_hash}: number = vise.joaat(\"${2:RAIN}\")",
+      "-- Case-sensitive raw-byte JOAAT32 (parEnumData / literal keys):",
+      "local ${3:enum_hash}: number = vise.joaat_lit(\"${4:PlateType_Default}\")",
+      "-- Case-insensitive MurmurHash3-x64-128 low 64-bit hex string ('0x%016X' for u64 native args):",
+      "local ${5:model_hash64}: string = vise.mm3_64(\"${6:banshee}\")",
+      "$0"
+    ]
+  },
+  "VISE Runtime Diagnostics (version / platform / stats)": {
+    "scope": "luau,lua",
+    "prefix": ["vise-stats", "vise-version", "vise-diag"],
+    "description": "Inspect VISE runtime version, ABI, platform, and live tick/timer/storage telemetry",
+    "body": [
+      "local info = vise.version()",
+      "local plat = vise.platform()",
+      "local st = vise.stats()",
+      "vise.log(string.format(",
+      "\t\"VISE %s (ABI %d.%d, %s/%s) ticks=%d last=%.1fus max=%.1fus timers=%d keys=%d\",",
+      "\tinfo.version,",
+      "\tinfo.abi_major,",
+      "\tinfo.abi_minor,",
+      "\tinfo.engine,",
+      "\tplat,",
+      "\tst.ticks,",
+      "\tst.last_tick_us,",
+      "\tst.max_tick_us,",
+      "\tst.active_timers,",
+      "\tst.storage_keys",
+      "))",
       "$0"
     ]
   },
@@ -266,7 +327,7 @@
   "VISE 64-bit Model Streaming Loop": {
     "scope": "luau,lua",
     "prefix": ["vise-stream-model", "vise-request-model"],
-    "description": "Stream a 64-bit MurmurHash3 model key with coroutine WAIT(0) and cleanup",
+    "description": "Stream a 64-bit MurmurHash3 model key (via vise.mm3_64) with coroutine WAIT(0) and cleanup",
     "body": [
       "local function stream_model64(model_hash64: string, max_frames: number?): boolean",
       "\tlocal budget = max_frames or 120",
@@ -281,8 +342,10 @@
       "\treturn false",
       "end",
       "",
+      "local ${1:model_key} = vise.mm3_64(\"${2:banshee}\")",
+      "-- if stream_model64(${1:model_key}) then ... end",
       "-- Remember to release after spawning:",
-      "-- pcall(vise.native.call, \"STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED\", \"u64->\", model_hash64)",
+      "-- pcall(vise.native.call, \"STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED\", \"u64->\", ${1:model_key})",
       "$0"
     ]
   }
