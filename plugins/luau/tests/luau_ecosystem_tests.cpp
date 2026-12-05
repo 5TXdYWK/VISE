@@ -1083,6 +1083,348 @@ bool showcases_smoke()
         host.core.set_native_registry(nullptr);
     }
 
+    // Part D: native_inspector.luau + protagonist_switcher.luau offline + mock runtime tests.
+    {
+        std::string inspector_src;
+        std::string switcher_src;
+        CHECK(read_file_text(examples_dir / "native_inspector.luau", inspector_src));
+        CHECK(read_file_text(examples_dir / "protagonist_switcher.luau", switcher_src));
+
+        TempDir dev_dir("showcases-dev-toolkit");
+        CHECK(!dev_dir.path.empty());
+        CHECK(dev_dir.write("native_inspector.luau", inspector_src));
+        CHECK(dev_dir.write("protagonist_switcher.luau", switcher_src));
+
+        // D.1: Offline mode (no natives) — both scripts load, tick, and render cleanly.
+        {
+            Host host;
+            CHECK(host.start());
+            CHECK(host.watch(dev_dir.path) == VISE_OK);
+            CHECK(host.core.dispatch(0.0) == VISE_OK);
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+            CHECK(host.core.dispatch(0.016) == VISE_OK);
+            CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+                  host.logs.event_failures == 0);
+            host.plugin.stop();
+        }
+
+        // D.2: Mock 1.0.2.1 native runtime exercising bookmarks, snapshots, streaming warp,
+        //      and safe Path A protagonist swapping (both partner ped & PersChar fallback).
+        CHECK(dev_dir.write("test_observer.luau", R"(
+            local want_dump = false
+            local want_swap_jason = false
+
+            vise.events.on("inspector:snapshot", function(p)
+                assert(type(p) == "table")
+                assert(type(p.heading_rad) == "number" and type(p.heading_deg) == "number")
+                vise.log(string.format(
+                    "obs_snap:%s:%s:%d:%s:%s:%d",
+                    tostring(p.tag),
+                    tostring(p.protagonist),
+                    math.floor(p.heading_deg + 0.5),
+                    tostring(p.ped_model),
+                    tostring(p.vehicle_model),
+                    math.floor(p.bookmark_count)
+                ))
+            end)
+
+            vise.events.on("protagonist:swapped", function(p)
+                assert(type(p) == "table")
+                vise.log(string.format(
+                    "obs_swap:%s->%s:%d:%s:%s",
+                    tostring(p.from),
+                    tostring(p.to),
+                    math.floor(p.swap_count),
+                    tostring(p.method),
+                    tostring(p.resolve_source)
+                ))
+            end)
+
+            vise.on_tick(function()
+                if want_dump then
+                    want_dump = false
+                    vise.events.emit("inspector:dump", { tag = "remote" })
+                end
+                if want_swap_jason then
+                    want_swap_jason = false
+                    vise.events.emit("protagonist:swap", "jason")
+                end
+            end)
+
+            vise.ui.on_menu(function()
+                vise.ui.window("Observer", function()
+                    if vise.ui.button("Emit Inspector Dump") then
+                        want_dump = true
+                    end
+                    if vise.ui.button("Emit Protagonist Swap") then
+                        want_swap_jason = true
+                    end
+                end)
+            end)
+        )"));
+
+        constexpr uint32_t kJasonHash = 0x072B3FF4u;
+        constexpr uint32_t kLuciaHash = 0xD058819Fu;
+        constexpr uint64_t kJasonPedLo = 0x1111222233334444ULL;
+        constexpr uint64_t kJasonPedHi = 0x5555666677778888ULL;
+        constexpr uint64_t kLuciaPedLo = 0xAAAABBBBCCCCDDDDULL;
+        constexpr uint64_t kLuciaPedHi = 0xEEEEFFFF11112222ULL;
+        constexpr uint64_t kPersCharLo = 0x4242424242424242ULL;
+        constexpr uint64_t kPersCharHi = 0x2424242424242424ULL;
+        constexpr uint64_t kPedModel = 0x6B13B6B43F959856ULL;
+        constexpr uint64_t kVehModel = 0x4892BE1F9E76DE37ULL;
+
+        struct MockToolkitState {
+            MockShowcaseState base{};
+            uint32_t active_char = kJasonHash;
+            uint32_t partner_char = kLuciaHash;
+            bool partner_direct_available = true;
+            bool perschar_ready = false;
+            bool switch_ready = false;
+            bool query_perschar_called = false;
+            bool get_perschar_ped_called = false;
+            int swap_calls = 0;
+            bool swap_args_valid = true;
+        };
+
+        auto mock_active_ped = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            const auto& tk = *static_cast<MockToolkitState*>(u);
+            if (tk.active_char == kJasonHash) {
+                ctx.set_return_u64(kJasonPedLo, 0u);
+                ctx.set_return_u64(kJasonPedHi, 1u);
+            } else {
+                ctx.set_return_u64(kLuciaPedLo, 0u);
+                ctx.set_return_u64(kLuciaPedHi, 1u);
+            }
+            return VISE_OK;
+        };
+        auto mock_char_hash = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            ctx.set_return_u64(static_cast<MockToolkitState*>(u)->active_char, 0u);
+            return VISE_OK;
+        };
+        auto mock_partner_hash = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            ctx.set_return_u64(static_cast<MockToolkitState*>(u)->partner_char, 0u);
+            return VISE_OK;
+        };
+        auto mock_partner_ped = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            const auto& tk = *static_cast<MockToolkitState*>(u);
+            if (!tk.partner_direct_available) {
+                ctx.set_return_u64(0u, 0u);
+                ctx.set_return_u64(0u, 1u);
+                return VISE_OK;
+            }
+            if (tk.partner_char == kLuciaHash) {
+                ctx.set_return_u64(kLuciaPedLo, 0u);
+                ctx.set_return_u64(kLuciaPedHi, 1u);
+            } else {
+                ctx.set_return_u64(kJasonPedLo, 0u);
+                ctx.set_return_u64(kJasonPedHi, 1u);
+            }
+            return VISE_OK;
+        };
+        auto mock_perschar_ready = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            ctx.set_return_u64(static_cast<MockToolkitState*>(u)->perschar_ready ? 1u : 0u, 0u);
+            return VISE_OK;
+        };
+        auto mock_query_perschar = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& tk = *static_cast<MockToolkitState*>(u);
+            tk.query_perschar_called = true;
+            if (tk.perschar_ready) {
+                ctx.set_return_u64(kPersCharLo, 0u);
+                ctx.set_return_u64(kPersCharHi, 1u);
+            } else {
+                ctx.set_return_u64(0u, 0u);
+                ctx.set_return_u64(0u, 1u);
+            }
+            return VISE_OK;
+        };
+        auto mock_perschar_ped = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& tk = *static_cast<MockToolkitState*>(u);
+            tk.get_perschar_ped_called = true;
+            if (ctx.arg_u64(0u) == kPersCharLo &&
+                ctx.arg_u64(1u) == kPersCharHi) {
+                if (tk.partner_char == kLuciaHash) {
+                    ctx.set_return_u64(kLuciaPedLo, 0u);
+                    ctx.set_return_u64(kLuciaPedHi, 1u);
+                } else {
+                    ctx.set_return_u64(kJasonPedLo, 0u);
+                    ctx.set_return_u64(kJasonPedHi, 1u);
+                }
+            } else {
+                ctx.set_return_u64(0u, 0u);
+                ctx.set_return_u64(0u, 1u);
+            }
+            return VISE_OK;
+        };
+        auto mock_switch_ready = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            ctx.set_return_u64(static_cast<MockToolkitState*>(u)->switch_ready ? 1u : 0u, 0u);
+            return VISE_OK;
+        };
+        auto mock_change_player_to_ped = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& tk = *static_cast<MockToolkitState*>(u);
+            // Exact 5-arg ABI: playerIdx=0, targetPed(slots 1..2), bKeepTasks=0, p3=0, p4=0
+            const int32_t player_idx = ctx.arg_i32(0u);
+            const uint64_t ped_lo = ctx.arg_u64(1u);
+            const uint64_t ped_hi = ctx.arg_u64(2u);
+            const uint64_t b_keep = ctx.arg_u64(3u);
+            const uint64_t p3 = ctx.arg_u64(4u);
+            const uint64_t p4 = ctx.arg_u64(5u);
+            const bool expected_lucia =
+                (tk.partner_char == kLuciaHash &&
+                 ped_lo == kLuciaPedLo && ped_hi == kLuciaPedHi);
+            const bool expected_jason =
+                (tk.partner_char == kJasonHash &&
+                 ped_lo == kJasonPedLo && ped_hi == kJasonPedHi);
+            if (player_idx != 0 || !(expected_lucia || expected_jason) ||
+                b_keep != 0u || p3 != 0u || p4 != 0u) {
+                tk.swap_args_valid = false;
+            }
+            ++tk.swap_calls;
+            std::swap(tk.active_char, tk.partner_char);
+            ctx.set_return_u64(1u, 0u);
+            return VISE_OK;
+        };
+        auto mock_entity_model = [](void*, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            const uint64_t lo = ctx.arg_u64(0u);
+            if (lo == MockShowcaseState::veh_lo)
+                ctx.set_return_u64(kVehModel, 0u);
+            else
+                ctx.set_return_u64(kPedModel, 0u);
+            return VISE_OK;
+        };
+
+        MockToolkitState tk{};
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x2DFE46C8D8A0DAA1ULL, mock_active_ped, &tk, "PLAYER::GET_PLAYER_PED") == VISE_OK);
+        CHECK(reg.register_native(0x6BB683FC651CCE47ULL, mock_char_hash, &tk, "PLAYER::_GET_PLAYER_CHARACTER_HASH") == VISE_OK);
+        CHECK(reg.register_native(0xD619914E19AA62DDULL, mock_partner_hash, &tk, "PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH") == VISE_OK);
+        CHECK(reg.register_native(0xDA47D31E9BE29968ULL, mock_partner_ped, &tk, "PLAYER::_GET_PARTNER_PED") == VISE_OK);
+        CHECK(reg.register_native(0xCD0642905E055F22ULL, mock_perschar_ready, &tk, "PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY") == VISE_OK);
+        CHECK(reg.register_native(0xCFF4391AEED220A9ULL, mock_query_perschar, &tk, "PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH") == VISE_OK);
+        CHECK(reg.register_native(0x9351E011CE38F58EULL, mock_perschar_ped, &tk, "PERSCHAR::_GET_PERSCHAR_PED_INDEX") == VISE_OK);
+        CHECK(reg.register_native(0xDDDB538E4C474272ULL, mock_return_false, &tk, "PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE") == VISE_OK);
+        CHECK(reg.register_native(0x317FC19343F91A7BULL, mock_switch_ready, &tk, "PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH") == VISE_OK);
+        CHECK(reg.register_native(0x0AB768C90340657CULL, mock_change_player_to_ped, &tk, "PLAYER::_CHANGE_PLAYER_TO_PED") == VISE_OK);
+        CHECK(reg.register_native(0xD1F0E9882BD42914ULL, mock_return_true, &tk.base, "ENTITY::DOES_ENTITY_EXIST") == VISE_OK);
+        CHECK(reg.register_native(0x6C660BB25792A0F9ULL, mock_coords, &tk.base, "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
+        CHECK(reg.register_native(0x91D0AAF83DCF226AULL, mock_heading_rad, &tk.base, "ENTITY::GET_ENTITY_HEADING") == VISE_OK);
+        CHECK(reg.register_native(0x6DEF2C9A2589560CULL, mock_entity_model, &tk, "ENTITY::GET_ENTITY_MODEL") == VISE_OK);
+        CHECK(reg.register_native(0x5ACC207E04945AEFULL, mock_speed, &tk.base, "ENTITY::GET_ENTITY_SPEED") == VISE_OK);
+        CHECK(reg.register_native(0xE5D157829F6B52FEULL, mock_veh_handle, &tk.base, "PED::GET_VEHICLE_PED_IS_USING") == VISE_OK);
+        CHECK(reg.register_native(0x294E68AB82610485ULL, mock_noop, &tk.base, "ENTITY::FREEZE_ENTITY_POSITION") == VISE_OK);
+        CHECK(reg.register_native(0x99BABF1DDA091077ULL, mock_set_focus, &tk.base, "STREAMING::SET_FOCUS_POS_AND_VEL") == VISE_OK);
+        CHECK(reg.register_native(0xAF2E76B07C5728E9ULL, mock_noop, &tk.base, "STREAMING::REQUEST_ADDITIONAL_COLLISION_AT_COORD") == VISE_OK);
+        CHECK(reg.register_native(0x9D5FCC36F5C8DF0EULL, mock_noop, &tk.base, "STREAMING::REQUEST_COLLISION_AT_COORD") == VISE_OK);
+        CHECK(reg.register_native(0xEC63BA54940423B9ULL, mock_return_true, &tk.base, "ENTITY::HAS_COLLISION_LOADED_AROUND_POSITION") == VISE_OK);
+        CHECK(reg.register_native(0x53E25C7ADC65CCAEULL, mock_set_coords_no_off, &tk.base, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET") == VISE_OK);
+        CHECK(reg.register_native(0xBA3B9AE430D463F9ULL, mock_set_heading, &tk.base, "ENTITY::SET_ENTITY_HEADING") == VISE_OK);
+        CHECK(reg.register_native(0x6188D2D66A786EC4ULL, mock_return_true, &tk.base, "ENTITY::PLACE_ENTITY_ON_GROUND_PROPERLY") == VISE_OK);
+        CHECK(reg.register_native(0xFE1F80AD8D9CCCDAULL, mock_return_true, &tk.base, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY") == VISE_OK);
+        CHECK(reg.register_native(0x1B6C104179335083ULL, mock_clear_focus, &tk.base, "STREAMING::CLEAR_FOCUS") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        SimpleUiBridge ui;
+        const auto bridge = ui.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+        CHECK(host.watch(dev_dir.path) == VISE_OK);
+
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+
+        auto has_log = [&](std::string_view needle) {
+            for (const auto& line : host.logs.infos) {
+                if (line.find(needle) != std::string::npos)
+                    return true;
+            }
+            return false;
+        };
+
+        // 1. native_inspector: Bookmark current spot -> persists to native_inspector.json
+        ui.click_label = "Bookmark Now (F6)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        const auto inspector_json_path = dev_dir.path / ".data" / "native_inspector.json";
+        CHECK(std::filesystem::is_regular_file(inspector_json_path));
+        std::string inspector_json;
+        CHECK(read_file_text(inspector_json_path, inspector_json));
+        CHECK(inspector_json.find("\"bookmarks\"") != std::string::npos);
+        CHECK(inspector_json.find("\"Jason\"") != std::string::npos);
+        CHECK(inspector_json.find("0x6B13B6B43F959856") != std::string::npos);
+        CHECK(inspector_json.find("0x4892BE1F9E76DE37") != std::string::npos);
+
+        // 2. native_inspector: Dump Snapshot -> emits "inspector:snapshot" with radians->90deg!
+        ui.click_label = "Dump Snapshot (F7)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(has_log("obs_snap:menu:Jason:90:0x6B13B6B43F959856:0x4892BE1F9E76DE37:1"));
+
+        // 3. native_inspector: Programmatic "inspector:dump" event from peer script!
+        ui.click_label = "Emit Inspector Dump";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(has_log("obs_snap:remote:Jason:90:0x6B13B6B43F959856:0x4892BE1F9E76DE37:1"));
+
+        // 4. native_inspector: Cycle & Warp Bookmark -> collision-streaming teleport with radian heading!
+        ui.click_label = "Cycle & Warp Bookmark (F8)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        for (int i = 0; i < 6; ++i)
+            CHECK(host.core.dispatch(0.10) == VISE_OK);
+        CHECK(tk.base.focus_called);
+        CHECK(tk.base.teleport_called);
+        CHECK(tk.base.heading_called);
+        CHECK(std::fabs(tk.base.tp_heading - 1.5707963f) < 0.01f);
+        CHECK(tk.base.clear_focus_called);
+
+        // 5. protagonist_switcher: Refuses swap cleanly when partner ped is not ready!
+        tk.switch_ready = false;
+        ui.click_label = "Swap to Partner (F9)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(tk.swap_calls == 0);
+        CHECK(has_log("not ready for switch"));
+
+        // 6. protagonist_switcher: Safe Path A swap Jason -> Lucia via _GET_PARTNER_PED!
+        tk.switch_ready = true;
+        tk.partner_direct_available = true;
+        ui.click_label = "Swap to Partner (F9)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(tk.swap_calls == 1);
+        CHECK(tk.swap_args_valid);
+        CHECK(has_log("obs_swap:Jason->Lucia:1:path_a_sync:partner_ped"));
+        const auto switcher_json_path = dev_dir.path / ".data" / "protagonist_switcher.json";
+        CHECK(std::filesystem::is_regular_file(switcher_json_path));
+        std::string switcher_json;
+        CHECK(read_file_text(switcher_json_path, switcher_json));
+        CHECK(switcher_json.find("\"swap_count\"") != std::string::npos);
+
+        // 7. protagonist_switcher: PersChar fallback (_QUERY_PERSCHAR_INDEX_FROM_HASH ->
+        //    _GET_PERSCHAR_PED_INDEX) triggered via cross-script "protagonist:swap" event!
+        tk.partner_direct_available = false;
+        tk.perschar_ready = true;
+        ui.click_label = "Emit Protagonist Swap";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(tk.query_perschar_called);
+        CHECK(tk.get_perschar_ped_called);
+        CHECK(tk.swap_calls == 2);
+        CHECK(tk.swap_args_valid);
+        CHECK(has_log("obs_swap:Lucia->Jason:2:path_a_sync:perschar_lookup"));
+
+        ui.click_label.clear();
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.ui_failures == 0 && host.logs.event_failures == 0);
+
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
     return true;
 }
 
