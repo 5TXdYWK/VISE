@@ -97,8 +97,10 @@ private:
     struct WantedState {
         bool never_wanted = false;
         bool crimes_no_stars = false;
+        bool police_ignore = false;
+        bool everyone_ignore = false;
         int wanted_level = 0;
-        int max_wanted_level = 5;
+        int max_wanted_level = 6;
     };
 
     struct VehicleState {
@@ -403,6 +405,9 @@ private:
     bool prev_inf_stamina_ = false;
     bool prev_inf_ammo_ = false;
     bool prev_never_wanted_ = false;
+    bool prev_crimes_no_stars_ = false;
+    bool prev_police_ignore_ = false;
+    bool prev_everyone_ignore_ = false;
     bool prev_veh_god_ = false;
     bool prev_veh_no_grav_ = false;
     bool prev_veh_burnout_ = false;

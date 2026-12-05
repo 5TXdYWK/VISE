@@ -35,6 +35,44 @@ constexpr uint32_t kProofFire      = 0x02u;
 constexpr uint32_t kProofExplosion = 0x04u;
 constexpr uint32_t kProofMelee     = 0x10u;
 
+constexpr int      kMaxWantedStars    = 6;     // Binary-verified 1.0.2.1 eWantedLevel (WANTED_CLEAN..WANTED_LEVEL6)
+constexpr int32_t  kArmourZoneCount   = 6;     // 6 body-part armour zones on CPedECS_C4B
+constexpr float    kMinSafeTimeScale  = 0.05f; // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
+constexpr float    kMaxSafeTimeScale  = 1.0f;
+
+[[nodiscard]] float sanitize_time_scale(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return kMaxSafeTimeScale;
+    }
+    return std::clamp(value, kMinSafeTimeScale, kMaxSafeTimeScale);
+}
+
+// Binary-verified 1.0.2.1 ENTITY::GET_ENTITY_VELOCITY takes 3 cells:
+//   +0x00 Entity (16B scrGuid), +0x10 int32_t boneIdx (-1 for root entity velocity).
+[[nodiscard]] vise::Vec3 get_entity_root_velocity(const natives::Invoker& inv, vise::NativeHandle ent) noexcept {
+    return inv.call<vise::Vec3>(natives::hash::GET_ENTITY_VELOCITY, ent, static_cast<int32_t>(-1));
+}
+
+// Binary-verified 1.0.2.1 6-zone body armour refill on CPedECS_C4B.
+// NOTE: PED::SET_PED_ARMOUR (0x344739AAF8F29535) is a misnamed timer on CPedECS_C3E, NOT armour.
+[[nodiscard]] float refill_ped_armour_6zone(const natives::Invoker& inv, vise::NativeHandle ped) noexcept {
+    bool any_zone_had_max = false;
+    for (int32_t zone = 0; zone < kArmourZoneCount; ++zone) {
+        const float max_a = inv.call<float>(natives::hash::GET_PED_MAX_ARMOUR_BODY_PART, ped, zone);
+        if (std::isfinite(max_a) && max_a > 0.0f) {
+            inv.call<void>(natives::hash::FORCE_SET_PED_ARMOUR_ON_BODY_PART, ped, max_a, zone, false);
+            any_zone_had_max = true;
+        }
+    }
+    if (!any_zone_had_max) {
+        for (int32_t zone = 0; zone < kArmourZoneCount; ++zone) {
+            inv.call<void>(natives::hash::FORCE_SET_PED_ARMOUR_ON_BODY_PART, ped, 100.0f, zone, false);
+        }
+    }
+    const float total = inv.call<float>(natives::hash::GET_PED_TOTAL_ARMOUR, ped);
+    return (std::isfinite(total) && total > 0.0f) ? total : 0.0f;
+}
+
 struct WeaponKeyEntry {
     uint32_t key;
     const char* display;
@@ -300,6 +338,9 @@ struct TrainerRuntimeExt {
     vise::NativeHandle top_speed_veh{};
     vise::NativeHandle burnout_veh{};
     vise::NativeHandle seatbelt_ped{};
+    vise::NativeHandle crimes_no_stars_ped{};
+    vise::NativeHandle police_ignore_ped{};
+    vise::NativeHandle everyone_ignore_ped{};
 
     void clear_all() noexcept {
         *this = TrainerRuntimeExt{};
@@ -1152,7 +1193,7 @@ void Trainer::apply_world_tick(double dt) {
         time_scale_timer_ += dt;
         if (time_scale_timer_ >= 0.5) {
             time_scale_timer_ = 0.0;
-            inv_.call<void>(natives::hash::SET_TIME_SCALE, std::clamp(ts, 0.1f, 1.0f));
+            inv_.call<void>(natives::hash::SET_TIME_SCALE, sanitize_time_scale(ts));
         }
     }
 }
@@ -1187,24 +1228,24 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         st = self_;
     }
 
-    // God mode (both SET_PLAYER_INVINCIBLE and SET_ENTITY_INVINCIBLE)
+    // God mode: PLAYER::SET_PLAYER_INVINCIBLE (i32 playerIndex, bool) + ENTITY::SET_ENTITY_INVINCIBLE (Ped, bool)
     if (st.god_mode) {
         if (ext.god_mode_ped.valid() && !handles_equal(ext.god_mode_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
-            inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, ext.god_mode_ped, false);
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
         }
-        inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, ped, true);
+        const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+        inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, pid, true);
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, true);
         ext.god_mode_ped = ped;
         prev_god_mode_ = true;
     } else if (prev_god_mode_ || ext.god_mode_ped.valid()) {
         if (ext.god_mode_ped.valid() && !handles_equal(ext.god_mode_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
-            inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, ext.god_mode_ped, false);
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
         }
-        inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, ped, false);
+        const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+        inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, pid, false);
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
         ext.god_mode_ped = {};
         prev_god_mode_ = false;
@@ -1356,7 +1397,7 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         prev_low_gravity_ = true;
 
         if (!in_veh && !st.noclip && space_now) {
-            auto vel = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_SPEED_VECTOR, ped, false);
+            auto vel = get_entity_root_velocity(inv_, ped);
             if (finite_vec3(vel)) {
                 vel.z = std::clamp(vel.z + 12.0f * static_cast<float>(dt), 2.5f, 8.5f);
                 inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ped, vel);
@@ -1372,7 +1413,7 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     }
 
     if (st.super_jump && !in_veh && !st.noclip && space_edge && super_jump_cooldown_ <= 0.0) {
-        auto vel = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_SPEED_VECTOR, ped, false);
+        auto vel = get_entity_root_velocity(inv_, ped);
         const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
         if (finite_vec3(vel) && finite_vec3(fwd)) {
             vel.x += fwd.x * 3.5f;
@@ -1385,6 +1426,7 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
 }
 
 void Trainer::apply_wanted_tick(vise::NativeHandle ped) {
+    auto& ext = runtime_ext(this);
     WantedState wst{};
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
@@ -1396,12 +1438,63 @@ void Trainer::apply_wanted_tick(vise::NativeHandle ped) {
         inv_.call<void>(natives::hash::CLEAR_PLAYER_WANTED_LEVEL, ped);
         prev_never_wanted_ = true;
     } else if (prev_never_wanted_) {
-        inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(wst.max_wanted_level));
+        inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL,
+                        static_cast<int32_t>(std::clamp(wst.max_wanted_level, 0, kMaxWantedStars)));
         prev_never_wanted_ = false;
     }
 
     if (wst.crimes_no_stars) {
+        if (ext.crimes_no_stars_ped.valid() && !handles_equal(ext.crimes_no_stars_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.crimes_no_stars_ped)) {
+            inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ext.crimes_no_stars_ped, false);
+        }
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, true);
+        ext.crimes_no_stars_ped = ped;
+        prev_crimes_no_stars_ = true;
+    } else if (prev_crimes_no_stars_ || ext.crimes_no_stars_ped.valid()) {
+        if (ext.crimes_no_stars_ped.valid() && !handles_equal(ext.crimes_no_stars_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.crimes_no_stars_ped)) {
+            inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ext.crimes_no_stars_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
+        ext.crimes_no_stars_ped = {};
+        prev_crimes_no_stars_ = false;
+    }
+
+    if (wst.police_ignore) {
+        if (ext.police_ignore_ped.valid() && !handles_equal(ext.police_ignore_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.police_ignore_ped)) {
+            inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ext.police_ignore_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, true);
+        ext.police_ignore_ped = ped;
+        prev_police_ignore_ = true;
+    } else if (prev_police_ignore_ || ext.police_ignore_ped.valid()) {
+        if (ext.police_ignore_ped.valid() && !handles_equal(ext.police_ignore_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.police_ignore_ped)) {
+            inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ext.police_ignore_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
+        ext.police_ignore_ped = {};
+        prev_police_ignore_ = false;
+    }
+
+    if (wst.everyone_ignore) {
+        if (ext.everyone_ignore_ped.valid() && !handles_equal(ext.everyone_ignore_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.everyone_ignore_ped)) {
+            inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ext.everyone_ignore_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, true);
+        ext.everyone_ignore_ped = ped;
+        prev_everyone_ignore_ = true;
+    } else if (prev_everyone_ignore_ || ext.everyone_ignore_ped.valid()) {
+        if (ext.everyone_ignore_ped.valid() && !handles_equal(ext.everyone_ignore_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.everyone_ignore_ped)) {
+            inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ext.everyone_ignore_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, false);
+        ext.everyone_ignore_ped = {};
+        prev_everyone_ignore_ = false;
     }
 }
 
@@ -1579,7 +1672,7 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
     }
     if (vst.horn_boost && !freecam_on && is_game_foreground() && key_down('E')) {
         const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, veh);
-        auto vel = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_SPEED_VECTOR, veh, false);
+        auto vel = get_entity_root_velocity(inv_, veh);
         if (finite_vec3(fwd) && finite_vec3(vel)) {
             const float flen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
             if (flen > 0.001f) {
@@ -2268,7 +2361,8 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
         hud_clock_timer_ = 0.0;
         clock_h = inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS);
         clock_m = inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES);
-        wanted_lvl = inv_.call<int32_t>(natives::hash::GET_PLAYER_WANTED_LEVEL, ped);
+        wanted_lvl = std::clamp(
+            inv_.call<int32_t>(natives::hash::GET_PLAYER_WANTED_LEVEL, ped), 0, kMaxWantedStars);
         const uint32_t char_hash = inv_.call<uint32_t>(
             natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
         const uint32_t radio_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_RADIO_STATION_HASH);
@@ -2457,8 +2551,16 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
     }
     if (ext.god_mode_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
-        inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, ext.god_mode_ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
+    }
+    if (ext.crimes_no_stars_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.crimes_no_stars_ped)) {
+        inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ext.crimes_no_stars_ped, false);
+    }
+    if (ext.police_ignore_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.police_ignore_ped)) {
+        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ext.police_ignore_ped, false);
+    }
+    if (ext.everyone_ignore_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.everyone_ignore_ped)) {
+        inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ext.everyone_ignore_ped, false);
     }
     if (ext.proofs_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.proofs_ped)) {
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ext.proofs_ped, static_cast<uint32_t>(0u), false);
@@ -2486,7 +2588,6 @@ void Trainer::shutdown_restore() {
     if (ped.valid()) {
         restore_ped_visibility_state(inv_, ped);
         restore_ped_gravity_state(inv_, ped);
-        inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ped, static_cast<uint32_t>(0u), false);
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, true);
@@ -2494,6 +2595,8 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
+        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
+        inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, false);
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
         inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(0));
 
@@ -2506,8 +2609,9 @@ void Trainer::shutdown_restore() {
     }
 
     const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+    inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, pid, false);
     inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, false);
-    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(5));
+    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(kMaxWantedStars));
 
     if (orig_weather_.has_value()) {
         inv_.call<void>(natives::hash::SET_CURR_WEATHER_STATE,
@@ -2548,6 +2652,9 @@ void Trainer::shutdown_restore() {
     prev_inf_stamina_ = false;
     prev_inf_ammo_ = false;
     prev_never_wanted_ = false;
+    prev_crimes_no_stars_ = false;
+    prev_police_ignore_ = false;
+    prev_everyone_ignore_ = false;
     prev_veh_god_ = false;
     prev_veh_no_grav_ = false;
     prev_veh_burnout_ = false;
@@ -2950,7 +3057,7 @@ MenuPage Trainer::build_self_page() {
 
     p.rows.push_back(make_section("RECOVERY & WALLET CASH"));
 
-    p.rows.push_back(make_action("Heal & Full Armor", "Restores max health and all 6 body armor zones.",
+    p.rows.push_back(make_action("Heal & Full Armor", "Restores max health (7-cell ABI) and all 6 body armor zones.",
         [this]() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
@@ -2958,13 +3065,24 @@ MenuPage Trainer::build_self_page() {
                 int32_t max_hp = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, ped);
                 if (max_hp < 200) max_hp = 200;
                 inv_.call<void>(natives::hash::SET_ENTITY_HEALTH, ped, max_hp, vise::NativeHandle{}, false, false);
-                for (int32_t zone = 0; zone < 6; ++zone) {
-                    const float max_a = inv_.call<float>(natives::hash::GET_PED_MAX_ARMOUR_BODY_PART, ped, zone);
-                    if (std::isfinite(max_a) && max_a > 0.0f) {
-                        inv_.call<void>(natives::hash::SET_PED_ARMOUR_ZONE_HEALTH, ped, max_a, zone);
-                    }
+                (void)refill_ped_armour_6zone(inv_, ped);
+                notify("Health & 6-Zone Armor refilled");
+            });
+        }));
+
+    p.rows.push_back(make_action("Refill Armor (6-Zone)", "Restores all 6 body-part armor zones via _FORCE_SET_PED_ARMOUR_ON_BODY_PART.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                const float total = refill_ped_armour_6zone(inv_, ped);
+                if (total > 0.0f) {
+                    char buf[64]{};
+                    std::snprintf(buf, sizeof(buf), "6-Zone Armor refilled (total %.0f)", static_cast<double>(total));
+                    notify(buf);
+                } else {
+                    notify("6-Zone Armor refilled");
                 }
-                notify("Health & Armor refilled");
             });
         }));
 
@@ -3043,7 +3161,7 @@ MenuPage Trainer::build_self_page() {
                 if (ped.valid()) {
                     restore_ped_gravity_state(inv_, ped);
                     if (veh.valid()) restore_veh_gravity_state(inv_, veh);
-                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY_REAL, ped);
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, true);
                 }
                 notify("Player unstuck & restored");
             });
@@ -3166,6 +3284,26 @@ MenuPage Trainer::build_wanted_page() {
             notify(v ? "Never Wanted ON" : "Never Wanted OFF");
         }));
 
+    p.rows.push_back(make_toggle("Police Ignore Player", "Law enforcement ignores your ped (1.0.2.1 16B Ped scrGuid ABI).", wst.police_ignore,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); wanted_.police_ignore = v; }
+            enqueue([this, v]() {
+                const auto ped = get_player_ped();
+                if (ped.valid()) inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, v);
+            });
+            notify(v ? "Police Ignore Player ON" : "Police Ignore Player OFF");
+        }));
+
+    p.rows.push_back(make_toggle("Everyone Ignore Player", "All NPCs and law ignore your ped (1.0.2.1 16B Ped scrGuid ABI).", wst.everyone_ignore,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); wanted_.everyone_ignore = v; }
+            enqueue([this, v]() {
+                const auto ped = get_player_ped();
+                if (ped.valid()) inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, v);
+            });
+            notify(v ? "Everyone Ignore Player ON" : "Everyone Ignore Player OFF");
+        }));
+
     p.rows.push_back(make_toggle("Crimes Add No Stars", "Prevents witnessed crimes from triggering wanted level.", wst.crimes_no_stars,
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); wanted_.crimes_no_stars = v; }
@@ -3175,35 +3313,37 @@ MenuPage Trainer::build_wanted_page() {
             });
         }));
 
-    p.rows.push_back(make_int_slider("Set Wanted Level", "Immediately sets player wanted stars (0 to 5).",
-        wst.wanted_level, 0, 5, 1,
+    p.rows.push_back(make_int_slider("Set Wanted Level", "Immediately sets player wanted stars (0 to 6).",
+        std::clamp(wst.wanted_level, 0, kMaxWantedStars), 0, kMaxWantedStars, 1,
         [this](int lvl) {
-            int max_lvl = 5;
+            const int clamped = std::clamp(lvl, 0, kMaxWantedStars);
+            int max_lvl = kMaxWantedStars;
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
-                wanted_.wanted_level = lvl;
-                if (lvl > 0) {
+                wanted_.wanted_level = clamped;
+                if (clamped > 0) {
                     wanted_.never_wanted = false;
-                    if (wanted_.max_wanted_level < lvl) wanted_.max_wanted_level = lvl;
+                    if (wanted_.max_wanted_level < clamped) wanted_.max_wanted_level = clamped;
                 }
-                max_lvl = wanted_.max_wanted_level;
+                max_lvl = std::clamp(wanted_.max_wanted_level, 0, kMaxWantedStars);
             }
-            enqueue([this, lvl, max_lvl]() {
+            enqueue([this, clamped, max_lvl]() {
                 const auto ped = get_player_ped();
                 if (!ped.valid()) return;
-                if (lvl > 0) {
-                    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(std::max(lvl, max_lvl)));
+                if (clamped > 0) {
+                    inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(std::max(clamped, max_lvl)));
                 }
-                inv_.call<void>(natives::hash::SET_WANTED_LEVEL_FOR_PED, ped, static_cast<int32_t>(lvl));
+                inv_.call<void>(natives::hash::SET_PLAYER_WANTED_LEVEL, ped, static_cast<int32_t>(clamped));
             });
         }));
 
-    p.rows.push_back(make_int_slider("Max Wanted Level", "Caps the maximum wanted level attainable (0 to 5).",
-        wst.max_wanted_level, 0, 5, 1,
+    p.rows.push_back(make_int_slider("Max Wanted Level", "Caps the maximum wanted level attainable (0 to 6).",
+        std::clamp(wst.max_wanted_level, 0, kMaxWantedStars), 0, kMaxWantedStars, 1,
         [this](int lvl) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); wanted_.max_wanted_level = lvl; }
-            enqueue([this, lvl]() {
-                inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(lvl));
+            const int clamped = std::clamp(lvl, 0, kMaxWantedStars);
+            { std::lock_guard<std::mutex> lk(state_mutex_); wanted_.max_wanted_level = clamped; }
+            enqueue([this, clamped]() {
+                inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(clamped));
             });
         }));
 
@@ -3335,7 +3475,7 @@ MenuPage Trainer::build_vehicle_page() {
                 float cap = 70.0f;
                 { std::lock_guard<std::mutex> lk(state_mutex_); cap = vehicle_.boost_speed; }
                 const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, veh);
-                auto vel = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_SPEED_VECTOR, veh, false);
+                auto vel = get_entity_root_velocity(inv_, veh);
                 if (!finite_vec3(fwd) || !finite_vec3(vel)) return;
                 const float flen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
                 if (flen < 0.001f) return;
@@ -3491,7 +3631,7 @@ MenuPage Trainer::build_vehicle_page() {
                 }
                 ext.clear_vehicle_refs(veh);
                 if (ped.valid()) {
-                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY_REAL, ped);
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, true);
                 }
                 inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, veh, true, true);
                 inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, veh);
@@ -4795,10 +4935,10 @@ MenuPage Trainer::build_world_page() {
     p.rows.push_back(make_submenu("Visual FX / PostFX",     "Verified 1.0.2.1 AnimPostFX stacks, vision modes, and timecycles.", "world_fx"));
     p.rows.push_back(make_submenu("Population & Traffic",   "Traffic/ped density multipliers, ambient toggles, area cleanup.", "world_pop"));
 
-    p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.1x to 1.0x (maintained every tick).",
-        wst.time_scale, 0.1f, 1.0f, 0.1f, "%.1fx",
+    p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.05x to 1.00x (guards against 0.0 lock).",
+        sanitize_time_scale(wst.time_scale), kMinSafeTimeScale, kMaxSafeTimeScale, 0.05f, "%.2fx",
         [this](float v) {
-            const float clamped = std::clamp(v, 0.1f, 1.0f);
+            const float clamped = sanitize_time_scale(v);
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.time_scale = clamped; }
             enqueue([this, clamped]() {
                 inv_.call<void>(natives::hash::SET_TIME_SCALE, clamped);

@@ -487,7 +487,7 @@ int main(int argc, char** argv) {
     hud.player_z = 4.3f;
     hud.clock_hour = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? 19 : 14;
     hud.clock_min = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? 45 : 20;
-    hud.wanted_level = 2;
+    hud.wanted_level = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? 6 : 3;
     hud.fps = 60.0f;
     hud.protagonist_name = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? "Lucia" : "Jason";
     hud.natives_ready = true;
