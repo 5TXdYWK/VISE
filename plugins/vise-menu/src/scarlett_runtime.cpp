@@ -41,6 +41,12 @@ constexpr uintptr_t kRvaVehiclePoolPtr       = 0x0ABBE8C8u;
 constexpr uintptr_t kRvaVehicleLockRecord    = 0x000F7490u;
 constexpr uintptr_t kRvaVisibilityComp       = 0x04FF0CE0u;
 constexpr uintptr_t kRvaVehicleModComp       = 0x04E681D0u;
+constexpr uintptr_t kRvaVehicleModCompC1E    = 0x04E68150u;
+constexpr uintptr_t kRvaVehicleVisualC16     = 0x04EC8C40u;
+constexpr uintptr_t kRvaGetPlateData         = 0x0037D880u;
+constexpr uintptr_t kRvaSetPlateText         = 0x038A34C0u;
+constexpr uintptr_t kRvaGetPlateText         = 0x012941F0u;
+constexpr uintptr_t kRvaApplyPlateShader     = 0x03D3B2B0u;
 constexpr uintptr_t kRvaVehicleModPartGet    = 0x01244DC0u;
 constexpr uintptr_t kRvaWeatherCount         = 0x0AB45E80u;
 constexpr uintptr_t kRvaWeatherTable         = 0x0AB45EB8u;
@@ -387,6 +393,124 @@ bool seh_read_vehicle_mod_part(uintptr_t base,
 #if defined(_MSC_VER)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *out_part = 0u;
+        return false;
+    }
+#endif
+}
+
+bool seh_read_vehicle_plate_text(uintptr_t base,
+                                 vise::NativeHandle vehicle,
+                                 char out_buf[9]) noexcept {
+    std::memset(out_buf, 0, 9u);
+    alignas(16) vise::NativeHandle veh_copy = vehicle;
+#if defined(_MSC_VER)
+    __try {
+#endif
+        const auto resolve_veh =
+            reinterpret_cast<uintptr_t (*)(const vise::NativeHandle*)>(base + kRvaVehicleResolve);
+        const auto get_c16 =
+            reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kRvaVehicleVisualC16);
+        const auto get_plate_data =
+            reinterpret_cast<uintptr_t (*)(void*)>(base + kRvaGetPlateData);
+        const auto get_plate_text =
+            reinterpret_cast<const char* (*)(void*)>(base + kRvaGetPlateText);
+
+        const uintptr_t veh_ptr = resolve_veh(&veh_copy);
+        uint32_t ecs_handle = 0u;
+        if (veh_ptr == 0u || !safe_read(veh_ptr + 0x9Cu, ecs_handle) || ecs_handle == 0u) {
+            return false;
+        }
+        const uintptr_t c16 = get_c16(ecs_handle);
+        uintptr_t tagged_owner = 0u;
+        if (c16 == 0u || !safe_read(c16 + 0x08u, tagged_owner) || tagged_owner == 0u) {
+            return false;
+        }
+        const uintptr_t plate_data = get_plate_data(reinterpret_cast<void*>(tagged_owner));
+        if (plate_data == 0u || !is_readable_region(plate_data, 0x90u)) {
+            return false;
+        }
+        const char* decoded = get_plate_text(reinterpret_cast<void*>(plate_data));
+        if (decoded == nullptr || !is_readable_region(reinterpret_cast<uintptr_t>(decoded), 8u)) {
+            return false;
+        }
+        for (size_t i = 0u; i < kMaxPlateTextLen; ++i) {
+            const char c = decoded[i];
+            if (c == '\0') {
+                break;
+            }
+            out_buf[i] = c;
+        }
+        out_buf[kMaxPlateTextLen] = '\0';
+        return true;
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::memset(out_buf, 0, 9u);
+        return false;
+    }
+#endif
+}
+
+bool seh_set_vehicle_plate_text(uintptr_t base,
+                                vise::NativeHandle vehicle,
+                                const char* sanitized_text,
+                                char out_decoded[9]) noexcept {
+    std::memset(out_decoded, 0, 9u);
+    alignas(16) vise::NativeHandle veh_copy = vehicle;
+#if defined(_MSC_VER)
+    __try {
+#endif
+        const auto resolve_veh =
+            reinterpret_cast<uintptr_t (*)(const vise::NativeHandle*)>(base + kRvaVehicleResolve);
+        const auto get_c16 =
+            reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kRvaVehicleVisualC16);
+        const auto get_plate_data =
+            reinterpret_cast<uintptr_t (*)(void*)>(base + kRvaGetPlateData);
+        const auto set_plate_text =
+            reinterpret_cast<int (*)(void*, const char*, int, int)>(base + kRvaSetPlateText);
+        const auto apply_plate_shader =
+            reinterpret_cast<void (*)(void*, void*)>(base + kRvaApplyPlateShader);
+        const auto get_mod_comp =
+            reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kRvaVehicleModCompC1E);
+        const auto get_plate_text =
+            reinterpret_cast<const char* (*)(void*)>(base + kRvaGetPlateText);
+
+        const uintptr_t veh_ptr = resolve_veh(&veh_copy);
+        uint32_t ecs_handle = 0u;
+        if (veh_ptr == 0u || !safe_read(veh_ptr + 0x9Cu, ecs_handle) || ecs_handle == 0u) {
+            return false;
+        }
+        const uintptr_t c16 = get_c16(ecs_handle);
+        uintptr_t tagged_owner = 0u;
+        if (c16 == 0u || !safe_read(c16 + 0x08u, tagged_owner) || tagged_owner == 0u) {
+            return false;
+        }
+        const uintptr_t plate_data = get_plate_data(reinterpret_cast<void*>(tagged_owner));
+        if (plate_data == 0u || !is_readable_region(plate_data, 0x90u)) {
+            return false;
+        }
+
+        // Encode ASCII -> font glyphs (centered in 8 chars) and upload to vehicle plate shaders.
+        (void)set_plate_text(reinterpret_cast<void*>(plate_data), sanitized_text, 0,
+                             static_cast<int>(kMaxPlateTextLen));
+        apply_plate_shader(reinterpret_cast<void*>(tagged_owner), reinterpret_cast<void*>(plate_data));
+
+        // Decode back from CPlateData and mirror 8 bytes into CVehicleModComponent + 0x508.
+        const char* decoded = get_plate_text(reinterpret_cast<void*>(plate_data));
+        if (decoded != nullptr && is_readable_region(reinterpret_cast<uintptr_t>(decoded), 8u)) {
+            std::memcpy(out_decoded, decoded, kMaxPlateTextLen);
+            out_decoded[kMaxPlateTextLen] = '\0';
+            const uintptr_t mod_comp = get_mod_comp(ecs_handle);
+            if (mod_comp != 0u && safe_write_bytes(mod_comp + 0x508u, decoded, kMaxPlateTextLen)) {
+                uint8_t dirty_flags = 0u;
+                if (safe_read(mod_comp + 0x510u, dirty_flags)) {
+                    (void)safe_write(mod_comp + 0x510u, static_cast<uint8_t>(dirty_flags | 1u));
+                }
+            }
+        }
+        return true;
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        std::memset(out_decoded, 0, 9u);
         return false;
     }
 #endif
@@ -838,6 +962,108 @@ bool read_vehicle_mod_part(vise::NativeHandle vehicle,
         return false;
     }
     return seh_read_vehicle_mod_part(base, entity_id, category_hash, &out_part_hash);
+}
+
+// ---------------------------------------------------------------------------
+// Custom License Plate Text Pipeline (CPlateData, max 8 chars)
+// ---------------------------------------------------------------------------
+
+std::string sanitize_plate_text(std::string_view raw) {
+    std::string filtered;
+    filtered.reserve(std::min(raw.size(), kMaxPlateTextLen));
+
+    for (unsigned char ch : raw) {
+        if (ch >= 'a' && ch <= 'z') {
+            ch = static_cast<unsigned char>(ch - ('a' - 'A'));
+        }
+        const bool is_alpha = (ch >= 'A' && ch <= 'Z');
+        const bool is_digit = (ch >= '0' && ch <= '9');
+        const bool is_space = (ch == ' ');
+        if (!is_alpha && !is_digit && !is_space) {
+            continue;
+        }
+        if (is_space && filtered.empty()) {
+            continue;
+        }
+        filtered.push_back(static_cast<char>(ch));
+        if (filtered.size() >= kMaxPlateTextLen) {
+            break;
+        }
+    }
+
+    while (!filtered.empty() && filtered.back() == ' ') {
+        filtered.pop_back();
+    }
+    return filtered;
+}
+
+bool plate_writer_ready() noexcept {
+    const uintptr_t base = game_image_base();
+    return base != 0u &&
+           is_exec_rva(kRvaVehicleResolve) &&
+           is_exec_rva(kRvaVehicleVisualC16) &&
+           is_exec_rva(kRvaGetPlateData) &&
+           is_exec_rva(kRvaSetPlateText) &&
+           is_exec_rva(kRvaApplyPlateShader) &&
+           is_exec_rva(kRvaVehicleModCompC1E) &&
+           is_exec_rva(kRvaGetPlateText);
+}
+
+bool read_vehicle_plate_text(vise::NativeHandle vehicle, std::string& out_text) noexcept {
+    out_text.clear();
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !vehicle.valid() ||
+        !is_exec_rva(kRvaVehicleResolve) ||
+        !is_exec_rva(kRvaVehicleVisualC16) ||
+        !is_exec_rva(kRvaGetPlateData) ||
+        !is_exec_rva(kRvaGetPlateText)) {
+        return false;
+    }
+    char raw_buf[9]{};
+    if (!seh_read_vehicle_plate_text(base, vehicle, raw_buf)) {
+        return false;
+    }
+    try {
+        out_text = sanitize_plate_text(raw_buf);
+    } catch (...) {
+        out_text.clear();
+        return false;
+    }
+    return !out_text.empty();
+}
+
+bool set_vehicle_plate_text(vise::NativeHandle vehicle,
+                            std::string_view raw_text,
+                            std::string* out_applied) noexcept {
+    if (out_applied != nullptr) {
+        out_applied->clear();
+    }
+    std::string sanitized;
+    try {
+        sanitized = sanitize_plate_text(raw_text);
+    } catch (...) {
+        return false;
+    }
+    if (sanitized.empty() || !vehicle.valid() || !plate_writer_ready()) {
+        return false;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return false;
+    }
+    char decoded_buf[9]{};
+    if (!seh_set_vehicle_plate_text(base, vehicle, sanitized.c_str(), decoded_buf)) {
+        return false;
+    }
+    if (out_applied != nullptr) {
+        try {
+            std::string trimmed = sanitize_plate_text(decoded_buf);
+            *out_applied = trimmed.empty() ? sanitized : std::move(trimmed);
+        } catch (...) {
+            out_applied->clear();
+        }
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -308,6 +308,17 @@ void draw_toggle_pill(ImDrawList* dl, ImFont* bold_font, float font_size,
     dl->AddText(bold_font, tag_size, ImVec2(tx, ty), txt_col, label);
 }
 
+std::string format_rpm_label(float rpm_value) {
+    const int rpm_int = static_cast<int>(std::round(std::clamp(rpm_value, 0.0f, 30000.0f)));
+    char buf[32]{};
+    if (rpm_int >= 1000) {
+        std::snprintf(buf, sizeof(buf), "%d,%03d RPM", rpm_int / 1000, rpm_int % 1000);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%d RPM", rpm_int);
+    }
+    return buf;
+}
+
 void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
                       ImFont* bold_font,
                       const HudState& hud, const ThemePalette& pal) {
@@ -315,9 +326,12 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
         return;
     }
 
+    const bool has_rpm = std::isfinite(hud.engine_rpm) && hud.engine_rpm >= 0.0f;
+    const float rpm_val = has_rpm ? std::clamp(hud.engine_rpm, 0.0f, 30000.0f) : 0.0f;
+
     const float scale = std::clamp(screen_h / 1080.0f, 0.72f, 1.35f);
-    const float box_w = snap_px(184.0f * scale);
-    const float box_h = snap_px(76.0f * scale);
+    const float box_w = snap_px(196.0f * scale);
+    const float box_h = snap_px((has_rpm ? 94.0f : 76.0f) * scale);
     const float margin_x = snap_px(28.0f * scale);
     const float margin_y = snap_px(28.0f * scale);
 
@@ -354,7 +368,7 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
     const ImVec2 num_sz = bold_font->CalcTextSizeA(num_size, FLT_MAX, 0.0f, speed_buf);
     const ImVec2 unit_sz = bold_font->CalcTextSizeA(unit_size, FLT_MAX, 0.0f, unit);
 
-    const float num_y = snap_px(y0 + 7.0f * scale);
+    const float num_y = snap_px(y0 + (has_rpm ? 14.0f : 7.0f) * scale);
     const float baseline_y = snap_px(num_y + num_sz.y);
     const float unit_x = snap_px(x1 - pad_x - unit_sz.x);
     const float unit_y = snap_px(baseline_y - unit_sz.y - 4.0f * scale);
@@ -363,16 +377,46 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
     dl->AddText(bold_font, label_size, ImVec2(x0 + pad_x, snap_px(y0 + 10.0f * scale)),
                 IM_COL32(148, 163, 184, 180), "SPEED");
 
+    // Subtle Engine RPM pill (live GET_VEHICLE_ENVEFF_SCALE powertrain readout)
+    if (has_rpm) {
+        const std::string rpm_text = format_rpm_label(rpm_val);
+        const float rpm_font_sz = std::clamp(11.0f * scale, 9.0f, 13.5f);
+        const ImVec2 rpm_sz = bold_font->CalcTextSizeA(rpm_font_sz, FLT_MAX, 0.0f, rpm_text.c_str());
+        const float pill_pad_x = snap_px(6.0f * scale);
+        const float pill_h = snap_px(16.0f * scale);
+        const float pill_w = snap_px(rpm_sz.x + pill_pad_x * 2.0f);
+        const float px1 = snap_px(x1 - pad_x);
+        const float px0 = px1 - pill_w;
+        const float py0 = snap_px(y0 + 7.5f * scale);
+        const float py1 = py0 + pill_h;
+
+        const float rpm_ratio = std::clamp(rpm_val / 9000.0f, 0.0f, 1.0f);
+        const ImU32 rpm_accent = (rpm_ratio > 0.85f)
+            ? IM_COL32(255, 92, 92, 255)
+            : (rpm_ratio > 0.65f ? IM_COL32(255, 198, 72, 255) : pal.accent);
+
+        dl->AddRectFilled(ImVec2(px0, py0), ImVec2(px1, py1), scale_alpha(rpm_accent, 0.16f), 3.0f);
+        dl->AddRect(ImVec2(px0, py0), ImVec2(px1, py1), scale_alpha(rpm_accent, 0.72f), 3.0f, ImDrawFlags_None, 1.0f);
+        dl->AddText(bold_font, rpm_font_sz,
+                    ImVec2(snap_px(px0 + (pill_w - rpm_sz.x) * 0.5f),
+                           snap_px(py0 + (pill_h - rpm_sz.y) * 0.5f)),
+                    rpm_accent, rpm_text.c_str());
+    }
+
     // Subtle drop shadow under digits
     dl->AddText(bold_font, num_size, ImVec2(num_x + 1.0f, num_y + 1.0f), IM_COL32(0, 0, 0, 145), speed_buf);
     dl->AddText(bold_font, num_size, ImVec2(num_x, num_y), IM_COL32(246, 249, 255, 255), speed_buf);
     dl->AddText(bold_font, unit_size, ImVec2(unit_x, unit_y), pal.accent, unit);
 
-    // Sleek speed bar
+    // Sleek speed bar + optional tachometer RPM line directly underneath
     const float bar_h = std::max(4.0f, snap_px(4.5f * scale));
+    const float tach_h = has_rpm ? std::max(2.5f, snap_px(2.5f * scale)) : 0.0f;
+    const float tach_gap = has_rpm ? snap_px(4.0f * scale) : 0.0f;
     const float bar_x0 = x0 + pad_x;
     const float bar_x1 = x1 - pad_x;
-    const float bar_y1 = y1 - snap_px(10.0f * scale);
+    const float tach_y1 = y1 - snap_px(9.0f * scale);
+    const float tach_y0 = tach_y1 - tach_h;
+    const float bar_y1 = has_rpm ? (tach_y0 - tach_gap) : (y1 - snap_px(10.0f * scale));
     const float bar_y0 = bar_y1 - bar_h;
     const float ratio = std::clamp(kmh / 300.0f, 0.0f, 1.0f);
 
@@ -385,6 +429,20 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
         dl->AddRectFilledMultiColor(
             ImVec2(bar_x0, bar_y0), ImVec2(fill_x1, bar_y1),
             pal.accent, high_col, high_col, pal.accent);
+    }
+
+    if (has_rpm) {
+        const float rpm_ratio = std::clamp(rpm_val / 9000.0f, 0.0f, 1.0f);
+        dl->AddRectFilled(ImVec2(bar_x0, tach_y0), ImVec2(bar_x1, tach_y1), IM_COL32(255, 255, 255, 20), 1.0f);
+        if (rpm_ratio > 0.005f) {
+            const float tach_fill_x1 = bar_x0 + (bar_x1 - bar_x0) * rpm_ratio;
+            const ImU32 tach_col = (rpm_ratio > 0.85f)
+                ? IM_COL32(255, 84, 84, 255)
+                : (rpm_ratio > 0.65f ? IM_COL32(255, 194, 68, 255) : scale_alpha(pal.accent, 0.90f));
+            dl->AddRectFilledMultiColor(
+                ImVec2(bar_x0, tach_y0), ImVec2(tach_fill_x1, tach_y1),
+                scale_alpha(pal.accent, 0.75f), tach_col, tach_col, scale_alpha(pal.accent, 0.75f));
+        }
     }
 }
 

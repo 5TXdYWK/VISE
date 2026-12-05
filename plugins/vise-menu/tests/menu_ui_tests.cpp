@@ -3796,6 +3796,7 @@ void test_menu_settings_and_bookmarks() {
             float pz = 17.5f;
             float heading_rad = 1.5707963f; // 90.0 deg
             float speed_mps = 30.0f;        // 108.0 KM/H | 67.1 MPH
+            float engine_rpm = 4200.0f;     // 4,200 RPM via GET_VEHICLE_ENVEFF_SCALE
             uint64_t veh_model = natives::model_hash64("banshee");
             float engine_health = 0.82f;    // 82%
             float fuel_cap = 65.0f;
@@ -3872,6 +3873,9 @@ void test_menu_settings_and_bookmarks() {
                         break;
                     case natives::hash::GET_VEHICLE_ENGINE_HEALTH:
                         ret_f32(st->engine_health);
+                        break;
+                    case natives::hash::GET_VEHICLE_ENVEFF_SCALE:
+                        ret_f32(st->engine_rpm);
                         break;
                     case natives::hash::GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL:
                         if (nc->arg_count >= 4u) {
@@ -3955,8 +3959,10 @@ void test_menu_settings_and_bookmarks() {
         const MenuRow* r_region = find_row(diag_page, "Leonida Region");
         const MenuRow* r_vmodel = find_row(diag_page, "Vehicle Model Hash");
         const MenuRow* r_vspeed = find_row(diag_page, "Vehicle Speed");
+        const MenuRow* r_vrpm   = find_row(diag_page, "Engine RPM");
         const MenuRow* r_veng   = find_row(diag_page, "Engine Health");
         const MenuRow* r_vfuel  = find_row(diag_page, "Fuel Level");
+        const MenuRow* r_vplate = find_row(diag_page, "License Plate");
         const MenuRow* r_wanted = find_row(diag_page, "Wanted Level");
         const MenuRow* r_radio  = find_row(diag_page, "Active Radio Station");
         const MenuRow* r_luau   = find_row(diag_page, "Active Luau Scripts");
@@ -3972,8 +3978,10 @@ void test_menu_settings_and_bookmarks() {
         CHECK(r_vmodel != nullptr && r_vmodel->right_text == "0x4892BE1F9E76DE37" &&
               r_vmodel->description.find("Banshee") != std::string::npos);
         CHECK(r_vspeed != nullptr && r_vspeed->right_text == "108 KM/H | 67 MPH");
+        CHECK(r_vrpm != nullptr && r_vrpm->right_text == "4,200 RPM");
         CHECK(r_veng != nullptr && r_veng->right_text == "82%");
         CHECK(r_vfuel != nullptr && r_vfuel->right_text == "65%");
+        CHECK(r_vplate != nullptr && r_vplate->right_text == "N/A");
         CHECK(r_wanted != nullptr && r_wanted->right_text == "3 / 6 Stars");
         CHECK(r_radio != nullptr && r_radio->right_text == "0x12345678");
         CHECK(r_luau != nullptr && r_luau->right_text.find("/ 8") != std::string::npos);
@@ -4062,6 +4070,357 @@ void test_menu_settings_and_bookmarks() {
     std::filesystem::remove_all(temp_root, ec);
 }
 
+void test_paints_rpm_hazards_light_groups_and_plates() {
+    using namespace vise_menu;
+
+    // 1. Plate text sanitization (max 8 chars, uppercase ASCII, safe chars only) & offline SEH safety.
+    {
+        CHECK(scarlett::kMaxPlateTextLen == 8u);
+        CHECK(scarlett::sanitize_plate_text("vise") == "VISE");
+        CHECK(scarlett::sanitize_plate_text("  leonida12345  ") == "LEONIDA1");
+        CHECK(scarlett::sanitize_plate_text("vice-6!\n\t") == "VICE6");
+        CHECK(scarlett::sanitize_plate_text("  a b c  ") == "A B C");
+        CHECK(scarlett::sanitize_plate_text("1234567 9") == "1234567");
+        CHECK(scarlett::sanitize_plate_text("   !@#$%\xFF\x80   ").empty());
+        CHECK(scarlett::sanitize_plate_text("").empty());
+
+        for (const char* preset : scarlett::kPlatePresets) {
+            const std::string clean = scarlett::sanitize_plate_text(preset);
+            CHECK(clean == preset);
+            CHECK(!clean.empty() && clean.size() <= scarlett::kMaxPlateTextLen);
+        }
+
+        // Offline / non-1.0.2.1 binary must safely no-op without faulting.
+        CHECK(!scarlett::plate_writer_ready());
+        std::string read_out = "STALE";
+        CHECK(!scarlett::read_vehicle_plate_text(vise::NativeHandle{1u, 2u}, read_out));
+        CHECK(read_out.empty());
+        std::string applied = "STALE";
+        CHECK(!scarlett::set_vehicle_plate_text(vise::NativeHandle{1u, 2u}, "VISE", &applied));
+        CHECK(applied.empty());
+    }
+
+    // 2. Mock host verifying RPM via GET_VEHICLE_ENVEFF_SCALE, Hazard Lights + shutdown_restore,
+    //    verified light-group toggles via _SET_LIGHTS_STATE, plate presets & _RESET_VEHICLE_NUMBER_PLATE_TEXT,
+    //    and auditing that IS_VEHICLE_WHEEL_DESTROYED (0xD1B461FC37233075) is NEVER called.
+    {
+        struct CallRec {
+            uint64_t hash = 0u;
+            uint32_t arg_count = 0u;
+            uint64_t args[8]{};
+        };
+        struct CosmeticsMock {
+            vise::NativeHandle ped{0x1111u, 0x2222u};
+            vise::NativeHandle veh{0x3333u, 0x4444u};
+            bool in_vehicle = true;
+            float speed_mps = 35.0f;
+            float engine_rpm = 4200.0f;
+            std::vector<CallRec> calls;
+            std::vector<std::string> logs;
+
+            static void VISE_CALL log_fn(void* user, vise_log_level_t, vise_str_view_t msg) noexcept {
+                auto* st = static_cast<CosmeticsMock*>(user);
+                if (st && msg.data && msg.len > 0u) {
+                    st->logs.emplace_back(msg.data, msg.len);
+                }
+            }
+            static vise_status_t VISE_CALL query_cap_fn(void*, vise_str_view_t name, int32_t* out_present) noexcept {
+                if (!out_present) return VISE_ERR_INVALID_ARG;
+                const std::string_view sv(name.data, name.len);
+                *out_present = (sv == "natives") ? 1 : 0;
+                return VISE_OK;
+            }
+            static vise_status_t VISE_CALL invoke_fn(void* user, uint64_t hash, vise_native_ctx_v1* nc) noexcept {
+                auto* st = static_cast<CosmeticsMock*>(user);
+                if (!st || !nc) return VISE_ERR_INVALID_ARG;
+                CallRec rec{};
+                rec.hash = hash;
+                rec.arg_count = nc->arg_count;
+                for (uint32_t i = 0u; i < nc->arg_count && i < 8u; ++i) {
+                    rec.args[i] = nc->args[i];
+                }
+                st->calls.push_back(rec);
+                nc->return_count = 0u;
+
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_bool = [&](bool v) { ret_u64(v ? 1u : 0u); };
+                auto ret_f32 = [&](float v) {
+                    uint32_t bits = 0u;
+                    std::memcpy(&bits, &v, sizeof(bits));
+                    ret_u64(static_cast<uint64_t>(bits));
+                };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](float x, float y, float z) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &x, sizeof(bx));
+                    std::memcpy(&by, &y, sizeof(by));
+                    std::memcpy(&bz, &z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+
+                switch (hash) {
+                    case natives::hash::PLAYER_PED_ID:
+                    case natives::hash::GET_PLAYER_PED:
+                        ret_handle(st->ped);
+                        break;
+                    case natives::hash::DOES_ENTITY_EXIST:
+                        ret_bool(true);
+                        break;
+                    case natives::hash::GET_VEHICLE_PED_IS_USING:
+                        ret_handle(st->in_vehicle ? st->veh : vise::NativeHandle{});
+                        break;
+                    case natives::hash::GET_ENTITY_COORDS:
+                        ret_vec3(-1000.0f, 800.0f, 10.0f);
+                        break;
+                    case natives::hash::GET_ENTITY_HEADING:
+                        ret_f32(0.0f);
+                        break;
+                    case natives::hash::GET_ENTITY_SPEED:
+                        ret_f32(st->speed_mps);
+                        break;
+                    case natives::hash::GET_VEHICLE_ENVEFF_SCALE:
+                        ret_f32(st->engine_rpm);
+                        break;
+                    case natives::hash::GET_VEHICLE_ENGINE_HEALTH:
+                        ret_f32(1.0f);
+                        break;
+                    default:
+                        break;
+                }
+                return VISE_OK;
+            }
+        };
+
+        auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+            for (const auto& r : page.rows) {
+                if (r.label == label) return &r;
+            }
+            return nullptr;
+        };
+
+        CosmeticsMock mock{};
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &CosmeticsMock::log_fn;
+        host.query_capability = &CosmeticsMock::query_cap_fn;
+        host.invoke_native = &CosmeticsMock::invoke_fn;
+
+        std::vector<std::string> toasts;
+        Trainer trainer{};
+        trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+        trainer.attach_host(&host);
+
+        auto find_last = [&](uint64_t h) -> const CallRec* {
+            for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+                if (it->hash == h) return &(*it);
+            }
+            return nullptr;
+        };
+
+        // (a) Live Engine RPM via GET_VEHICLE_ENVEFF_SCALE (0xC69FD0AC27EBDCDC)
+        trainer.on_script_tick(0.016);
+        CHECK(find_last(natives::hash::GET_VEHICLE_ENVEFF_SCALE) != nullptr);
+        CHECK(approx_eq(trainer.hud_snapshot().engine_rpm, 4200.0f));
+        CHECK(approx_eq(trainer.diagnostics_snapshot().engine_rpm, 4200.0f));
+        {
+            const MenuPage diag = trainer.build_page("misc_diagnostics");
+            const MenuRow* rpm_row = find_row(diag, "Engine RPM");
+            const MenuRow* plate_row = find_row(diag, "License Plate");
+            CHECK(rpm_row != nullptr && rpm_row->right_text == "4,200 RPM");
+            CHECK(plate_row != nullptr && plate_row->right_text == "N/A");
+            const MenuRow* log_row = find_row(diag, "Log Full Telemetry Snapshot");
+            CHECK(log_row != nullptr && log_row->on_activate);
+            mock.logs.clear();
+            log_row->on_activate();
+            bool has_rpm = false;
+            for (const auto& l : mock.logs) {
+                if (l.find("rpm=4200") != std::string::npos) has_rpm = true;
+            }
+            CHECK(has_rpm);
+        }
+
+        // Invalid RPM (-1.0f) reports -1.0f / "N/A".
+        mock.engine_rpm = -1.0f;
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.hud_snapshot().engine_rpm < 0.0f);
+        {
+            const MenuPage diag = trainer.build_page("misc_diagnostics");
+            const MenuRow* rpm_row = find_row(diag, "Engine RPM");
+            CHECK(rpm_row != nullptr && rpm_row->right_text == "N/A");
+        }
+        mock.engine_rpm = 4200.0f;
+
+        // (b) Vehicle -> Sirens, Lights & Appearance: Hazard Lights + Verified Light-Group Overrides + Plates
+        const MenuPage extras = trainer.build_page("veh_extras");
+        CHECK(extras.subtitle == "SIRENS, LIGHTS & APPEARANCE");
+        CHECK(find_row(extras, "Force All Lights On") == nullptr);
+
+        const MenuRow* hazard_row = find_row(extras, "Hazard Lights");
+        CHECK(hazard_row != nullptr && hazard_row->kind == RowKind::Toggle && hazard_row->on_toggle);
+        mock.calls.clear();
+        hazard_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_haz = find_last(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON);
+            CHECK(c_haz != nullptr && c_haz->arg_count == 3u &&
+                  c_haz->args[0] == mock.veh.lo && c_haz->args[1] == mock.veh.hi && c_haz->args[2] == 1u);
+        }
+
+        // Toggle verified light groups (Headlights, Brake Lights, Left Indicator, Interior Cabin) via _SET_LIGHTS_STATE.
+        const MenuRow* lg_head = find_row(extras, "Light Group: Headlights");
+        const MenuRow* lg_brake = find_row(extras, "Light Group: Brake Lights");
+        const MenuRow* lg_left = find_row(extras, "Light Group: Left Indicator");
+        const MenuRow* lg_right = find_row(extras, "Light Group: Right Indicator");
+        const MenuRow* lg_int = find_row(extras, "Light Group: Interior Cabin");
+        CHECK(lg_head != nullptr && lg_head->on_toggle);
+        CHECK(lg_brake != nullptr && lg_brake->on_toggle);
+        CHECK(lg_left != nullptr && lg_left->on_toggle);
+        CHECK(lg_right != nullptr && lg_right->on_toggle);
+        CHECK(lg_int != nullptr && lg_int->on_toggle);
+
+        mock.calls.clear();
+        lg_brake->on_toggle(true);
+        lg_int->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        {
+            int matched_brake = 0;
+            int matched_int = 0;
+            for (const auto& c : mock.calls) {
+                if (c.hash == natives::hash::SET_LIGHTS_STATE && c.arg_count == 6u &&
+                    c.args[0] == mock.veh.lo && c.args[1] == mock.veh.hi &&
+                    c.args[3] == 1u && c.args[4] == 0u && c.args[5] == 0u) {
+                    if (static_cast<uint32_t>(c.args[2]) == scarlett::kLightGroupBrake) ++matched_brake;
+                    if (static_cast<uint32_t>(c.args[2]) == scarlett::kLightGroupInterior) ++matched_int;
+                }
+            }
+            CHECK(matched_brake == 1);
+            CHECK(matched_int == 1);
+        }
+
+        // Turning off Interior Cabin releases override via _SET_LIGHTS_TO_CONTROL_INPUT_STATE.
+        mock.calls.clear();
+        lg_int->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_rel = find_last(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE);
+            CHECK(c_rel != nullptr && c_rel->arg_count == 6u &&
+                  c_rel->args[0] == mock.veh.lo && c_rel->args[1] == mock.veh.hi &&
+                  static_cast<uint32_t>(c_rel->args[2]) == scarlett::kLightGroupInterior &&
+                  c_rel->args[3] == 0u && c_rel->args[4] == 0u && c_rel->args[5] == 0u);
+        }
+
+        // All 6 plate presets exist & safely no-op offline; Reset License Plate calls _RESET_VEHICLE_NUMBER_PLATE_TEXT.
+        for (const char* preset : scarlett::kPlatePresets) {
+            const MenuRow* pr = find_row(extras, std::string("Set Plate: ") + preset);
+            CHECK(pr != nullptr && pr->kind == RowKind::Action && pr->right_text == preset && pr->on_activate);
+        }
+        toasts.clear();
+        find_row(extras, "Set Plate: VISE")->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!toasts.empty() && toasts.back().find("1.0.2.1") != std::string::npos);
+
+        const MenuRow* reset_plate = find_row(extras, "Reset License Plate");
+        CHECK(reset_plate != nullptr && reset_plate->kind == RowKind::Action && reset_plate->on_activate);
+        mock.calls.clear();
+        reset_plate->on_activate();
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_rp = find_last(natives::hash::RESET_VEHICLE_NUMBER_PLATE_TEXT);
+            CHECK(c_rp != nullptr && c_rp->arg_count == 2u &&
+                  c_rp->args[0] == mock.veh.lo && c_rp->args[1] == mock.veh.hi);
+        }
+
+        // (c) shutdown_restore() cleanly disables active Hazard Lights & Brake Light override!
+        mock.calls.clear();
+        trainer.shutdown_restore();
+        {
+            const auto* c_haz_off = find_last(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON);
+            CHECK(c_haz_off != nullptr && c_haz_off->arg_count == 3u &&
+                  c_haz_off->args[0] == mock.veh.lo && c_haz_off->args[1] == mock.veh.hi && c_haz_off->args[2] == 0u);
+
+            const auto* c_brk_off = find_last(natives::hash::SET_LIGHTS_STATE);
+            CHECK(c_brk_off != nullptr && c_brk_off->arg_count == 6u &&
+                  static_cast<uint32_t>(c_brk_off->args[2]) == scarlett::kLightGroupBrake &&
+                  c_brk_off->args[3] == 0u);
+
+            const auto* c_brk_rel = find_last(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE);
+            CHECK(c_brk_rel != nullptr && c_brk_rel->arg_count == 6u &&
+                  static_cast<uint32_t>(c_brk_rel->args[2]) == scarlett::kLightGroupBrake &&
+                  c_brk_rel->args[3] == 0u);
+
+            // Audit: IS_VEHICLE_WHEEL_DESTROYED (0xD1B461FC37233075) must NEVER be invoked!
+            constexpr uint64_t kCrashTrapIsWheelDestroyed = 0xD1B461FC37233075ULL;
+            CHECK(find_last(kCrashTrapIsWheelDestroyed) == nullptr);
+
+            const MenuPage extras_after = trainer.build_page("veh_extras");
+            const MenuRow* haz_after = find_row(extras_after, "Hazard Lights");
+            const MenuRow* brk_after = find_row(extras_after, "Light Group: Brake Lights");
+            CHECK(haz_after != nullptr && haz_after->bool_val == false);
+            CHECK(brk_after != nullptr && brk_after->bool_val == false);
+        }
+
+        trainer.detach_host();
+    }
+
+    // 3. Speedometer HUD RPM pill & tachometer bar headless ImDrawList render verification.
+    {
+        IMGUI_CHECKVERSION();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1920.0f, 1080.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+
+        ImFont* font = io.Fonts->AddFontDefault();
+        unsigned char* tex_pixels = nullptr;
+        int tex_w = 0;
+        int tex_h = 0;
+        io.Fonts->GetTexDataAsRGBA32(&tex_pixels, &tex_w, &tex_h);
+
+        MenuUi ui{};
+        auto render_speedo_vtx = [&](float rpm_val) -> int {
+            HudState hud{};
+            hud.show_speedometer = true;
+            hud.in_vehicle = true;
+            hud.speed_kmh = 180.0f;
+            hud.engine_rpm = rpm_val;
+            ImGui::NewFrame();
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            const int before = dl->VtxBuffer.Size;
+            ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 1.0f / 60.0f);
+            const int after = dl->VtxBuffer.Size;
+            ImGui::EndFrame();
+            return after - before;
+        };
+
+        const int vtx_no_rpm = render_speedo_vtx(-1.0f);
+        const int vtx_nan_rpm = render_speedo_vtx(std::numeric_limits<float>::quiet_NaN());
+        const int vtx_idle_rpm = render_speedo_vtx(850.0f);
+        const int vtx_mid_rpm = render_speedo_vtx(4200.0f);
+        const int vtx_amber_rpm = render_speedo_vtx(6800.0f);
+        const int vtx_redline_rpm = render_speedo_vtx(8600.0f);
+
+        CHECK(vtx_no_rpm > 0);
+        CHECK(vtx_nan_rpm == vtx_no_rpm);
+        CHECK(vtx_idle_rpm > vtx_no_rpm);
+        CHECK(vtx_mid_rpm > vtx_no_rpm);
+        CHECK(vtx_amber_rpm > vtx_no_rpm);
+        CHECK(vtx_redline_rpm > vtx_no_rpm);
+
+        ImGui::DestroyContext(ctx);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4083,6 +4442,7 @@ int main() {
     test_wave2_trainer_submenu_builders();
     test_1021_native_abi_fixes();
     test_menu_settings_and_bookmarks();
+    test_paints_rpm_hazards_light_groups_and_plates();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

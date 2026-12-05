@@ -96,6 +96,7 @@ struct HudState {
     bool use_mph = false;
     bool in_vehicle = false;
     float speed_kmh = 0.0f;
+    float engine_rpm = -1.0f; // >= 0.0f when valid (GET_VEHICLE_ENVEFF_SCALE avg engine RPM, -1.0f invalid)
     float player_x = 0.0f;
     float player_y = 0.0f;
     float player_z = 0.0f;

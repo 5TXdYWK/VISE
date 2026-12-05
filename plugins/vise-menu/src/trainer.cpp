@@ -479,6 +479,20 @@ std::string format_cash(int64_t amount) {
     return out;
 }
 
+std::string format_engine_rpm(float rpm) {
+    if (!std::isfinite(rpm) || rpm < 0.0f) {
+        return "N/A";
+    }
+    const int rpm_int = static_cast<int>(std::round(std::clamp(rpm, 0.0f, 30000.0f)));
+    char buf[32]{};
+    if (rpm_int >= 1000) {
+        std::snprintf(buf, sizeof(buf), "%d,%03d RPM", rpm_int / 1000, rpm_int % 1000);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%d RPM", rpm_int);
+    }
+    return buf;
+}
+
 struct TrainerRuntimeExt {
     vise::NativeHandle noclip_entity{};
     vise::NativeHandle invisible_ped{};
@@ -499,6 +513,9 @@ struct TrainerRuntimeExt {
     vise::NativeHandle top_speed_veh{};
     vise::NativeHandle burnout_veh{};
     vise::NativeHandle inf_fuel_veh{};
+    vise::NativeHandle hazards_veh{};
+    vise::NativeHandle light_override_veh{};
+    uint32_t light_override_mask = 0u;
     vise::NativeHandle seatbelt_ped{};
     vise::NativeHandle prevent_auto_shuffle_ped{};
     vise::NativeHandle crimes_no_stars_ped{};
@@ -519,6 +536,11 @@ struct TrainerRuntimeExt {
         if (handles_equal(top_speed_veh, veh)) top_speed_veh = {};
         if (handles_equal(burnout_veh, veh)) burnout_veh = {};
         if (handles_equal(inf_fuel_veh, veh)) inf_fuel_veh = {};
+        if (handles_equal(hazards_veh, veh)) hazards_veh = {};
+        if (handles_equal(light_override_veh, veh)) {
+            light_override_veh = {};
+            light_override_mask = 0u;
+        }
     }
 };
 
@@ -2770,7 +2792,7 @@ std::string Trainer::format_telemetry_snapshot_line() const {
     const std::string protag = d.protagonist_name.empty() ? std::string("Unknown") : d.protagonist_name;
     const std::string radio = format_radio_hash(d.radio_station_hash);
 
-    char veh_buf[192]{};
+    char veh_buf[256]{};
     if (d.in_vehicle) {
         char fuel_buf[24]{};
         if (d.fuel_pct >= 0.0f) {
@@ -2778,14 +2800,23 @@ std::string Trainer::format_telemetry_snapshot_line() const {
         } else {
             std::snprintf(fuel_buf, sizeof(fuel_buf), "N/A");
         }
+        char rpm_buf[24]{};
+        if (d.engine_rpm >= 0.0f && std::isfinite(d.engine_rpm)) {
+            std::snprintf(rpm_buf, sizeof(rpm_buf), "%d",
+                          static_cast<int>(std::round(std::clamp(d.engine_rpm, 0.0f, 30000.0f))));
+        } else {
+            std::snprintf(rpm_buf, sizeof(rpm_buf), "N/A");
+        }
         std::snprintf(veh_buf, sizeof(veh_buf),
-                      "veh=%s(0x%016llX) speed=%.1fkmh/%.1fmph eng=%.0f%% fuel=%s",
+                      "veh=%s(0x%016llX) speed=%.1fkmh/%.1fmph rpm=%s eng=%.0f%% fuel=%s plate=%s",
                       d.vehicle_display_name.empty() ? "Unknown" : d.vehicle_display_name.c_str(),
                       static_cast<unsigned long long>(d.vehicle_model_hash),
                       static_cast<double>(d.speed_kmh),
                       static_cast<double>(mph),
+                      rpm_buf,
                       static_cast<double>(d.engine_health_pct),
-                      fuel_buf);
+                      fuel_buf,
+                      d.license_plate_text.empty() ? "N/A" : d.license_plate_text.c_str());
     } else {
         std::snprintf(veh_buf, sizeof(veh_buf), "veh=OnFoot");
     }
@@ -2829,10 +2860,17 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     const float hdg_rad = std::isfinite(raw_hdg) ? raw_hdg : 0.0f;
 
     float speed_kmh = 0.0f;
+    float engine_rpm = -1.0f;
     if (in_veh) {
         speed_kmh = inv_.call<float>(natives::hash::GET_ENTITY_SPEED, veh) * 3.6f;
         if (!std::isfinite(speed_kmh) || speed_kmh < 0.0f) {
             speed_kmh = 0.0f;
+        }
+        // Binary-verified 1.0.2.1: VEHICLE::GET_VEHICLE_ENVEFF_SCALE (0xC69FD0AC27EBDCDC)
+        // returns CVehicleECS_C12 average engine RPM (rad/s * 9.549296f), or -1.0f when invalid.
+        const float raw_rpm = inv_.call<float>(natives::hash::GET_VEHICLE_ENVEFF_SCALE, veh);
+        if (std::isfinite(raw_rpm) && raw_rpm >= 0.0f) {
+            engine_rpm = std::clamp(raw_rpm, 0.0f, 30000.0f);
         }
     }
 
@@ -2846,6 +2884,7 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     std::string veh_display;
     float engine_pct = 0.0f;
     float fuel_pct = -1.0f;
+    std::string plate_text;
     {
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         clock_h = hud_.clock_hour;
@@ -2858,6 +2897,7 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
         veh_display = diag_.vehicle_display_name;
         engine_pct = diag_.engine_health_pct;
         fuel_pct = diag_.fuel_pct;
+        plate_text = diag_.license_plate_text;
     }
 
     const bool veh_changed = !handles_equal(veh, diag_last_veh_);
@@ -2887,6 +2927,7 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
         veh_display.clear();
         engine_pct = 0.0f;
         fuel_pct = -1.0f;
+        plate_text.clear();
     } else if (slow_refresh || veh_changed) {
         veh_model_hash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
         veh_display = lookup_vehicle_display_name(veh_model_hash);
@@ -2900,6 +2941,12 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
         } else {
             fuel_pct = -1.0f;
         }
+        std::string live_plate;
+        if (scarlett::read_vehicle_plate_text(veh, live_plate)) {
+            plate_text = std::move(live_plate);
+        } else if (veh_changed) {
+            plate_text.clear();
+        }
     }
 
     std::lock_guard<std::mutex> hlk(hud_mutex_);
@@ -2907,6 +2954,7 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     hud_.use_mph = (speedo_mode == 2);
     hud_.in_vehicle = in_veh;
     hud_.speed_kmh = speed_kmh;
+    hud_.engine_rpm = engine_rpm;
     hud_.player_x = pos.x;
     hud_.player_y = pos.y;
     hud_.player_z = pos.z;
@@ -2928,8 +2976,10 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     diag_.vehicle_model_hash = veh_model_hash;
     diag_.vehicle_display_name = std::move(veh_display);
     diag_.speed_kmh = speed_kmh;
+    diag_.engine_rpm = engine_rpm;
     diag_.engine_health_pct = engine_pct;
     diag_.fuel_pct = fuel_pct;
+    diag_.license_plate_text = std::move(plate_text);
     diag_.wanted_level = wanted_lvl;
     diag_.radio_station_hash = radio_hash;
     diag_.active_luau_scripts = active_luau;
@@ -3167,6 +3217,21 @@ void Trainer::shutdown_restore() {
     if (ext.burnout_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.burnout_veh)) {
         inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, ext.burnout_veh, false);
     }
+    if (ext.hazards_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.hazards_veh)) {
+        inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, ext.hazards_veh, false);
+    }
+    if (ext.light_override_veh.valid() && ext.light_override_mask != 0u &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.light_override_veh)) {
+        for (size_t i = 0u; i < scarlett::kVerifiedLightGroups.size(); ++i) {
+            if ((ext.light_override_mask & (1u << static_cast<uint32_t>(i))) != 0u) {
+                const uint32_t ghash = scarlett::kVerifiedLightGroups[i].hash;
+                inv_.call<void>(natives::hash::SET_LIGHTS_STATE, ext.light_override_veh, ghash, false,
+                                static_cast<int32_t>(0), static_cast<int32_t>(0));
+                inv_.call<void>(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE, ext.light_override_veh, ghash, false,
+                                static_cast<int32_t>(0), static_cast<int32_t>(0));
+            }
+        }
+    }
     if (ext.seatbelt_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
         inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
                         natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
@@ -3221,6 +3286,27 @@ void Trainer::shutdown_restore() {
             apply_vehicle_godmode_flags(inv_, veh, false);
             inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, veh, 0.0f);
             inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, veh, false);
+            bool restore_hazards = false;
+            std::array<bool, scarlett::kVerifiedLightGroups.size()> restore_lights{};
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                restore_hazards = vehicle_.hazards;
+                restore_lights = vehicle_.light_group_overrides;
+            }
+            if (restore_hazards && !handles_equal(veh, ext.hazards_veh)) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, veh, false);
+            }
+            if (!handles_equal(veh, ext.light_override_veh)) {
+                for (size_t i = 0u; i < scarlett::kVerifiedLightGroups.size(); ++i) {
+                    if (restore_lights[i]) {
+                        const uint32_t ghash = scarlett::kVerifiedLightGroups[i].hash;
+                        inv_.call<void>(natives::hash::SET_LIGHTS_STATE, veh, ghash, false,
+                                        static_cast<int32_t>(0), static_cast<int32_t>(0));
+                        inv_.call<void>(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE, veh, ghash, false,
+                                        static_cast<int32_t>(0), static_cast<int32_t>(0));
+                    }
+                }
+            }
         }
     }
 
@@ -3261,6 +3347,8 @@ void Trainer::shutdown_restore() {
         world_.beaufort_scale = -1;
         world_.water_height_offset = 0.0f;
         world_.wave_height_scaler = 1.0f;
+        vehicle_.hazards = false;
+        vehicle_.light_group_overrides.fill(false);
         pop_ = PopulationState{};
     }
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
@@ -4336,15 +4424,17 @@ MenuPage Trainer::build_vehicle_page() {
             });
         }));
 
-    p.rows.push_back(make_toggle("Hazard Lights", "Toggles both left and right indicator lights.", vst.hazards,
+    p.rows.push_back(make_toggle("Hazard Lights",
+        "Toggles both left & right hazard indicators via _SET_VEHICLE_ALL_LIGHTS_ON (0x330984446DA4D737).",
+        vst.hazards,
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.hazards = v; }
             enqueue([this, v]() {
+                auto& ext = runtime_ext(this);
                 const auto veh = get_player_vehicle(get_player_ped());
-                if (veh.valid()) {
-                    inv_.call<void>(natives::hash::SET_VEHICLE_INDICATOR_LIGHTS, veh, false, v);
-                    inv_.call<void>(natives::hash::SET_VEHICLE_INDICATOR_LIGHTS, veh, true, v);
-                }
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, veh, v);
+                ext.hazards_veh = v ? veh : vise::NativeHandle{};
             });
         }));
 
@@ -4523,7 +4613,7 @@ MenuPage Trainer::build_vehicle_extras_page() {
 
     MenuPage p{};
     p.id = "veh_extras";
-    p.subtitle = "SIRENS, LIGHTS & EXTRAS";
+    p.subtitle = "SIRENS, LIGHTS & APPEARANCE";
 
     p.rows.push_back(make_section("EMERGENCY SIRENS"));
 
@@ -4594,15 +4684,17 @@ MenuPage Trainer::build_vehicle_extras_page() {
             });
         }));
 
-    p.rows.push_back(make_toggle("Force All Lights On",
-        "Forces all vehicle lighting groups on/off via _SET_VEHICLE_ALL_LIGHTS_ON.",
-        vst.all_lights_on,
+    p.rows.push_back(make_toggle("Hazard Lights",
+        "Toggles both left (0xE91D4563) & right (0xF9C8D7FC) hazard indicators via _SET_VEHICLE_ALL_LIGHTS_ON.",
+        vst.hazards,
         [this](bool v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.all_lights_on = v; }
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.hazards = v; }
             enqueue([this, v]() {
+                auto& ext = runtime_ext(this);
                 const auto veh = get_player_vehicle(get_player_ped());
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
                 inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, veh, v);
+                ext.hazards_veh = v ? veh : vise::NativeHandle{};
             });
         }));
 
@@ -4656,6 +4748,110 @@ MenuPage Trainer::build_vehicle_extras_page() {
                 if (veh.valid()) {
                     inv_.call<void>(natives::hash::SHIFT_VEHICLE_INTERIOR_LIGHT_INTENSITY, veh, clamped);
                 }
+            });
+        }));
+
+    p.rows.push_back(make_section("VERIFIED LIGHT-GROUP OVERRIDES"));
+
+    for (size_t i = 0u; i < scarlett::kVerifiedLightGroups.size(); ++i) {
+        const auto& grp = scarlett::kVerifiedLightGroups[i];
+        const uint32_t ghash = grp.hash;
+        p.rows.push_back(make_toggle(
+            grp.display_name,
+            grp.description,
+            vst.light_group_overrides[i],
+            [this, i, ghash](bool v) {
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    vehicle_.light_group_overrides[i] = v;
+                }
+                enqueue([this, i, ghash, v]() {
+                    auto& ext = runtime_ext(this);
+                    const auto veh = get_player_vehicle(get_player_ped());
+                    if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                    inv_.call<void>(natives::hash::SET_LIGHTS_STATE, veh, ghash, v,
+                                    static_cast<int32_t>(0), static_cast<int32_t>(0));
+                    if (!v) {
+                        inv_.call<void>(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE, veh, ghash, false,
+                                        static_cast<int32_t>(0), static_cast<int32_t>(0));
+                    }
+                    const uint32_t bit = 1u << static_cast<uint32_t>(i);
+                    if (v) {
+                        ext.light_override_veh = veh;
+                        ext.light_override_mask |= bit;
+                    } else if (handles_equal(ext.light_override_veh, veh)) {
+                        ext.light_override_mask &= ~bit;
+                        if (ext.light_override_mask == 0u) {
+                            ext.light_override_veh = {};
+                        }
+                    }
+                });
+            }));
+    }
+
+    p.rows.push_back(make_action("Release All Light Overrides",
+        "Restores all overridden CVehicleECS_C1C light groups back to vehicle control input.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.light_group_overrides.fill(false);
+            }
+            enqueue([this]() {
+                auto& ext = runtime_ext(this);
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                for (const auto& grp : scarlett::kVerifiedLightGroups) {
+                    inv_.call<void>(natives::hash::SET_LIGHTS_STATE, veh, grp.hash, false,
+                                    static_cast<int32_t>(0), static_cast<int32_t>(0));
+                    inv_.call<void>(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE, veh, grp.hash, false,
+                                    static_cast<int32_t>(0), static_cast<int32_t>(0));
+                }
+                ext.light_override_veh = {};
+                ext.light_override_mask = 0u;
+                notify("Released all light-group overrides");
+            });
+        }));
+
+    p.rows.push_back(make_section("LICENSE PLATE (8-CHAR MAX)"));
+
+    for (const char* preset : scarlett::kPlatePresets) {
+        const std::string plate_str(preset);
+        p.rows.push_back(make_action(
+            "Set Plate: " + plate_str,
+            "Writes custom 8-char plate '" + plate_str + "' directly via 1.0.2.1 CPlateData (0x038A34C0 + 0x03D3B2B0).",
+            [this, plate_str]() {
+                enqueue([this, plate_str]() {
+                    const auto veh = get_player_vehicle(get_player_ped());
+                    if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                    std::string applied;
+                    if (scarlett::set_vehicle_plate_text(veh, plate_str, &applied)) {
+                        {
+                            std::lock_guard<std::mutex> hlk(hud_mutex_);
+                            diag_.license_plate_text = applied;
+                        }
+                        notify("License plate set to " + applied);
+                    } else {
+                        notify("Custom plate requires GTA VI 1.0.2.1 live runtime");
+                    }
+                });
+            },
+            plate_str));
+    }
+
+    p.rows.push_back(make_action("Reset License Plate",
+        "Regenerates the vehicle's license plate text via _RESET_VEHICLE_NUMBER_PLATE_TEXT (0x03D45840).",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::RESET_VEHICLE_NUMBER_PLATE_TEXT, veh);
+                std::string refreshed;
+                (void)scarlett::read_vehicle_plate_text(veh, refreshed);
+                {
+                    std::lock_guard<std::mutex> hlk(hud_mutex_);
+                    diag_.license_plate_text = std::move(refreshed);
+                }
+                notify("License plate reset");
             });
         }));
 
@@ -4781,17 +4977,6 @@ MenuPage Trainer::build_vehicle_extras_page() {
                               has_nos ? "INSTALLED" : "NONE",
                               nos_active ? "BOOSTING" : "IDLE");
                 notify(buf);
-            });
-        }));
-
-    p.rows.push_back(make_action("Reset License Plate Text",
-        "Regenerates the vehicle's license plate text via _RESET_VEHICLE_NUMBER_PLATE_TEXT.",
-        [this]() {
-            enqueue([this]() {
-                const auto veh = get_player_vehicle(get_player_ped());
-                if (!veh.valid()) { notify("Not in a vehicle"); return; }
-                inv_.call<void>(natives::hash::RESET_VEHICLE_NUMBER_PLATE_TEXT, veh);
-                notify("License plate text reset");
             });
         }));
 
@@ -7124,8 +7309,10 @@ MenuPage Trainer::build_live_diagnostics_page() {
     std::string veh_model_right = "On Foot";
     std::string veh_model_desc = "Currently on foot (not inside a vehicle).";
     std::string veh_speed_right = "0 KM/H | 0 MPH";
+    std::string veh_rpm_right = "N/A";
     std::string veh_eng_right = "N/A";
     std::string veh_fuel_right = "N/A";
+    std::string veh_plate_right = "N/A";
 
     if (d.in_vehicle) {
         char mhash_buf[32]{};
@@ -7144,6 +7331,10 @@ MenuPage Trainer::build_live_diagnostics_page() {
                       static_cast<double>(mph));
         veh_speed_right = spd_buf;
 
+        if (d.engine_rpm >= 0.0f && std::isfinite(d.engine_rpm)) {
+            veh_rpm_right = format_engine_rpm(d.engine_rpm);
+        }
+
         char eng_buf[32]{};
         std::snprintf(eng_buf, sizeof(eng_buf), "%.0f%%", static_cast<double>(d.engine_health_pct));
         veh_eng_right = eng_buf;
@@ -7152,6 +7343,10 @@ MenuPage Trainer::build_live_diagnostics_page() {
             char fuel_buf[32]{};
             std::snprintf(fuel_buf, sizeof(fuel_buf), "%.0f%%", static_cast<double>(d.fuel_pct));
             veh_fuel_right = fuel_buf;
+        }
+
+        if (!d.license_plate_text.empty()) {
+            veh_plate_right = d.license_plate_text;
         }
     }
 
@@ -7194,6 +7389,11 @@ MenuPage Trainer::build_live_diagnostics_page() {
         {},
         veh_speed_right));
     p.rows.push_back(make_action(
+        "Engine RPM",
+        "Live CVehicleECS_C12 average engine RPM via GET_VEHICLE_ENVEFF_SCALE (0xC69FD0AC27EBDCDC).",
+        {},
+        veh_rpm_right));
+    p.rows.push_back(make_action(
         "Engine Health",
         "Normalized 1.0.2.1 engine health [0..100%] via GET_VEHICLE_ENGINE_HEALTH.",
         {},
@@ -7203,6 +7403,11 @@ MenuPage Trainer::build_live_diagnostics_page() {
         "Current multi-tank petrol fraction [0..100%] via GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL.",
         {},
         veh_fuel_right));
+    p.rows.push_back(make_action(
+        "License Plate",
+        "Live decoded 1.0.2.1 CPlateData text (max 8 chars via 0x012941F0).",
+        {},
+        veh_plate_right));
 
     p.rows.push_back(make_section("WORLD & RUNTIME"));
     p.rows.push_back(make_action(
