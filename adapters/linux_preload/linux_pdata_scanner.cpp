@@ -45,7 +45,7 @@ std::optional<PdataDirectoryInfo> parse_pe64_pdata_directory(
         return std::nullopt;
 
     const int32_t e_lfanew = read_le<int32_t>(base + dos_lfanew_offset);
-    if (e_lfanew < 0)
+    if (e_lfanew < static_cast<int32_t>(dos_header_size))
         return std::nullopt;
 
     const auto nt_off = static_cast<std::size_t>(e_lfanew);
@@ -60,8 +60,11 @@ std::optional<PdataDirectoryInfo> parse_pe64_pdata_directory(
 
     const uint8_t* coff = nt + nt_signature_size;
     const uint16_t size_of_opt = read_le<uint16_t>(coff + coff_size_of_opt_offset);
-    if (size_of_opt < min_opt64_size_for_exception)
+    const std::size_t opt_off = nt_off + nt_signature_size + coff_header_size;
+    if (size_of_opt < min_opt64_size_for_exception ||
+        (image_bytes.size() - opt_off) < size_of_opt) {
         return std::nullopt;
+    }
 
     const uint8_t* opt = coff + coff_header_size;
     if (read_le<uint16_t>(opt + opt64_magic_offset) != pe_optional_hdr64_magic)
@@ -187,13 +190,15 @@ std::vector<DiscoveredNative> scan_pdata_natives(std::span<const uint8_t> image_
     if (!dir.has_value())
         return discovered;
 
-    if (dir->exception_rva >= image_bytes.size() ||
-        dir->exception_size > (image_bytes.size() - dir->exception_rva)) {
+    const std::size_t effective_size =
+        std::min<std::size_t>(image_bytes.size(), static_cast<std::size_t>(dir->image_size));
+    if (dir->exception_rva >= effective_size ||
+        dir->exception_size > (effective_size - dir->exception_rva)) {
         return discovered;
     }
 
     const uint8_t* begin = image_bytes.data();
-    const uint8_t* end = begin + image_bytes.size();
+    const uint8_t* end = begin + effective_size;
     const uint8_t* table = begin + dir->exception_rva;
     const std::size_t entry_count =
         static_cast<std::size_t>(dir->exception_size) / sizeof(PeRuntimeFunction);
@@ -201,7 +206,7 @@ std::vector<DiscoveredNative> scan_pdata_natives(std::span<const uint8_t> image_
     for (std::size_t idx = 0u; idx < entry_count; ++idx) {
         PeRuntimeFunction rf{};
         std::memcpy(&rf, table + idx * sizeof(PeRuntimeFunction), sizeof(rf));
-        if (rf.begin_address == 0u || rf.begin_address >= image_bytes.size())
+        if (rf.begin_address == 0u || rf.begin_address >= effective_size)
             continue;
 
         uint64_t hash = 0u;

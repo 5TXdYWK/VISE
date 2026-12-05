@@ -10,9 +10,10 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -465,6 +466,540 @@ void test_inline_hook_portable_helpers()
     EXPECT(!no_gap.has_value());
 }
 
+void test_proc_maps_edge_cases()
+{
+    // Proton/Wine paths with spaces, parentheses, (deleted), all perm modes, CRLF,
+    // trailing whitespace on anonymous mappings, huge 64-bit addresses, max inode.
+    constexpr std::string_view edge_fixture =
+        "0000000140000000-0000000140001000 r--p 00000000 00:2e 1001 "
+        "/home/deck/.local/share/Steam/steamapps/compatdata/271590/pfx/drive_c/"
+        "Program Files (x86)/Rockstar Games/Grand Theft Auto VI (Scarlett)/game_scarlett_master.exe\r\n"
+        "0000000140001000-0000000140002000 ---p 00001000 00:00 0\r\n"
+        "0000000140002000-0000000140008000 r-xp 00002000 00:2e 1001 "
+        "/home/deck/.local/share/Steam/steamapps/compatdata/271590/pfx/drive_c/"
+        "Program Files (x86)/Rockstar Games/Grand Theft Auto VI (Scarlett)/game_scarlett_master.exe\r\n"
+        "0000000140008000-0000000140009000 rwxp 00008000 00:00 0   \t  \n"
+        "0000000140009000-000000014000a000 --xp 00009000 00:00 0\n"
+        "00007f9910000000-00007f9910004000 r-xs 00000000 fe:0a 18446744073709551615 "
+        "/mnt/My Games (NVMe)/Vice City (Test)/game_scarlett_master.exe (deleted)\n"
+        "ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0 [vsyscall]\n"
+        "FFFFFFFFFFFFE000-FFFFFFFFFFFFFFFF r-xp 00000000 Ab:Cd 77 [high-64]\n"
+        "   \t\r\n"
+        "\n"
+        "1000-2000 r-xp 00000000 00:00\n"
+        "1000-2000 r-xp 00000000\n"
+        "10002000 r-xp 00000000 00:00 0\n"
+        "-2000 r-xp 00000000 00:00 0\n"
+        "1000- r-xp 00000000 00:00 0\n"
+        "1000-2000-3000 r-xp 00000000 00:00 0\n"
+        "1000-1000 r-xp 00000000 00:00 0\n"
+        "10000000000000000-20000000000000000 r-xp 00000000 00:00 0\n"
+        "1000-2000 r-x 00000000 00:00 0\n"
+        "1000-2000 r-xpz 00000000 00:00 0\n"
+        "1000-2000 x--- 00000000 00:00 0\n"
+        "1000-2000 r-xp 00000000 0000 0\n"
+        "1000-2000 r-xp 00000000 :00 0\n"
+        "1000-2000 r-xp 00000000 00: 0\n"
+        "1000-2000 r-xp 00000000 01:02:03 0\n"
+        "1000-2000 r-xp 00000000 100000000:00 0\n"
+        "1000-2000 r-xp 00000000 00:00 18446744073709551616\n"
+        "1000-2000 r-xp 00000000 00:00 123abc\n"
+        "1000-2000 r-xp g0000000 00:00 0\n";
+
+    const auto maps = vise::linux_preload::parse_proc_maps(edge_fixture);
+    EXPECT(maps.size() == 8u);
+    if (maps.size() == 8u) {
+        // Proton path with spaces & parentheses
+        EXPECT(maps[0].pathname ==
+               "/home/deck/.local/share/Steam/steamapps/compatdata/271590/pfx/drive_c/"
+               "Program Files (x86)/Rockstar Games/Grand Theft Auto VI (Scarlett)/game_scarlett_master.exe");
+        EXPECT(maps[0].dev_major == 0x00u && maps[0].dev_minor == 0x2Eu);
+
+        // ---p guard page
+        EXPECT(!maps[1].readable && !maps[1].writable && !maps[1].executable && maps[1].is_private);
+        EXPECT(maps[1].is_anonymous());
+
+        // rwxp anonymous mapping with trailing whitespace must still be anonymous
+        EXPECT(maps[3].readable && maps[3].writable && maps[3].executable && maps[3].is_private);
+        EXPECT(maps[3].is_anonymous());
+
+        // --xp execute-only mapping
+        EXPECT(!maps[4].readable && !maps[4].writable && maps[4].executable);
+
+        // (deleted) mapping with max uint64 inode & shared flag
+        EXPECT(maps[5].inode == std::numeric_limits<uint64_t>::max());
+        EXPECT(!maps[5].is_private);
+        EXPECT(maps[5].pathname ==
+               "/mnt/My Games (NVMe)/Vice City (Test)/game_scarlett_master.exe (deleted)");
+
+        // Huge 64-bit addresses & uppercase hex
+        EXPECT(maps[6].start == 0xFFFFFFFFFF600000ULL);
+        EXPECT(maps[6].end == 0xFFFFFFFFFF601000ULL);
+        EXPECT(maps[6].pathname == "[vsyscall]");
+
+        EXPECT(maps[7].start == 0xFFFFFFFFFFFFE000ULL);
+        EXPECT(maps[7].end == 0xFFFFFFFFFFFFFFFFULL);
+        EXPECT(maps[7].dev_major == 0xABu && maps[7].dev_minor == 0xCDu);
+        EXPECT(maps[7].size() == 0x1FFFULL);
+    }
+
+    // Executability permission & overflow checks
+    EXPECT(vise::linux_preload::is_range_executable(maps, 0x140002000ULL, 0x6000u)); // r-xp
+    EXPECT(vise::linux_preload::is_range_executable(maps, 0x140008000ULL, 0x1000u)); // rwxp
+    EXPECT(vise::linux_preload::is_range_executable(maps, 0x140007FF0ULL, 0x20u));   // straddles r-xp + rwxp
+    EXPECT(!vise::linux_preload::is_range_executable(maps, 0x140001000ULL, 0x100u)); // ---p guard
+    EXPECT(!vise::linux_preload::is_range_executable(maps, 0x140009000ULL, 0x100u)); // --xp not readable
+    EXPECT(!vise::linux_preload::is_range_executable(maps, 0x140002000ULL, 0u));     // zero length
+    EXPECT(!vise::linux_preload::is_range_executable(
+        maps, std::numeric_limits<uint64_t>::max() - 0x10u, 0x20u));                 // u64 wrap
+    EXPECT(!vise::linux_preload::has_executable_mapping_in_range(
+        maps, std::numeric_limits<uint64_t>::max() - 0x10u, 0x20u));                 // u64 wrap
+    EXPECT(!vise::linux_preload::has_executable_mapping_in_range(maps, 0x140002000ULL, 0u));
+
+    // ProcMapEntry::contains overflow safety
+    const vise::linux_preload::ProcMapEntry high_entry{
+        0xFFFFFFFFFFFFE000ULL, 0xFFFFFFFFFFFFFFFFULL, true, false, true, true, 0u, 0u, 0u, 0u, ""};
+    EXPECT(high_entry.contains(0xFFFFFFFFFFFFE000ULL, 0x1FFFULL));
+    EXPECT(!high_entry.contains(0xFFFFFFFFFFFFE000ULL, 0x2000ULL));
+    EXPECT(!high_entry.contains(0xFFFFFFFFFFFFE000ULL, 0u));
+    EXPECT(!high_entry.contains(0xFFFFFFFFFFFFF000ULL, std::numeric_limits<uint64_t>::max()));
+
+    // Non-adjacent split Wine/Proton/ReVIctory segments with ---p guard gaps
+    constexpr uint32_t split_image_size = 0x10000u;
+    constexpr uint32_t split_timestamp = 0x6AF783D4u;
+    constexpr uint32_t split_tick_rva = 0x4100u;
+    const std::vector<uint8_t> split_prologue = {0x40u, 0x53u, 0x48u, 0x83u, 0xECu, 0x20u};
+
+    auto pe_bytes = build_synthetic_pe64(split_image_size, split_timestamp, 0x8000u, 24u);
+    std::memcpy(pe_bytes.data() + split_tick_rva, split_prologue.data(), split_prologue.size());
+
+    vise::core::Profile split_profile{};
+    split_profile.build = "1.0.2.1";
+    split_profile.executable = "game_scarlett_master.exe";
+    split_profile.pe_image_size = split_image_size;
+    split_profile.coff_timestamp = split_timestamp;
+    split_profile.script_tick = vise::core::ScriptTickHook{
+        split_tick_rva,
+        split_prologue,
+        static_cast<uint32_t>(split_prologue.size()),
+    };
+
+    constexpr uint64_t split_base = 0x0000000140000000ULL;
+    // Notice: header r--p, then unmapped hole, then ---p guard, then r-xp .text, then rw-p .data.
+    const auto split_maps = vise::linux_preload::parse_proc_maps(
+        "0000000140000000-0000000140001000 r--p 00000000 00:2e 77 /mnt/Proton Games/game_scarlett_master.exe\n"
+        "0000000140002000-0000000140003000 ---p 00002000 00:00 0\n"
+        "0000000140004000-0000000140006000 r-xp 00004000 00:2e 77 /mnt/Proton Games/game_scarlett_master.exe\n"
+        "0000000140008000-0000000140010000 rw-p 00008000 00:2e 77 /mnt/Proton Games/game_scarlett_master.exe\n");
+
+    SyntheticMemorySpace split_space{};
+    split_space.regions.push_back({split_base, pe_bytes.data(), pe_bytes.size()});
+
+    const auto split_match = vise::linux_preload::find_mapped_pe_in_maps(
+        split_maps, split_profile, &SyntheticMemorySpace::read, &split_space);
+    EXPECT(split_match.has_value());
+    if (split_match.has_value())
+        EXPECT(static_cast<uint64_t>(split_match->base_address) == split_base);
+
+    // script_tick landing in the ---p guard gap between split segments must be rejected.
+    vise::core::Profile guard_tick_profile = split_profile;
+    guard_tick_profile.script_tick->rva = 0x2100u;
+    EXPECT(!vise::linux_preload::find_mapped_pe_in_maps(
+                split_maps, guard_tick_profile, &SyntheticMemorySpace::read, &split_space)
+                .has_value());
+
+    // script_tick RVA outside pe_image_size must be rejected even if an unrelated r-xp VMA follows.
+    const auto trailing_exec_maps = vise::linux_preload::parse_proc_maps(
+        "0000000140000000-0000000140001000 r--p 00000000 00:00 0\n"
+        "0000000140004000-0000000140006000 r-xp 00004000 00:00 0\n"
+        "0000000140010000-0000000140012000 r-xp 00000000 00:00 0\n");
+    std::vector<uint8_t> extended_buf(0x12000u, 0u);
+    std::memcpy(extended_buf.data(), pe_bytes.data(), pe_bytes.size());
+    std::memcpy(extended_buf.data() + 0x10100u, split_prologue.data(), split_prologue.size());
+    SyntheticMemorySpace extended_space{};
+    extended_space.regions.push_back({split_base, extended_buf.data(), extended_buf.size()});
+
+    vise::core::Profile oob_tick_profile = split_profile;
+    oob_tick_profile.script_tick->rva = 0x10100u; // >= split_image_size
+    EXPECT(!vise::linux_preload::find_mapped_pe_in_maps(
+                trailing_exec_maps, oob_tick_profile, &SyntheticMemorySpace::read, &extended_space)
+                .has_value());
+
+    // Adjacent unrelated r-xp immediately after rw-p heap buffer must NOT cause false positive.
+    const auto adjacent_heap_maps = vise::linux_preload::parse_proc_maps(
+        "0000000140000000-0000000140010000 rw-p 00000000 00:00 0 [heap]\n"
+        "0000000140010000-0000000140020000 r-xp 00000000 00:00 0 /usr/lib/unrelated.so\n");
+    vise::core::Profile no_tick_profile = split_profile;
+    no_tick_profile.script_tick.reset();
+    EXPECT(!vise::linux_preload::find_mapped_pe_in_maps(
+                adjacent_heap_maps, no_tick_profile, &SyntheticMemorySpace::read, &split_space)
+                .has_value());
+
+    // Kernel special mappings ([vdso], [stack:1234]) must be skipped.
+    const auto special_maps = vise::linux_preload::parse_proc_maps(
+        "0000000140000000-0000000140010000 r-xp 00000000 00:00 0 [vdso]\n"
+        "0000000150000000-0000000150010000 r-xp 00000000 00:00 0 [stack:1234]\n");
+    SyntheticMemorySpace special_space{};
+    special_space.regions.push_back({0x140000000ULL, pe_bytes.data(), pe_bytes.size()});
+    special_space.regions.push_back({0x150000000ULL, pe_bytes.data(), pe_bytes.size()});
+    EXPECT(!vise::linux_preload::find_mapped_pe_in_maps(
+                special_maps, no_tick_profile, &SyntheticMemorySpace::read, &special_space)
+                .has_value());
+
+    // Null reader or zero image size must return std::nullopt cleanly.
+    EXPECT(!vise::linux_preload::find_mapped_pe_in_maps(split_maps, split_profile, nullptr, nullptr)
+                .has_value());
+    vise::core::Profile zero_size_profile = split_profile;
+    zero_size_profile.pe_image_size = 0u;
+    EXPECT(!vise::linux_preload::find_mapped_pe_in_maps(
+                split_maps, zero_size_profile, &SyntheticMemorySpace::read, &split_space)
+                .has_value());
+}
+
+void test_pdata_scanner_edge_cases()
+{
+    constexpr uint32_t image_size = 0x6000u;
+    constexpr uint32_t pdata_rva = 0x1000u;
+    constexpr uint32_t pdata_size =
+        static_cast<uint32_t>(3u * sizeof(vise::linux_preload::PeRuntimeFunction));
+    auto base_img = build_synthetic_pe64(image_size, 0x6AF783D4u, pdata_rva, pdata_size);
+
+    // 1. Header-only slice (4096 bytes) parses directory cleanly, while scan_pdata_natives
+    // safely returns empty because .pdata starts at 0x1000 (end of slice).
+    const std::span<const uint8_t> header_slice(base_img.data(), 4096u);
+    const auto slice_dir = vise::linux_preload::parse_pe64_pdata_directory(header_slice);
+    EXPECT(slice_dir.has_value());
+    if (slice_dir.has_value()) {
+        EXPECT(slice_dir->exception_rva == pdata_rva);
+        EXPECT(slice_dir->exception_size == pdata_size);
+        EXPECT(slice_dir->image_size == image_size);
+    }
+    EXPECT(vise::linux_preload::scan_pdata_natives(header_slice).empty());
+
+    // 2. Corrupted e_lfanew values: negative, INT32_MIN, inside DOS header (<64), OOB, INT32_MAX.
+    const int32_t bad_lfanew_values[] = {
+        -1,
+        std::numeric_limits<int32_t>::min(),
+        0,
+        4,
+        60,
+        63,
+        static_cast<int32_t>(image_size),
+        std::numeric_limits<int32_t>::max(),
+    };
+    for (int32_t bad_off : bad_lfanew_values) {
+        auto corrupted = base_img;
+        write_le<int32_t>(corrupted, 60u, bad_off);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(corrupted).has_value());
+        EXPECT(vise::linux_preload::scan_pdata_natives(corrupted).empty());
+    }
+
+    // 3. Corrupted DOS / NT signatures.
+    {
+        auto bad_dos = base_img;
+        bad_dos[0] = 0x00u;
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(bad_dos).has_value());
+
+        auto bad_nt = base_img;
+        bad_nt[0x80u + 1u] = static_cast<uint8_t>('X');
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(bad_nt).has_value());
+    }
+
+    // 4. Corrupted SizeOfOptionalHeader (too small, or larger than remaining buffer bytes).
+    {
+        auto small_opt = base_img;
+        write_le<uint16_t>(small_opt, 0x80u + 4u + 16u, 140u); // < 144 min for exception dir
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(small_opt).has_value());
+
+        auto huge_opt = base_img;
+        write_le<uint16_t>(huge_opt, 0x80u + 4u + 16u, 0xFFFFu);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(
+                    std::span<const uint8_t>(huge_opt.data(), 4096u))
+                    .has_value());
+
+        // Truncated right inside OptionalHeader (claims 240 bytes, only 200 available)
+        const std::size_t trunc_len = 0x80u + 4u + 20u + 200u;
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(
+                    std::span<const uint8_t>(base_img.data(), trunc_len))
+                    .has_value());
+    }
+
+    // 5. Corrupted SizeOfImage == 0 or NumberOfRvaAndSizes <= 3.
+    {
+        auto zero_img_size = base_img;
+        write_le<uint32_t>(zero_img_size, 0x80u + 4u + 20u + 56u, 0u);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(zero_img_size).has_value());
+
+        auto too_few_dirs = base_img;
+        write_le<uint32_t>(too_few_dirs, 0x80u + 4u + 20u + 108u, 3u);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(too_few_dirs).has_value());
+    }
+
+    // 6. Empty / too-small / out-of-bounds / wrapping .pdata directory.
+    constexpr std::size_t exc_dir_off = 0x80u + 4u + 20u + 112u + 3u * 8u;
+    {
+        auto empty_pdata = base_img;
+        write_le<uint32_t>(empty_pdata, exc_dir_off + 0u, 0u);
+        write_le<uint32_t>(empty_pdata, exc_dir_off + 4u, 0u);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(empty_pdata).has_value());
+
+        auto tiny_pdata = base_img;
+        write_le<uint32_t>(tiny_pdata, exc_dir_off + 4u, 11u); // < sizeof(PeRuntimeFunction)
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(tiny_pdata).has_value());
+
+        auto oob_size = base_img;
+        write_le<uint32_t>(oob_size, exc_dir_off + 0u, image_size - 12u);
+        write_le<uint32_t>(oob_size, exc_dir_off + 4u, 24u);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(oob_size).has_value());
+
+        auto wrap_u32 = base_img;
+        write_le<uint32_t>(wrap_u32, exc_dir_off + 0u, 0xFFFFF000u);
+        write_le<uint32_t>(wrap_u32, exc_dir_off + 4u, 0x2000u);
+        EXPECT(!vise::linux_preload::parse_pe64_pdata_directory(wrap_u32).has_value());
+    }
+
+    // 7. Unaligned .pdata size (2 entries + 7 trailing bytes) & truncated mid-table buffer.
+    {
+        auto unaligned_img = build_synthetic_pe64(image_size, 0x6AF783D4u, pdata_rva, 31u);
+        constexpr uint32_t rva_a = 0x2000u;
+        constexpr uint64_t hash_a = 0xDEADBEEFCAFE0001ULL;
+        const uint8_t stub_a[] = {0x83u, 0x79u, 0x10u, 0x00u, 0x78u, 0x06u};
+        std::memcpy(unaligned_img.data() + rva_a, stub_a, sizeof(stub_a));
+        unaligned_img[rva_a + 12u] = 0x49u;
+        unaligned_img[rva_a + 13u] = 0xBFu; // mov r15, imm64
+        write_le<uint64_t>(unaligned_img, rva_a + 14u, hash_a);
+
+        vise::linux_preload::PeRuntimeFunction rf0{rva_a, rva_a + 0x20u, 0x5000u};
+        std::memcpy(unaligned_img.data() + pdata_rva, &rf0, sizeof(rf0));
+
+        const auto found = vise::linux_preload::scan_pdata_natives(unaligned_img);
+        EXPECT(found.size() == 1u);
+        if (found.size() == 1u)
+            EXPECT(found[0].rva == rva_a && found[0].hash == hash_a);
+
+        // Truncate right in the middle of the .pdata table -> must safely return empty.
+        const std::span<const uint8_t> mid_trunc(unaligned_img.data(), pdata_rva + 16u);
+        EXPECT(vise::linux_preload::scan_pdata_natives(mid_trunc).empty());
+
+        // Trailing bytes beyond SizeOfImage must not be scanned as valid stubs.
+        auto oversized = unaligned_img;
+        oversized.resize(image_size + 0x1000u, 0u);
+        const uint32_t past_rva = image_size + 0x100u;
+        std::memcpy(oversized.data() + past_rva, stub_a, sizeof(stub_a));
+        oversized[past_rva + 12u] = 0x48u;
+        oversized[past_rva + 13u] = 0xB8u;
+        write_le<uint64_t>(oversized, past_rva + 14u, 0x123456789ABCDEF0ULL);
+        vise::linux_preload::PeRuntimeFunction rf1{past_rva, past_rva + 0x20u, 0x5000u};
+        std::memcpy(oversized.data() + pdata_rva + sizeof(rf0), &rf1, sizeof(rf1));
+        const auto clamped_found = vise::linux_preload::scan_pdata_natives(oversized);
+        EXPECT(clamped_found.size() == 1u);
+    }
+
+    // 8. Stub extractor pointer/bounds/edge-of-buffer tests.
+    {
+        uint64_t out_hash = 0u;
+        std::array<uint8_t, 64> buf{};
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            nullptr, buf.data(), buf.data() + buf.size(), 0u, out_hash));
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            buf.data(), nullptr, buf.data() + buf.size(), 0u, out_hash));
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            buf.data(), buf.data(), nullptr, 0u, out_hash));
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            buf.data() + buf.size(), buf.data(), buf.data() + buf.size(), 0u, out_hash));
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            buf.data() + 4u, buf.data() + 16u, buf.data() + 8u, 0u, out_hash));
+
+        // Exact last 10 bytes of image hold `mov rax, imm64` -> succeeds; 9 bytes left -> fails.
+        std::vector<uint8_t> edge_buf(64u, 0x90u);
+        const uint8_t short_stub[] = {0x83u, 0x79u, 0x10u, 0x00u, 0x78u, 48u}; // target = 6 + 48 = 54 (64 - 10)
+        std::memcpy(edge_buf.data(), short_stub, sizeof(short_stub));
+        edge_buf[54u] = 0x48u;
+        edge_buf[55u] = 0xB8u;
+        write_le<uint64_t>(edge_buf, 56u, 0x0102030405060708ULL);
+
+        EXPECT(vise::linux_preload::extract_gta6_native_hash_from_stub(edge_buf, 0u, 0u, out_hash));
+        EXPECT(out_hash == 0x0102030405060708ULL);
+
+        // Shrink by 1 byte so only 9 bytes remain at target -> must reject safely.
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(
+            std::span<const uint8_t>(edge_buf.data(), 63u), 0u, 0u, out_hash));
+
+        // Backward js short jumping before image_begin -> target_offset < 0 -> rejected.
+        std::vector<uint8_t> neg_buf(32u, 0x90u);
+        neg_buf[0] = 0x83u;
+        neg_buf[1] = 0x79u;
+        neg_buf[2] = 0x10u;
+        neg_buf[3] = 0x00u;
+        neg_buf[4] = 0x78u;
+        neg_buf[5] = static_cast<uint8_t>(static_cast<int8_t>(-10)); // 6 - 10 = -4
+        EXPECT(!vise::linux_preload::extract_gta6_native_hash_from_stub(neg_buf, 0u, 0u, out_hash));
+
+        // Multiple mov r64, imm64 in hash block: expected_hash selects the second one.
+        std::vector<uint8_t> multi_mov(64u, 0x90u);
+        const uint8_t multi_stub[] = {0x83u, 0x79u, 0x10u, 0x00u, 0x78u, 0x04u}; // target = 10
+        std::memcpy(multi_mov.data(), multi_stub, sizeof(multi_stub));
+        multi_mov[10u] = 0x48u;
+        multi_mov[11u] = 0xB8u;
+        write_le<uint64_t>(multi_mov, 12u, 0xAAAAAAAAAAAAAAAAULL);
+        multi_mov[20u] = 0x49u;
+        multi_mov[21u] = 0xBAu;
+        write_le<uint64_t>(multi_mov, 22u, 0xBBBBBBBBBBBBBBBBULL);
+
+        EXPECT(vise::linux_preload::extract_gta6_native_hash_from_stub(
+            multi_mov, 0u, 0xBBBBBBBBBBBBBBBBULL, out_hash));
+        EXPECT(out_hash == 0xBBBBBBBBBBBBBBBBULL);
+    }
+}
+
+void test_inline_hook_edge_cases()
+{
+    constexpr uint64_t src = 0x0000000140000000ULL;
+    constexpr uint64_t next_rip = src + 5ULL;
+
+    // Exact +0x7FFFFFFF (INT32_MAX) forward rel32 boundary
+    {
+        std::array<uint8_t, 5> patch{};
+        EXPECT(vise::linux_preload::encode_rel32_jmp(src, next_rip + 0x7FFFFFFFULL, patch));
+        EXPECT(patch[0] == 0xE9u);
+        EXPECT(patch[1] == 0xFFu && patch[2] == 0xFFu && patch[3] == 0xFFu && patch[4] == 0x7Fu);
+
+        // +0x80000000 (1 byte past INT32_MAX) must fail
+        std::array<uint8_t, 5> oob_fwd{};
+        EXPECT(!vise::linux_preload::encode_rel32_jmp(src, next_rip + 0x80000000ULL, oob_fwd));
+    }
+
+    // Exact -0x80000000 (INT32_MIN) backward rel32 boundary
+    {
+        std::array<uint8_t, 5> patch{};
+        EXPECT(vise::linux_preload::encode_rel32_jmp(src, next_rip - 0x80000000ULL, patch));
+        EXPECT(patch[0] == 0xE9u);
+        EXPECT(patch[1] == 0x00u && patch[2] == 0x00u && patch[3] == 0x00u && patch[4] == 0x80u);
+
+        // -0x80000001 (1 byte past INT32_MIN) must fail
+        std::array<uint8_t, 5> oob_back{};
+        EXPECT(!vise::linux_preload::encode_rel32_jmp(src, next_rip - 0x80000001ULL, oob_back));
+    }
+
+    // Zero displacement and self-jump
+    {
+        std::array<uint8_t, 5> zero_patch{};
+        EXPECT(vise::linux_preload::encode_rel32_jmp(src, next_rip, zero_patch));
+        EXPECT(zero_patch == (std::array<uint8_t, 5>{0xE9u, 0x00u, 0x00u, 0x00u, 0x00u}));
+
+        std::array<uint8_t, 5> self_patch{};
+        EXPECT(vise::linux_preload::encode_rel32_jmp(src, src, self_patch));
+        EXPECT(self_patch == (std::array<uint8_t, 5>{0xE9u, 0xFBu, 0xFFu, 0xFFu, 0xFFu}));
+    }
+
+    // High 64-bit source address wrap boundary (UINT64_MAX - 5 ok, UINT64_MAX - 4 rejected)
+    {
+        std::array<uint8_t, 5> high_patch{};
+        const uint64_t max_src = std::numeric_limits<uint64_t>::max() - 5ULL;
+        EXPECT(vise::linux_preload::encode_rel32_jmp(
+            max_src, std::numeric_limits<uint64_t>::max(), high_patch));
+        EXPECT(high_patch == (std::array<uint8_t, 5>{0xE9u, 0x00u, 0x00u, 0x00u, 0x00u}));
+
+        EXPECT(!vise::linux_preload::encode_rel32_jmp(
+            std::numeric_limits<uint64_t>::max() - 4ULL,
+            std::numeric_limits<uint64_t>::max(),
+            high_patch));
+    }
+
+    // encode_abs_jmp64 exact patch byte verification across boundary targets
+    {
+        std::array<uint8_t, 14> abs_zero{};
+        vise::linux_preload::encode_abs_jmp64(0ULL, abs_zero);
+        EXPECT(abs_zero == (std::array<uint8_t, 14>{
+                               0xFFu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u,
+                               0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u}));
+
+        std::array<uint8_t, 14> abs_max{};
+        vise::linux_preload::encode_abs_jmp64(std::numeric_limits<uint64_t>::max(), abs_max);
+        EXPECT(abs_max == (std::array<uint8_t, 14>{
+                              0xFFu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u,
+                              0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu}));
+    }
+
+    // find_near_rip_gap edge cases: zero params, huge max_distance overflow safety,
+    // closest-gap preference, guard pages, unaligned maps, multi-page allocations.
+    {
+        const std::vector<vise::linux_preload::ProcMapEntry> empty_maps;
+        EXPECT(!vise::linux_preload::find_near_rip_gap(empty_maps, src, 0u, 4096u).has_value());
+        EXPECT(!vise::linux_preload::find_near_rip_gap(empty_maps, src, 4096u, 0u).has_value());
+        EXPECT(!vise::linux_preload::find_near_rip_gap(empty_maps, src, 4096u, 4096u, 0u).has_value());
+
+        // Huge max_distance (UINT64_MAX) must NOT overflow `max_distance + min_valid_addr`.
+        const auto huge_dist_gap = vise::linux_preload::find_near_rip_gap(
+            empty_maps, src, 4096u, 4096u, std::numeric_limits<uint64_t>::max());
+        EXPECT(huge_dist_gap.has_value());
+        if (huge_dist_gap.has_value()) {
+            EXPECT((*huge_dist_gap % 4096u) == 0u);
+            EXPECT(*huge_dist_gap == src);
+        }
+
+        // Low target below min_valid_addr (0x10000) clamps safely to >= 0x10000.
+        const auto low_gap =
+            vise::linux_preload::find_near_rip_gap(empty_maps, 0x2000ULL, 4096u, 4096u, 0x20000ULL);
+        EXPECT(low_gap.has_value());
+        if (low_gap.has_value())
+            EXPECT(*low_gap >= 0x10000ULL);
+
+        // Closest-gap preference: target inside [0x140000000, 0x140100000),
+        // with gap right below at 0x13FFFF000 (distance ~0x1000) and farther gap above at 0x140100000.
+        const auto asym_maps = vise::linux_preload::parse_proc_maps(
+            "0000000140000000-0000000140100000 r-xp 00000000 00:00 0\n"
+            "000000013f000000-000000013ffff000 ---p 00000000 00:00 0\n");
+        const auto near_below = vise::linux_preload::find_near_rip_gap(
+            asym_maps, 0x140000100ULL, 4096u, 4096u, 0x1000000ULL);
+        EXPECT(near_below.has_value());
+        if (near_below.has_value())
+            EXPECT(*near_below == 0x13FFFF000ULL);
+
+        // Same layout, but request 2 pages (8192 bytes) -> 4096-byte hole at 0x13FFFF000 is too small,
+        // so it must skip that hole and pick 0x140100000 above!
+        const auto two_page = vise::linux_preload::find_near_rip_gap(
+            asym_maps, 0x140000100ULL, 4097u, 4096u, 0x1000000ULL);
+        EXPECT(two_page.has_value());
+        if (two_page.has_value())
+            EXPECT(*two_page == 0x140100000ULL);
+    }
+
+    // LinuxInlineHook portable parameter validation & default state
+    {
+        vise::linux_preload::LinuxInlineHook hook;
+        EXPECT(!hook.installed());
+        EXPECT(hook.trampoline() == nullptr);
+        EXPECT(!hook.used_near_relay());
+        EXPECT(!hook.uninstall());
+
+        std::array<uint8_t, 8> dummy_code{0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u};
+        std::string err;
+
+        EXPECT(!hook.install(nullptr, dummy_code.data(), dummy_code, 8u, &err));
+        EXPECT(!err.empty());
+
+        EXPECT(!hook.install(dummy_code.data(), nullptr, dummy_code, 8u, &err));
+        EXPECT(!err.empty());
+
+        EXPECT(!hook.install(dummy_code.data(), dummy_code.data(),
+                             std::span<const uint8_t>(dummy_code.data(), 4u), 4u, &err));
+        EXPECT(!err.empty());
+
+        EXPECT(!hook.install(dummy_code.data(), dummy_code.data(), dummy_code, 65u, &err));
+        EXPECT(!err.empty());
+
+        EXPECT(!hook.install(dummy_code.data(), dummy_code.data(),
+                             std::span<const uint8_t>(dummy_code.data(), 5u), 8u, &err));
+        EXPECT(!err.empty());
+
+        // Move construction & assignment preserve empty state cleanly
+        vise::linux_preload::LinuxInlineHook moved(std::move(hook));
+        EXPECT(!moved.installed());
+        EXPECT(moved.trampoline() == nullptr);
+    }
+}
+
 } // namespace
 
 int main()
@@ -473,6 +1008,9 @@ int main()
     test_reject_rw_heap_and_match_executable_pe64();
     test_pdata_scanner_and_hash_extraction();
     test_inline_hook_portable_helpers();
+    test_proc_maps_edge_cases();
+    test_pdata_scanner_edge_cases();
+    test_inline_hook_edge_cases();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_linux_portability_tests: %d failure(s)\n", g_failures);

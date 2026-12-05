@@ -206,9 +206,10 @@ std::optional<uint64_t> find_near_rip_gap(const std::vector<ProcMapEntry>& maps,
         return std::nullopt;
 
     constexpr uint64_t min_valid_addr = 0x10000ULL;
-    const uint64_t lo_raw = (target_addr > max_distance + min_valid_addr)
-                                ? (target_addr - max_distance)
-                                : min_valid_addr;
+    const uint64_t lo_raw =
+        (target_addr > min_valid_addr && (target_addr - min_valid_addr) > max_distance)
+            ? (target_addr - max_distance)
+            : min_valid_addr;
     const uint64_t lo_bound = align_up_u64(lo_raw, page_size);
 
     const uint64_t hi_raw = (target_addr <= std::numeric_limits<uint64_t>::max() - max_distance)
@@ -219,69 +220,73 @@ std::optional<uint64_t> find_near_rip_gap(const std::vector<ProcMapEntry>& maps,
     if (hi_bound <= lo_bound || (hi_bound - lo_bound) < aligned_size)
         return std::nullopt;
 
-    std::vector<std::pair<uint64_t, uint64_t>> occupied;
-    occupied.reserve(maps.size());
-    for (const auto& entry : maps) {
-        if (entry.end <= entry.start)
-            continue;
-        if (entry.end <= lo_bound || entry.start >= hi_bound)
-            continue;
-        const uint64_t clamped_start = std::max(entry.start, lo_bound);
-        const uint64_t clamped_end = std::min(entry.end, hi_bound);
-        if (clamped_end > clamped_start)
-            occupied.emplace_back(clamped_start, clamped_end);
-    }
-
-    std::sort(occupied.begin(), occupied.end());
-
-    // Merge overlapping or adjacent intervals.
-    std::vector<std::pair<uint64_t, uint64_t>> merged;
-    merged.reserve(occupied.size());
-    for (const auto& iv : occupied) {
-        if (merged.empty() || iv.first > merged.back().second) {
-            merged.push_back(iv);
-        } else {
-            merged.back().second = std::max(merged.back().second, iv.second);
-        }
-    }
-
-    std::optional<uint64_t> best_candidate;
-    uint64_t best_distance = std::numeric_limits<uint64_t>::max();
-
-    auto consider_gap = [&](uint64_t gap_start, uint64_t gap_end) noexcept {
-        const uint64_t aligned_start = align_up_u64(gap_start, page_size);
-        const uint64_t aligned_end = align_down_u64(gap_end, page_size);
-        if (aligned_end <= aligned_start || (aligned_end - aligned_start) < aligned_size)
-            return;
-
-        const uint64_t max_start = aligned_end - aligned_size;
-        uint64_t candidate = aligned_start;
-        if (target_addr >= aligned_start && target_addr <= max_start) {
-            candidate = align_down_u64(target_addr, page_size);
-            if (candidate < aligned_start)
-                candidate = aligned_start;
-        } else if (target_addr > max_start) {
-            candidate = max_start;
+    try {
+        std::vector<std::pair<uint64_t, uint64_t>> occupied;
+        occupied.reserve(maps.size());
+        for (const auto& entry : maps) {
+            if (entry.end <= entry.start)
+                continue;
+            if (entry.end <= lo_bound || entry.start >= hi_bound)
+                continue;
+            const uint64_t clamped_start = std::max(entry.start, lo_bound);
+            const uint64_t clamped_end = std::min(entry.end, hi_bound);
+            if (clamped_end > clamped_start)
+                occupied.emplace_back(clamped_start, clamped_end);
         }
 
-        const uint64_t dist = abs_diff_u64(candidate, target_addr);
-        if (dist < best_distance) {
-            best_distance = dist;
-            best_candidate = candidate;
+        std::sort(occupied.begin(), occupied.end());
+
+        // Merge overlapping or adjacent intervals.
+        std::vector<std::pair<uint64_t, uint64_t>> merged;
+        merged.reserve(occupied.size());
+        for (const auto& iv : occupied) {
+            if (merged.empty() || iv.first > merged.back().second) {
+                merged.push_back(iv);
+            } else {
+                merged.back().second = std::max(merged.back().second, iv.second);
+            }
         }
-    };
 
-    uint64_t cursor = lo_bound;
-    for (const auto& iv : merged) {
-        if (iv.first > cursor)
-            consider_gap(cursor, iv.first);
-        if (iv.second > cursor)
-            cursor = iv.second;
+        std::optional<uint64_t> best_candidate;
+        uint64_t best_distance = std::numeric_limits<uint64_t>::max();
+
+        auto consider_gap = [&](uint64_t gap_start, uint64_t gap_end) noexcept {
+            const uint64_t aligned_start = align_up_u64(gap_start, page_size);
+            const uint64_t aligned_end = align_down_u64(gap_end, page_size);
+            if (aligned_end <= aligned_start || (aligned_end - aligned_start) < aligned_size)
+                return;
+
+            const uint64_t max_start = aligned_end - aligned_size;
+            uint64_t candidate = aligned_start;
+            if (target_addr >= aligned_start && target_addr <= max_start) {
+                candidate = align_down_u64(target_addr, page_size);
+                if (candidate < aligned_start)
+                    candidate = aligned_start;
+            } else if (target_addr > max_start) {
+                candidate = max_start;
+            }
+
+            const uint64_t dist = abs_diff_u64(candidate, target_addr);
+            if (dist < best_distance) {
+                best_distance = dist;
+                best_candidate = candidate;
+            }
+        };
+
+        uint64_t cursor = lo_bound;
+        for (const auto& iv : merged) {
+            if (iv.first > cursor)
+                consider_gap(cursor, iv.first);
+            if (iv.second > cursor)
+                cursor = iv.second;
+        }
+        if (hi_bound > cursor)
+            consider_gap(cursor, hi_bound);
+
+        return best_candidate;
+    } catch (...) {
+        return std::nullopt;
     }
-    if (hi_bound > cursor)
-        consider_gap(cursor, hi_bound);
-
-    return best_candidate;
 }
 
 LinuxInlineHook::~LinuxInlineHook() noexcept
