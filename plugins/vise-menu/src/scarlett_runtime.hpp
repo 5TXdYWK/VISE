@@ -20,8 +20,46 @@ namespace vise_menu::scarlett {
 [[nodiscard]] bool is_exec_rva(uintptr_t rva) noexcept;
 
 // ---------------------------------------------------------------------------
-// Player Wallet Cash (GTA VI 1.0.2.1 local player inventory currency item)
+// Player Currency Buckets (GTA VI 1.0.2.1 local player CInventory CURRENCY_CASH)
 // ---------------------------------------------------------------------------
+inline constexpr uint32_t kCurrencyCashHash           = 0x7C407083u; // joaat32("CURRENCY_CASH")
+inline constexpr uint32_t kPathsetPlayerCurrency      = 0x96F2DE61u; // joaat32("PATHSET_PLAYER_CURRENCY") - Wallet
+inline constexpr uint32_t kPathsetPlayerCurrencyBank  = 0x545AA73Au; // joaat32("PATHSET_PLAYER_CURRENCY_BANK") - Bank
+inline constexpr uint32_t kPathsetPlayerCurrencyStash = 0xA1768710u; // joaat32("PATHSET_PLAYER_CURRENCY_STASH") - Stash
+
+enum class CashBucket : int {
+    Wallet = 0,
+    Bank   = 1,
+    Stash  = 2,
+    Count  = 3,
+};
+
+[[nodiscard]] constexpr uint32_t cash_bucket_pathset_hash(CashBucket bucket) noexcept {
+    switch (bucket) {
+        case CashBucket::Bank:  return kPathsetPlayerCurrencyBank;
+        case CashBucket::Stash: return kPathsetPlayerCurrencyStash;
+        case CashBucket::Wallet:
+        default:                return kPathsetPlayerCurrency;
+    }
+}
+
+[[nodiscard]] constexpr const char* cash_bucket_name(CashBucket bucket) noexcept {
+    switch (bucket) {
+        case CashBucket::Bank:  return "Bank";
+        case CashBucket::Stash: return "Stash";
+        case CashBucket::Wallet:
+        default:                return "Wallet";
+    }
+}
+
+[[nodiscard]] bool read_cash_bucket(CashBucket bucket, int64_t& out_amount) noexcept;
+[[nodiscard]] bool read_cash_bucket_native(const natives::Invoker& inv,
+                                           vise::NativeHandle ped,
+                                           CashBucket bucket,
+                                           int64_t& out_amount) noexcept;
+[[nodiscard]] bool set_cash_bucket(CashBucket bucket, int64_t new_amount, int64_t& out_actual) noexcept;
+[[nodiscard]] bool add_cash_bucket(CashBucket bucket, int64_t delta, int64_t& out_actual) noexcept;
+
 [[nodiscard]] bool read_wallet_cash(int64_t& out_amount) noexcept;
 [[nodiscard]] bool set_wallet_cash(int64_t new_amount, int64_t& out_actual) noexcept;
 [[nodiscard]] bool add_wallet_cash(int64_t delta, int64_t& out_actual) noexcept;

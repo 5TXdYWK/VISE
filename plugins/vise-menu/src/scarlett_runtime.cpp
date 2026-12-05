@@ -47,8 +47,7 @@ constexpr uintptr_t kRvaWeatherTable         = 0x0AB45EB8u;
 constexpr uintptr_t kRvaWeatherFrozen        = 0x0AB461D0u;
 constexpr uintptr_t kRvaPlayerSwitchInProg   = 0x0A9515A0u;
 
-constexpr uint32_t kCashItemDefHash  = 0x96F2DE61u;
-constexpr uint32_t kCurrencyCashHash = 0x7C407083u;
+constexpr int64_t kMaxCashBalance = 999999999LL;
 
 std::atomic<uintptr_t> g_cached_base{0};
 
@@ -165,7 +164,7 @@ static_assert(offsetof(InventoryFindCtx, name_hash) == 0x0C);
 static_assert(offsetof(InventoryFindCtx, callback) == 0x50);
 static_assert(sizeof(InventoryFindCtx) == 0x60);
 
-bool seh_find_cash_item(uintptr_t base, InventoryItemLayout** out_item) noexcept {
+bool seh_find_cash_item(uintptr_t base, uint32_t pathset_hash, InventoryItemLayout** out_item) noexcept {
     *out_item = nullptr;
 #if defined(_MSC_VER)
     __try {
@@ -178,7 +177,7 @@ bool seh_find_cash_item(uintptr_t base, InventoryItemLayout** out_item) noexcept
         if (!inv) {
             return false;
         }
-        const void* def = get_item_def(kCashItemDefHash);
+        const void* def = get_item_def(pathset_hash);
         if (!def) {
             return false;
         }
@@ -458,10 +457,10 @@ bool is_exec_rva(uintptr_t rva) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// Wallet Cash
+// Player Currency Buckets (Wallet / Bank / Stash)
 // ---------------------------------------------------------------------------
 
-bool read_wallet_cash(int64_t& out_amount) noexcept {
+bool read_cash_bucket(CashBucket bucket, int64_t& out_amount) noexcept {
     out_amount = 0;
     const uintptr_t base = game_image_base();
     if (base == 0u ||
@@ -472,7 +471,7 @@ bool read_wallet_cash(int64_t& out_amount) noexcept {
         return false;
     }
     InventoryItemLayout* item = nullptr;
-    if (!seh_find_cash_item(base, &item) || item == nullptr) {
+    if (!seh_find_cash_item(base, cash_bucket_pathset_hash(bucket), &item) || item == nullptr) {
         return false;
     }
     const uintptr_t qty_addr =
@@ -480,7 +479,30 @@ bool read_wallet_cash(int64_t& out_amount) noexcept {
     return safe_read(qty_addr, out_amount);
 }
 
-bool set_wallet_cash(int64_t new_amount, int64_t& out_actual) noexcept {
+bool read_cash_bucket_native(const natives::Invoker& inv,
+                             vise::NativeHandle ped,
+                             CashBucket bucket,
+                             int64_t& out_amount) noexcept {
+    out_amount = 0;
+    if (!inv.ready() || !ped.valid()) {
+        return false;
+    }
+    const int32_t inv_id = inv.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+    if (inv_id == -1 || inv_id == 0) {
+        return false;
+    }
+    vise::NativeCall nc{};
+    nc.push_i32(inv_id);
+    nc.push_u32(kCurrencyCashHash);
+    nc.push_u32(cash_bucket_pathset_hash(bucket));
+    if (!inv.call_raw(natives::hash::INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET, nc)) {
+        return false;
+    }
+    out_amount = static_cast<int64_t>(nc.return_u64());
+    return true;
+}
+
+bool set_cash_bucket(CashBucket bucket, int64_t new_amount, int64_t& out_actual) noexcept {
     out_actual = 0;
     const uintptr_t base = game_image_base();
     if (base == 0u ||
@@ -491,10 +513,10 @@ bool set_wallet_cash(int64_t new_amount, int64_t& out_actual) noexcept {
         return false;
     }
     InventoryItemLayout* item = nullptr;
-    if (!seh_find_cash_item(base, &item) || item == nullptr) {
+    if (!seh_find_cash_item(base, cash_bucket_pathset_hash(bucket), &item) || item == nullptr) {
         return false;
     }
-    const int64_t clamped = std::clamp<int64_t>(new_amount, 0, 999999999LL);
+    const int64_t clamped = std::clamp<int64_t>(new_amount, 0, kMaxCashBalance);
     const uintptr_t qty_addr =
         reinterpret_cast<uintptr_t>(item) + offsetof(InventoryItemLayout, quantity);
     if (!safe_write(qty_addr, clamped)) {
@@ -503,13 +525,33 @@ bool set_wallet_cash(int64_t new_amount, int64_t& out_actual) noexcept {
     return safe_read(qty_addr, out_actual) && out_actual == clamped;
 }
 
-bool add_wallet_cash(int64_t delta, int64_t& out_actual) noexcept {
+bool add_cash_bucket(CashBucket bucket, int64_t delta, int64_t& out_actual) noexcept {
     int64_t current = 0;
-    if (!read_wallet_cash(current)) {
+    if (!read_cash_bucket(bucket, current)) {
         return false;
     }
-    const int64_t target = std::clamp<int64_t>(current + delta, 0, 999999999LL);
-    return set_wallet_cash(target, out_actual);
+    const int64_t clamped_current = std::clamp<int64_t>(current, 0, kMaxCashBalance);
+    int64_t target = 0;
+    if (delta > 0 && clamped_current > kMaxCashBalance - delta) {
+        target = kMaxCashBalance;
+    } else if (delta < 0 && clamped_current < -delta) {
+        target = 0;
+    } else {
+        target = std::clamp<int64_t>(clamped_current + delta, 0, kMaxCashBalance);
+    }
+    return set_cash_bucket(bucket, target, out_actual);
+}
+
+bool read_wallet_cash(int64_t& out_amount) noexcept {
+    return read_cash_bucket(CashBucket::Wallet, out_amount);
+}
+
+bool set_wallet_cash(int64_t new_amount, int64_t& out_actual) noexcept {
+    return set_cash_bucket(CashBucket::Wallet, new_amount, out_actual);
+}
+
+bool add_wallet_cash(int64_t delta, int64_t& out_actual) noexcept {
+    return add_cash_bucket(CashBucket::Wallet, delta, out_actual);
 }
 
 // ---------------------------------------------------------------------------

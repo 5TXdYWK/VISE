@@ -92,6 +92,7 @@ private:
         bool infinite_breath = false;
         bool noclip = false;
         float noclip_speed = 35.0f;
+        int cash_bucket = 0; // 0 = Wallet (0x96F2DE61), 1 = Bank (0x545AA73A), 2 = Stash (0xA1768710)
     };
 
     struct WantedState {
@@ -142,8 +143,13 @@ private:
     };
 
     struct WeaponState {
-        bool infinite_ammo = false;
-        bool explosive_ammo = false;
+        bool infinite_ammo = false;   // WEAPON::_SET_PED_INFINITE_AMMO_ALL
+        bool no_reload = false;       // WEAPON::_SET_PED_INFINITE_AMMO_CLIP
+        bool explosive_ammo = false;  // PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT (persistent bit 0)
+        bool fire_ammo = false;       // PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG (persistent bit 1)
+        bool one_hit_kill = false;    // PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE(0..18, 100.0f)
+        float damage_mult = 1.0f;     // Outgoing damage multiplier across damage types 0..18
+        int longarm_carry_limit = 2;  // INVENTORY::_SET_LONGARM_CARRY_LIMIT [2..50], default 2
         bool teleport_gun = false;
         bool explosion_gun = false;
         bool airstrike_gun = false;
@@ -408,6 +414,11 @@ private:
     bool prev_no_ragdoll_ = false;
     bool prev_inf_stamina_ = false;
     bool prev_inf_ammo_ = false;
+    bool prev_no_reload_ = false;
+    bool prev_explosive_ammo_ = false;
+    bool prev_fire_ammo_ = false;
+    bool prev_damage_mod_ = false;
+    bool longarm_limit_modified_ = false;
     bool prev_never_wanted_ = false;
     bool prev_crimes_no_stars_ = false;
     bool prev_police_ignore_ = false;

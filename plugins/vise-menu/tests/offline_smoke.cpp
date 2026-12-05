@@ -71,6 +71,10 @@ bool verify_hashes() {
     if (joaat32("DEFAULT_ANIMATED_CAMERA") != 0x397ED48Cu) return false;
     if (joaat32("uw_tc_mod") != 0x15493AEBu) return false;
     if (joaat32("PhotoMode") != 0xE1B6886Fu) return false;
+    if (joaat32("CURRENCY_CASH") != 0x7C407083u) return false;
+    if (joaat32("PATHSET_PLAYER_CURRENCY") != 0x96F2DE61u) return false;
+    if (joaat32("PATHSET_PLAYER_CURRENCY_BANK") != 0x545AA73Au) return false;
+    if (joaat32("PATHSET_PLAYER_CURRENCY_STASH") != 0xA1768710u) return false;
 
     // Standard case-insensitive MurmurHash3_x64_128 (seed 0, low 64 bits) vectors
     // cross-checked against re_vehicles_deep.json and re_ped_world_deep.json.
@@ -120,7 +124,17 @@ bool verify_hashes() {
     static_assert(IS_WEAPON_VALID == 0xA30CCB4C6C838EE9ULL);
     static_assert(HAS_PED_GOT_WEAPON == 0x770BD74372134FD0ULL);
     static_assert(SET_CURRENT_PED_WEAPON == 0xAB6883F352096D4DULL);
+    static_assert(SET_PED_INFINITE_AMMO_ALL == 0xB97496400434A90CULL);
     static_assert(SET_PED_INFINITE_AMMO_CLIP == 0x494358BE0455E1F9ULL);
+    static_assert(REMOVE_ALL_PED_WEAPONS_OF_CATEGORY == 0xB6BD7F776A5B4AECULL);
+    static_assert(SET_EXPLOSIVE_AMMO_CHEAT == 0xFC2FB742A0E6A6F3ULL);
+    static_assert(SET_FORCE_PLAYER_CHEAT_FLAG == 0x080FFE81EDA3499EULL);
+    static_assert(SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE == 0x382010F8E2E729CBULL);
+    static_assert(GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE == 0xF5F81D30CBD8EC18ULL);
+    static_assert(INVENTORY_GET_INVENTORY_ID_FROM_PED == 0x5C09919CEC2DCB5DULL);
+    static_assert(INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET == 0xF130826A5222E183ULL);
+    static_assert(SET_LONGARM_CARRY_LIMIT == 0x8534B36C6846E0EFULL);
+    static_assert(RESET_LONGARM_CARRY_LIMIT == 0xE099B0504524EC04ULL);
     static_assert(SET_NITROUS_LEVEL == 0xF8608BD96BB7A1E7ULL);
     static_assert(SET_VEHICLE_MOD_ADD == 0xF8D9720AB9633C40ULL);
     static_assert(SET_VEHICLE_MOD_REMOVE == 0xBAF45734DD937C4EULL);
