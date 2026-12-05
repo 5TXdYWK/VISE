@@ -4830,6 +4830,421 @@ void test_verified_paints_cosmetics_and_pre_swap_ux() {
     CHECK(found_save_loadout);
 }
 
+void test_round2_zones_vehicle_bodyguards_and_luau() {
+    using namespace vise_menu;
+
+    // 1. HudState zone fields + RowKind::Toggle right_text headless ImGui render check.
+    {
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(1920.0f, 1080.0f);
+        unsigned char* pixels = nullptr;
+        int w = 0, h = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+        io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+
+        MenuUi ui{};
+        MenuSettings s{};
+        s.show_telemetry_hud = true;
+        ui.set_settings(s);
+        ui.set_open(true);
+        ui.set_page_builder([](const std::string&) {
+            MenuPage p{};
+            p.id = "main";
+            p.subtitle = "ROUND 2";
+            MenuRow tog{};
+            tog.kind = RowKind::Toggle;
+            tog.label = "starter_demo.luau";
+            tog.right_text = "512 B";
+            tog.bool_val = true;
+            p.rows.push_back(std::move(tog));
+            return p;
+        });
+
+        HudState hud{};
+        hud.natives_ready = true;
+        hud.protagonist_name = "Lucia";
+        hud.zone_name = "Vice City";
+        hud.street_hash = 0x12345678u;
+        hud.on_road = true;
+        hud.player_x = 120.0f;
+        hud.player_y = -240.0f;
+        hud.player_z = 15.0f;
+        hud.clock_hour = 19;
+        hud.clock_min = 45;
+        hud.fps = 60.0f;
+
+        ImGui::NewFrame();
+        ui.render(ImGui::GetForegroundDrawList(), 1920.0f, 1080.0f, nullptr, nullptr, nullptr, hud, 0.016f);
+        ImGui::Render();
+        ImGui::DestroyContext(ctx);
+    }
+
+    // 2. LuauScriptManager::create_starter_script() + reload_all_active() confirmation toast.
+    {
+        namespace fs = std::filesystem;
+        const fs::path tmp_root = fs::temp_directory_path() / L"vise_menu_round2_luau_test";
+        std::error_code ec;
+        fs::remove_all(tmp_root, ec);
+        fs::create_directories(tmp_root, ec);
+
+        LuauScriptManager mgr(tmp_root);
+        const auto r1 = mgr.create_starter_script();
+        CHECK(r1.ok);
+        CHECK(r1.message.find("starter_demo.luau") != std::string::npos);
+
+        const auto r2 = mgr.create_starter_script();
+        CHECK(r2.ok);
+        CHECK(r2.message.find("starter_demo_2.luau") != std::string::npos);
+
+        const auto snap = mgr.scan();
+        CHECK(snap.active_count == 2u);
+        CHECK(snap.scripts.size() == 2u);
+        CHECK(snap.scripts[0].size_bytes > 0u);
+
+        const auto rel = mgr.reload_all_active();
+        CHECK(rel.ok);
+        CHECK(rel.message.find("hot-reload triggered") != std::string::npos);
+
+        fs::remove_all(tmp_root, ec);
+    }
+
+    // 3. Full mock-host ABI & menu verification for Zones/Pathfind, Vehicle Quick-Actions, and Bodyguards.
+    struct RecordedCall {
+        uint64_t hash = 0u;
+        uint32_t arg_count = 0u;
+        std::array<uint64_t, VISE_NATIVE_MAX_ARGS> args{};
+    };
+
+    struct MockR2Host {
+        vise::NativeHandle ped{0x1111222233334444ULL, 0x5555666677778888ULL};
+        vise::NativeHandle partner{0xAAAA1111BBBB2222ULL, 0xCCCC3333DDDD4444ULL};
+        vise::NativeHandle group{0x9999000011112222ULL, 0x3333444455556666ULL};
+        vise::NativeHandle veh{0xCAFE000012345678ULL, 0x876543210000FEDCULL};
+        bool partner_exists = true;
+        bool in_driver_seat = true;
+        bool flip_succeeds = true;
+        std::vector<RecordedCall> calls;
+
+        static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t VISE_CALL query_cap_fn(void*, vise_str_view_t name, int32_t* out_present) {
+            if (!out_present) return VISE_ERR_INVALID_ARG;
+            *out_present = (std::string_view(name.data, name.len) == "natives") ? 1 : 0;
+            return VISE_OK;
+        }
+        static vise_status_t VISE_CALL invoke_fn(void* ctx, uint64_t h, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<MockR2Host*>(ctx);
+            if (!st || !nc) return VISE_ERR_INVALID_ARG;
+            RecordedCall rec{};
+            rec.hash = h;
+            rec.arg_count = nc->arg_count;
+            for (uint32_t i = 0; i < nc->arg_count && i < VISE_NATIVE_MAX_ARGS; ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+            nc->return_count = 0u;
+
+            auto ret_bool = [&](bool v) { nc->returns[0] = v ? 1u : 0u; nc->return_count = 1u; };
+            auto ret_i32 = [&](int32_t v) { nc->returns[0] = static_cast<uint64_t>(static_cast<uint32_t>(v)); nc->return_count = 1u; };
+            auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+            auto ret_f32 = [&](float v) {
+                uint32_t b = 0u; std::memcpy(&b, &v, 4);
+                nc->returns[0] = b; nc->return_count = 1u;
+            };
+            auto ret_handle = [&](vise::NativeHandle hd) {
+                nc->returns[0] = hd.lo; nc->returns[1] = hd.hi; nc->return_count = 2u;
+            };
+            auto ret_vec3 = [&](float x, float y, float z) {
+                uint32_t bx = 0u, by = 0u, bz = 0u;
+                std::memcpy(&bx, &x, 4); std::memcpy(&by, &y, 4); std::memcpy(&bz, &z, 4);
+                nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                nc->returns[1] = static_cast<uint64_t>(bz);
+                nc->return_count = 2u;
+            };
+
+            switch (h) {
+                case natives::hash::GET_PLAYER_PED:
+                case natives::hash::PLAYER_PED_ID:
+                    ret_handle(st->ped);
+                    break;
+                case natives::hash::GET_PARTNER_PED:
+                    ret_handle(st->partner);
+                    break;
+                case natives::hash::DOES_ENTITY_EXIST: {
+                    const bool is_partner = (nc->arg_count >= 2u &&
+                        nc->args[0] == st->partner.lo && nc->args[1] == st->partner.hi);
+                    ret_bool(is_partner ? st->partner_exists : true);
+                    break;
+                }
+                case natives::hash::GET_VEHICLE_PED_IS_USING:
+                    ret_handle(st->veh);
+                    break;
+                case natives::hash::GET_ENTITY_COORDS:
+                    ret_vec3(250.0f, -150.0f, 18.0f);
+                    break;
+                case natives::hash::GET_ENTITY_HEADING:
+                    ret_f32(1.25f);
+                    break;
+                case natives::hash::GET_ENTITY_FORWARD_VECTOR:
+                    ret_vec3(0.0f, 1.0f, 0.0f);
+                    break;
+                case natives::hash::GET_ENTITY_VELOCITY:
+                    ret_vec3(0.0f, 5.0f, 0.0f);
+                    break;
+                case natives::hash::GET_ENTITY_MODEL:
+                    ret_u64(0x9132B1FA6B156C7CULL); // emerus
+                    break;
+                case natives::hash::GET_PED_IN_VEHICLE_SEAT:
+                    ret_handle(st->in_driver_seat ? st->ped : vise::NativeHandle{});
+                    break;
+                case natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY:
+                    ret_bool(st->flip_succeeds);
+                    break;
+                case natives::hash::HAS_NITROUS:
+                    ret_bool(true);
+                    break;
+                case natives::hash::GET_PED_MAX_HEALTH:
+                    ret_i32(250);
+                    break;
+                case natives::hash::GET_PED_MAX_ARMOUR_BODY_PART:
+                    ret_f32(50.0f);
+                    break;
+                case natives::hash::GET_PED_TOTAL_ARMOUR:
+                    ret_f32(300.0f);
+                    break;
+                case natives::hash::GET_PED_GROUP_INDEX:
+                    ret_handle(st->group);
+                    break;
+                case natives::hash::DOES_GROUP_EXIST:
+                    ret_bool(true);
+                    break;
+                case natives::hash::GET_PED_RELATIONSHIP_GROUP_HASH:
+                    ret_u64(0x6F0783F5u); // PLAYER
+                    break;
+                case natives::hash::CREATE_PED_OUTFIT:
+                    ret_u64(0xABCD1234ULL);
+                    break;
+                case natives::hash::PATH_GET_STREET_NAME_AT_COORD:
+                    if (nc->arg_count >= 4u) {
+                        auto* s = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[2]));
+                        auto* c = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[3]));
+                        if (s) *s = 0xDEADBEEFu;
+                        if (c) *c = 0x00C0FFEEu;
+                    }
+                    break;
+                case natives::hash::PATH_IS_POINT_ON_ROAD:
+                    ret_bool(true);
+                    break;
+                case natives::hash::PATH_GET_NTH_CLOSEST_NODE_ID_HDG:
+                    if (nc->arg_count >= 5u) {
+                        auto* hdg = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[3]));
+                        auto* lanes = reinterpret_cast<int32_t*>(static_cast<uintptr_t>(nc->args[4]));
+                        if (hdg) *hdg = 0.5f;
+                        if (lanes) *lanes = 2;
+                    }
+                    ret_i32(0x00020010);
+                    break;
+                case natives::hash::PATH_IS_VEHICLE_NODE_ID_VALID:
+                    ret_bool(true);
+                    break;
+                case natives::hash::PATH_GET_ROAD_NODE_SPEED_LIMIT:
+                    ret_f32(45.0f);
+                    break;
+                case natives::hash::PATH_GET_CLOSEST_VEH_NODE_HEADING:
+                    if (nc->arg_count >= 4u) {
+                        auto* out_p = reinterpret_cast<natives::AlignedVec3*>(static_cast<uintptr_t>(nc->args[2]));
+                        auto* out_h = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[3]));
+                        if (out_p) *out_p = {260.0f, -140.0f, 18.0f, 0.0f};
+                        if (out_h) *out_h = 0.75f;
+                    }
+                    ret_bool(true);
+                    break;
+                case natives::hash::PATH_GET_RANDOM_VEHICLE_NODE:
+                    if (nc->arg_count >= 8u) {
+                        auto* out_p = reinterpret_cast<natives::AlignedVec3*>(static_cast<uintptr_t>(nc->args[6]));
+                        auto* out_id = reinterpret_cast<int32_t*>(static_cast<uintptr_t>(nc->args[7]));
+                        if (out_p) *out_p = {300.0f, -100.0f, 20.0f, 0.0f};
+                        if (out_id) *out_id = 0x00010005;
+                    }
+                    ret_bool(true);
+                    break;
+                case natives::hash::IS_LOAD_SCENE_ACTIVE:
+                    ret_bool(false);
+                    break;
+                case natives::hash::LOAD_SCENE_START_SPHERE:
+                    ret_bool(true);
+                    break;
+                default:
+                    break;
+            }
+            return VISE_OK;
+        }
+    };
+
+    MockR2Host mock{};
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &MockR2Host::log_fn;
+    host.query_capability = &MockR2Host::query_cap_fn;
+    host.invoke_native = &MockR2Host::invoke_fn;
+
+    Trainer trainer{};
+    trainer.attach_host(&host);
+    trainer.on_script_tick(0.016);
+
+    auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+    auto find_last_call = [&](uint64_t h) -> const RecordedCall* {
+        for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+            if (it->hash == h) return &(*it);
+        }
+        return nullptr;
+    };
+
+    // 3a. Live HUD & Diagnostics zone/street/road telemetry.
+    const HudState hud = trainer.hud_snapshot();
+    const LiveDiagnosticsSnapshot diag = trainer.diagnostics_snapshot();
+    CHECK(!hud.zone_name.empty());
+    CHECK(hud.street_hash == 0xDEADBEEFu);
+    CHECK(hud.on_road);
+    CHECK(diag.street_hash == 0xDEADBEEFu);
+    CHECK(diag.crossing_hash == 0x00C0FFEEu);
+    CHECK(diag.on_road);
+    CHECK(approx_eq(diag.road_speed_limit_mph, 45.0f));
+
+    // 3b. World -> Zones & Pathfind + Teleport to Nearest Road + Random Nearby Road (8-cell skipped pads).
+    const MenuPage world_page = trainer.build_page("world");
+    const MenuRow* zones_sub = find_row(world_page, "Zones & Pathfind");
+    CHECK(zones_sub != nullptr && zones_sub->kind == RowKind::Submenu && zones_sub->target_menu == "world_zones");
+
+    const MenuPage zones_page = trainer.build_page("world_zones");
+    const MenuRow* tp_road = find_row(zones_page, "Teleport to Nearest Road");
+    const MenuRow* tp_rand = find_row(zones_page, "Teleport to Random Nearby Road (500m)");
+    const MenuRow* rst_zone = find_row(zones_page, "Reset Minimap Zone to WORLD");
+    const MenuRow* pm_ovr = find_row(zones_page, "Pausemap Zone Override");
+    CHECK(tp_road != nullptr && tp_rand != nullptr && rst_zone != nullptr && pm_ovr != nullptr);
+
+    const MenuPage tp_page = trainer.build_page("teleport");
+    CHECK(find_row(tp_page, "Teleport to Nearest Road") != nullptr);
+
+    mock.calls.clear();
+    tp_road->on_activate();
+    tp_rand->on_activate();
+    rst_zone->on_activate();
+    pm_ovr->on_toggle(true);
+    trainer.on_script_tick(0.016);
+
+    const auto* c_closest = find_last_call(natives::hash::PATH_GET_CLOSEST_VEH_NODE_HEADING);
+    CHECK(c_closest != nullptr && c_closest->arg_count == 5u);
+    if (c_closest) {
+        CHECK((c_closest->args[2] & 0xFu) == 0u); // alignas(16) vmovaps outPos!
+    }
+    const auto* c_rand = find_last_call(natives::hash::PATH_GET_RANDOM_VEHICLE_NODE);
+    CHECK(c_rand != nullptr && c_rand->arg_count == 8u);
+    if (c_rand) {
+        CHECK(c_rand->args[3] == 0u); // +0x18 skipped cell pad
+        CHECK(c_rand->args[5] == 0u); // +0x28 skipped cell pad
+    }
+    CHECK(find_last_call(natives::hash::MAP_RESET_MINIMAP_CURRENT_ZONE) != nullptr);
+    const auto* c_pm = find_last_call(natives::hash::MAP_SET_PAUSEMAP_ZONE_OVERRIDE);
+    CHECK(c_pm != nullptr && c_pm->arg_count == 1u && c_pm->args[0] == 1u);
+
+    // 3c. Vehicle Quick-Actions: Full Pit Stop, Flip Vehicle Upright (with fallback), Clone, Super Boost, Seat Swap.
+    const MenuPage veh_page = trainer.build_page("vehicle");
+    const MenuRow* pit_stop = find_row(veh_page, "Full Pit Stop (Repair + Wash + Refuel + Fix Wheels)");
+    const MenuRow* flip_veh = find_row(veh_page, "Flip Vehicle Upright");
+    const MenuRow* clone_veh = find_row(veh_page, "Clone Current Vehicle");
+    const MenuRow* super_boost = find_row(veh_page, "Super Boost (Launch)");
+    const MenuRow* seat_swap = find_row(veh_page, "Seat Swap (Driver / Passenger)");
+    CHECK(pit_stop != nullptr && flip_veh != nullptr && clone_veh != nullptr &&
+          super_boost != nullptr && seat_swap != nullptr);
+
+    mock.calls.clear();
+    mock.flip_succeeds = false;
+    mock.in_driver_seat = true;
+    pit_stop->on_activate();
+    flip_veh->on_activate();
+    clone_veh->on_activate();
+    super_boost->on_activate();
+    seat_swap->on_activate();
+    trainer.on_script_tick(0.016);
+
+    CHECK(find_last_call(natives::hash::SET_VEHICLE_FIXED) != nullptr);
+    CHECK(find_last_call(natives::hash::RESET_VEHICLE_WHEELS) != nullptr);
+    CHECK(find_last_call(natives::hash::SET_MUD_LEVEL_FOR_VEHICLE) != nullptr);
+    CHECK(find_last_call(natives::hash::SET_PETROL_LEVEL_FRACTION) != nullptr);
+    CHECK(find_last_call(natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY) != nullptr);
+    CHECK(find_last_call(natives::hash::SET_ENTITY_ROTATION) != nullptr); // fallback triggered
+    CHECK(find_last_call(natives::hash::SET_VEHICLE_FORWARD_SPEED) != nullptr);
+    const auto* c_warp = find_last_call(natives::hash::TASK_WARP_PED_INTO_VEHICLE);
+    CHECK(c_warp != nullptr && c_warp->arg_count == 5u && static_cast<int32_t>(c_warp->args[4]) == 0);
+
+    // 3d. Self -> Bodyguards & Companions: Recruit Partner, Spawn Async, Teleport, Heal, Formation, Stale Pruning, Dismiss.
+    const MenuPage self_page = trainer.build_page("self");
+    const MenuRow* bg_sub = find_row(self_page, "Bodyguards & Companions");
+    CHECK(bg_sub != nullptr && bg_sub->kind == RowKind::Submenu && bg_sub->target_menu == "self_bodyguards");
+
+    const MenuPage bg_page = trainer.build_page("self_bodyguards");
+    const MenuRow* recruit_row = find_row(bg_page, "Recruit Partner as Bodyguard");
+    const MenuRow* spawn_bg = find_row(bg_page, "Spawn Bodyguard (Async)");
+    const MenuRow* tp_bg = find_row(bg_page, "Teleport All Bodyguards to Me");
+    const MenuRow* heal_bg = find_row(bg_page, "Heal All Bodyguards");
+    const MenuRow* form_bg = find_row(bg_page, "Group Formation");
+    const MenuRow* dismiss_bg = find_row(bg_page, "Dismiss All Bodyguards");
+    CHECK(recruit_row != nullptr && spawn_bg != nullptr && tp_bg != nullptr &&
+          heal_bg != nullptr && form_bg != nullptr && dismiss_bg != nullptr);
+
+    mock.calls.clear();
+    recruit_row->on_activate();
+    spawn_bg->on_activate();
+    tp_bg->on_activate();
+    heal_bg->on_activate();
+    form_bg->on_choice(2);
+    trainer.on_script_tick(0.016);
+
+    constexpr uint64_t kTrapGetPlayerGroup = 0xCF9B81F4F8A39054ULL;
+    CHECK(find_last_call(kTrapGetPlayerGroup) == nullptr);
+    CHECK(find_last_call(natives::hash::GET_PED_GROUP_INDEX) != nullptr);
+    CHECK(find_last_call(natives::hash::SET_PED_AS_GROUP_MEMBER) != nullptr);
+    CHECK(find_last_call(natives::hash::BUDDY_ADD_PED) != nullptr);
+    CHECK(find_last_call(natives::hash::SET_ENABLE_BUDDY_MODE) != nullptr);
+    const auto* c_spawn_ped = find_last_call(natives::hash::CREATE_PED_OUTFIT);
+    CHECK(c_spawn_ped != nullptr && c_spawn_ped->arg_count == 13u);
+    if (c_spawn_ped) {
+        CHECK(c_spawn_ped->args[6] == 0u);  // +0x30 mandatory unread padding slot
+        CHECK(c_spawn_ped->args[12] == 0u); // +0x60 scriptResourceId = 0 (NEVER -1!)
+    }
+    const auto* c_form = find_last_call(natives::hash::SET_GROUP_FORMATION);
+    CHECK(c_form != nullptr && c_form->arg_count == 3u && static_cast<int32_t>(c_form->args[2]) == 2);
+
+    // Dismiss cleanly (partner is NOT deleted via DELETE_PED).
+    mock.calls.clear();
+    dismiss_bg->on_activate();
+    trainer.on_script_tick(0.016);
+    CHECK(find_last_call(natives::hash::REMOVE_PED_FROM_GROUP) != nullptr);
+    CHECK(find_last_call(natives::hash::DELETE_PED) == nullptr);
+
+    // Stale-handle pruning: recruit partner, then mark partner as non-existent -> Heal must safely skip without calling SET_ENTITY_HEALTH.
+    recruit_row->on_activate();
+    trainer.on_script_tick(0.016);
+    mock.partner_exists = false;
+    mock.calls.clear();
+    heal_bg->on_activate();
+    trainer.on_script_tick(0.016);
+    CHECK(find_last_call(natives::hash::SET_ENTITY_HEALTH) == nullptr);
+
+    // 3e. Luau Scripts page exposes Create Starter Script.
+    const MenuPage luau_page = trainer.build_page("luau_scripts");
+    CHECK(find_row(luau_page, "Create Starter Script") != nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -4856,6 +5271,7 @@ int main() {
     test_interactive_catalog_search_filter();
     test_loadout_presets_json_and_edge_cases();
     test_verified_paints_cosmetics_and_pre_swap_ux();
+    test_round2_zones_vehicle_bodyguards_and_luau();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

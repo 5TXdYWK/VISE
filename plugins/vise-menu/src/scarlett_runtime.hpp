@@ -348,4 +348,9 @@ inline constexpr std::array<const char*, 6> kPlatePresets = {{
 [[nodiscard]] std::vector<uint32_t> read_loaded_weather_hashes() noexcept;
 [[nodiscard]] bool read_weather_frozen_flag(uint8_t& out_frozen) noexcept;
 
+// ---------------------------------------------------------------------------
+// Ped ModelInfo Lookup (picks a guaranteed-loaded 64-bit MM3-64 ped model)
+// ---------------------------------------------------------------------------
+[[nodiscard]] uint64_t pick_loaded_ped_model_hash64(size_t pick_index = 0u) noexcept;
+
 } // namespace vise_menu::scarlett

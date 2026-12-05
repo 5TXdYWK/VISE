@@ -983,6 +983,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     apply_wanted_tick(ped);
     apply_vehicle_tick(ped, dt);
     apply_weapon_tick(ped, dt);
+    apply_bodyguards_tick(ped);
     update_hud_snapshot(ped);
 }
 
@@ -2261,6 +2262,14 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
 
 void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::string& display_name,
                                   std::optional<VehiclePreset> preset) {
+    const uint64_t mhash = natives::model_hash64(model_name);
+    begin_vehicle_spawn_by_hash(mhash, model_name, display_name, std::move(preset), false);
+}
+
+void Trainer::begin_vehicle_spawn_by_hash(uint64_t model_hash, const std::string& model_name,
+                                          const std::string& display_name,
+                                          std::optional<VehiclePreset> preset,
+                                          bool spawn_beside) {
     if (!inv_.ready()) {
         notify("Natives unavailable");
         return;
@@ -2280,10 +2289,10 @@ void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::stri
         return;
     }
 
-    const uint64_t mhash = natives::model_hash64(model_name);
-    if (!inv_.call<bool>(natives::hash::IS_MODEL_VALID, mhash) ||
-        !inv_.call<bool>(natives::hash::IS_MODEL_A_VEHICLE, mhash)) {
-        notify("Invalid vehicle model: " + model_name);
+    if (model_hash == 0u ||
+        !inv_.call<bool>(natives::hash::IS_MODEL_VALID, model_hash) ||
+        !inv_.call<bool>(natives::hash::IS_MODEL_A_VEHICLE, model_hash)) {
+        notify("Invalid vehicle model: " + (display_name.empty() ? model_name : display_name));
         return;
     }
 
@@ -2296,24 +2305,37 @@ void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::stri
         return;
     }
 
-    const float dist = cur_veh.valid() ? 9.0f : 6.0f;
+    vise::Vec3 spawn_pos{};
+    if (spawn_beside) {
+        // Offset 5.5m to the right of the current vehicle so the clone spawns cleanly alongside.
+        const float side_dist = 5.5f;
+        spawn_pos = {
+            anchor_pos.x + std::cos(hdg_rad) * side_dist,
+            anchor_pos.y + std::sin(hdg_rad) * side_dist,
+            anchor_pos.z + 0.6f,
+        };
+    } else {
+        const float dist = cur_veh.valid() ? 9.0f : 6.0f;
+        spawn_pos = {
+            anchor_pos.x - std::sin(hdg_rad) * dist,
+            anchor_pos.y + std::cos(hdg_rad) * dist,
+            anchor_pos.z + 1.0f,
+        };
+    }
+
     pending_spawn_ = {};
     pending_spawn_.phase = SpawnPhase::WaitingModel;
     pending_spawn_.model_name = model_name;
     pending_spawn_.display_name = display_name;
-    pending_spawn_.model_hash = mhash;
+    pending_spawn_.model_hash = model_hash;
     pending_spawn_.owner_ped = ped;
     pending_spawn_.spawn_heading = hdg_rad;
-    pending_spawn_.spawn_pos = {
-        anchor_pos.x - std::sin(hdg_rad) * dist,
-        anchor_pos.y + std::cos(hdg_rad) * dist,
-        anchor_pos.z + 1.0f,
-    };
+    pending_spawn_.spawn_pos = spawn_pos;
     pending_spawn_.preset_to_apply = std::move(preset);
 
-    inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
+    inv_.call<void>(natives::hash::REQUEST_MODEL, model_hash);
     inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, pending_spawn_.spawn_pos);
-    notify("Loading " + display_name + "...");
+    notify((spawn_beside ? "Cloning " : "Loading ") + display_name + "...");
 }
 
 void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
@@ -2897,6 +2919,141 @@ std::string Trainer::format_telemetry_snapshot_line() const {
     return line;
 }
 
+void Trainer::teleport_to_nearest_road(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        notify("Local player not ready");
+        return;
+    }
+    const auto target = get_move_target(ped);
+    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+    if (!finite_vec3(pos)) {
+        notify("Could not read current position");
+        return;
+    }
+
+    // Binary-verified 1.0.2.1 PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (0x34DBCCABDC3002B3):
+    //   outPos MUST be alignas(16) (vmovaps!), outHeading is in RADIANS [-pi, +pi].
+    natives::AlignedVec3 node_pos{};
+    float node_hdg_rad = 0.0f;
+    const bool found = inv_.call<bool>(
+        natives::hash::PATH_GET_CLOSEST_VEH_NODE_HEADING,
+        pos, &node_pos, &node_hdg_rad, static_cast<int32_t>(1));
+    if (!found || !finite_vec3(node_pos.to_vec3())) {
+        notify("No road node found nearby");
+        return;
+    }
+    const float safe_hdg = std::isfinite(node_hdg_rad)
+        ? node_hdg_rad
+        : inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+
+    const float dx = node_pos.x - pos.x;
+    const float dy = node_pos.y - pos.y;
+    const float dist_xy = std::sqrt(dx * dx + dy * dy);
+    if (node_pos.z > -100.0f && dist_xy < 150.0f) {
+        teleport_entity_safe(ped, {node_pos.x, node_pos.y, node_pos.z + 0.75f}, safe_hdg, true);
+        notify("Teleported to nearest road");
+    } else {
+        const float safe_z = (node_pos.z > -100.0f) ? (node_pos.z + 1.0f) : 100.0f;
+        begin_ground_sweep_teleport(ped, node_pos.x, node_pos.y, "nearest road",
+                                    safe_z, true, safe_hdg);
+    }
+}
+
+void Trainer::prune_invalid_bodyguards() {
+    if (!inv_.ready()) {
+        bodyguard_count_cached_.store(bodyguards_.size(), std::memory_order_release);
+        return;
+    }
+    bodyguards_.erase(
+        std::remove_if(bodyguards_.begin(), bodyguards_.end(),
+                       [this](const TrackedBodyguard& bg) {
+                           return !bg.handle.valid() ||
+                                  !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, bg.handle);
+                       }),
+        bodyguards_.end());
+    bodyguard_count_cached_.store(bodyguards_.size(), std::memory_order_release);
+}
+
+void Trainer::configure_bodyguard(vise::NativeHandle player_ped, vise::NativeHandle guard_ped) {
+    if (!inv_.ready() || !player_ped.valid() || !guard_ped.valid()) {
+        return;
+    }
+
+    int formation = 0;
+    bool bg_god = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        formation = std::clamp(bodyguard_cfg_.formation, 0, 4);
+        bg_god = bodyguard_cfg_.god_mode;
+    }
+
+    // Binary-verified 1.0.2.1 CPedGroup setup (NEVER call PLAYER::GET_PLAYER_GROUP!).
+    vise::NativeHandle group = inv_.call<vise::NativeHandle>(
+        natives::hash::GET_PED_GROUP_INDEX, player_ped);
+    if (!group.valid() || !inv_.call<bool>(natives::hash::DOES_GROUP_EXIST, group)) {
+        group = inv_.call<vise::NativeHandle>(natives::hash::CREATE_GROUP);
+        if (group.valid()) {
+            inv_.call<void>(natives::hash::SET_PED_AS_GROUP_LEADER, player_ped, group, true);
+        }
+    }
+
+    if (group.valid()) {
+        inv_.call<void>(natives::hash::SET_GROUP_SEPARATION_RANGE, group, 250.0f);
+        inv_.call<void>(natives::hash::SET_GROUP_FORMATION, group, static_cast<int32_t>(formation));
+        inv_.call<void>(natives::hash::SET_PED_AS_GROUP_MEMBER, guard_ped, group);
+        inv_.call<void>(natives::hash::SET_PED_CAN_TELEPORT_TO_LEADER, guard_ped, group, true);
+    }
+
+    // Match player's live relationship group (no hardcoded GTA V strings needed).
+    const uint32_t player_rel = inv_.call<uint32_t>(
+        natives::hash::GET_PED_RELATIONSHIP_GROUP_HASH, player_ped);
+    if (player_rel != 0u) {
+        inv_.call<void>(natives::hash::SET_PED_RELATIONSHIP_GROUP_HASH, guard_ped, player_rel);
+    }
+
+    // Verified 1.0.2.1 ePedScriptConfigFlags (replaces removed SET_PED_NEVER_LEAVES_GROUP).
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::NEVER_LEAVES_GROUP, true);
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::KEEP_RELATIONSHIP_GROUP_AFTER_CLEANUP, true);
+    inv_.call<void>(natives::hash::SET_PED_KEEP_TASK, guard_ped, true);
+
+    // Verified 1.0.2.1 combat attributes, ability & accuracy (100 auto-sets PerfectAccuracy).
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(6), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(7), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(43), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(107), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ABILITY, guard_ped, static_cast<int32_t>(2));
+    inv_.call<void>(natives::hash::SET_PED_ACCURACY, guard_ped, static_cast<int32_t>(100));
+
+    // GTA VI native Buddy link.
+    inv_.call<void>(natives::hash::BUDDY_ADD_PED, player_ped, guard_ped);
+    inv_.call<void>(natives::hash::SET_ENABLE_BUDDY_MODE, guard_ped, true);
+
+    if (bg_god) {
+        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, guard_ped, true);
+    }
+}
+
+void Trainer::apply_bodyguards_tick(vise::NativeHandle ped) {
+    (void)ped;
+    if (bodyguards_.empty()) {
+        bodyguard_count_cached_.store(0u, std::memory_order_release);
+        return;
+    }
+    prune_invalid_bodyguards();
+    bool bg_god = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        bg_god = bodyguard_cfg_.god_mode;
+    }
+    if (bg_god) {
+        for (const auto& bg : bodyguards_) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, bg.handle, true);
+        }
+    }
+}
+
 void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     int speedo_mode = 0;
     bool noclip_active = false;
@@ -2940,6 +3097,10 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     float engine_pct = 0.0f;
     float fuel_pct = -1.0f;
     std::string plate_text;
+    uint32_t street_hash = 0u;
+    uint32_t crossing_hash = 0u;
+    bool on_road = false;
+    float road_speed_mph = -1.0f;
     {
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         clock_h = hud_.clock_hour;
@@ -2953,8 +3114,13 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
         engine_pct = diag_.engine_health_pct;
         fuel_pct = diag_.fuel_pct;
         plate_text = diag_.license_plate_text;
+        street_hash = diag_.street_hash;
+        crossing_hash = diag_.crossing_hash;
+        on_road = diag_.on_road;
+        road_speed_mph = diag_.road_speed_limit_mph;
     }
 
+    const std::string zone_name = classify_leonida_region(pos.x, pos.y);
     const bool veh_changed = !handles_equal(veh, diag_last_veh_);
     diag_last_veh_ = veh;
 
@@ -2970,6 +3136,25 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
             natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
         radio_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_RADIO_STATION_HASH);
         protag_name = scarlett::protagonist_name_from_hash(char_hash);
+
+        // Binary-verified 1.0.2.1 PATH:: street/road telemetry.
+        street_hash = 0u;
+        crossing_hash = 0u;
+        inv_.call<void>(natives::hash::PATH_GET_STREET_NAME_AT_COORD, pos, &street_hash, &crossing_hash);
+        on_road = inv_.call<bool>(natives::hash::PATH_IS_POINT_ON_ROAD, pos);
+        road_speed_mph = -1.0f;
+        float node_hdg_rad = 0.0f;
+        int32_t num_lanes = 0;
+        const int32_t node_id = inv_.call<int32_t>(
+            natives::hash::PATH_GET_NTH_CLOSEST_NODE_ID_HDG,
+            pos, static_cast<int32_t>(1), &node_hdg_rad, &num_lanes, static_cast<int32_t>(1));
+        if (node_id != -1 && inv_.call<bool>(natives::hash::PATH_IS_VEHICLE_NODE_ID_VALID, node_id)) {
+            const float raw_mph = inv_.call<float>(
+                natives::hash::PATH_GET_ROAD_NODE_SPEED_LIMIT, node_id, true);
+            if (std::isfinite(raw_mph) && raw_mph >= 0.0f) {
+                road_speed_mph = raw_mph;
+            }
+        }
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_protagonist_hash_ = char_hash;
@@ -3019,6 +3204,9 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     hud_.noclip_active = noclip_active;
     hud_.natives_ready = true;
     hud_.protagonist_name = protag_name;
+    hud_.zone_name = zone_name;
+    hud_.street_hash = street_hash;
+    hud_.on_road = on_road;
 
     diag_.natives_ready = true;
     diag_.protagonist_hash = char_hash;
@@ -3038,6 +3226,11 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     diag_.wanted_level = wanted_lvl;
     diag_.radio_station_hash = radio_hash;
     diag_.active_luau_scripts = active_luau;
+    diag_.zone_name = zone_name;
+    diag_.street_hash = street_hash;
+    diag_.crossing_hash = crossing_hash;
+    diag_.on_road = on_road;
+    diag_.road_speed_limit_mph = road_speed_mph;
 }
 
 void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
@@ -3246,6 +3439,14 @@ void Trainer::shutdown_restore() {
     if (ext.god_mode_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
     }
+    for (const auto& bg : bodyguards_) {
+        if (bg.handle.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, bg.handle)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, bg.handle, false);
+        }
+    }
+    bodyguards_.clear();
+    bodyguard_count_cached_.store(0u, std::memory_order_release);
+    inv_.call<void>(natives::hash::MAP_SET_PAUSEMAP_ZONE_OVERRIDE, false);
     if (ext.crimes_no_stars_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.crimes_no_stars_ped)) {
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ext.crimes_no_stars_ped, false);
     }
@@ -3868,6 +4069,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "main")            return build_main_page();
     if (menu_id == "self")            return build_self_page();
     if (menu_id == "self_protagonist") return build_protagonist_page();
+    if (menu_id == "self_bodyguards") return build_bodyguards_page();
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
     if (menu_id == "veh_mods")        return build_vehicle_mods_page();
@@ -3887,6 +4089,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "tp_saved_delete") return build_saved_bookmarks_delete_page();
     if (menu_id == "camera")          return build_camera_page();
     if (menu_id == "world")           return build_world_page();
+    if (menu_id == "world_zones")     return build_world_zones_page();
     if (menu_id == "world_audio")     return build_world_audio_page();
     if (menu_id == "world_weather")   return build_weather_page();
     if (menu_id == "world_water")     return build_water_page();
@@ -3953,6 +4156,18 @@ MenuPage Trainer::build_self_page() {
             protag_row.right_text = cur_name;
         }
         p.rows.push_back(std::move(protag_row));
+    }
+
+    {
+        const std::size_t bg_count = bodyguard_count_cached_.load(std::memory_order_acquire);
+        MenuRow bg_row = make_submenu(
+            "Bodyguards & Companions",
+            "Verified 1.0.2.1 16B CPedGroup bodyguards: recruit partner, spawn, teleport, heal, formation, dismiss.",
+            "self_bodyguards");
+        if (bg_count > 0u) {
+            bg_row.right_text = std::to_string(bg_count) + " active";
+        }
+        p.rows.push_back(std::move(bg_row));
     }
 
     p.rows.push_back(make_toggle("God Mode", "Applies both player and entity invincibility.", st.god_mode,
@@ -4339,6 +4554,221 @@ MenuPage Trainer::build_protagonist_page() {
     return p;
 }
 
+MenuPage Trainer::build_bodyguards_page() {
+    BodyguardState bst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        bst = bodyguard_cfg_;
+    }
+    const std::size_t bg_count = bodyguard_count_cached_.load(std::memory_order_acquire);
+
+    MenuPage p{};
+    p.id = "self_bodyguards";
+    p.subtitle = "BODYGUARDS (" + std::to_string(bg_count) + ")";
+
+    p.rows.push_back(make_section("RECRUIT & SPAWN (1.0.2.1 VERIFIED)"));
+
+    p.rows.push_back(make_action(
+        "Recruit Partner as Bodyguard",
+        "Recruits your active partner (GET_PARTNER_PED) into your 16B CPedGroup with full combat & Buddy AI.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                prune_invalid_bodyguards();
+                const auto partner = inv_.call<vise::NativeHandle>(natives::hash::GET_PARTNER_PED);
+                if (!partner.valid() || handles_equal(partner, ped) ||
+                    !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, partner)) {
+                    notify("Partner ped unavailable");
+                    return;
+                }
+                configure_bodyguard(ped, partner);
+                bool already_tracked = false;
+                for (const auto& bg : bodyguards_) {
+                    if (handles_equal(bg.handle, partner)) {
+                        already_tracked = true;
+                        break;
+                    }
+                }
+                if (!already_tracked) {
+                    bodyguards_.push_back(TrackedBodyguard{partner, true});
+                    bodyguard_count_cached_.store(bodyguards_.size(), std::memory_order_release);
+                }
+                notify("Partner recruited as bodyguard");
+            });
+        },
+        "PARTNER"));
+
+    p.rows.push_back(make_action(
+        "Spawn Bodyguard (Async)",
+        "Enqueues PED::_CREATE_PED_OUTFIT (13-cell ABI, +0x30 pad=0, radians heading, resId=0) nearby.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                uint64_t model64 = scarlett::pick_loaded_ped_model_hash64(bodyguard_model_cursor_++);
+                if (model64 == 0u) {
+                    model64 = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, ped);
+                }
+                if (model64 == 0u) {
+                    notify("No loaded ped model available");
+                    return;
+                }
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+                const float hdg_rad = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+                const float safe_hdg = std::isfinite(hdg_rad) ? hdg_rad : 0.0f;
+                const vise::Vec3 spawn_pos{
+                    pos.x - std::sin(safe_hdg) * 3.0f,
+                    pos.y + std::cos(safe_hdg) * 3.0f,
+                    pos.z,
+                };
+                inv_.call<void>(natives::hash::REQUEST_MODEL, model64);
+                const uint64_t task_handle = inv_.call<uint64_t>(
+                    natives::hash::CREATE_PED_OUTFIT,
+                    model64,
+                    spawn_pos,
+                    safe_hdg,
+                    false,                  // +0x20 bRegisterAsNetworkObject
+                    false,                  // +0x28 bScriptHostPed
+                    uint64_t{0},            // +0x30 MANDATORY unread padding slot
+                    uint64_t{0},            // +0x38 outfitSpec lo
+                    uint64_t{0},            // +0x40 outfitSpec hi
+                    true,                   // +0x48 bApplyGroundHeightOffset
+                    uint64_t{0},            // +0x50 optionalMetaTags (nullptr)
+                    uint64_t{0},            // +0x58 callbackHandle
+                    static_cast<int32_t>(0) // +0x60 scriptResourceId = 0 (NEVER -1!)
+                );
+                if (task_handle != 0u) {
+                    notify("Async bodyguard spawn queued");
+                } else {
+                    notify("Bodyguard spawn requested");
+                }
+            });
+        },
+        "ASYNC"));
+
+    p.rows.push_back(make_section("SQUAD MANAGEMENT"));
+
+    p.rows.push_back(make_action(
+        "Teleport All Bodyguards to Me",
+        "Prunes stale handles and teleports every active bodyguard in a neat semi-circle around you.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                prune_invalid_bodyguards();
+                if (bodyguards_.empty()) {
+                    notify("No active bodyguards tracked");
+                    return;
+                }
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+                const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+                const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
+                const std::size_t n = bodyguards_.size();
+                for (std::size_t i = 0u; i < n; ++i) {
+                    const float angle = safe_hdg + (static_cast<float>(i) - static_cast<float>(n - 1u) * 0.5f) * 0.65f;
+                    const vise::Vec3 dst{
+                        pos.x - std::sin(angle) * 2.5f,
+                        pos.y + std::cos(angle) * 2.5f,
+                        pos.z + 0.25f,
+                    };
+                    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
+                                    bodyguards_[i].handle, dst, safe_hdg, false, false, 0.0f);
+                }
+                notify("Teleported " + std::to_string(n) + " bodyguard" + (n == 1u ? "" : "s") + " to you");
+            });
+        },
+        std::to_string(bg_count)));
+
+    p.rows.push_back(make_action(
+        "Heal All Bodyguards",
+        "Prunes stale handles, restores max health (7-cell ABI), 6-zone armor, and cleans blood/wetness.",
+        [this]() {
+            enqueue([this]() {
+                prune_invalid_bodyguards();
+                if (bodyguards_.empty()) {
+                    notify("No active bodyguards tracked");
+                    return;
+                }
+                for (const auto& bg : bodyguards_) {
+                    int32_t max_hp = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, bg.handle);
+                    if (max_hp < 200) max_hp = 200;
+                    inv_.call<void>(natives::hash::SET_ENTITY_HEALTH,
+                                    bg.handle, max_hp, vise::NativeHandle{}, false, false);
+                    (void)refill_ped_armour_6zone(inv_, bg.handle);
+                    inv_.call<void>(natives::hash::CLEAR_PED_BLOOD_DAMAGE, bg.handle);
+                    inv_.call<void>(natives::hash::CLEAR_PED_WETNESS, bg.handle);
+                }
+                notify("Healed " + std::to_string(bodyguards_.size()) + " bodyguard" +
+                       (bodyguards_.size() == 1u ? "" : "s"));
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Bodyguard God Mode",
+        "Keeps all tracked bodyguards invincible via SET_ENTITY_INVINCIBLE.",
+        bst.god_mode,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); bodyguard_cfg_.god_mode = v; }
+            enqueue([this, v]() {
+                prune_invalid_bodyguards();
+                for (const auto& bg : bodyguards_) {
+                    inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, bg.handle, v);
+                }
+                notify(v ? "Bodyguard God Mode ON" : "Bodyguard God Mode OFF");
+            });
+        }));
+
+    p.rows.push_back(make_choice(
+        "Group Formation",
+        "Applies verified 1.0.2.1 eFormationType to your 16B CPedGroup via SET_GROUP_FORMATION.",
+        {"Loose", "Surround Inward", "Surround Ahead", "Line Abreast", "Follow In Line"},
+        std::clamp(bst.formation, 0, 4),
+        [this](int idx) {
+            const int clamped = std::clamp(idx, 0, 4);
+            { std::lock_guard<std::mutex> lk(state_mutex_); bodyguard_cfg_.formation = clamped; }
+            enqueue([this, clamped]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                const auto grp = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_GROUP_INDEX, ped);
+                if (grp.valid() && inv_.call<bool>(natives::hash::DOES_GROUP_EXIST, grp)) {
+                    inv_.call<void>(natives::hash::SET_GROUP_FORMATION, grp, static_cast<int32_t>(clamped));
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Dismiss All Bodyguards",
+        "Detaches all tracked bodyguards safely (16B aligned DELETE_PED for spawned guards; partner kept alive).",
+        [this]() {
+            enqueue([this]() {
+                prune_invalid_bodyguards();
+                if (bodyguards_.empty()) {
+                    notify("No active bodyguards to dismiss");
+                    return;
+                }
+                const std::size_t count = bodyguards_.size();
+                for (const auto& bg : bodyguards_) {
+                    inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, bg.handle, false);
+                    inv_.call<void>(natives::hash::SET_ENABLE_BUDDY_MODE, bg.handle, false);
+                    inv_.call<void>(natives::hash::REMOVE_PED_FROM_GROUP, bg.handle);
+                    if (!bg.is_partner) {
+                        natives::AlignedHandle local(bg.handle);
+                        inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY,
+                                        bg.handle, true, true);
+                        inv_.call<void>(natives::hash::DELETE_PED, &local);
+                    }
+                }
+                bodyguards_.clear();
+                bodyguard_count_cached_.store(0u, std::memory_order_release);
+                notify("Dismissed " + std::to_string(count) + " bodyguard" + (count == 1u ? "" : "s"));
+            });
+        },
+        "CLEAR"));
+
+    return p;
+}
+
 MenuPage Trainer::build_wanted_page() {
     WantedState wst{};
     {
@@ -4451,6 +4881,134 @@ MenuPage Trainer::build_vehicle_page() {
     MenuPage p{};
     p.id = "vehicle";
     p.subtitle = "VEHICLE MENU";
+
+    p.rows.push_back(make_section("QUICK ACTIONS"));
+
+    p.rows.push_back(make_action(
+        "Full Pit Stop (Repair + Wash + Refuel + Fix Wheels)",
+        "One-click full service: repairs chassis & all 8 tyres, resets wheels, deep-washes dirt/mud, refills fuel & nitrous.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.dirt_level = 0.0f;
+                vehicle_.interior_dirt_level = 0.0f;
+                vehicle_.mud_level = 0.0f;
+                vehicle_.engine_health = 1.0f;
+            }
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                repair_vehicle_full(inv_, veh);
+                inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, veh, static_cast<int32_t>(6));
+                inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, veh, static_cast<int32_t>(7));
+                inv_.call<void>(natives::hash::RESET_VEHICLE_WHEELS, veh, true);
+                inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, 0.0f);
+                inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, veh, 0.0f);
+                inv_.call<void>(natives::hash::SET_MUD_LEVEL_FOR_VEHICLE, veh, 0.0f);
+                inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, veh);
+                refill_vehicle_nitrous_and_fuel(inv_, veh);
+                notify("Full Pit Stop complete (Repaired, Washed, Refueled, Wheels Fixed)");
+            });
+        },
+        "COMBO"));
+
+    p.rows.push_back(make_action(
+        "Flip Vehicle Upright",
+        "Rights overturned vehicle via 5-cell SET_VEHICLE_ON_GROUND_PROPERLY with heading-safe rotation fallback.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const bool ok = inv_.call<bool>(
+                    natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY, veh, false, static_cast<int32_t>(0), false);
+                if (!ok) {
+                    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, veh);
+                    const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
+                    inv_.call<void>(natives::hash::SET_ENTITY_ROTATION,
+                                    veh, vise::Vec3{0.0f, 0.0f, safe_hdg}, static_cast<int32_t>(2), true);
+                }
+                notify("Vehicle flipped upright");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Clone Current Vehicle",
+        "Reads your current vehicle's 64-bit model hash (GET_ENTITY_MODEL) and spawns a fresh copy beside you.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const uint64_t mhash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
+                if (mhash == 0u) { notify("Could not read vehicle model"); return; }
+                std::string model_name;
+                std::string disp = lookup_vehicle_display_name(mhash);
+                for (const auto& entry : kVehicleCatalog) {
+                    if (entry.expected_mm3_lo64 == mhash) {
+                        model_name = entry.model;
+                        break;
+                    }
+                }
+                if (disp.empty()) {
+                    char buf[32]{};
+                    std::snprintf(buf, sizeof(buf), "0x%016llX", static_cast<unsigned long long>(mhash));
+                    disp = buf;
+                }
+                if (model_name.empty()) {
+                    model_name = disp;
+                }
+                begin_vehicle_spawn_by_hash(mhash, model_name, disp, std::nullopt, true);
+            });
+        },
+        "CLONE"));
+
+    p.rows.push_back(make_action(
+        "Super Boost (Launch)",
+        "Fires a high-impulse forward launch (+45 m/s) along vehicle heading.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, veh);
+                auto vel = get_entity_root_velocity(inv_, veh);
+                if (!finite_vec3(fwd) || !finite_vec3(vel)) return;
+                const float flen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+                if (flen < 0.001f) return;
+                vel.x += (fwd.x / flen) * 45.0f;
+                vel.y += (fwd.y / flen) * 45.0f;
+                vel.z += (fwd.z / flen) * 45.0f + 3.5f;
+                const float spd = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+                constexpr float kMaxLaunchSpeed = 160.0f;
+                float target_spd = spd;
+                if (spd > kMaxLaunchSpeed && spd > 0.001f) {
+                    const float sc = kMaxLaunchSpeed / spd;
+                    vel.x *= sc; vel.y *= sc; vel.z *= sc;
+                    target_spd = kMaxLaunchSpeed;
+                }
+                inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, veh, target_spd, false);
+                inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, veh, vel);
+                notify("Super Boost launched!");
+            });
+        },
+        "LAUNCH"));
+
+    p.rows.push_back(make_action(
+        "Seat Swap (Driver / Passenger)",
+        "Swaps cleanly between driver (-1) and front passenger (0) seat via GET_PED_IN_VEHICLE_SEAT + TASK_WARP.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                const auto veh = get_player_vehicle(ped);
+                if (!ped.valid() || !veh.valid()) { notify("Not in a vehicle"); return; }
+                const auto driver = inv_.call<vise::NativeHandle>(
+                    natives::hash::GET_PED_IN_VEHICLE_SEAT, veh, static_cast<int32_t>(-1));
+                const int32_t next_seat = handles_equal(driver, ped) ? 0 : -1;
+                inv_.call<void>(natives::hash::TASK_WARP_PED_INTO_VEHICLE, ped, veh, next_seat);
+                notify(next_seat == -1 ? "Swapped to Driver seat" : "Swapped to Passenger seat");
+            });
+        },
+        "SWAP"));
+
+    p.rows.push_back(make_section("SPAWNER & GARAGE"));
 
     p.rows.push_back(make_submenu("Vehicle Spawner",
         "Spawn all " + std::to_string(kVehicleCatalog.size()) + " verified GTA VI 1.0.2.1 vehicles across " +
@@ -6108,6 +6666,17 @@ MenuPage Trainer::build_teleport_page() {
     p.rows.push_back(make_action("Teleport to Waypoint", "Streams collision & probes ground to your map waypoint (Hotkey: F6).",
         [this]() { trigger_quick_waypoint(); }, "F6"));
 
+    p.rows.push_back(make_action("Teleport to Nearest Road",
+        "Finds the closest road node via PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (16B aligned, radians) and warps cleanly.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                teleport_to_nearest_road(ped);
+            });
+        },
+        "ROAD"));
+
     p.rows.push_back(make_submenu("Quick Teleport Presets",
         "Verified 1.0.2.1 Leonida coordinates, sky overlooks, and cardinal hops.", "tp_presets"));
 
@@ -6570,6 +7139,7 @@ MenuPage Trainer::build_world_page() {
     p.id = "world";
     p.subtitle = "WORLD & TIME";
 
+    p.rows.push_back(make_submenu("Zones & Pathfind",       "Live Leonida area/street hash, road warps, minimap zone & density.", "world_zones"));
     p.rows.push_back(make_submenu("Weather",                "Apply live loaded weather types via SET_CURR_WEATHER_STATE.",   "world_weather"));
     p.rows.push_back(make_submenu("Time",                   "Jump to time presets, step hours, pause, or scale clock speed.",  "world_time"));
     p.rows.push_back(make_submenu("Ocean & Water",          "Beaufort waves (-1..12), Flood Leonida (-10..+100m), wave calm.", "world_water"));
@@ -6652,6 +7222,208 @@ MenuPage Trainer::build_world_page() {
             });
         },
         format_explosion_tag_label(exp_tag)));
+
+    return p;
+}
+
+MenuPage Trainer::build_world_zones_page() {
+    const LiveDiagnosticsSnapshot d = diagnostics_snapshot();
+    WorldState wst{};
+    PopulationState pst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        wst = world_;
+        pst = pop_;
+    }
+
+    const std::string area_label = d.zone_name.empty()
+        ? std::string(classify_leonida_region(d.player_x, d.player_y))
+        : d.zone_name;
+
+    char street_buf[32]{};
+    if (d.street_hash != 0u) {
+        std::snprintf(street_buf, sizeof(street_buf), "0x%08X", d.street_hash);
+    } else {
+        std::snprintf(street_buf, sizeof(street_buf), "None");
+    }
+
+    char cross_buf[32]{};
+    if (d.crossing_hash != 0u) {
+        std::snprintf(cross_buf, sizeof(cross_buf), "0x%08X", d.crossing_hash);
+    } else {
+        std::snprintf(cross_buf, sizeof(cross_buf), "None");
+    }
+
+    char spd_lim_buf[32]{};
+    if (d.road_speed_limit_mph >= 0.0f && std::isfinite(d.road_speed_limit_mph)) {
+        std::snprintf(spd_lim_buf, sizeof(spd_lim_buf), "%.0f MPH",
+                      static_cast<double>(d.road_speed_limit_mph));
+    } else {
+        std::snprintf(spd_lim_buf, sizeof(spd_lim_buf), "N/A");
+    }
+
+    MenuPage p{};
+    p.id = "world_zones";
+    p.subtitle = "ZONES & PATHFIND";
+
+    p.rows.push_back(make_section("LIVE LOCATION & ROAD TELEMETRY"));
+    p.rows.push_back(make_action(
+        "Current Area / Region",
+        "Live Leonida sector derived from verified 1.0.2.1 coordinate bounds.",
+        {},
+        area_label));
+    p.rows.push_back(make_action(
+        "Current Street Hash",
+        "Live JOAAT32 street hash from PATH::GET_STREET_NAME_AT_COORD (0x4B3E1B3FD14BEF8D).",
+        {},
+        street_buf));
+    p.rows.push_back(make_action(
+        "Crossing Road Hash",
+        "Live JOAAT32 crossing street hash from PATH::GET_STREET_NAME_AT_COORD.",
+        {},
+        cross_buf));
+    p.rows.push_back(make_action(
+        "On Road / Speed Limit",
+        "Live PATH::IS_POINT_ON_ROAD + PATH::_GET_ROAD_NODE_SPEED_LIMIT readout.",
+        {},
+        std::string(d.on_road ? "On Road | " : "Off Road | ") + spd_lim_buf));
+
+    p.rows.push_back(make_section("ROAD & PATHFIND UTILITIES"));
+    p.rows.push_back(make_action(
+        "Teleport to Nearest Road",
+        "Warps cleanly to the closest vehicle node via PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                teleport_to_nearest_road(ped);
+            });
+        },
+        "ROAD"));
+
+    p.rows.push_back(make_action(
+        "Teleport to Safe Sidewalk",
+        "Queries PATH::GET_SAFE_COORD_FOR_PED (navmesh within 25m) and warps you to safe ground.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                const auto target = get_move_target(ped);
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+                const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+                natives::AlignedVec3 safe_pos{};
+                const bool ok = inv_.call<bool>(
+                    natives::hash::PATH_GET_SAFE_COORD_FOR_PED,
+                    pos, true, &safe_pos, static_cast<int32_t>(16));
+                if (!ok || !finite_vec3(safe_pos.to_vec3())) {
+                    notify("No safe ped coord found nearby");
+                    return;
+                }
+                teleport_entity_safe(ped, {safe_pos.x, safe_pos.y, safe_pos.z + 0.5f},
+                                     std::isfinite(hdg) ? hdg : 0.0f, true);
+                notify("Teleported to safe sidewalk");
+            });
+        },
+        "SAFE"));
+
+    p.rows.push_back(make_action(
+        "Teleport to Random Nearby Road (500m)",
+        "Calls 8-cell PATH::GET_RANDOM_VEHICLE_NODE (+0x18/+0x28 padded 0) and streams you there.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) { notify("Local player not ready"); return; }
+                const auto target = get_move_target(ped);
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+                natives::AlignedVec3 rand_pos{};
+                int32_t node_id = 0;
+                // Binary-verified 1.0.2.1 8-cell ABI: +0x18 (cell 3) and +0x28 (cell 5) are skipped!
+                const bool ok = inv_.call<bool>(
+                    natives::hash::PATH_GET_RANDOM_VEHICLE_NODE,
+                    pos, 500.0f, uint64_t{0}, true, uint64_t{0}, &rand_pos, &node_id);
+                if (!ok || !finite_vec3(rand_pos.to_vec3())) {
+                    notify("No random road node found within 500m");
+                    return;
+                }
+                const float safe_z = (rand_pos.z > -100.0f) ? (rand_pos.z + 1.0f) : 100.0f;
+                begin_ground_sweep_teleport(ped, rand_pos.x, rand_pos.y, "random road", safe_z, true);
+            });
+        },
+        "500m"));
+
+    p.rows.push_back(make_section("MAP ZONE & QUICK POPULATION"));
+    p.rows.push_back(make_action(
+        "Reset Minimap Zone to WORLD",
+        "Calls MAP::_RESET_MINIMAP_CURRENT_ZONE (0xA880E58B7A250B3F -> JOAAT32(\"WORLD\") 0x9099ABE4).",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::MAP_RESET_MINIMAP_CURRENT_ZONE);
+                notify("Minimap zone reset to WORLD");
+            });
+        },
+        "WORLD"));
+
+    p.rows.push_back(make_toggle(
+        "Pausemap Zone Override",
+        "Toggles MAP::_SET_PAUSEMAP_ZONE_OVERRIDE_ACTIVE (0x93987664031AED3F).",
+        wst.pausemap_zone_override,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.pausemap_zone_override = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::MAP_SET_PAUSEMAP_ZONE_OVERRIDE, v);
+                notify(v ? "Pausemap Zone Override ON" : "Pausemap Zone Override OFF");
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Ghost Town Mode (0x Traffic & Peds)",
+        "Quick toggle for 0.0x traffic & ped density + ambient sweep.",
+        pst.ghost_town,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); pop_.ghost_town = v; }
+            enqueue([this, v]() {
+                if (v) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 0.0f);
+                    last_veh_density_cap_ = 0.0f;
+                    inv_.call<void>(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
+                    inv_.call<void>(natives::hash::CLEAR_ALL_PED_POPULATION, true, true, true);
+                    notify("Ghost Town Mode ON (0x Traffic & Peds)");
+                } else {
+                    float restore_cap = 1.0f;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        restore_cap = std::max({1.0f,
+                                                sanitize_density_mult(pop_.traffic_density),
+                                                sanitize_density_mult(pop_.parked_density)});
+                    }
+                    inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, restore_cap);
+                    last_veh_density_cap_ = restore_cap;
+                    notify("Ghost Town Mode OFF");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Traffic Density Multiplier",
+        "Ambient vehicle traffic density (0.0x..3.0x; raises persistent cap when > 1.0x).",
+        sanitize_density_mult(pst.traffic_density), kMinDensityMult, kMaxDensityMult, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = sanitize_density_mult(v);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.traffic_density = clamped;
+            if (clamped > 0.0f) pop_.ghost_town = false;
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Ped Crowd Density Multiplier",
+        "Ambient pedestrian density (0.0x..3.0x unclamped via SET_PED_DENSITY_MULTIPLIER_THIS_FRAME).",
+        sanitize_density_mult(pst.ped_density), kMinDensityMult, kMaxDensityMult, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = sanitize_density_mult(v);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.ped_density = clamped;
+            if (clamped > 0.0f) pop_.ghost_town = false;
+        }));
 
     return p;
 }
@@ -7508,6 +8280,21 @@ MenuPage Trainer::build_luau_scripts_page() {
         },
         std::to_string(snap.active_count) + " active"));
 
+    p.rows.push_back(make_action(
+        "Create Starter Script",
+        "Generates a clean starter_demo.luau template inside scripts/ ready for live hot-reload.",
+        [this]() {
+            LuauScriptManager mgr_copy;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                mgr_copy = luau_mgr_;
+            }
+            const auto res = mgr_copy.create_starter_script();
+            (void)luau_snapshot(true);
+            notify(res.message);
+        },
+        "NEW"));
+
     if (!snap.examples.empty()) {
         MenuRow ex_row = make_submenu(
             "Import / Install Example Mod",
@@ -7592,6 +8379,7 @@ MenuPage Trainer::build_luau_scripts_page() {
                 (void)luau_snapshot(true);
                 notify(res.message);
             });
+        row.right_text = format_script_size(entry.size_bytes) + (entry.oversized ? "!" : "");
         row.on_secondary = [this, fname, was_active]() {
             if (!was_active) {
                 notify("Enable " + fname + " first to hot-reload");
@@ -7856,6 +8644,33 @@ MenuPage Trainer::build_live_diagnostics_page() {
         "Map sector derived from verified 1.0.2.1 Leonida coordinate bounds.",
         {},
         region));
+    {
+        char st_buf[48]{};
+        if (d.street_hash != 0u) {
+            std::snprintf(st_buf, sizeof(st_buf), "0x%08X", d.street_hash);
+        } else {
+            std::snprintf(st_buf, sizeof(st_buf), "None");
+        }
+        p.rows.push_back(make_action(
+            "Street Hash",
+            "Live JOAAT32 street hash via PATH::GET_STREET_NAME_AT_COORD (0x4B3E1B3FD14BEF8D).",
+            {},
+            st_buf));
+
+        char road_buf[48]{};
+        if (d.road_speed_limit_mph >= 0.0f && std::isfinite(d.road_speed_limit_mph)) {
+            std::snprintf(road_buf, sizeof(road_buf), "%s | %.0f MPH",
+                          d.on_road ? "On Road" : "Off Road",
+                          static_cast<double>(d.road_speed_limit_mph));
+        } else {
+            std::snprintf(road_buf, sizeof(road_buf), "%s", d.on_road ? "On Road" : "Off Road");
+        }
+        p.rows.push_back(make_action(
+            "Road / Speed Limit",
+            "Live PATH::IS_POINT_ON_ROAD + PATH::_GET_ROAD_NODE_SPEED_LIMIT status.",
+            {},
+            road_buf));
+    }
 
     p.rows.push_back(make_section("CURRENT VEHICLE"));
     p.rows.push_back(make_action("Vehicle Model Hash", veh_model_desc, {}, veh_model_right));

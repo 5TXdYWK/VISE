@@ -107,6 +107,31 @@ inline constexpr uint64_t SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE = 0x382010F8E2E729
 inline constexpr uint64_t GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE = 0xF5F81D30CBD8EC18ULL; // (Ped, i32 0..18) -> f32 (3 -> 1, OUTGOING)
 inline constexpr uint64_t CREATE_GRAVITY_WELL                = 0xCF8DF71A16CBEA4CULL; // (i32, Entity, 6x f32, b) -> i32 (10 -> 1)
 
+// Binary-verified 1.0.2.1 Ped Spawning, Bodyguards, Groups, Relationships & Combat
+// NOTE: PED::_CREATE_PED_OUTFIT takes 13 cells with UNREAD padding at +0x30 (cell 6),
+//       heading in RADIANS (-pi, +pi], 64-bit MM3-64 modelHash, and scriptResourceId = 0 (NEVER -1!).
+// NOTE: PED::DELETE_PED zeroes 16 bytes at *pPedGuid via vmovups — always pass alignas(16) AlignedHandle*.
+// NOTE: NEVER use PLAYER::GET_PLAYER_GROUP (0xCF9B81F4F8A39054) — it returns an interaction int32, NOT CPedGroup!
+inline constexpr uint64_t CREATE_PED_OUTFIT                  = 0xC3A8018F37C83A00ULL; // (u64 model64, Vec3, f32 rad, b, b, u64 pad0, u64, u64, b, u64, u64, i32 resId=0) -> u64 (13 -> 1)
+inline constexpr uint64_t DELETE_PED                         = 0x066C9A3A33F10EBFULL; // (AlignedHandle*) -> void (1 -> 0, zeroes 16B!)
+inline constexpr uint64_t GET_PED_GROUP_INDEX                = 0x4B18598A0E9D1ECCULL; // (Ped) -> PedGroup (2 -> 2)
+inline constexpr uint64_t CREATE_GROUP                       = 0xF011E5C26FC8F141ULL; // () -> PedGroup (0 -> 2)
+inline constexpr uint64_t DOES_GROUP_EXIST                   = 0x060BF4418394F3DDULL; // (PedGroup) -> b (2 -> 1)
+inline constexpr uint64_t SET_PED_AS_GROUP_LEADER            = 0xAB9A0431D587E69FULL; // (Ped, PedGroup, b forceReplace) -> void (5 -> 0)
+inline constexpr uint64_t SET_PED_AS_GROUP_MEMBER            = 0x9A24CE4A60CB7F01ULL; // (Ped, PedGroup) -> void (4 -> 0, up to 19 members)
+inline constexpr uint64_t REMOVE_PED_FROM_GROUP              = 0x04EB943D128BFF80ULL; // (Ped) -> void (2 -> 0)
+inline constexpr uint64_t SET_GROUP_FORMATION                = 0x508173E131D0A03CULL; // (PedGroup, i32 0..16) -> void (3 -> 0)
+inline constexpr uint64_t SET_GROUP_SEPARATION_RANGE         = 0x73011B1BBEFD387AULL; // (PedGroup, f32 meters) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_CAN_TELEPORT_TO_LEADER     = 0x4C0DB9B8D1D0BDBFULL; // (Ped, PedGroup, b) -> void (5 -> 0)
+inline constexpr uint64_t SET_PED_KEEP_TASK                  = 0xF043FD1068E2C789ULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t GET_PED_RELATIONSHIP_GROUP_HASH    = 0x9D26A0FB82422FB7ULL; // (Ped) -> u32 (2 -> 1)
+inline constexpr uint64_t SET_PED_RELATIONSHIP_GROUP_HASH    = 0x7D62226D37F58B53ULL; // (Ped, u32) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_COMBAT_ATTRIBUTES          = 0xF86A1FE660886B8CULL; // (Ped, i32 attr, b) -> void (4 -> 0)
+inline constexpr uint64_t SET_PED_COMBAT_ABILITY             = 0xC94D0257389DD3F2ULL; // (Ped, i32 0..3) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_ACCURACY                   = 0xE2B62149851047A3ULL; // (Ped, i32 0..100) -> void (3 -> 0)
+inline constexpr uint64_t BUDDY_ADD_PED                      = 0xCB3636BCC4F7AAC1ULL; // (Ped owner, Ped buddy) -> void (4 -> 0)
+inline constexpr uint64_t SET_ENABLE_BUDDY_MODE              = 0xBF113FA5B6CEF325ULL; // (Ped, b) -> void (3 -> 0)
+
 // Vehicle (binary-verified GTA VI Xbox Series 1.0.2.1 VEHICLE:: ABI)
 inline constexpr uint64_t SET_VEHICLE_FIXED                  = 0x562E51A9867EED7DULL; // (Vehicle) -> void (2 -> 0)
 inline constexpr uint64_t IS_VEHICLE_TYRE_BURST              = 0x0522993D57192214ULL; // (Vehicle, i32 0..7, b) -> b (4 -> 1)
@@ -337,16 +362,38 @@ inline constexpr uint64_t ADD_FISHING_HOTSPOT                = 0x0DFE90FD03F2141
 inline constexpr uint64_t REMOVE_FISHING_HOTSPOT             = 0x0DFE70EE03F21411ULL; // (i32) -> void (1 -> 0)
 inline constexpr uint64_t RESET_FISHING_HOTSPOTS             = 0x0E67C0FE03F21411ULL; // () -> void (0 -> 0)
 
+// Zones & Pathfinding (binary-verified 1.0.2.1 MAP:: / MISC:: / PATH:: natives)
+// NOTE: Classic ZONE:: namespace is 100% removed in 1.0.2.1.
+// NOTE: GET_CLOSEST_VEHICLE_NODE_WITH_HEADING & GET_NTH_CLOSEST_VEHICLE_NODE_ID_WITH_HEADING
+//       output heading in RADIANS, and outPos MUST be alignas(16) AlignedVec3* (vmovaps!).
+// NOTE: GET_RANDOM_VEHICLE_NODE takes 8 cells with UNREAD skipped cells at +0x18 (cell 3) and +0x28 (cell 5)!
+inline constexpr uint64_t MAP_SET_CURRENT_MAP_ZONE           = 0x439336FF59A81362ULL; // (u32 zoneHash) -> void (1 -> 0)
+inline constexpr uint64_t MAP_RESET_MINIMAP_CURRENT_ZONE     = 0xA880E58B7A250B3FULL; // () -> void (0 -> 0, resets to JOAAT32("WORLD") 0x9099ABE4)
+inline constexpr uint64_t MAP_SET_PAUSEMAP_ZONE_OVERRIDE     = 0x93987664031AED3FULL; // (b) -> void (1 -> 0)
+inline constexpr uint64_t TRY_GET_LOCATION_ZONE_CATEGORY     = 0xCD925ECB4523357FULL; // (u32 zoneHash, u8*) -> b (2 -> 1)
+inline constexpr uint64_t TRY_GET_LOCATION_ZONE_FLAGS        = 0x0272DACEE5EA99ADULL; // (u32 zoneHash, u8*) -> b (2 -> 1)
+inline constexpr uint64_t PATH_GET_STREET_NAME_AT_COORD      = 0x4B3E1B3FD14BEF8DULL; // (Vec3, u32* streetHash, u32* crossingHash) -> void (4 -> 0)
+inline constexpr uint64_t PATH_GET_CLOSEST_VEH_NODE_HEADING  = 0x34DBCCABDC3002B3ULL; // (Vec3, AlignedVec3*, f32* rad, i32 flags) -> b (5 -> 1)
+inline constexpr uint64_t PATH_GET_NTH_CLOSEST_NODE_ID_HDG   = 0x58088992BEEB1557ULL; // (Vec3, i32 nth, f32* rad, i32* lanes, i32 flags) -> i32 (6 -> 1)
+inline constexpr uint64_t PATH_GET_SAFE_COORD_FOR_PED        = 0x75BE663549E37178ULL; // (Vec3, b onGround, AlignedVec3*, i32 flags) -> b (5 -> 1)
+inline constexpr uint64_t PATH_GET_RANDOM_VEHICLE_NODE       = 0xBF48C5826C1F247BULL; // (Vec3, f32 rad, u64 pad0, b avoidDeadEnds, u64 pad0, AlignedVec3*, i32*) -> b (8 -> 1)
+inline constexpr uint64_t PATH_IS_POINT_ON_ROAD              = 0x03AC94F6EDA40B54ULL; // (Vec3) -> b (2 -> 1)
+inline constexpr uint64_t PATH_IS_VEHICLE_NODE_ID_VALID      = 0x0B0F4C34A7D65FD5ULL; // (i32 nodeId) -> b (1 -> 1)
+inline constexpr uint64_t PATH_GET_ROAD_NODE_SPEED_LIMIT     = 0x59394921903842F9ULL; // (i32 nodeId, b inMph) -> f32 (2 -> 1; -1.0f invalid)
+inline constexpr uint64_t PATH_GET_APPROX_HEIGHT_FOR_POINT   = 0x12754704D63DB404ULL; // (f32 x, f32 y) -> f32 (2 -> 1, UNPACKED floats!)
+
 } // namespace hash
 
 // Binary-verified GTA VI Xbox Series 1.0.2.1 ePedScriptConfigFlags (0..1115, .data:0x06DD5BB0).
 // NEVER pass GTA V ped config flag IDs — flag IDs were renumbered (and some inverted) in 1.0.2.1.
 namespace ped_config_flag {
-inline constexpr int32_t DISABLE_EXIT_THROUGH_WINDSCREEN      = 6;   // PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON (inverted vs GTA V 32)
-inline constexpr int32_t PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT = 51;  // PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V)
-inline constexpr int32_t NO_CRITICAL_HITS                     = 209; // PCF_NoCriticalHits (0xC897B948, replaces removed SET_PED_SUFFERS_CRITICAL_HITS)
-inline constexpr int32_t DROWNS_IN_WATER                      = 211; // PCF_DrownsInWater (0xBFDE5149, false = never drown, true = default)
-inline constexpr int32_t INFINITE_STAMINA                     = 540; // PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina)
+inline constexpr int32_t DISABLE_EXIT_THROUGH_WINDSCREEN       = 6;   // PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON (inverted vs GTA V 32)
+inline constexpr int32_t KEEP_RELATIONSHIP_GROUP_AFTER_CLEANUP = 31;  // PCF_KeepRelationshipGroupAfterCleanUp (bodyguards)
+inline constexpr int32_t PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT  = 51;  // PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V)
+inline constexpr int32_t NO_CRITICAL_HITS                      = 209; // PCF_NoCriticalHits (0xC897B948, replaces removed SET_PED_SUFFERS_CRITICAL_HITS)
+inline constexpr int32_t DROWNS_IN_WATER                       = 211; // PCF_DrownsInWater (0xBFDE5149, false = never drown, true = default)
+inline constexpr int32_t NEVER_LEAVES_GROUP                    = 222; // PCF_NeverLeavesGroup (0xB0EEFEF6, replaces removed SET_PED_NEVER_LEAVES_GROUP)
+inline constexpr int32_t INFINITE_STAMINA                      = 540; // PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina)
 } // namespace ped_config_flag
 
 // Case-insensitive 32-bit Jenkins One-At-A-Time hash (weather & weaponspec_* keys).
@@ -445,7 +492,7 @@ inline constexpr int32_t INFINITE_STAMINA                     = 540; // PCF_Infi
 }
 
 // 16-byte aligned vector buffer required by native out-pointers that store via vmovaps
-// (such as GET_SHAPE_TEST_RESULT and GET_GROUND_Z_AND_NORMAL).
+// (such as GET_SHAPE_TEST_RESULT, GET_GROUND_Z_AND_NORMAL, and PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING).
 struct alignas(16) AlignedVec3 {
     float x = 0.0f;
     float y = 0.0f;
@@ -456,6 +503,19 @@ struct alignas(16) AlignedVec3 {
 };
 static_assert(alignof(AlignedVec3) == 16 && sizeof(AlignedVec3) == 16,
               "AlignedVec3 must be 16-byte aligned for native vmovaps out-pointers");
+
+// 16-byte aligned handle buffer required by PED::DELETE_PED / ENTITY::DELETE_ENTITY
+// which zero 16 bytes via vmovups xmmword ptr [rsi], xmm0.
+struct alignas(16) AlignedHandle {
+    uint64_t lo = 0u;
+    uint64_t hi = 0u;
+
+    AlignedHandle() = default;
+    explicit AlignedHandle(vise::NativeHandle h) noexcept : lo(h.lo), hi(h.hi) {}
+    [[nodiscard]] vise::NativeHandle to_handle() const noexcept { return {lo, hi}; }
+};
+static_assert(alignof(AlignedHandle) == 16 && sizeof(AlignedHandle) == 16,
+              "AlignedHandle must be 16-byte aligned for 16B DELETE_PED zeroing");
 
 class Invoker {
 public:

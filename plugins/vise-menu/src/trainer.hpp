@@ -52,6 +52,11 @@ struct LiveDiagnosticsSnapshot {
     int wanted_level = 0;
     uint32_t radio_station_hash = 0u;
     std::size_t active_luau_scripts = 0u;
+    std::string zone_name;          // Live Leonida region / area name
+    uint32_t street_hash = 0u;      // Live PATH::GET_STREET_NAME_AT_COORD street hash
+    uint32_t crossing_hash = 0u;    // Live PATH::GET_STREET_NAME_AT_COORD crossing hash
+    bool on_road = false;           // Live PATH::IS_POINT_ON_ROAD
+    float road_speed_limit_mph = -1.0f; // Live PATH::_GET_ROAD_NODE_SPEED_LIMIT (MPH, < 0 unavailable)
 };
 
 // Clean-room GTA VI 1.0.2.1 trainer engine.
@@ -214,9 +219,20 @@ private:
         float time_scale = 1.0f;
         float clock_speed_mult = 1.0f;
         bool blackout = false;
+        bool pausemap_zone_override = false;
         int beaufort_scale = -1; // -1 = Auto, 0 = Glassy Calm .. 12 = Hurricane
         float water_height_offset = 0.0f;
         float wave_height_scaler = 1.0f;
+    };
+
+    struct BodyguardState {
+        bool god_mode = false;
+        int formation = 0; // 0=Loose, 1=Surround Inward, 2=Surround Ahead, 3=Line Abreast, 4=Follow In Line
+    };
+
+    struct TrackedBodyguard {
+        vise::NativeHandle handle{};
+        bool is_partner = false;
     };
 
     struct CameraState {
@@ -344,6 +360,9 @@ private:
     void apply_wanted_tick(vise::NativeHandle ped);
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
+    void apply_bodyguards_tick(vise::NativeHandle ped);
+    void prune_invalid_bodyguards();
+    void configure_bodyguard(vise::NativeHandle player_ped, vise::NativeHandle guard_ped);
     void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
     void advance_weapon_acquire(vise::NativeHandle ped, double dt);
     void advance_teleport(vise::NativeHandle ped, double dt);
@@ -351,9 +370,14 @@ private:
 
     void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name,
                              std::optional<VehiclePreset> preset = std::nullopt);
+    void begin_vehicle_spawn_by_hash(uint64_t model_hash, const std::string& model_name,
+                                     const std::string& display_name,
+                                     std::optional<VehiclePreset> preset = std::nullopt,
+                                     bool spawn_beside = false);
     void begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
                               const std::string& display_name, uint32_t ammo_qty);
     void begin_waypoint_teleport(vise::NativeHandle ped);
+    void teleport_to_nearest_road(vise::NativeHandle ped);
     void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
                                      const std::string& label, float fallback_z = 200.0f,
                                      bool need_ground = true,
@@ -368,6 +392,7 @@ private:
     MenuPage build_main_page();
     MenuPage build_self_page();
     MenuPage build_protagonist_page();
+    MenuPage build_bodyguards_page();
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
     MenuPage build_vehicle_mods_page();
@@ -388,6 +413,7 @@ private:
     MenuPage build_saved_bookmarks_delete_page();
     MenuPage build_camera_page();
     MenuPage build_world_page();
+    MenuPage build_world_zones_page();
     MenuPage build_world_audio_page();
     MenuPage build_weather_page();
     MenuPage build_water_page();
@@ -444,6 +470,7 @@ private:
     CameraState camera_{};
     VisualFxState fx_{};
     PopulationState pop_{};
+    BodyguardState bodyguard_cfg_{};
     MiscState misc_{};
     MenuSettings settings_{};
     MenuSettingsStore settings_store_{};
@@ -528,6 +555,9 @@ private:
     vise::NativeHandle last_veh_handle_{};
     vise::NativeHandle last_spawned_veh_{};
     vise::NativeHandle diag_last_veh_{};
+    std::vector<TrackedBodyguard> bodyguards_;
+    std::size_t bodyguard_model_cursor_ = 0u;
+    std::atomic<std::size_t> bodyguard_count_cached_{0u};
 
     AsyncVehicleSpawn pending_spawn_{};
     AsyncWeaponAcquire pending_weapon_{};
