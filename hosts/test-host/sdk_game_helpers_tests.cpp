@@ -63,6 +63,70 @@ static_assert(alignof(AlignedVec3) == 16u);
 static_assert(sizeof(AlignedVec3) == 16u);
 static_assert(AlignedVec3::from_vec3({1.5f, -2.5f, 3.25f}).to_vec3().y == -2.5f);
 
+// --- Wave 2 compile-time hash & enum verification ---
+
+static_assert(Protagonist::kPersCharJason == 0x072B3FF4u);
+static_assert(Protagonist::kPersCharJason == joaat32("player_jason"));
+static_assert(Protagonist::kPersCharLucia == 0xD058819Fu);
+static_assert(Protagonist::kPersCharLucia == joaat32("player_lucia"));
+
+static_assert(Vehicle::kModNitrousBasic == joaat32("NITROUS_BOOST_BASIC"));
+static_assert(Vehicle::kModTrackerBasic == joaat32("BASIC_TRACKER"));
+static_assert(Vehicle::kModTrackerAdvanced == joaat32("ADVANCED_TRACKER"));
+static_assert(Vehicle::kModTrackerMilitary == joaat32("MILITARY_TRACKER"));
+static_assert(Vehicle::kModSlotBoost == joaat32("BOOST"));
+static_assert(Vehicle::kModSlotTracker == joaat32("TRACKER"));
+static_assert(Vehicle::kModSlotChassis == joaat32("CHASSIS"));
+static_assert(Vehicle::kModSlotUtility == joaat32("UTILITY"));
+static_assert(Vehicle::kModSlotPropsetExterior == joaat32("PROPSET_EXTERIOR"));
+static_assert(Vehicle::kModSlotPropsetInterior == joaat32("PROPSET_INTERIOR"));
+static_assert(Vehicle::kModSlotInteriorPropset == joaat32("INTERIOR_PROPSET"));
+static_assert(Vehicle::kModSlotInterior == joaat32("INTERIOR"));
+static_assert(Vehicle::kModSlotInteriorAccessories == joaat32("INTERIOR_ACCESSORIES"));
+static_assert(Vehicle::kModSlotCargo == joaat32("CARGO"));
+static_assert(Vehicle::kModSlotRoof == joaat32("ROOF"));
+static_assert(Vehicle::kModSlotConvertibleRoof == joaat32("CONVERTIBLE_ROOF"));
+static_assert(Vehicle::kModSlotPaint1Colour == joaat32("PAINT1_COLOUR"));
+static_assert(Vehicle::kModSlotPaint2Colour == joaat32("PAINT2_COLOUR"));
+static_assert(Vehicle::kModSlotPaint3Colour == joaat32("PAINT3_COLOUR"));
+
+static_assert(static_cast<int32_t>(ExplosionTag::DontCare) == -1);
+static_assert(static_cast<int32_t>(ExplosionTag::Grenade) == 0);
+static_assert(static_cast<int32_t>(ExplosionTag::StickyBomb) == 1);
+static_assert(static_cast<int32_t>(ExplosionTag::Molotov) == 2);
+static_assert(static_cast<int32_t>(ExplosionTag::SmokeGrenade) == 13);
+static_assert(static_cast<int32_t>(ExplosionTag::Rocket) == 38);
+static_assert(static_cast<int32_t>(ExplosionTag::TankShell) == 40);
+static_assert(static_cast<int32_t>(ExplosionTag::Flashbang) == 53);
+static_assert(static_cast<int32_t>(ExplosionTag::ProximityMine) == 54);
+static_assert(static_cast<int32_t>(ExplosionTag::BreachingCharge) == 58);
+static_assert(static_cast<int32_t>(ExplosionTag::CarElectric) == 61);
+static_assert(static_cast<int32_t>(ExplosionTag::DirWaterHydrantLow) == 63);
+static_assert(!Fire::is_valid_explosion_tag(-2));
+static_assert(Fire::is_valid_explosion_tag(-1));
+static_assert(Fire::is_valid_explosion_tag(67));
+static_assert(!Fire::is_valid_explosion_tag(68));
+
+static_assert(Audio::kRadioOff == 0x077E9145u);
+static_assert(Audio::kRadioOff == joaat32("OFF"));
+static_assert(Audio::kRadioGenreAll == joaat32("Radio_Genre_All"));
+static_assert(Audio::kRadioGenreOff == joaat32("Radio_Genre_Off"));
+static_assert(Audio::kRadioGenreUnspecified == joaat32("Radio_Genre_Unspecified"));
+
+static_assert(Object::kModelConstructionLift == model_hash64("Prop_Am_CS_Construction_Lift_01a_Anim"));
+static_assert(Object::kModelDiggerBatchLod == model_hash64("digger_batchlod"));
+static_assert(Object::kModelBulldozerBatchLod == model_hash64("bulldozer_batchlod"));
+static_assert(Object::kModelDumpBatchLod == model_hash64("dump_batchlod"));
+static_assert(Object::kModelCraneBatchLod == model_hash64("crane_batchlod"));
+
+static_assert(Graphics::kPostFxNightVision == 0xBA6F5E18u);
+static_assert(Graphics::kPostFxThermalVision == 0x26B87DACu);
+static_assert(Graphics::kPostFxCamPushInNeutral == joaat32("CamPushInNeutral"));
+static_assert(Graphics::kPostFxUiPauseTransition == joaat32("UI_PauseTransition"));
+static_assert(Graphics::kPostFxPlayerImpactFall == joaat32("PlayerImpactFall"));
+static_assert(Graphics::kPostFxSwitchHudIn == joaat32("SwitchHUDIn"));
+static_assert(Graphics::kPostFxHudPauseMenu == joaat32("HUD_PauseMenu"));
+
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -130,6 +194,9 @@ struct MockHostState {
     vise::NativeHandle fallback_ped_handle{0xAAAABBBBCCCCDDDDULL, 0x123456789ABCDEF0ULL};
     vise::NativeHandle veh_handle{0x0F0E0D0C0B0A0908ULL, 0x0706050403020100ULL};
     vise::NativeHandle seat_ped_handle{0x2222333344445555ULL, 0x6666777788889999ULL};
+    vise::NativeHandle partner_ped_handle{0x3333444455556666ULL, 0x777788889999AAAAULL};
+    vise::NativeHandle perschar_handle{0x4444555566667777ULL, 0x88889999AAAABBBBULL};
+    vise::NativeHandle obj_handle{0x5555666677778888ULL, 0x9999AAAABBBBCCCCULL};
 
     std::vector<RecordedCall> calls;
 
@@ -318,6 +385,89 @@ struct MockHostState {
         case STREAMING::IS_MODEL_VALID:
         case STREAMING::IS_MODEL_A_VEHICLE:
         case STREAMING::HAS_MODEL_LOADED:
+            write_return_u64(call_ctx, 1u);
+            break;
+        // --- Wave 2 mock handlers ---
+        case PLAYER::_GET_PLAYER_CHARACTER_HASH:
+            write_return_u64(call_ctx, Protagonist::kPersCharJason);
+            break;
+        case PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH:
+            write_return_u64(call_ctx, Protagonist::kPersCharLucia);
+            break;
+        case PLAYER::_GET_PARTNER_PED:
+            write_return_handle(call_ctx, self->partner_ped_handle);
+            break;
+        case PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE:
+            write_return_u64(call_ctx, 0u);
+            break;
+        case PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH:
+        case PLAYER::_CHANGE_PLAYER_TO_PED:
+        case PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH:
+            write_return_handle(call_ctx, self->perschar_handle);
+            break;
+        case PERSCHAR::_GET_PERSCHAR_PED_INDEX:
+            write_return_handle(call_ctx, self->partner_ped_handle);
+            break;
+        case PLAYER::_CHANGE_PLAYER_PERSCHAR_ASYNC:
+            write_return_u64(call_ctx, 0x1122334455667788ULL);
+            break;
+        case VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE:
+        case VEHICLE::_GET_VEHICLE_MOD_FLAG:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE:
+            write_return_u64(call_ctx, Vehicle::kModNitrousBasic);
+            break;
+        case FIRE::IS_EXPLOSION_IN_SPHERE:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case AUDIO::_SKIP_RADIO_STATION_FORWARD:
+        case AUDIO::_CHANGE_ENTITY_RADIO_STATION:
+        case AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON:
+        case AUDIO::_TURN_PLAYER_RADIO_ON:
+        case AUDIO::_TURN_ENTITY_RADIO_ON:
+        case AUDIO::_TURN_ENTITY_RADIO_OFF:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case AUDIO::_GET_PLAYER_RADIO_STATION_HASH:
+            write_return_u64(call_ctx, 0x12345678u);
+            break;
+        case AUDIO::GET_PLAYER_RADIO_STATION_GENRE:
+            write_return_u64(call_ctx, Audio::kRadioGenreUnspecified);
+            break;
+        case AUDIO::_GET_ENTITY_RADIO_STATION:
+            write_return_u64(call_ctx, 0x87654321u);
+            break;
+        case AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS:
+            write_return_u64(call_ctx, 12u);
+            break;
+        case AUDIO::GET_RADIO_STATION_NAME:
+            write_return_u64(call_ctx, Audio::kRadioOff);
+            break;
+        case OBJECT::CREATE_OBJECT:
+            write_return_u64(call_ctx, 0x00ABCDEF12345678ULL);
+            break;
+        case OBJECT::CREATE_OBJECT_NO_OFFSET:
+            write_return_u64(call_ctx, 0x00FEDCBA87654321ULL);
+            break;
+        case OBJECT::DELETE_OBJECT:
+            if (call_ctx->arg_count == 1u && call_ctx->args[0] != 0u) {
+                const auto ptr_addr = static_cast<std::uintptr_t>(call_ctx->args[0]);
+                if ((ptr_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                auto* h = reinterpret_cast<vise::NativeHandle*>(ptr_addr);
+                *h = {}; // Simulates vmovups [rcx], xmm0 zeroing 16 bytes
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING:
+        case GRAPHICS::GET_USINGNIGHTVISION:
             write_return_u64(call_ctx, 1u);
             break;
         default:
@@ -737,6 +887,66 @@ bool test_vehicle_wrapper()
     CHECK(handles_equal(driver, mock.seat_ped_handle));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::GET_LAST_PED_IN_VEHICLE_SEAT);
     CHECK(mock.calls.back().arg_count == 3u);
+
+    // Wave 2 Vehicle Mod Shop helpers
+    CHECK(veh.add_mod_item(Vehicle::kModNitrousBasic));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 4u); // Vehicle(2) + u32 modHash + BOOL p2
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == Vehicle::kModNitrousBasic);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(veh.add_mod_item("BASIC_TRACKER", true));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == Vehicle::kModTrackerBasic);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(Vehicle::add_mod_item(NativeInvoker(&api), mock.veh_handle, Vehicle::kModTrackerMilitary));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == Vehicle::kModTrackerMilitary);
+
+    CHECK(veh.remove_mod_item(Vehicle::kModTrackerAdvanced));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 3u); // Vehicle(2) + u32 modHash
+    CHECK(mock.calls.back().args[2] == Vehicle::kModTrackerAdvanced);
+
+    CHECK(Vehicle::remove_mod_item(NativeInvoker(&api), mock.veh_handle, Vehicle::kModNitrousBasic));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    CHECK(veh.set_mod_kit(1));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_MOD_KIT);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(Vehicle::set_mod_kit(NativeInvoker(&api), mock.veh_handle, -1));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_MOD_KIT);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[2])) == -1);
+
+    CHECK(veh.is_mod_installed(Vehicle::kModNitrousBasic));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_IS_MOD_INSTALLED_ON_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    CHECK(veh.current_mod_in_slot(Vehicle::kModSlotBoost) == Vehicle::kModNitrousBasic);
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == Vehicle::kModSlotBoost);
+
+    CHECK(veh.get_mod_flag(Vehicle::kModSlotRoof));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_GET_VEHICLE_MOD_FLAG);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == Vehicle::kModSlotRoof);
+
+    // Zero mod hash / invalid handle must fail cleanly without invoking native
+    mock.clear();
+    CHECK(!veh.add_mod_item(0u));
+    CHECK(!veh.remove_mod_item(0u));
+    CHECK(!Vehicle(&api, {}).set_mod_kit(1));
+    CHECK(mock.calls.empty());
     return true;
 }
 
@@ -933,6 +1143,405 @@ bool test_world_wrapper()
     return true;
 }
 
+bool test_protagonist_wrapper()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Protagonist prot(&api);
+
+    CHECK(prot.get_character_hash() == Protagonist::kPersCharJason);
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_GET_PLAYER_CHARACTER_HASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
+
+    CHECK(prot.is_jason());
+    CHECK(!prot.is_lucia());
+
+    CHECK(prot.get_partner_character_hash() == Protagonist::kPersCharLucia);
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    const auto partner = prot.get_partner_ped();
+    CHECK(handles_equal(partner, mock.partner_ped_handle));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_GET_PARTNER_PED);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(!prot.is_swap_active());
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(prot.is_ped_ready_for_switch(mock.partner_ped_handle));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.partner_ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.partner_ped_handle.hi);
+
+    // Exact 5 logical args / 6 cells ABI for PLAYER::_CHANGE_PLAYER_TO_PED (0x0AB768C90340657C)
+    CHECK(prot.change_player_to_ped(0u, mock.partner_ped_handle, true, false, true));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_CHANGE_PLAYER_TO_PED);
+    CHECK(mock.calls.back().arg_count == 6u);
+    CHECK(mock.calls.back().args[0] == 0u);
+    CHECK(mock.calls.back().args[1] == mock.partner_ped_handle.lo);
+    CHECK(mock.calls.back().args[2] == mock.partner_ped_handle.hi);
+    CHECK(mock.calls.back().args[3] == 1u); // keep_tasks
+    CHECK(mock.calls.back().args[4] == 0u); // p3
+    CHECK(mock.calls.back().args[5] == 1u); // p4
+
+    // PersChar companions & async path safety guard (bit 30 / -1 MUST be rejected!)
+    CHECK(prot.is_perschar_ready(Protagonist::kPersCharLucia));
+    CHECK(mock.calls.back().hash == vise::natives::PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == Protagonist::kPersCharLucia);
+
+    const auto pc = prot.query_perschar(Protagonist::kPersCharLucia);
+    CHECK(handles_equal(pc, mock.perschar_handle));
+    CHECK(mock.calls.back().hash == vise::natives::PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+
+    const auto pc_ped = prot.get_perschar_ped(pc);
+    CHECK(handles_equal(pc_ped, mock.partner_ped_handle));
+    CHECK(mock.calls.back().hash == vise::natives::PERSCHAR::_GET_PERSCHAR_PED_INDEX);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    const uint64_t async_h = prot.change_player_perschar_async(Protagonist::kPersCharLucia);
+    CHECK(async_h == 0x1122334455667788ULL);
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_CHANGE_PLAYER_PERSCHAR_ASYNC);
+    CHECK(mock.calls.back().arg_count == 6u);
+    CHECK(mock.calls.back().args[0] == Protagonist::kPersCharLucia);
+    CHECK(mock.calls.back().args[5] == 0u); // scriptResourceId == 0
+
+    // Crash guard: -1 (bit 30 set) and invalid handles must NOT invoke the native
+    mock.clear();
+    CHECK(prot.change_player_perschar_async(Protagonist::kPersCharLucia, false, false, false, 0u, -1) == 0u);
+    CHECK(!prot.change_player_to_ped(0u, {}));
+    CHECK(!prot.is_ped_ready_for_switch({}));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
+bool test_fire_wrapper()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Fire fire(&api);
+
+    // Exact 7-cell layout for FIRE::ADD_EXPLOSION (0x6256DACF8290A709):
+    //   cell[0..1]: packed 16B Vec3
+    //   cell[2]:    i32 explosionTag
+    //   cell[3]:    f32 damageScale
+    //   cell[4]:    BOOL audible
+    //   cell[5]:    BOOL invisible
+    //   cell[6]:    f32 camShake (NO 9th arg!)
+    const vise::Vec3 pos{12.5f, -34.25f, 5.75f};
+    CHECK(fire.add_explosion(pos, ExplosionTag::Rocket, 1.5f, true, false, 0.75f));
+    const auto& c = mock.calls.back();
+    CHECK(c.hash == vise::natives::FIRE::ADD_EXPLOSION);
+    CHECK(c.arg_count == 7u);
+    const uint64_t expected_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.y)) << 32u);
+    const uint64_t expected_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.z));
+    CHECK(c.args[0] == expected_xy);
+    CHECK(c.args[1] == expected_z);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(c.args[2])) == 38); // Rocket = 38 in 1.0.2.1!
+    CHECK(c.args[3] == pack_f32(1.5f));
+    CHECK(c.args[4] == 1u);
+    CHECK(c.args[5] == 0u);
+    CHECK(c.args[6] == pack_f32(0.75f));
+
+    // Verify ADD_EXPLOSION_WITH_USER_VFX (8 cells)
+    CHECK(fire.add_explosion_with_user_vfx(pos, ExplosionTag::Flashbang, 0xAABBCCDDu, 0.5f, true, true, 0.25f));
+    CHECK(mock.calls.back().hash == vise::natives::FIRE::ADD_EXPLOSION_WITH_USER_VFX);
+    CHECK(mock.calls.back().arg_count == 8u);
+    CHECK(mock.calls.back().args[2] == 53u); // Flashbang = 53
+    CHECK(mock.calls.back().args[3] == 0xAABBCCDDu);
+    CHECK(mock.calls.back().args[4] == pack_f32(0.5f));
+    CHECK(mock.calls.back().args[5] == 1u);
+    CHECK(mock.calls.back().args[6] == 1u);
+    CHECK(mock.calls.back().args[7] == pack_f32(0.25f));
+
+    // Verify ADD_OWNED_EXPLOSION (9 cells)
+    CHECK(fire.add_owned_explosion(mock.ped_handle, pos, ExplosionTag::BreachingCharge, 2.0f, true, false, 1.0f));
+    CHECK(mock.calls.back().hash == vise::natives::FIRE::ADD_OWNED_EXPLOSION);
+    CHECK(mock.calls.back().arg_count == 9u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == expected_xy);
+    CHECK(mock.calls.back().args[3] == expected_z);
+    CHECK(mock.calls.back().args[4] == 58u); // BreachingCharge = 58
+    CHECK(mock.calls.back().args[5] == pack_f32(2.0f));
+    CHECK(mock.calls.back().args[8] == pack_f32(1.0f));
+
+    // Verify IS_EXPLOSION_IN_SPHERE (4 cells)
+    CHECK(fire.is_explosion_in_sphere(ExplosionTag::DontCare, pos, 25.0f));
+    CHECK(mock.calls.back().hash == vise::natives::FIRE::IS_EXPLOSION_IN_SPHERE);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[0])) == -1);
+    CHECK(mock.calls.back().args[1] == expected_xy);
+    CHECK(mock.calls.back().args[2] == expected_z);
+    CHECK(mock.calls.back().args[3] == pack_f32(25.0f));
+
+    // Invalid owner rejected cleanly
+    mock.clear();
+    CHECK(!fire.add_owned_explosion({}, pos, ExplosionTag::Grenade));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
+bool test_audio_wrapper()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Audio audio(&api);
+
+    CHECK(audio.skip_radio_forward());
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::SKIP_RADIO_FORWARD);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(audio.skip_radio_station_forward(0x12345678u, 60.0f));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_SKIP_RADIO_STATION_FORWARD);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 0x12345678u);
+    CHECK(mock.calls.back().args[1] == pack_f32(60.0f));
+
+    // AUDIO::_CHANGE_ENTITY_RADIO_STATION (5 cells: Entity(2) + u32 stationHash + BOOL p2 + BOOL p3)
+    CHECK(audio.change_entity_radio_station(mock.veh_handle, Audio::kRadioOff));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_CHANGE_ENTITY_RADIO_STATION);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == Audio::kRadioOff);
+    CHECK(mock.calls.back().args[3] == 1u);
+    CHECK(mock.calls.back().args[4] == 0u);
+
+    CHECK(audio.change_entity_radio_station(mock.veh_handle, "OFF", false, true));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_CHANGE_ENTITY_RADIO_STATION);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[2] == Audio::kRadioOff);
+    CHECK(mock.calls.back().args[3] == 0u);
+    CHECK(mock.calls.back().args[4] == 1u);
+
+    CHECK(audio.get_player_radio_station_hash() == 0x12345678u);
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_GET_PLAYER_RADIO_STATION_HASH);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(audio.get_player_radio_station_genre() == Audio::kRadioGenreUnspecified);
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::GET_PLAYER_RADIO_STATION_GENRE);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(audio.get_entity_radio_station(mock.veh_handle) == 0x87654321u);
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_GET_ENTITY_RADIO_STATION);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(audio.get_num_unlocked_radio_stations() == 12);
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(audio.get_radio_station_hash(0) == Audio::kRadioOff);
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::GET_RADIO_STATION_NAME);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
+
+    CHECK(audio.is_local_player_radio_on());
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(audio.turn_player_radio_on(true));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_TURN_PLAYER_RADIO_ON);
+    CHECK(mock.calls.back().arg_count == 1u);
+
+    CHECK(audio.turn_player_radio_off(false));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_TURN_PLAYER_RADIO_OFF);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
+
+    CHECK(audio.turn_entity_radio_on(mock.veh_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_TURN_ENTITY_RADIO_ON);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    CHECK(audio.turn_entity_radio_off(mock.veh_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::AUDIO::_TURN_ENTITY_RADIO_OFF);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    // Invalid entity / zero station hash rejected cleanly
+    mock.clear();
+    CHECK(!audio.change_entity_radio_station({}, Audio::kRadioOff));
+    CHECK(!audio.change_entity_radio_station(mock.veh_handle, 0u));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
+bool test_object_wrapper()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Object obj_api(&api);
+
+    // Exact 10-cell ABI for OBJECT::CREATE_OBJECT (0x62D7F2A8EC299D67)
+    // CRITICAL: cell[5] (+0x28) MUST be auto-filled with 0ULL!
+    const vise::Vec3 pos{100.5f, -200.25f, 15.0f};
+    const uint64_t expected_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.y)) << 32u);
+    const uint64_t expected_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.z));
+
+    const uint64_t created = obj_api.create_object(
+        Object::kModelConstructionLift, pos, true, false, true, true, false);
+    CHECK(created == 0x00ABCDEF12345678ULL);
+    const auto& c = mock.calls.back();
+    CHECK(c.hash == vise::natives::OBJECT::CREATE_OBJECT);
+    CHECK(c.arg_count == 10u);
+    CHECK(c.args[0] == Object::kModelConstructionLift); // +0x00 u64 MM3-64
+    CHECK(c.args[1] == expected_xy);                    // +0x08 Vec3.xy
+    CHECK(c.args[2] == expected_z);                     // +0x10 Vec3.z
+    CHECK(c.args[3] == 1u);                             // +0x18 is_network
+    CHECK(c.args[4] == 0u);                             // +0x20 script_host_obj
+    CHECK(c.args[5] == 0u);                             // +0x28 MANDATORY UNREAD PADDING == 0!
+    CHECK(c.args[6] == 1u);                             // +0x30 dynamic / force_to_be_object
+    CHECK(c.args[7] == 1u);                             // +0x38 p6 flags
+    CHECK(c.args[8] == 0u);                             // +0x40 owner_or_callback_handle
+    CHECK(c.args[9] == 0u);                             // +0x48 script_resource_id
+
+    // String overload hashes via MM3-64
+    const uint64_t created_str = obj_api.create_object(
+        "digger_batchlod", pos, false, false, true);
+    CHECK(created_str == 0x00ABCDEF12345678ULL);
+    CHECK(mock.calls.back().args[0] == Object::kModelDiggerBatchLod);
+    CHECK(mock.calls.back().arg_count == 10u);
+    CHECK(mock.calls.back().args[5] == 0u);
+
+    // Exact 11-cell ABI for OBJECT::CREATE_OBJECT_NO_OFFSET (0xB5D931480F975EE7)
+    const uint64_t created_no_off = obj_api.create_object_no_offset(
+        Object::kModelCraneBatchLod, pos, false, true, true, true, 7u, 0u, 0);
+    CHECK(created_no_off == 0x00FEDCBA87654321ULL);
+    const auto& c2 = mock.calls.back();
+    CHECK(c2.hash == vise::natives::OBJECT::CREATE_OBJECT_NO_OFFSET);
+    CHECK(c2.arg_count == 11u);
+    CHECK(c2.args[0] == Object::kModelCraneBatchLod);
+    CHECK(c2.args[3] == 0u);  // is_network
+    CHECK(c2.args[4] == 1u);  // script_host_obj
+    CHECK(c2.args[5] == 0u);  // +0x28 MANDATORY UNREAD PADDING == 0!
+    CHECK(c2.args[6] == 1u);  // dynamic
+    CHECK(c2.args[7] == 1u);  // force_to_be_object
+    CHECK(c2.args[8] == 7u);  // flags
+    CHECK(c2.args[9] == 0u);  // owner_handle
+    CHECK(c2.args[10] == 0u); // script_res_id
+
+    // OBJECT::DELETE_OBJECT passes a 16-byte aligned 16B handle pointer and clears caller handle
+    vise::NativeHandle h = mock.obj_handle;
+    CHECK(h.valid());
+    CHECK(obj_api.delete_object(h));
+    CHECK(!h.valid());
+    CHECK(h.lo == 0u && h.hi == 0u);
+    CHECK(mock.calls.back().hash == vise::natives::OBJECT::DELETE_OBJECT);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK((mock.calls.back().args[0] % 16u) == 0u);
+
+    // PLACE_OBJECT_ON_GROUND_PROPERLY (4 cells)
+    CHECK(obj_api.place_on_ground_properly(mock.obj_handle, true, false));
+    CHECK(mock.calls.back().hash == vise::natives::OBJECT::PLACE_OBJECT_ON_GROUND_PROPERLY);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 1u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    // Safety guards: zero model, bit-30 script_res_id (-1), invalid handle
+    mock.clear();
+    CHECK(obj_api.create_object(0u, pos, false, false, true) == 0u);
+    CHECK(obj_api.create_object_no_offset(Object::kModelCraneBatchLod, pos, false, false, true, true, 0u, 0u, -1) == 0u);
+    vise::NativeHandle empty{};
+    CHECK(!obj_api.delete_object(empty));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
+bool test_graphics_wrapper()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Graphics gfx(&api);
+
+    CHECK(gfx.animpostfx_play(Graphics::kPostFxNightVision));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_PLAY_ANIMPOSTFX_STACKHASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == Graphics::kPostFxNightVision);
+
+    CHECK(gfx.animpostfx_play("CamPushInNeutral"));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_PLAY_ANIMPOSTFX_STACKHASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == Graphics::kPostFxCamPushInNeutral);
+
+    CHECK(gfx.animpostfx_play_timed(Graphics::kPostFxPlayerImpactFall, 500));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_PLAY_ANIMPOSTFX_STACKHASH_TIMED);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == Graphics::kPostFxPlayerImpactFall);
+    CHECK(mock.calls.back().args[1] == 500u);
+
+    CHECK(gfx.animpostfx_stop(Graphics::kPostFxThermalVision));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_STOP_ANIMPOSTFX_STACKHASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == Graphics::kPostFxThermalVision);
+
+    CHECK(gfx.animpostfx_stop_all());
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::ANIMPOSTFX_STOP_ALL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(gfx.animpostfx_is_playing(Graphics::kPostFxHudPauseMenu));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == Graphics::kPostFxHudPauseMenu);
+
+    CHECK(gfx.animpostfx_force_finish(Graphics::kPostFxSwitchHudIn));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_FORCE_FINISH_ANIMPOSTFX_STACKHASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+
+    CHECK(gfx.set_timecycle_modifier(0x18DB9076u));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_SET_TIMECYCLE_MODIFIER_BY_HASH);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0x18DB9076u);
+
+    CHECK(gfx.set_timecycle_modifier_strength(0.85f));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::SET_TIMECYCLE_MODIFIER_STRENGTH);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(0.85f));
+
+    CHECK(gfx.set_transition_timecycle_modifier("uw_tc_mod", 2.5f));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::SET_TRANSITION_TIMECYCLE_MODIFIER);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == joaat32("uw_tc_mod"));
+    CHECK(mock.calls.back().args[1] == pack_f32(2.5f));
+
+    CHECK(gfx.transition_out_of_timecycle_modifier(1.25f));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::SET_TRANSITION_OUT_OF_TIMECYCLE_MODIFIER);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(1.25f));
+
+    CHECK(gfx.clear_timecycle_modifier());
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::CLEAR_TIMECYCLE_MODIFIER);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(gfx.set_nightvision(true));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::SET_NIGHTVISION);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 1u);
+
+    CHECK(gfx.is_using_nightvision());
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::GET_USINGNIGHTVISION);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(gfx.set_thermal_vision(true));
+    CHECK(mock.calls.back().hash == vise::natives::GRAPHICS::_SET_THERMAL_VISION_ACTIVE);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 1u);
+
+    // Zero hashes rejected cleanly
+    mock.clear();
+    CHECK(!gfx.animpostfx_play(0u));
+    CHECK(!gfx.animpostfx_stop(0u));
+    CHECK(!gfx.set_timecycle_modifier(0u));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -952,6 +1561,16 @@ int main()
     if (!test_weapon_wrapper())
         return 1;
     if (!test_world_wrapper())
+        return 1;
+    if (!test_protagonist_wrapper())
+        return 1;
+    if (!test_fire_wrapper())
+        return 1;
+    if (!test_audio_wrapper())
+        return 1;
+    if (!test_object_wrapper())
+        return 1;
+    if (!test_graphics_wrapper())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");
