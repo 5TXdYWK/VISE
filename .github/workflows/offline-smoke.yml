@@ -82,6 +82,14 @@ jobs:
           python3 scripts/test-vise-manage.py
           python3 scripts/test-validate-luau.py
           python3 scripts/validate-luau-scripts.py scripts/ --strict --check
+          python3 scripts/check-repo-integrity.py
+          python3 scripts/test-repo-integrity.py
+          if [ -f scripts/test-luau-stubs.py ]; then
+            python3 scripts/test-luau-stubs.py
+          fi
+          if [ -f scripts/sync-luau-stubs.py ]; then
+            python3 scripts/sync-luau-stubs.py --check
+          fi
       - name: Package and verify Linux runner bundle
         run: |
           set -euo pipefail
