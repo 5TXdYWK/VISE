@@ -2,13 +2,20 @@
 """Build and validate static data & assets for the VISE Developer Portal (site/).
 
 Reads:
-  - profiles/natives.1.0.2.1.json   (6,829 binary-verified 1.0.2.1 natives across 58 namespaces)
-  - docs/ragetools-pr-patches.json  (1,051 verified x64 ABI diffs, NOOPs, crash hazards, aliases)
+  - profiles/natives.1.0.2.1.json              (6,829 binary-verified 1.0.2.1 natives across 58 namespaces)
+  - docs/ragetools-pr-patches.json             (1,051 verified x64 ABI diffs, NOOPs, crash hazards, aliases)
+  - docs/re-deep/discovered-unnamed-natives.json (349 binary-proven unnamed native discoveries)
+  - docs/re-deep/scarlett-1.0.2.1-assets.json  (329 verified vehicles + Leonida playable map bounds)
+  - docs/re-deep/ecs-components-1.0.2.1.json   (159 fixed-domain + 68 global polymorphic ECS components)
+  - plugins/vise-menu/src/trainer.cpp          (106 verified 32-bit weapon keys)
+  - plugins/vise-menu/src/leonida_landmarks.hpp (27 verified Leonida landmarks)
   - docs/assets/* (and docs/images/* if present)
 
 Writes:
-  - site/data/natives-index.json    (compact deterministic JSON index for instant client-side search)
-  - site/assets/*                   (synchronized showcase imagery)
+  - site/data/natives-index.json               (compact deterministic JSON native + discovery index)
+  - site/data/assets-index.json                (compact vehicles, weapons & Leonida map index, < 250 KiB)
+  - site/data/ecs-index.json                   (compact ECS component & struct field index, < 350 KiB)
+  - site/assets/*                              (synchronized showcase imagery)
 
 Usage:
   python scripts/build-docs-site.py
@@ -29,13 +36,25 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 NATIVES_PATH = REPO_ROOT / "profiles" / "natives.1.0.2.1.json"
 PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
+DISCOVERIES_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives.json"
+ASSETS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "scarlett-1.0.2.1-assets.json"
+ECS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ecs-components-1.0.2.1.json"
+TRAINER_CPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "trainer.cpp"
+LANDMARKS_HPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "leonida_landmarks.hpp"
+
 SITE_DIR = REPO_ROOT / "site"
-INDEX_OUT_PATH = SITE_DIR / "data" / "natives-index.json"
+DATA_DIR = SITE_DIR / "data"
+INDEX_OUT_PATH = DATA_DIR / "natives-index.json"
+ASSETS_OUT_PATH = DATA_DIR / "assets-index.json"
+ECS_OUT_PATH = DATA_DIR / "ecs-index.json"
 ASSETS_OUT_DIR = SITE_DIR / "assets"
 ASSET_SOURCE_DIRS = [REPO_ROOT / "docs" / "assets", REPO_ROOT / "docs" / "images"]
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
 
-MAX_INDEX_BYTES = 2 * 1024 * 1024  # 2 MiB budget
+MAX_NATIVES_INDEX_BYTES = 2 * 1024 * 1024   # 2 MiB budget
+MAX_ASSETS_INDEX_BYTES = 250 * 1024         # 250 KiB budget
+MAX_ECS_INDEX_BYTES = 350 * 1024            # 350 KiB budget
+MAX_TOTAL_DATA_BYTES = 2_500_000            # 2.5 MB combined budget
 
 FLAG_OFFICIAL_NAMED = 1 << 0   # Official/non-underscore symbol name
 FLAG_UNNAMED_HEX = 1 << 1      # Raw hex/unnamed symbol (_0x..., 0x..., N_0x...)
@@ -44,6 +63,7 @@ FLAG_NOOP_STUB = 1 << 3        # noop_or_const_stub category
 FLAG_CRASH_HAZARD = 1 << 4     # critical_crash_hazard or overflow/partial return hazard
 FLAG_IMPL_ALIAS = 1 << 5       # Member of an impl_aliases shared-implementation group
 FLAG_BASELINE_CONF = 1 << 6    # Present in baseline_signature_differs_confirmations[]
+FLAG_NEWLY_DISCOVERED = 1 << 7 # Present in docs/re-deep/discovered-unnamed-natives.json
 
 CRASH_HAZARD_CATEGORIES = {
     "multi_cell_struct_return",
@@ -58,6 +78,66 @@ SEVERITY_ORDER = [
     "info_any_upgrade",
 ]
 
+PROOF_CHANNEL_ORDER = [
+    "BINARY_STRING",
+    "EXCLUSIVE_CALLEE",
+    "JOAAT32_CONST",
+    "VTABLE_MATCH",
+    "ECS_FIELD_MATCH",
+    "ECS_COMPONENT_ID",
+    "GETTER_SETTER_TWIN",
+]
+
+VEHICLE_CATEGORIES_ORDERED = [
+    ("super", "Super"),
+    ("sports", "Sports"),
+    ("sports_classics", "Sports Classics"),
+    ("muscle", "Muscle"),
+    ("coupes", "Coupes"),
+    ("sedans", "Sedans"),
+    ("compacts", "Compacts"),
+    ("suvs", "SUVs"),
+    ("off_road", "Off-Road"),
+    ("pickups_trucks", "Pickups & Trucks"),
+    ("vans", "Vans"),
+    ("motorcycles", "Motorcycles"),
+    ("bicycles", "Bicycles & Mobility"),
+    ("boats_watercraft", "Boats & Watercraft"),
+    ("helicopters", "Helicopters"),
+    ("planes", "Planes"),
+    ("emergency", "Emergency"),
+    ("military", "Military"),
+    ("commercial", "Commercial"),
+    ("industrial", "Industrial"),
+    ("service", "Service & Buses"),
+    ("utility", "Utility"),
+    ("trailers", "Trailers"),
+    ("trains", "Trains"),
+    ("variants_damage", "Damage Variants"),
+]
+
+WEAPON_CATEGORIES_ORDERED = [
+    ("weap_cat_pistols", "pistols", "Pistols"),
+    ("weap_cat_revolvers", "revolvers", "Revolvers"),
+    ("weap_cat_smgs", "smgs", "SMGs"),
+    ("weap_cat_shotguns", "shotguns", "Shotguns"),
+    ("weap_cat_rifles", "rifles", "Assault & Tactical Rifles"),
+    ("weap_cat_snipers", "snipers", "Snipers"),
+    ("weap_cat_heavy", "heavy", "Heavy, LMGs & Launchers"),
+    ("weap_cat_explosives", "explosives", "Explosives"),
+    ("weap_cat_melee", "melee", "Melee"),
+    ("weap_cat_tools_sports", "tools_sports", "Tools & Sports"),
+]
+
+MAP_REGIONS_ORDERED = [
+    ("vice_city", "Vice City & Central"),
+    ("vice_keys", "Vice Keys"),
+    ("south_coast", "South Coast & Grassrivers"),
+    ("north_nw", "Port Gellhorn & Northern Mountains"),
+    ("offshore", "Offshore & Deep Ocean"),
+    ("sky", "Sky Overlooks"),
+]
+
 UNNAMED_HEX_RE = re.compile(r"^(?:_?0[xX][0-9A-Fa-f]{6,}|N_0[xX][0-9A-Fa-f]{6,})$")
 
 
@@ -68,9 +148,17 @@ def normalize_hex(value: str) -> str:
     return s.upper()
 
 
+def trim_text(text: str, max_len: int) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 1].rstrip() + "…"
+
+
 def build_index_payload(
     natives_doc: dict[str, Any],
     patches_doc: dict[str, Any],
+    discoveries_doc: dict[str, Any],
 ) -> dict[str, Any]:
     raw_natives = natives_doc.get("natives", [])
     if not isinstance(raw_natives, list) or not raw_natives:
@@ -84,6 +172,17 @@ def build_index_payload(
     baseline_by_hash: dict[str, dict[str, Any]] = {}
     for entry in patches_doc.get("baseline_signature_differs_confirmations", []):
         baseline_by_hash[normalize_hex(entry["hash"])] = entry
+
+    # Index binary-proven unnamed native discoveries by normalized 64-bit hash
+    proof_channels: list[str] = list(PROOF_CHANNEL_ORDER)
+    discoveries_by_hash: dict[str, dict[str, Any]] = {}
+    for entry in discoveries_doc.get("discoveries", []):
+        h = normalize_hex(entry["hash"])
+        discoveries_by_hash[h] = entry
+        for ch in entry.get("proof_channels", []):
+            if ch not in proof_channels:
+                proof_channels.append(ch)
+    proof_channel_idx = {ch: idx for idx, ch in enumerate(proof_channels)}
 
     # Index shared implementation alias groups by hash
     alias_by_hash: dict[str, dict[str, Any]] = {}
@@ -112,7 +211,7 @@ def build_index_payload(
     ns_names = sorted({n["name"].split("::", 1)[0] for n in raw_natives})
     ns_idx = {ns: idx for idx, ns in enumerate(ns_names)}
     ns_stats = [
-        {"n": ns, "c": 0, "p": 0, "h": 0, "z": 0}
+        {"n": ns, "c": 0, "p": 0, "h": 0, "z": 0, "d": 0}
         for ns in ns_names
     ]
 
@@ -132,6 +231,10 @@ def build_index_payload(
     crash_hazards = 0
     critical_crash = 0
     noops = 0
+    discovered_total = 0
+    discovered_high = 0
+    discovered_medium = 0
+    discovered_contradictions = 0
 
     compact_natives: list[dict[str, Any]] = []
 
@@ -161,6 +264,7 @@ def build_index_payload(
         patch = patches_by_hash.get(h_norm)
         baseline = baseline_by_hash.get(h_norm)
         alias = alias_by_hash.get(h_norm)
+        disc = discoveries_by_hash.get(h_norm)
 
         entry_obj: dict[str, Any] = {
             "i": ni,
@@ -232,14 +336,71 @@ def build_index_payload(
             flags |= FLAG_IMPL_ALIAS
             entry_obj["a"] = alias
 
+        if disc is not None:
+            flags |= FLAG_NEWLY_DISCOVERED
+            discovered_total += 1
+            ns_stat["d"] += 1
+            conf = str(disc.get("confidence", "MEDIUM")).upper()
+            if conf == "HIGH":
+                discovered_high += 1
+            else:
+                discovered_medium += 1
+
+            ver_status = disc.get("verification_status", "binary_confirmed")
+            is_contradict = ver_status != "binary_confirmed"
+            if is_contradict:
+                discovered_contradictions += 1
+
+            proposed = disc.get("proposed_name") or full_name
+            disc_compact: dict[str, Any] = {
+                "p": proposed,
+                "c": conf,
+                "v": "contradicts" if is_contradict else "confirmed",
+                "ch": [proof_channel_idx[ch] for ch in disc.get("proof_channels", [])],
+            }
+            if disc.get("original_handlers_name"):
+                disc_compact["on"] = disc["original_handlers_name"]
+            prior_name = disc.get("prior_vi_name")
+            if prior_name and prior_name != proposed:
+                disc_compact["pn"] = prior_name
+            if disc.get("abi_sig"):
+                disc_compact["as"] = disc["abi_sig"]
+            if disc.get("impl_rva"):
+                disc_compact["ir"] = normalize_hex(disc["impl_rva"])
+
+            ev_strings = []
+            seen_ev: set[str] = set()
+            for s in disc.get("evidence_strings", []):
+                if isinstance(s, str) and s and s not in seen_ev:
+                    seen_ev.add(s)
+                    ev_strings.append(trim_text(s, 110))
+                if len(ev_strings) >= 6:
+                    break
+            if ev_strings:
+                disc_compact["ev"] = ev_strings
+
+            ecs_tags = sorted({t for t in disc.get("ecs_components", []) if isinstance(t, str) and t})
+            if ecs_tags:
+                disc_compact["ec"] = ecs_tags
+
+            if disc.get("notes"):
+                disc_compact["nt"] = trim_text(str(disc["notes"]), 240)
+
+            entry_obj["d"] = disc_compact
+
         entry_obj["f"] = flags
         compact_natives.append(entry_obj)
+
+    if discovered_total != len(discoveries_by_hash):
+        raise ValueError(
+            f"Discovery merge mismatch: matched {discovered_total} of {len(discoveries_by_hash)}"
+        )
 
     summary = patches_doc.get("summary", {})
     binary_info = patches_doc.get("binary", {})
 
     return {
-        "schema": "vise.docs_site_index.v1",
+        "schema": "vise.docs_site_index.v2",
         "build": natives_doc.get("build", "1.0.2.1"),
         "binary": binary_info.get("name", "game_scarlett_master.exe"),
         "image_base": normalize_hex(binary_info.get("image_base", "0x140000000")),
@@ -259,11 +420,345 @@ def build_index_payload(
             "impl_alias_natives": summary.get("impl_alias_natives", 0),
             "signature_differs_resolved": summary.get("upstream_signature_differs_resolved", 0),
             "baseline_confirmations": summary.get("baseline_signature_differs_confirmations", 0),
+            "discovered_total": discovered_total,
+            "discovered_high": discovered_high,
+            "discovered_medium": discovered_medium,
+            "discovered_contradictions": discovered_contradictions,
         },
         "severities": SEVERITY_ORDER,
         "categories": category_list,
+        "proof_channels": proof_channels,
         "namespaces": ns_stats,
         "natives": compact_natives,
+    }
+
+
+def parse_weapons_from_trainer_cpp(src_text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    match = re.search(r"kWeaponCatalog\s*=\s*\{\{(.*?)\}\};", src_text, re.S)
+    if not match:
+        raise ValueError("Could not locate kWeaponCatalog in plugins/vise-menu/src/trainer.cpp")
+
+    raw_rows = re.findall(
+        r"\{(0x[0-9A-Fa-f]+)u?,\s*\"([^\"]+)\",\s*\"([^\"]+)\",\s*(\d+)u?\}",
+        match.group(1),
+    )
+    if not raw_rows:
+        raise ValueError("Parsed 0 weapons from kWeaponCatalog")
+
+    cat_map: dict[str, tuple[int, str, str]] = {}
+    categories: list[dict[str, Any]] = []
+    for idx, (raw_id, short_id, label) in enumerate(WEAPON_CATEGORIES_ORDERED):
+        cat_map[raw_id] = (idx, short_id, label)
+        categories.append({"id": short_id, "label": label, "count": 0})
+
+    items: list[dict[str, Any]] = []
+    for raw_key, display_name, raw_cat, ammo_str in raw_rows:
+        if raw_cat not in cat_map:
+            short_id = raw_cat.replace("weap_cat_", "")
+            label = short_id.replace("_", " ").title()
+            idx = len(categories)
+            cat_map[raw_cat] = (idx, short_id, label)
+            categories.append({"id": short_id, "label": label, "count": 0})
+        ci = cat_map[raw_cat][0]
+        categories[ci]["count"] += 1
+        items.append({
+            "k": normalize_hex(raw_key),
+            "n": display_name,
+            "c": ci,
+            "a": int(ammo_str),
+        })
+
+    return categories, items
+
+
+def parse_landmarks_from_hpp(src_text: str) -> list[dict[str, Any]]:
+    match = re.search(r"kTeleportPresets\s*=\s*\{\{(.*?)\}\};", src_text, re.S)
+    if not match:
+        raise ValueError("Could not locate kTeleportPresets in plugins/vise-menu/src/leonida_landmarks.hpp")
+
+    pattern = re.compile(
+        r"\{\s*\"([^\"]+)\",\s*\"([^\"]+)\",\s*\"([^\"]+)\",\s*\"([^\"]+)\","
+        r"\s*([-0-9.]+)f?,\s*([-0-9.]+)f?,\s*([-0-9.]+)f?,\s*([-0-9.]+)f?,\s*(true|false)\s*\}",
+        re.S,
+    )
+    rows = pattern.findall(match.group(1))
+    if not rows:
+        raise ValueError("Parsed 0 landmarks from kTeleportPresets")
+
+    landmarks: list[dict[str, Any]] = []
+    for name, desc, tag, section, x_s, y_s, z_s, _hdg_s, need_g in rows:
+        landmarks.append({
+            "n": name,
+            "desc": desc,
+            "tag": tag,
+            "r": section,
+            "x": round(float(x_s), 3),
+            "y": round(float(y_s), 3),
+            "z": round(float(z_s), 2),
+            "g": 1 if need_g == "true" else 0,
+        })
+    return landmarks
+
+
+def build_assets_payload(
+    assets_re_doc: dict[str, Any],
+    trainer_cpp_text: str,
+    landmarks_hpp_text: str,
+) -> dict[str, Any]:
+    raw_vehicles = assets_re_doc.get("vehicles", {}).get("catalog", [])
+    if not isinstance(raw_vehicles, list) or not raw_vehicles:
+        raise ValueError("scarlett-1.0.2.1-assets.json contains no vehicles")
+
+    veh_cat_order: dict[str, int] = {}
+    veh_categories: list[dict[str, Any]] = []
+    for idx, (cid, label) in enumerate(VEHICLE_CATEGORIES_ORDERED):
+        veh_cat_order[cid] = idx
+        veh_categories.append({"id": cid, "label": label, "count": 0})
+
+    veh_items: list[dict[str, Any]] = []
+    binary_verified_count = 0
+
+    for v in raw_vehicles:
+        cid = str(v.get("category", "utility"))
+        if cid not in veh_cat_order:
+            veh_cat_order[cid] = len(veh_categories)
+            veh_categories.append({"id": cid, "label": cid.replace("_", " ").title(), "count": 0})
+        ci = veh_cat_order[cid]
+        veh_categories[ci]["count"] += 1
+        is_ver = bool(v.get("binary_verified", False))
+        if is_ver:
+            binary_verified_count += 1
+        veh_items.append({
+            "m": str(v["model"]),
+            "d": str(v.get("display_name") or v["model"]),
+            "c": ci,
+            "h": normalize_hex(str(v["mm3_lo64"])),
+            "j": normalize_hex(str(v.get("joaat32", "0x00000000"))),
+            "v": 1 if is_ver else 0,
+        })
+
+    veh_items.sort(key=lambda x: (x["c"], x["d"].lower(), x["m"].lower()))
+
+    weapon_categories, weapon_items = parse_weapons_from_trainer_cpp(trainer_cpp_text)
+    landmarks = parse_landmarks_from_hpp(landmarks_hpp_text)
+
+    # Extract playable map XY clamp bounds
+    world_bounds_list = assets_re_doc.get("leonida_map_coordinates", {}).get("world_bounds", [])
+    playable_bounds = None
+    for wb in world_bounds_list:
+        if "Playable" in str(wb.get("name", "")):
+            playable_bounds = wb
+            break
+    if playable_bounds is None and world_bounds_list:
+        playable_bounds = world_bounds_list[0]
+
+    min_xy = playable_bounds.get("min", [-10156.0, -8574.0]) if playable_bounds else [-10156.0, -8574.0]
+    max_xy = playable_bounds.get("max", [4712.0, 10742.0]) if playable_bounds else [4712.0, 10742.0]
+    bounds_obj = {
+        "min_x": float(min_xy[0]),
+        "max_x": float(max_xy[0]),
+        "min_y": float(min_xy[1]),
+        "max_y": float(max_xy[1]),
+        "span_x": round(float(max_xy[0]) - float(min_xy[0]), 1),
+        "span_y": round(float(max_xy[1]) - float(min_xy[1]), 1),
+        "code_ref_va": normalize_hex(str(playable_bounds.get("code_ref_va", "0x142949508"))) if playable_bounds else "0x142949508",
+    }
+
+    region_counts: dict[str, int] = {}
+    for lm in landmarks:
+        region_counts[lm["r"]] = region_counts.get(lm["r"], 0) + 1
+    regions = [
+        {"id": rid, "label": label, "count": region_counts.get(rid, 0)}
+        for rid, label in MAP_REGIONS_ORDERED
+    ]
+
+    return {
+        "schema": "vise.docs_site_assets.v1",
+        "build": assets_re_doc.get("build", "1.0.2.1"),
+        "binary": assets_re_doc.get("binary", {}).get("filename", "game_scarlett_master.exe"),
+        "stats": {
+            "vehicles": len(veh_items),
+            "vehicles_binary_verified": binary_verified_count,
+            "vehicle_categories": len(veh_categories),
+            "weapons": len(weapon_items),
+            "weapon_categories": len(weapon_categories),
+            "landmarks": len(landmarks),
+        },
+        "vehicles": {
+            "categories": veh_categories,
+            "items": veh_items,
+        },
+        "weapons": {
+            "categories": weapon_categories,
+            "items": weapon_items,
+        },
+        "map": {
+            "bounds": bounds_obj,
+            "regions": regions,
+            "landmarks": landmarks,
+        },
+    }
+
+
+def compact_ecs_fields(raw_fields: list[dict[str, Any]], max_fields: int = 32) -> list[list[Any]]:
+    sorted_fields = sorted(
+        raw_fields,
+        key=lambda f: (-int(f.get("native_count", 0)), int(f.get("offset_dec", 0)), str(f.get("path", ""))),
+    )
+    out: list[list[Any]] = []
+    for fld in sorted_fields[:max_fields]:
+        sample_natives = [str(n) for n in fld.get("natives", [])[:3]]
+        out.append([
+            str(fld.get("path", fld.get("offset", ""))),
+            str(fld.get("type", "")),
+            str(fld.get("access", "")),
+            int(fld.get("native_count", 0)),
+            str(fld.get("bitmask", "")),
+            sample_natives,
+        ])
+    return out
+
+
+def build_ecs_payload(ecs_re_doc: dict[str, Any]) -> dict[str, Any]:
+    domains_raw = ecs_re_doc.get("domains", {})
+    poly_raw = ecs_re_doc.get("polymorphic_components", {})
+    summary_raw = ecs_re_doc.get("summary", {})
+    arch_raw = ecs_re_doc.get("architecture", {})
+
+    domain_order = ["CVehicleECS", "CPedECS", "CObjectECS", "GlobalECS"]
+    domain_idx = {d: idx for idx, d in enumerate(domain_order)}
+
+    domains_meta: list[dict[str, Any]] = []
+    components: list[dict[str, Any]] = []
+
+    for dname in ("CVehicleECS", "CPedECS", "CObjectECS"):
+        dobj = domains_raw.get(dname, {})
+        comps = dobj.get("components", {})
+        domains_meta.append({
+            "name": dname,
+            "domain_id": dobj.get("domain_id"),
+            "resolver_rva": normalize_hex(str(dobj.get("resolver_rva", "0x0"))),
+            "rtti_hash": normalize_hex(str(dobj.get("rtti_hash", "0x0"))),
+            "pools_rva": normalize_hex(str(dobj.get("pools_rva", "0x0"))),
+            "index_table_rva": normalize_hex(str(dobj.get("index_table_rva", "0x0"))),
+            "domain_tag": normalize_hex(str(dobj.get("domain_tag", "0x0"))),
+            "count": len(comps),
+        })
+
+        sorted_comps = sorted(
+            comps.values(),
+            key=lambda c: (int(c.get("component_id", 0)), str(c.get("tag", ""))),
+        )
+        for c in sorted_comps:
+            comp_obj: dict[str, Any] = {
+                "t": str(c["tag"]),
+                "d": domain_idx[dname],
+                "id": int(c.get("component_id", 0)),
+                "hx": normalize_hex(str(c.get("component_id_hex", "0x00"))),
+                "po": str(c.get("pool_table_offset", "0x0")),
+                "g": [normalize_hex(r) for r in c.get("getter_rvas", [])],
+                "nc": int(c.get("native_count", 0)),
+                "fc": int(c.get("observed_field_count", 0)),
+            }
+            if c.get("known_name"):
+                comp_obj["kn"] = str(c["known_name"])
+            if c.get("notes"):
+                comp_obj["nt"] = str(c["notes"])
+            if c.get("visitor_dispatcher_rvas"):
+                comp_obj["v"] = [normalize_hex(r) for r in c["visitor_dispatcher_rvas"]]
+            if c.get("pool_index_getter_rvas"):
+                comp_obj["pi"] = [normalize_hex(r) for r in c["pool_index_getter_rvas"]]
+            if c.get("backing_pool_rvas"):
+                comp_obj["bp"] = [normalize_hex(r) for r in c["backing_pool_rvas"]]
+            if c.get("namespaces"):
+                comp_obj["ns"] = c["namespaces"]
+
+            native_names = sorted({str(n["name"]) for n in c.get("natives", []) if n.get("name")})
+            if native_names:
+                comp_obj["nv"] = native_names
+
+            fields = compact_ecs_fields(c.get("observed_fields", []), max_fields=24)
+            if fields:
+                comp_obj["f"] = fields
+
+            components.append(comp_obj)
+
+    poly_reg = arch_raw.get("polymorphic_domain_registry", {})
+    domains_meta.append({
+        "name": "GlobalECS",
+        "domain_id": None,
+        "resolver_rva": normalize_hex(str(poly_reg.get("base_rva", "0x0ABBF3B0"))),
+        "rtti_hash": "POLYMORPHIC",
+        "pools_rva": normalize_hex(str(poly_reg.get("base_rva", "0x0ABBF3B0"))),
+        "index_table_rva": str(poly_reg.get("descriptor_stride", "0x238")),
+        "domain_tag": "0x38..+0x237",
+        "count": len(poly_raw),
+    })
+
+    sorted_poly = sorted(
+        poly_raw.values(),
+        key=lambda c: (int(c.get("global_component_id", 0)), str(c.get("tag", ""))),
+    )
+    for c in sorted_poly:
+        comp_obj = {
+            "t": str(c["tag"]),
+            "d": domain_idx["GlobalECS"],
+            "id": int(c.get("global_component_id", 0)),
+            "hx": normalize_hex(str(c.get("global_component_id_hex", "0x00"))),
+            "po": str(c.get("domain_desc_map_offset", "0x38")),
+            "g": [normalize_hex(r) for r in c.get("getter_rvas", [])],
+            "nc": int(c.get("native_count", 0)),
+            "fc": int(c.get("observed_field_count", 0)),
+        }
+        if c.get("known_name"):
+            comp_obj["kn"] = str(c["known_name"])
+        if c.get("notes"):
+            comp_obj["nt"] = str(c["notes"])
+        if c.get("dispatcher_rvas"):
+            comp_obj["v"] = [normalize_hex(r) for r in c["dispatcher_rvas"]]
+        if c.get("namespaces"):
+            comp_obj["ns"] = c["namespaces"]
+
+        native_names = sorted({str(n["name"]) for n in c.get("natives", []) if n.get("name")})
+        if native_names:
+            comp_obj["nv"] = native_names
+
+        fields = compact_ecs_fields(c.get("observed_fields", []), max_fields=24)
+        if fields:
+            comp_obj["f"] = fields
+
+        components.append(comp_obj)
+
+    named_count = sum(1 for c in components if c.get("kn"))
+    with_fields_count = sum(1 for c in components if c.get("fc", 0) > 0)
+
+    return {
+        "schema": "vise.docs_site_ecs.v1",
+        "build": ecs_re_doc.get("build", "1.0.2.1"),
+        "binary": ecs_re_doc.get("binary", "game_scarlett_master.exe"),
+        "image_base": normalize_hex(str(ecs_re_doc.get("image_base", "0x140000000"))),
+        "architecture": {
+            "entity_handle_offset": arch_raw.get("entity_handle_offset", "0x9C"),
+            "slot_mask": arch_raw.get("entity_handle_bits", {}).get("slot_index", {}).get("mask", "0x0001FFFF"),
+            "domain_mask": arch_raw.get("entity_handle_bits", {}).get("domain_id", {}).get("mask", "0x003E0000"),
+            "unattached_sentinel": arch_raw.get("unattached_component_sentinel", "0xFFFF"),
+            "unsupported_sentinel": arch_raw.get("unsupported_domain_map_sentinel", "0xFF"),
+            "registry_base_rva": normalize_hex(str(poly_reg.get("base_rva", "0x0ABBF3B0"))),
+            "descriptor_stride": str(poly_reg.get("descriptor_stride", "0x238")),
+        },
+        "summary": {
+            "total_components": len(components),
+            "fixed_domain_unique": int(summary_raw.get("fixed_domain_unique_components", 0)),
+            "global_polymorphic_unique": int(summary_raw.get("polymorphic_unique_global_ids", 0)),
+            "natives_touching_ecs": int(summary_raw.get("natives_touching_ecs", 0)),
+            "fixed_getter_rvas": int(summary_raw.get("fixed_domain_total_getter_rvas", 0)),
+            "polymorphic_rvas": int(summary_raw.get("polymorphic_total_rvas", 0)),
+            "observed_struct_fields": int(summary_raw.get("total_observed_struct_fields", 0)),
+            "named_components": named_count,
+            "with_fields": with_fields_count,
+        },
+        "domains": domains_meta,
+        "components": components,
     }
 
 
@@ -282,26 +777,60 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def serialize_compact(payload: dict[str, Any]) -> bytes:
+    return (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
 def run_build(check_only: bool) -> int:
-    if not NATIVES_PATH.is_file():
-        print(f"ERROR: Missing native catalog: {NATIVES_PATH}", file=sys.stderr)
-        return 1
-    if not PATCHES_PATH.is_file():
-        print(f"ERROR: Missing ABI patches catalog: {PATCHES_PATH}", file=sys.stderr)
-        return 1
+    required_inputs = [
+        ("native catalog", NATIVES_PATH),
+        ("ABI patches catalog", PATCHES_PATH),
+        ("unnamed native discoveries", DISCOVERIES_PATH),
+        ("Scarlett RE assets catalog", ASSETS_RE_PATH),
+        ("ECS components catalog", ECS_RE_PATH),
+        ("trainer weapon catalog", TRAINER_CPP_PATH),
+        ("Leonida landmarks catalog", LANDMARKS_HPP_PATH),
+    ]
+    for label, path in required_inputs:
+        if not path.is_file():
+            print(f"ERROR: Missing {label}: {path}", file=sys.stderr)
+            return 1
 
     natives_doc = json.loads(NATIVES_PATH.read_text(encoding="utf-8"))
     patches_doc = json.loads(PATCHES_PATH.read_text(encoding="utf-8"))
+    discoveries_doc = json.loads(DISCOVERIES_PATH.read_text(encoding="utf-8"))
+    assets_re_doc = json.loads(ASSETS_RE_PATH.read_text(encoding="utf-8"))
+    ecs_re_doc = json.loads(ECS_RE_PATH.read_text(encoding="utf-8"))
+    trainer_cpp_text = TRAINER_CPP_PATH.read_text(encoding="utf-8")
+    landmarks_hpp_text = LANDMARKS_HPP_PATH.read_text(encoding="utf-8")
 
-    payload = build_index_payload(natives_doc, patches_doc)
-    serialized = (
-        json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
-    ).encode("utf-8")
+    natives_payload = build_index_payload(natives_doc, patches_doc, discoveries_doc)
+    assets_payload = build_assets_payload(assets_re_doc, trainer_cpp_text, landmarks_hpp_text)
+    ecs_payload = build_ecs_payload(ecs_re_doc)
 
-    if len(serialized) >= MAX_INDEX_BYTES:
+    natives_bytes = serialize_compact(natives_payload)
+    assets_bytes = serialize_compact(assets_payload)
+    ecs_bytes = serialize_compact(ecs_payload)
+
+    budgets = [
+        (INDEX_OUT_PATH, natives_bytes, MAX_NATIVES_INDEX_BYTES),
+        (ASSETS_OUT_PATH, assets_bytes, MAX_ASSETS_INDEX_BYTES),
+        (ECS_OUT_PATH, ecs_bytes, MAX_ECS_INDEX_BYTES),
+    ]
+    for out_path, data_bytes, limit in budgets:
+        if len(data_bytes) >= limit:
+            print(
+                f"ERROR: Generated {out_path.relative_to(REPO_ROOT)} size {len(data_bytes):,} bytes "
+                f"exceeds budget ({limit:,} bytes).",
+                file=sys.stderr,
+            )
+            return 1
+
+    total_data_bytes = len(natives_bytes) + len(assets_bytes) + len(ecs_bytes)
+    if total_data_bytes >= MAX_TOTAL_DATA_BYTES:
         print(
-            f"ERROR: Generated index size {len(serialized):,} bytes exceeds budget "
-            f"({MAX_INDEX_BYTES:,} bytes).",
+            f"ERROR: Combined site/data/*.json size {total_data_bytes:,} bytes exceeds "
+            f"budget ({MAX_TOTAL_DATA_BYTES:,} bytes).",
             file=sys.stderr,
         )
         return 1
@@ -310,15 +839,16 @@ def run_build(check_only: bool) -> int:
     errors: list[str] = []
 
     if check_only:
-        if not INDEX_OUT_PATH.is_file():
-            errors.append(f"Missing generated index: {INDEX_OUT_PATH.relative_to(REPO_ROOT)}")
-        else:
-            existing = INDEX_OUT_PATH.read_bytes().replace(b"\r\n", b"\n")
-            if existing != serialized:
-                errors.append(
-                    f"Stale index: {INDEX_OUT_PATH.relative_to(REPO_ROOT)} "
-                    "(re-run `python scripts/build-docs-site.py`)"
-                )
+        for out_path, expected_bytes, _limit in budgets:
+            if not out_path.is_file():
+                errors.append(f"Missing generated index: {out_path.relative_to(REPO_ROOT)}")
+            else:
+                existing = out_path.read_bytes().replace(b"\r\n", b"\n")
+                if existing != expected_bytes:
+                    errors.append(
+                        f"Stale index: {out_path.relative_to(REPO_ROOT)} "
+                        "(re-run `python scripts/build-docs-site.py`)"
+                    )
 
         for name, src in sorted(source_assets.items()):
             dst = ASSETS_OUT_DIR / name
@@ -339,18 +869,26 @@ def run_build(check_only: bool) -> int:
                 print(f"CHECK FAILED: {err}", file=sys.stderr)
             return 1
 
-        stats = payload["stats"]
+        nstats = natives_payload["stats"]
+        astats = assets_payload["stats"]
+        estats = ecs_payload["summary"]
         print(
-            f"OK: site/data/natives-index.json verified "
-            f"({stats['total']:,} natives, {stats['namespaces']} namespaces, "
-            f"{stats['abi_patches']:,} ABI diffs, {stats['crash_hazards']} crash hazards, "
-            f"{stats['noops']} NOOPs, {len(serialized) / 1024:.1f} KiB) + "
+            f"OK: site/data/*.json verified "
+            f"(natives={nstats['total']:,}, discovered={nstats['discovered_total']} "
+            f"[{nstats['discovered_high']}H/{nstats['discovered_medium']}M], "
+            f"vehicles={astats['vehicles']}, weapons={astats['weapons']}, landmarks={astats['landmarks']}, "
+            f"ecs={estats['fixed_domain_unique']}+{estats['global_polymorphic_unique']}; "
+            f"sizes: natives={len(natives_bytes) / 1024:.1f} KiB, "
+            f"assets={len(assets_bytes) / 1024:.1f} KiB, "
+            f"ecs={len(ecs_bytes) / 1024:.1f} KiB, "
+            f"total={total_data_bytes / 1024:.1f} KiB) + "
             f"{len(source_assets)} assets up-to-date."
         )
         return 0
 
-    INDEX_OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    INDEX_OUT_PATH.write_bytes(serialized)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    for out_path, data_bytes, _limit in budgets:
+        out_path.write_bytes(data_bytes)
 
     ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name, src in sorted(source_assets.items()):
@@ -358,27 +896,45 @@ def run_build(check_only: bool) -> int:
         if not dst.is_file() or sha256_bytes(dst.read_bytes()) != sha256_bytes(src.read_bytes()):
             shutil.copy2(src, dst)
 
-    stats = payload["stats"]
+    nstats = natives_payload["stats"]
+    astats = assets_payload["stats"]
+    estats = ecs_payload["summary"]
     print(
         f"Built {INDEX_OUT_PATH.relative_to(REPO_ROOT)}: "
-        f"{stats['total']:,} natives across {stats['namespaces']} namespaces "
-        f"({stats['official_named']:,} official, {stats['community_named']:,} community '_', "
-        f"{stats['unnamed_hex']:,} unnamed '_0x', {stats['abi_patches']:,} ABI diffs, "
-        f"{stats['crash_hazards']} crash hazards, {stats['noops']} NOOPs) "
-        f"[{len(serialized) / 1024:.1f} KiB]."
+        f"{nstats['total']:,} natives across {nstats['namespaces']} namespaces "
+        f"({nstats['discovered_total']} newly discovered [{nstats['discovered_high']} HIGH / "
+        f"{nstats['discovered_medium']} MEDIUM], {nstats['abi_patches']:,} ABI diffs, "
+        f"{nstats['crash_hazards']} crash hazards, {nstats['noops']} NOOPs) "
+        f"[{len(natives_bytes) / 1024:.1f} KiB]."
     )
-    print(f"Synced {len(source_assets)} showcase assets into {ASSETS_OUT_DIR.relative_to(REPO_ROOT)}/.")
+    print(
+        f"Built {ASSETS_OUT_PATH.relative_to(REPO_ROOT)}: "
+        f"{astats['vehicles']} vehicles ({astats['vehicles_binary_verified']} binary-verified across "
+        f"{astats['vehicle_categories']} classes), {astats['weapons']} weapons, "
+        f"{astats['landmarks']} Leonida landmarks [{len(assets_bytes) / 1024:.1f} KiB]."
+    )
+    print(
+        f"Built {ECS_OUT_PATH.relative_to(REPO_ROOT)}: "
+        f"{estats['fixed_domain_unique']} fixed-domain + {estats['global_polymorphic_unique']} global "
+        f"polymorphic ECS components ({estats['natives_touching_ecs']:,} touching natives, "
+        f"{estats['observed_struct_fields']:,} observed fields) [{len(ecs_bytes) / 1024:.1f} KiB]."
+    )
+    print(
+        f"Combined site/data/*.json: {total_data_bytes / 1024:.1f} KiB "
+        f"(budget: {MAX_TOTAL_DATA_BYTES / 1024:.0f} KiB). "
+        f"Synced {len(source_assets)} showcase assets into {ASSETS_OUT_DIR.relative_to(REPO_ROOT)}/."
+    )
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Build or validate the VISE static portal data index and assets."
+        description="Build or validate the VISE static portal data indexes and assets."
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Validate that site/data/natives-index.json and site/assets/ are up to date without writing.",
+        help="Validate that site/data/*.json and site/assets/ are up to date without writing.",
     )
     args = parser.parse_args()
     return run_build(check_only=args.check)

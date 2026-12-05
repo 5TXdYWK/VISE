@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VISE — VI Script Extender &amp; GTA VI 1.0.2.1 Native DB</title>
-  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework for offline single-player GTA VI 1.0.2.1 with a binary-audited 6,829-native interactive database.">
+  <title>VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub</title>
+  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 349 unnamed discoveries, 329 vehicles, 106 weapons, 27 Leonida landmarks, and 227 ECS components.">
   <meta name="theme-color" content="#070911">
-  <meta property="og:title" content="VISE — VI Script Extender &amp; GTA VI 1.0.2.1 Native DB">
-  <meta property="og:description" content="Explore all 6,829 binary-verified GTA VI 1.0.2.1 natives across 58 namespaces, 1,051 x64 ABI diffs, and 1-click C++20 &amp; Luau snippets.">
+  <meta property="og:title" content="VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub">
+  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 349 binary-proven unnamed discoveries, 329 vehicles, 106 weapons, interactive Leonida 2D map, and 227 ECS components.">
   <meta property="og:image" content="assets/banner.jpg">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2e93'/%3E%3Cstop offset='0.55' stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%2300e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0f1c'/%3E%3Cpath d='M14 16h10l8 24 8-24h10L36 50h-8L14 16z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -30,6 +30,8 @@
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#overview">Overview</a>
         <a href="#natives" class="nav-highlight">Native DB</a>
+        <a href="#assets">Assets &amp; Map</a>
+        <a href="#ecs">ECS Explorer</a>
         <a href="#showcase">Showcase</a>
         <a href="#quickstart">Quick Start</a>
         <a href="#credits">Credits</a>
@@ -57,10 +59,10 @@
             <span>Live In-Game Verified &middot; Build <code>1.0.2.1</code> &middot; C ABI 1.1</span>
           </div>
           <h1>
-            The Open-Source Script Extender for <span class="gradient-text">GTA VI</span>
+            The Open-Source Modding &amp; RE Hub for <span class="gradient-text">GTA VI</span>
           </h1>
           <p class="hero-lead">
-            <strong>VISE</strong> (<em>VI Script Extender</em>) is a pure, MIT-licensed <strong>C11</strong>, <strong>C++20</strong>, and <strong>Luau</strong> modding runtime engineered for offline single-player GTA VI on <strong>Windows x64</strong> and <strong>Linux x64</strong> — backed by a 100.0% x64 disassembly audit of every <code>1.0.2.1</code> native stub.
+            <strong>VISE</strong> (<em>VI Script Extender</em>) is a pure, MIT-licensed <strong>C11</strong>, <strong>C++20</strong>, and <strong>Luau</strong> modding runtime for offline single-player GTA VI on <strong>Windows x64</strong> and <strong>Linux x64</strong> — backed by a 100.0% x64 disassembly audit of every <code>1.0.2.1</code> native, asset catalog, and RAGE ECS component.
           </p>
 
           <div class="hero-cta">
@@ -68,15 +70,16 @@
               Browse 6,829 Natives
               <kbd class="kbd-inline">/</kbd>
             </a>
-            <a class="btn btn-secondary" href="#quickstart">Quick Start</a>
-            <a class="btn btn-ghost" href="https://github.com/letilav0/VISE/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+            <a class="btn btn-secondary" href="#assets">Vehicles, Weapons &amp; Map</a>
+            <a class="btn btn-secondary" href="#ecs">ECS Explorer</a>
+            <a class="btn btn-ghost" href="#quickstart">Quick Start</a>
           </div>
 
           <div class="hero-badges">
-            <span class="pill-badge">Windows <code>xinput1_4.dll</code></span>
-            <span class="pill-badge">Linux <code>LD_PRELOAD</code></span>
-            <span class="pill-badge">Luau 0.748 Hot-Reload</span>
-            <span class="pill-badge">Clean-Room <code>vise-menu.asi</code></span>
+            <span class="pill-badge">349 Newly Discovered Natives</span>
+            <span class="pill-badge"><code>&lt;vise_game.hpp&gt;</code> C++20 SDK</span>
+            <span class="pill-badge">Luau 0.748 + <code>events</code> / <code>storage</code></span>
+            <span class="pill-badge"><code>vise-manage.py</code> CLI &amp; Doctor</span>
           </div>
         </div>
 
@@ -97,7 +100,7 @@
           <div class="stat-card">
             <div class="stat-value" id="stat-total">6,829</div>
             <div class="stat-label">Verified 1.0.2.1 Natives</div>
-            <div class="stat-meta"><span id="stat-namespaces">58</span> namespaces &middot; 0 RVA mismatches</div>
+            <div class="stat-meta"><span id="stat-namespaces">58</span> namespaces &middot; <span id="stat-discovered">349</span> newly discovered</div>
           </div>
           <div class="stat-card">
             <div class="stat-value accent-amber" id="stat-patches">1,051</div>
@@ -105,14 +108,14 @@
             <div class="stat-meta"><span id="stat-hazards">55</span> crash hazards &middot; <span id="stat-noops">109</span> NOOP stubs</div>
           </div>
           <div class="stat-card">
-            <div class="stat-value accent-cyan">Win + Linux</div>
-            <div class="stat-label">Native x64 Runtimes</div>
-            <div class="stat-meta"><code>vise_core.dll</code> &amp; <code>libvise_core.so</code> + <code>xmem</code></div>
+            <div class="stat-value accent-cyan"><span id="stat-vehicles">329</span> / <span id="stat-weapons">106</span></div>
+            <div class="stat-label">Vehicles &amp; Weapons</div>
+            <div class="stat-meta"><span id="stat-veh-verified">86</span> binary-verified &middot; <span id="stat-landmarks">27</span> Leonida pins</div>
           </div>
           <div class="stat-card">
-            <div class="stat-value accent-pink">C++20 &amp; Luau</div>
-            <div class="stat-label">Zero-Patch Mod SDK</div>
-            <div class="stat-meta">Hot-reload <code>.luau</code>, <code>luau-lsp</code> &amp; <code>vise-menu.asi</code></div>
+            <div class="stat-value accent-pink" id="stat-ecs-total">227</div>
+            <div class="stat-label">Mapped ECS Components</div>
+            <div class="stat-meta"><span id="stat-ecs-fixed">159</span> fixed-domain &middot; <span id="stat-ecs-global">68</span> global IDs</div>
           </div>
         </div>
       </div>
@@ -121,24 +124,24 @@
       <div class="container">
         <div class="highlights-grid">
           <article class="feature-card">
-            <div class="feature-tag">Runtime</div>
-            <h3>Pure Cross-Platform Core</h3>
-            <p>Drop-in Windows <code>xinput1_4.dll</code> proxy and native Linux <code>LD_PRELOAD</code> (<code>xmem</code> / Linux Vesper) runtime with 128-byte AVX2-safe native return buffers and zero static binary patching.</p>
+            <div class="feature-tag">Disassembly</div>
+            <h3>349 Unnamed Natives Proven</h3>
+            <p>Binary-backed identification of <strong>244 HIGH</strong> + <strong>105 MEDIUM</strong> confidence unnamed <code>1.0.2.1</code> handlers via binary strings, exclusive callees, JOAAT32 constants, vtables, and ECS field accessors.</p>
           </article>
           <article class="feature-card">
-            <div class="feature-tag tag-cyan">Disassembly</div>
-            <h3>100% Binary-Audited Catalog</h3>
-            <p>Every single <code>1.0.2.1</code> handler in <code>.pdata</code> disassembled and cross-checked against <code>ragetools/vi-natives</code>, catching 55 crash/overflow hazards, 119 64-bit hash mismatches, and 109 NOOP stubs.</p>
+            <div class="feature-tag tag-cyan">Assets &amp; Map</div>
+            <h3>329 Vehicles, 106 Weapons &amp; Leonida</h3>
+            <p>Full <code>1.0.2.1</code> 64-bit MurmurHash3 vehicle catalog, 32-bit weapon keys, and an interactive 2D Leonida map clamped to binary-verified playable bounds (<code>14.87 &times; 19.32 km</code>).</p>
           </article>
           <article class="feature-card">
-            <div class="feature-tag tag-pink">Scripting</div>
-            <h3>Sandboxed Luau Hot-Reload</h3>
-            <p>Isolated Luau <code>0.748</code> VMs on Windows &amp; Linux with <code>WAIT(ms)</code> coroutines, <code>vise.native.call</code>, <code>vise.ui.*</code> HUDs, VS Code <code>luau-lsp</code> types, and a 7-mod starter pack.</p>
+            <div class="feature-tag tag-pink">RAGE ECS</div>
+            <h3>227 ECS Components &amp; 2,100 Fields</h3>
+            <p>Complete reverse-engineered map of <code>CVehicleECS</code>, <code>CPedECS</code>, <code>CObjectECS</code>, and <code>GlobalECS</code> getters, dispatchers, touching natives, and struct field offsets.</p>
           </article>
           <article class="feature-card">
-            <div class="feature-tag tag-amber">Trainer</div>
-            <h3>Clean-Room VISE Menu</h3>
-            <p>First-party <code>vise-menu.asi</code> calling 169 verified hashes over C ABI 1.1: click-through D3D11 overlay, 5 themes, 110 vehicles, 68 weapons, 6-DoF Freecam, and 60s crash-guard config persistence.</p>
+            <div class="feature-tag tag-amber">Modern SDK</div>
+            <h3>C++20, Luau &amp; CLI Tooling</h3>
+            <p>Header-only <code>&lt;vise_game.hpp&gt;</code>, hot-reloadable Luau <code>events</code> / <code>storage</code> / <code>input</code> APIs, first-party <code>vise-menu.asi</code>, and <code>vise-manage.py doctor</code> diagnostics.</p>
           </article>
         </div>
       </div>
@@ -152,7 +155,7 @@
             <span class="section-kicker">Interactive Reference &middot; Build 1.0.2.1</span>
             <h2>GTA VI <code>1.0.2.1</code> Native Database</h2>
             <p class="section-desc">
-              Instant client-side fuzzy search across all <strong>6,829</strong> binary-verified natives, merged with x64 disassembly ABI diffs, crash-hazard notes, and 1-click <strong>C++20</strong> &amp; <strong>Luau</strong> call snippets.
+              Instant client-side fuzzy search across all <strong>6,829</strong> binary-verified natives — merged with <strong>349 binary-proven unnamed discoveries</strong>, <strong>1,051 x64 ABI diffs</strong>, ECS component cross-links, and 1-click <strong>C++20</strong> &amp; <strong>Luau</strong> snippets.
             </p>
           </div>
           <div class="section-header-actions">
@@ -183,12 +186,12 @@
             <div class="browser-controls">
               <div class="search-wrap">
                 <span class="search-icon" aria-hidden="true">&#8981;</span>
-                <label class="sr-only" for="native-search">Search natives by name, 64-bit hash, RVA, namespace, or ABI note</label>
+                <label class="sr-only" for="native-search">Search natives by name, 64-bit hash, RVA, namespace, evidence string, ECS tag, or ABI note</label>
                 <input
                   id="native-search"
                   class="search-input"
                   type="search"
-                  placeholder="Search name, 0x hash, RVA, namespace, or ABI note (e.g. PLAYER_PED_ID, 0x62D7F2, weather, NOOP)..."
+                  placeholder="Search name, 0x hash, RVA, evidence string, ECS tag (e.g. CVehicleECS_C12), or ABI note..."
                   autocomplete="off"
                   spellcheck="false"
                 >
@@ -200,6 +203,9 @@
                 <div class="filter-pills" id="filter-pills" role="group" aria-label="Filter natives">
                   <button class="filter-pill active" data-filter="all" type="button">
                     All <span class="pill-count" data-count="all">6,829</span>
+                  </button>
+                  <button class="filter-pill pill-emerald" data-filter="discovered" type="button" title="349 binary-proven unnamed native discoveries (244 HIGH + 105 MEDIUM confidence)">
+                    Newly Discovered <span class="pill-count" data-count="discovered">349</span>
                   </button>
                   <button class="filter-pill" data-filter="named" type="button" title="Official non-underscore native names">
                     Named <span class="pill-count" data-count="named">1,775</span>
@@ -232,6 +238,7 @@
                     <label class="sort-label" for="sort-select">Sort</label>
                     <select id="sort-select" class="sort-select">
                       <option value="relevance">Relevance / Name</option>
+                      <option value="discovered">Discovered (HIGH First)</option>
                       <option value="rva">RVA (Low &rarr; High)</option>
                       <option value="severity">Severity (Critical First)</option>
                       <option value="hash">Hash (Asc)</option>
@@ -245,12 +252,12 @@
             <!-- Table Header -->
             <div class="native-table-head" aria-hidden="true">
               <span>Native Symbol</span>
-              <span>ABI Status</span>
+              <span>Audit / Discovery Status</span>
               <span>64-bit Hash</span>
               <span>1.0.2.1 RVA</span>
             </div>
 
-            <!-- Virtualized / Paginated Native Rows -->
+            <!-- Paginated Native Rows -->
             <div class="native-list" id="native-list" role="list" aria-live="polite">
               <div class="loading-state">
                 <div class="spinner" aria-hidden="true"></div>
@@ -268,6 +275,268 @@
       </div>
     </section>
 
+    <!-- Vehicles, Weapons & Leonida 2D Map Section -->
+    <section class="section assets-section" id="assets">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">Verified 1.0.2.1 Game Data &amp; Coordinates</span>
+            <h2>Vehicles, Weapons &amp; Leonida Map</h2>
+            <p class="section-desc">
+              Search all <strong>329</strong> <code>1.0.2.1</code> vehicles (64-bit <code>MurmurHash3_x64_128</code> model keys), <strong>106</strong> verified 32-bit weapon keys, and plot all <strong>27</strong> binary-verified Leonida landmarks on an interactive coordinate map.
+            </p>
+          </div>
+        </div>
+
+        <div class="tabs-shell assets-shell">
+          <div class="tab-list" role="tablist" aria-label="Assets and map explorer">
+            <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="asset-panel-vehicles" id="asset-tab-vehicles" data-asset-tab="vehicles" type="button">
+              Vehicles <span class="tab-badge" id="badge-veh-count">329</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="asset-panel-weapons" id="asset-tab-weapons" data-asset-tab="weapons" type="button">
+              Weapons <span class="tab-badge" id="badge-weap-count">106</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="asset-panel-map" id="asset-tab-map" data-asset-tab="map" type="button">
+              Leonida 2D Map <span class="tab-badge" id="badge-map-count">27</span>
+            </button>
+          </div>
+
+          <!-- Vehicles Panel -->
+          <div class="tab-panel active" role="tabpanel" id="asset-panel-vehicles" aria-labelledby="asset-tab-vehicles">
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="veh-search">Search vehicles by model, display name, class, or hash</label>
+                <input id="veh-search" class="search-input" type="search" placeholder="Search 329 vehicles by model, display name, class, or 64-bit MM3 hash (e.g. akane, comet7, emerus)..." autocomplete="off" spellcheck="false">
+              </div>
+              <div class="sub-toolbar-controls">
+                <label class="sr-only" for="veh-category">Filter by vehicle class</label>
+                <select id="veh-category" class="sort-select select-md">
+                  <option value="ALL">All 25 Classes (329)</option>
+                </select>
+                <button id="veh-verified-toggle" class="filter-pill pill-emerald" type="button" aria-pressed="false" title="Filter to vehicles with direct binary proof in game_scarlett_master.exe">
+                  Binary-Verified Only <span class="pill-count" id="veh-verified-count">86</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="veh-summary">Loading 329 verified vehicles...</div>
+              <div class="sub-hint">Model hash: <code>MurmurHash3_x64_128</code> low64 (case-insensitive, seed 0)</div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head veh-grid-cols" aria-hidden="true">
+                <span>Vehicle / Display Name</span>
+                <span>Model ID</span>
+                <span>Class</span>
+                <span>64-bit MM3 Key</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body" id="veh-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading vehicle catalog...</span>
+                </div>
+              </div>
+            </div>
+            <div class="pagination-bar" id="veh-pagination-bar">
+              <div class="pagination-info" id="veh-pagination-info">Showing 0&ndash;0 of 0</div>
+              <div class="pagination-controls" id="veh-pagination-controls"></div>
+            </div>
+          </div>
+
+          <!-- Weapons Panel -->
+          <div class="tab-panel" role="tabpanel" id="asset-panel-weapons" aria-labelledby="asset-tab-weapons">
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="weap-search">Search weapons by name, 32-bit hex key, or category</label>
+                <input id="weap-search" class="search-input" type="search" placeholder="Search 106 verified weapons by name, 32-bit hex key, or category (e.g. Duke, 0x63701876, sniper)..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills weap-pills" id="weap-cat-pills" role="group" aria-label="Filter weapons by category"></div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="weap-summary">Loading 106 verified weapons...</div>
+              <div class="sub-hint">Validated via <code>WEAPON::IS_WEAPON_VALID</code> &middot; 32-bit hex keys</div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head weap-grid-cols" aria-hidden="true">
+                <span>Weapon Name</span>
+                <span>Category</span>
+                <span>32-bit Hex Key</span>
+                <span>Default Ammo</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body" id="weap-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading weapon catalog...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Leonida 2D Map Panel -->
+          <div class="tab-panel" role="tabpanel" id="asset-panel-map" aria-labelledby="asset-tab-map">
+            <div class="map-top-bar">
+              <div class="filter-pills" id="map-region-pills" role="group" aria-label="Filter Leonida regions"></div>
+              <div class="map-bounds-pill">
+                Playable Clamp: <code>X &isin; [-10156, +4712]</code> &middot; <code>Y &isin; [-8574, +10742]</code>
+              </div>
+            </div>
+
+            <div class="map-layout">
+              <div class="map-stage" id="map-stage">
+                <canvas id="leonida-map-canvas" width="760" height="620" aria-label="Interactive 2D Leonida coordinate map"></canvas>
+                <div class="map-hud-tl">
+                  <span class="map-hud-title">LEONIDA WORLD GRID (1.0.2.1)</span>
+                  <span class="map-hud-coords" id="map-cursor-coords">Cursor: X —, Y —</span>
+                </div>
+                <div class="map-hud-tr">
+                  <button class="map-zoom-btn" id="map-zoom-in" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+                  <button class="map-zoom-btn" id="map-zoom-out" type="button" title="Zoom out" aria-label="Zoom out">&minus;</button>
+                  <button class="map-zoom-btn map-zoom-reset" id="map-zoom-reset" type="button" title="Reset view">Reset</button>
+                </div>
+                <div class="map-legend" aria-label="Map region legend">
+                  <span><i class="legend-dot dot-vice"></i>Vice City</span>
+                  <span><i class="legend-dot dot-keys"></i>Vice Keys</span>
+                  <span><i class="legend-dot dot-coast"></i>South Coast</span>
+                  <span><i class="legend-dot dot-north"></i>Port Gellhorn / NW</span>
+                  <span><i class="legend-dot dot-offshore"></i>Offshore</span>
+                  <span><i class="legend-dot dot-sky"></i>Sky</span>
+                </div>
+                <div class="map-tooltip hidden" id="map-tooltip" role="tooltip"></div>
+              </div>
+
+              <div class="map-sidebar">
+                <div class="map-inspector" id="map-inspector">
+                  <div class="map-inspector-empty">Click any pin on the Leonida map or list below to inspect and copy teleport coordinates.</div>
+                </div>
+                <div class="map-list-head">
+                  <strong>Verified Landmarks (<span id="map-visible-count">27</span>)</strong>
+                  <span class="sub-hint">Click to focus &amp; copy</span>
+                </div>
+                <div class="map-landmark-list" id="map-landmark-list"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ECS Component Explorer Section -->
+    <section class="section ecs-section" id="ecs">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">RAGE Entity Component System &middot; Build 1.0.2.1</span>
+            <h2>ECS Component Explorer</h2>
+            <p class="section-desc">
+              Inspect all <strong>159 fixed-domain</strong> components (<code>CVehicleECS</code>, <code>CPedECS</code>, <code>CObjectECS</code>) and <strong>68 global polymorphic</strong> ECS IDs — with getter RVAs, visitor dispatchers, <strong>2,261</strong> touching natives, and <strong>2,100</strong> observed struct field offsets.
+            </p>
+          </div>
+        </div>
+
+        <!-- Architecture Strip -->
+        <div class="ecs-arch-strip" id="ecs-arch-strip">
+          <div class="ecs-arch-card">
+            <span class="ecs-arch-label">Entity Handle Layout</span>
+            <code>+0x9C</code> &middot; slot <code>0..16</code> (<code>0x1FFFF</code>) &middot; domain <code>17..21</code> (<code>0x3E0000</code>)
+          </div>
+          <div class="ecs-arch-card">
+            <span class="ecs-arch-label">Sentinels</span>
+            Unattached <code>0xFFFF</code> &middot; Unsupported Map <code>0xFF</code>
+          </div>
+          <div class="ecs-arch-card">
+            <span class="ecs-arch-label">Polymorphic Registry</span>
+            Base RVA <code>0x0ABBF3B0</code> &middot; Stride <code>0x238</code> &middot; Map <code>+0x38..+0x237</code>
+          </div>
+        </div>
+
+        <div class="ecs-shell">
+          <div class="ecs-controls">
+            <div class="search-wrap">
+              <span class="search-icon" aria-hidden="true">&#8981;</span>
+              <label class="sr-only" for="ecs-search">Search ECS components by ID, known name, getter RVA, field offset, or native name</label>
+              <input
+                id="ecs-search"
+                class="search-input"
+                type="search"
+                placeholder="Search component ID (CVehicleECS_C12, 0x1E), known name (Powertrain, Inventory), RVA, offset (+0xA4), or native name..."
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <button id="ecs-clear-search" class="clear-btn hidden" type="button" aria-label="Clear ECS search">&times;</button>
+            </div>
+
+            <div class="filter-bar">
+              <div class="filter-pills" id="ecs-domain-pills" role="group" aria-label="Filter ECS domain">
+                <button class="filter-pill active" data-ecs-domain="ALL" type="button">
+                  All Domains <span class="pill-count" data-ecs-count="ALL">227</span>
+                </button>
+                <button class="filter-pill pill-pink" data-ecs-domain="CVehicleECS" type="button">
+                  <code>CVehicleECS</code> <span class="pill-count" data-ecs-count="CVehicleECS">51</span>
+                </button>
+                <button class="filter-pill pill-cyan" data-ecs-domain="CPedECS" type="button">
+                  <code>CPedECS</code> <span class="pill-count" data-ecs-count="CPedECS">77</span>
+                </button>
+                <button class="filter-pill pill-amber" data-ecs-domain="CObjectECS" type="button">
+                  <code>CObjectECS</code> <span class="pill-count" data-ecs-count="CObjectECS">31</span>
+                </button>
+                <button class="filter-pill pill-violet" data-ecs-domain="GlobalECS" type="button">
+                  <code>GlobalECS</code> <span class="pill-count" data-ecs-count="GlobalECS">68</span>
+                </button>
+                <button class="filter-pill pill-emerald" id="ecs-named-toggle" type="button" aria-pressed="false" title="Show only components with identified C++ class names">
+                  Named Only <span class="pill-count" id="ecs-named-count">7</span>
+                </button>
+                <button class="filter-pill" id="ecs-fields-toggle" type="button" aria-pressed="false" title="Show only components with observed struct field offsets">
+                  With Struct Fields <span class="pill-count" id="ecs-fields-count">0</span>
+                </button>
+              </div>
+
+              <div class="results-meta-row">
+                <div class="results-summary" id="ecs-summary">Loading 227 ECS components...</div>
+                <div class="results-tools">
+                  <label class="sort-label" for="ecs-sort">Sort</label>
+                  <select id="ecs-sort" class="sort-select">
+                    <option value="natives">Most Touching Natives</option>
+                    <option value="fields">Most Observed Fields</option>
+                    <option value="named">Identified First</option>
+                    <option value="id">Component ID (Asc)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ecs-table-head" aria-hidden="true">
+            <span>Component / Identified Class</span>
+            <span>Domain</span>
+            <span>ID / Offset</span>
+            <span>Getters</span>
+            <span>Natives</span>
+            <span>Fields</span>
+          </div>
+
+          <div class="ecs-list" id="ecs-list" role="list">
+            <div class="loading-state">
+              <div class="spinner" aria-hidden="true"></div>
+              <span>Loading 1.0.2.1 ECS component map...</span>
+            </div>
+          </div>
+
+          <div class="pagination-bar" id="ecs-pagination-bar">
+            <div class="pagination-info" id="ecs-pagination-info">Showing 0&ndash;0 of 0</div>
+            <div class="pagination-controls" id="ecs-pagination-controls"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Showcase Gallery -->
     <section class="section showcase-section" id="showcase">
       <div class="container">
@@ -276,13 +545,13 @@
             <span class="section-kicker">Clean-Room First-Party Trainer</span>
             <h2>VISE Menu &amp; Visual Showcase</h2>
             <p class="section-desc">
-              Built strictly on public VISE <code>C ABI 1.1</code> and <strong>169 binary-verified <code>1.0.2.1</code> hashes</strong> with a click-through D3D11 overlay, 5 palettes, 110 vehicles, 68 weapons, 6-DoF Cinematic Freecam, and 60s crash-guard persistence. Click any image to inspect full size.
+              Built strictly on public VISE <code>C ABI 1.1</code> and binary-verified <code>1.0.2.1</code> hashes with a click-through D3D11 overlay, 5 palettes, all <strong>329</strong> verified vehicles, <strong>106</strong> weapons, <strong>27</strong> Leonida teleports, 6-DoF Cinematic Freecam, and 60s crash-guard persistence. Click any image to inspect full size.
             </p>
           </div>
         </div>
 
         <div class="gallery-grid">
-          <figure class="gallery-card" data-lightbox="assets/vise-menu-preview.png" data-caption="VISE Menu — Classic Blue Theme (Click-through D3D11 overlay, 169 verified 1.0.2.1 hashes)">
+          <figure class="gallery-card" data-lightbox="assets/vise-menu-preview.png" data-caption="VISE Menu — Classic Blue Theme (Click-through D3D11 overlay, verified 1.0.2.1 hashes)">
             <div class="gallery-img-wrap">
               <img src="assets/vise-menu-preview.png" alt="VISE Menu Classic Blue Theme preview" loading="lazy">
             </div>
@@ -292,13 +561,13 @@
             </figcaption>
           </figure>
 
-          <figure class="gallery-card" data-lightbox="assets/vise-menu-vicedusk.png" data-caption="VISE Menu — Vice Dusk Theme (Neon sunset palette, 6-DoF Freecam, Timecycles, Ocean Beaufort)">
+          <figure class="gallery-card" data-lightbox="assets/vise-menu-vicedusk.png" data-caption="VISE Menu — Vice Dusk Theme (Neon sunset palette, 329 vehicles, 106 weapons, 27 Leonida landmarks)">
             <div class="gallery-img-wrap">
               <img src="assets/vise-menu-vicedusk.png" alt="VISE Menu Vice Dusk Theme preview" loading="lazy">
             </div>
             <figcaption>
               <strong>Vice Dusk Theme</strong>
-              <span>Neon sunset palette &middot; 110 vehicles, 68 weapons, Visual FX, Bodyguards &amp; Quick TP Presets</span>
+              <span>Neon sunset palette &middot; 329 vehicles, 106 weapons, 27 Leonida teleports &amp; 6-DoF Freecam</span>
             </figcaption>
           </figure>
 
@@ -321,33 +590,225 @@
         <div class="section-header">
           <div>
             <span class="section-kicker">Get Running in Minutes</span>
-            <h2>Quick Start</h2>
+            <h2>Quick Start &amp; Modern SDK</h2>
             <p class="section-desc">
-              Run VISE on Windows or Linux compatibility runners, or scaffold a ready-to-build <strong>C++20</strong>, <strong>C11</strong>, or <strong>Luau</strong> mod with a single command.
+              Install and diagnose VISE with <code>vise-manage.py doctor</code>, write ergonomic C++20 plugins with <code>&lt;vise_game.hpp&gt;</code>, or hot-reload sandboxed Luau scripts with <code>vise.events</code>, <code>vise.storage</code>, and <code>vise.input</code>.
             </p>
           </div>
         </div>
 
         <div class="tabs-shell">
           <div class="tab-list" role="tablist" aria-label="Quick start guides">
-            <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-windows" id="tab-windows" data-tab="windows" type="button">
-              Windows (ReVIctory / Vesper)
+            <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-cli" id="tab-cli" data-tab="cli" type="button">
+              CLI &amp; Doctor (vise-manage)
             </button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-linux" id="tab-linux" data-tab="linux" type="button">
-              Linux (xmem / LD_PRELOAD)
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-cpp" id="tab-cpp" data-tab="cpp" type="button">
+              C++20 SDK (vise_game.hpp)
             </button>
-            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-mod" id="tab-mod" data-tab="mod" type="button">
-              Create C++20 / Luau Mod
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-luau" id="tab-luau" data-tab="luau" type="button">
+              Luau APIs (events / storage / input)
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-build" id="tab-build" data-tab="build" type="button">
+              Build from Source (Win / Linux)
             </button>
           </div>
 
-          <!-- Windows Panel -->
-          <div class="tab-panel active" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
+          <!-- CLI & Doctor Panel -->
+          <div class="tab-panel active" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli">
             <div class="qs-grid">
               <div class="qs-step">
                 <div class="qs-step-head">
                   <span class="step-num">01</span>
-                  <h3>Configure &amp; Build (MSVC 2022 + CMake 3.24+)</h3>
+                  <h3>Install &amp; Run <code>vise-manage.py doctor</code></h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>PowerShell / Bash (Zero-Dependency Python 3 CLI)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-cli-doctor">Copy</button>
+                  </div>
+                  <pre><code id="code-cli-doctor"># Install VISE runtime, profiles, vise-menu &amp; vise-luau into your runner dir
+python scripts/vise-manage.py install --target "F:\path\to\runner"
+
+# Run full installation, profile, plugin &amp; vise.log health diagnostics
+python scripts/vise-manage.py doctor --target "F:\path\to\runner"
+
+# Machine-readable JSON output for CI or bug reports
+python scripts/vise-manage.py doctor --target "/path/to/xmem" --platform linux --json</code></pre>
+                </div>
+              </div>
+
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">02</span>
+                  <h3>Manage Plugins, Scripts &amp; Scaffold New Mods</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>PowerShell / Bash</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-cli-manage">Copy</button>
+                  </div>
+                  <pre><code id="code-cli-manage"># List, enable, or disable native plugins (.asi / .so) and Luau scripts
+python scripts/vise-manage.py plugins list   --target "F:\path\to\runner"
+python scripts/vise-manage.py scripts enable --target "F:\path\to\runner" --name freecam.luau
+
+# Scaffold a ready-to-build C++20, C11, or Luau mod in one command
+python scripts/vise-manage.py new-mod --name ViceCruise --lang cpp --out .\vice-cruise
+python scripts/vise-manage.py new-mod --name NeonHud    --lang luau --out .\neon-hud</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- C++20 SDK Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-cpp" aria-labelledby="tab-cpp">
+            <div class="qs-grid">
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">01</span>
+                  <h3>High-Level <code>&lt;vise_game.hpp&gt;</code> Ergonomics</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>src/plugin.cpp (Portable C++20, Zero &lt;Windows.h&gt;)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-sdk-cpp">Copy</button>
+                  </div>
+                  <pre><code id="code-sdk-cpp">#include &lt;vise_game.hpp&gt;
+
+void on_tick(const vise_host_api_v1* host) noexcept {
+    const auto player = vise::game::Player::local(host);
+    const vise::game::World  world(host);
+    const vise::game::Weapon weapons(host);
+
+    // 1.0.2.1 radians &amp; 16-byte NativeHandle handled automatically
+    if (player.wanted_level() &gt; 0) {
+        player.clear_wanted_level();
+    }
+    world.set_weather("extrasunny", /*freeze=*/true);
+
+    // Equip verified 1.0.2.1 Duke 1922 (0x63701876) &amp; refill ammo
+    if (weapons.is_valid(0x63701876u)) {
+        weapons.equip(player.ped_handle(), 0x63701876u);
+        weapons.refill_current_ammo(player.ped_handle());
+    }
+}</code></pre>
+                </div>
+              </div>
+
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">02</span>
+                  <h3>64-bit Model Hashes, Teleports &amp; Ground Probes</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>src/teleport_spawn.cpp (Compile-Time MM3 &amp; AlignedVec3)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-sdk-cpp2">Copy</button>
+                  </div>
+                  <pre><code id="code-sdk-cpp2">#include &lt;vise_game.hpp&gt;
+
+// Compile-time 64-bit MurmurHash3_x64_128 low64 matching CModelInfo
+constexpr uint64_t kAkaneHash = vise::game::model_hash64("akane");
+
+void warp_to_vice_city(const vise_host_api_v1* host) noexcept {
+    const auto player = vise::game::Player::local(host);
+    const vise::game::World world(host);
+
+    // Probe ground Z safely (uses 16-byte aligned AlignedVec3 internally)
+    const vise::Vec3 anchor{-1102.213f, 789.837f, 25.0f};
+    const auto ground = world.ground_z_and_normal(anchor);
+    const float safe_z = ground ? ground-&gt;z + 0.5f : 5.5f;
+    player.teleport({anchor.x, anchor.y, safe_z});
+
+    if (auto veh = player.current_vehicle(); veh.valid()) {
+        veh.repair();
+        veh.set_nitrous_level(1.0f);
+    }
+}</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Luau APIs Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-luau" aria-labelledby="tab-luau">
+            <div class="qs-grid">
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">01</span>
+                  <h3><code>vise.input</code>, <code>vise.storage</code> &amp; <code>vise.events</code></h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>scripts/vice_cruise.luau (Hot-Reloadable Sandbox)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-sdk-luau">Copy</button>
+                  </div>
+                  <pre><code id="code-sdk-luau">-- Persisted KV store (&lt;scripts_dir&gt;/.data/vice_cruise.json)
+local warps = (vise.storage.get("warp_count") :: number?) or 0
+
+-- Cross-script event bus (auto-unsubscribed on hot-reload)
+vise.events.on("vice:warped", function(payload)
+    vise.log("Warped to " .. payload.label .. " (#" .. tostring(payload.count) .. ")")
+end)
+
+vise.on_tick(function()
+    -- Friendly key names + rising-edge press detection
+    if vise.input.just_pressed("F8") and vise.native.available() then
+        local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "-&gt;h")
+        if ok and ped then
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET",
+                "h,v3,b,b,b,f32-&gt;", ped, -2275.58, -5708.98, 4.33, false, false, false, 0.0)
+            warps += 1
+            vise.storage.set("warp_count", warps)
+            vise.events.emit("vice:warped", { label = "Vice Keys", count = warps })
+        end
+    end
+end)</code></pre>
+                </div>
+              </div>
+
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">02</span>
+                  <h3>VS Code <code>luau-lsp</code> Types &amp; HUD Overlays</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>scripts/speed_hud.luau &middot; sdk/luau/vise.d.luau</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-sdk-luau2">Copy</button>
+                  </div>
+                  <pre><code id="code-sdk-luau2">-- Enable full 1.0.2.1 autocomplete in .vscode/settings.json:
+--   "luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"]
+
+local speed_kmh = 0.0
+
+vise.on_tick(function()
+    if not vise.native.available() then return end
+    local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "-&gt;h")
+    if ok and ped then
+        local okS, mps = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h-&gt;f32", ped)
+        if okS and mps then speed_kmh = mps * 3.6 end
+    end
+    WAIT(50) -- Yield coroutine 50ms cleanly
+end)
+
+if vise.ui.available() then
+    vise.ui.on_hud(function()
+        vise.ui.draw_rect(24, 24, 152, 34, 0.04, 0.06, 0.12, 0.78, 8)
+        vise.ui.draw_text(36, 33, string.format("%.0f KM/H", speed_kmh), 0.0, 0.9, 1.0, 1.0)
+    end)
+end</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Build from Source Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-build" aria-labelledby="tab-build">
+            <div class="qs-grid">
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">WIN</span>
+                  <h3>Windows x64 (MSVC 2022 + CMake 3.24+)</h3>
                 </div>
                 <div class="code-block">
                   <div class="code-head">
@@ -360,39 +821,18 @@
   -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
 cmake --build build --config Release --parallel 4
-ctest --test-dir build -C Release --output-on-failure --no-tests=error</code></pre>
+ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+# Reversible manifest-tracked staging into ReVIctory / Vesper
+powershell -ExecutionPolicy Bypass -File .\scripts\stage-victory-test.ps1 `
+  -StageDir "F:\path\to\runner" -BuildDir build -Config Release -IncludeLuau -IncludeMenu</code></pre>
                 </div>
               </div>
 
               <div class="qs-step">
                 <div class="qs-step-head">
-                  <span class="step-num">02</span>
-                  <h3>Stage Safely into Your Runner Directory</h3>
-                </div>
-                <div class="code-block">
-                  <div class="code-head">
-                    <span>PowerShell (Manifest-Tracked &amp; Reversible)</span>
-                    <button class="copy-code-btn" type="button" data-copy-target="code-win-stage">Copy</button>
-                  </div>
-                  <pre><code id="code-win-stage"># Copies xinput1_4.dll, vise_core.dll, profiles/, vise-menu.asi, vise-luau.asi &amp; scripts/
-powershell -ExecutionPolicy Bypass -File .\scripts\stage-victory-test.ps1 `
-  -StageDir "F:\path\to\runner" -BuildDir build -Config Release -IncludeLuau -IncludeMenu
-
-# Cleanly remove only VISE-staged files at any time:
-powershell -ExecutionPolicy Bypass -File .\scripts\stage-victory-test.ps1 `
-  -StageDir "F:\path\to\runner" -Clean</code></pre>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Linux Panel -->
-          <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux">
-            <div class="qs-grid">
-              <div class="qs-step">
-                <div class="qs-step-head">
-                  <span class="step-num">01</span>
-                  <h3>Build Native <code>libvise_core.so</code> &amp; <code>libvise-luau.so</code></h3>
+                  <span class="step-num">LIN</span>
+                  <h3>Linux x64 (<code>libvise_core.so</code> + <code>LD_PRELOAD</code>)</h3>
                 </div>
                 <div class="code-block">
                   <div class="code-head">
@@ -405,80 +845,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\stage-victory-test.ps1 `
   -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
 cmake --build build-linux --parallel 4
-ctest --test-dir build-linux --output-on-failure --no-tests=error</code></pre>
-                </div>
-              </div>
+ctest --test-dir build-linux --output-on-failure --no-tests=error
 
-              <div class="qs-step">
-                <div class="qs-step-head">
-                  <span class="step-num">02</span>
-                  <h3>Package &amp; Launch with <code>LD_PRELOAD</code></h3>
-                </div>
-                <div class="code-block">
-                  <div class="code-head">
-                    <span>Bash (xmem / Linux Vesper)</span>
-                    <button class="copy-code-btn" type="button" data-copy-target="code-linux-run">Copy</button>
-                  </div>
-                  <pre><code id="code-linux-run"># Create a verified self-contained runner tarball with SHA256SUMS.txt
+# Package &amp; attach cleanly via LD_PRELOAD (xmem / Linux Vesper)
 ./scripts/package-linux-bundle.sh --build-dir build-linux --out-dir build-linux/dist
-
-# Attach VISE cleanly via LD_PRELOAD (hot-reloads scripts/*.luau &amp; plugins/*.so)
 VISE_ROOT_DIR="$PWD/vise-runtime" \
-  LD_PRELOAD="$PWD/vise-runtime/libvise_core.so" \
-  ./xmem /path/to/title</code></pre>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Create Mod Panel -->
-          <div class="tab-panel" role="tabpanel" id="panel-mod" aria-labelledby="tab-mod">
-            <div class="qs-grid">
-              <div class="qs-step">
-                <div class="qs-step-head">
-                  <span class="step-num">01</span>
-                  <h3>1-Command Mod Scaffolder (C++20 / C11 / Luau)</h3>
-                </div>
-                <div class="code-block">
-                  <div class="code-head">
-                    <span>PowerShell / Bash</span>
-                    <button class="copy-code-btn" type="button" data-copy-target="code-mod-scaffold">Copy</button>
-                  </div>
-                  <pre><code id="code-mod-scaffold"># Windows PowerShell (-Language cpp | c | luau)
-.\scripts\create-vise-mod.ps1 -Name MyMod -Language cpp -OutDir .\my-mod -Author "YourName"
-.\scripts\create-vise-mod.ps1 -Name MyLuauMod -Language luau -OutDir .\my-luau -Author "YourName"
-
-# Linux / macOS / Git Bash (--lang cpp | c | luau)
-./scripts/create-vise-mod.sh --name MyMod --lang cpp --out ./my-mod --author "YourName"
-./scripts/create-vise-mod.sh --name MyLuauMod --lang luau --out ./my-luau --author "YourName"</code></pre>
-                </div>
-              </div>
-
-              <div class="qs-step">
-                <div class="qs-step-head">
-                  <span class="step-num">02</span>
-                  <h3>Minimal Hot-Reloadable Luau Script</h3>
-                </div>
-                <div class="code-block">
-                  <div class="code-head">
-                    <span>scripts/hello_clock.luau</span>
-                    <button class="copy-code-btn" type="button" data-copy-target="code-mod-luau">Copy</button>
-                  </div>
-                  <pre><code id="code-mod-luau">local VK_F8 = 0x77
-local was_down = false
-
-if not vise.native.available() then return end
-
-vise.on_tick(function()
-    local down = vise.input.is_key_down(VK_F8)
-    if down and not was_down then
-        local ok, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "-&gt;i32")
-        if ok then
-            pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b-&gt;", (h + 2) % 24, 0, 0, false)
-        end
-    end
-    was_down = down
-end)</code></pre>
+  LD_PRELOAD="$PWD/vise-runtime/libvise_core.so" ./xmem /path/to/title</code></pre>
                 </div>
               </div>
             </div>
