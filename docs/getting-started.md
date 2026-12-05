@@ -40,7 +40,15 @@ This guide walks you from a clean runner directory to running **VISE** (*VI Scri
 LD_PRELOAD=/opt/xmem/libvise_core.so /opt/xmem/xmem --game /path/to/game_scarlett_master.exe
 ```
 
-For all CLI subcommands (`install`, `doctor`, `plugins`, `scripts`, `new-mod`, `--json`), see the [Installer & Mod Manager CLI Guide](installer-cli.md).
+For all CLI subcommands (`install`, `doctor`, `plugins`, `scripts`, `new-mod`, `lookup`, `validate`, `--json`), see the [Installer & Mod Manager CLI Guide](installer-cli.md):
+
+```powershell
+# Instant offline search across 6,829 natives, 329 vehicles, weapons, explosions, radio, and mods
+.\scripts\vise-manage.ps1 lookup SET_PLAYER_WANTED_LEVEL
+
+# Strict static ABI check on your .luau scripts before launching
+.\scripts\vise-manage.ps1 validate --strict --check
+```
 
 ### Alternative: Manual Drop-In Layout
 
@@ -90,11 +98,11 @@ Launch the game normally. `vise-menu.asi` renders a click-through D3D11 overlay 
 
 ### What's Inside `vise-menu.asi`
 
-- **Self & Protagonist (`Jason <-> Lucia`)**: Safe Path A protagonist switching (`PLAYER::_CHANGE_PLAYER_TO_PED` with live switch-in-progress guard), God Mode, Noclip, Invisible, Low/Zero Gravity, Super Jump, Fast Run, Wallet Cash, and Bodyguards/Companions.
-- **Vehicle Spawner & `1.0.2.1` Mod Shop**: **329** verified GTA VI vehicles across **25 classes** (+ `favorites.json`), plus **Mod Parts (`1.0.2.1`)** (`NITROUS_BOOST_BASIC`, `BASIC_TRACKER`, `ADVANCED_TRACKER`, `MILITARY_TRACKER`, slot inspection), Repair/Wash, Horn Boost, Infinite Nitrous, and Auto-Flip.
-- **Weapons & Explosions**: **106** single-weapon acquire/equip keys across **10 classes** via Scarlett inventory transactions, Infinite Ammo, No Reload, Teleport/Explosion/Airstrike Guns, and **59** dual-hash-verified `eExplosionTag` entries with friendly names.
+- **Self, 6-Star Wanted, 6-Zone Armour, Ped Flags & Protagonist (`Jason <-> Lucia`)**: Safe Path A protagonist switching (`PLAYER::_CHANGE_PLAYER_TO_PED` with live switch-in-progress guard), **6-Star Wanted (`0..6`, Ped-handle ABI)** + Never Wanted, **real 6-zone body armour**, verified `1.0.2.1` **`ePedScriptConfigFlags`** (`6=Seatbelt`, `51=PreventAutoShuffle`, `209=NoCriticalHits`, `211=NeverDrown`, `540=InfiniteStamina`), **Wallet / Bank / Stash cash** (`PATHSET_PLAYER_CURRENCY*`), God Mode, Noclip, Invisible, Low/Zero Gravity, Super Jump, Fast Run, and Bodyguards/Companions.
+- **Vehicle Spawner, Physics & `1.0.2.1` Mod Shop**: **329** verified GTA VI vehicles across **25 classes** (+ `favorites.json`), **normalized `[0..1]` engine/body/petrol health & dirt** Repair/Wash, **Infinite Nitrous & Infinite Fuel**, Horn Boost, Auto-Flip, Vehicle God Mode, and **Mod Parts (`1.0.2.1`)** (`NITROUS_BOOST_BASIC`, `BASIC_TRACKER`, `ADVANCED_TRACKER`, `MILITARY_TRACKER`, live slot inspection).
+- **Weapons, Native Cheats, Outgoing One-Hit Kill & Explosions**: **106** single-weapon acquire/equip keys across **10 classes** via Scarlett inventory transactions, **Longarm Carry Limit (`2..50`)**, persistent native **Explosive Ammo & Fire Ammo** cheats, **Infinite Ammo / No Reload**, **true outgoing One-Hit Kill**, Teleport/Explosion/Airstrike Guns, and **59** dual-hash-verified `eExplosionTag` entries with friendly names.
 - **Teleport & Leonida Landmarks**: Multi-frame Waypoint Teleport (`F6`), **27** verified Leonida landmarks & sky overlooks (within exact playable bounds `X ∈ [-10156, +4712], Y ∈ [-8574, +10742]`), and Saved Positions (`locations.json`).
-- **World, Radio/Audio & Visual FX**: Weather presets, Time/Slow-Mo, Ocean Waves Beaufort scale (`-1`–`12`), Population & Traffic density controls, active **Radio/Audio** controls (station hash status, skip `+5 min`, turn off, runtime unlocked station cycling), and verified **AnimPostFX** stack toggles (`NightVision`, `ThermalVision`, `CamPushInNeutral`, `PlayerImpactFall`, `SwitchHUDIn`) + Timecycle controls.
+- **World, Flood Leonida Water, Radio/Audio & Visual FX**: Unified `SET_WEATHER_TYPE` presets, surface wetness override, 4-arg Time/Slow-Mo, **Beaufort Ocean Waves (`-1..12`) & Global Water Height Offset (Flood Leonida)**, Population & Traffic density controls, active **Radio/Audio** controls (station hash status, skip `+5 min`, turn off, runtime unlocked station cycling), and verified **AnimPostFX** stack toggles (`NightVision`, `ThermalVision`, `CamPushInNeutral`, `PlayerImpactFall`, `SwitchHUDIn`) + Timecycle controls.
 - **Live Telemetry HUD & In-Game Luau Script Manager**: Toggleable on-screen Telemetry HUD (speed, coordinates, heading/compass, `JASON`/`LUCIA` badge) and a built-in **Luau Scripts** submenu to enable/disable `.luau` scripts live (`scripts/` <-> `scripts/.disabled/`) and install bundled examples without leaving the game.
 - **Safe Persistence**: Saved under `%LOCALAPPDATA%\VISE\vise-menu.json` with a 60-second `config.applying` crash-guard marker.
 
@@ -117,8 +125,9 @@ VISE ships **18** strict-validated `.luau` scripts (`scripts/lib/vise_helpers.lu
 3. **Validate statically before launching**:
    ```bash
    python scripts/validate-luau-scripts.py --strict --check
+   # or: .\scripts\vise-manage.ps1 validate --strict --check
    ```
-   This verifies every 64-bit native hash and `NAMESPACE::NAME` string against `profiles/natives.1.0.2.1.json`, flags known ABI hazards (`docs/ragetools-pr-patches.json`), catches dead `SET_PLAYER_MODEL` calls, and flags radian-vs-degree mistakes.
+   Backed by **31** strict ABI validator unit tests, this verifies every 64-bit native hash and `NAMESPACE::NAME` string against `profiles/natives.1.0.2.1.json`, flags known ABI hazards (`docs/ragetools-pr-patches.json`), catches dead `SET_PLAYER_MODEL` calls, Wave 4/5 scale/misnaming traps, and radian-vs-degree mistakes.
 
 ---
 
@@ -174,7 +183,7 @@ Run `vise-manage doctor` against your runner folder whenever something doesn't l
 
 ## Next Steps
 
-- [Modding Guide](modding-guide.md) — Full Luau & C++20 `<vise_game.hpp>` API reference and **GTA VI `1.0.2.1` Modder Gotchas** (radians, dead `SET_PLAYER_MODEL`, `scriptResourceId = -1` crash trap, `CREATE_OBJECT` `+0x28` padding slot, MM3-64 vs JOAAT32 hashes).
+- [Modding Guide](modding-guide.md) — Full Luau (`events`/`storage`/`input`/`stats`/`version`/`platform`) & C++20 `<vise_game.hpp>` API reference, all **10 deep binary RE references**, and **GTA VI `1.0.2.1` Modder Gotchas** (radians, 6-star Ped-handle wanted ABI, `SET_PED_ARMOUR` timer trap, normalized `[0..1]` vehicle health/dirt, 2-longarm carry cap, incoming-only `_SET_TOTAL_PED_DAMAGE_MODIFIER`, unpacked-`f32` waypoint, `NEW_LOAD_SCENE_STOP` misnaming, orphaned `SET_RAIN` / wetness `SET_WIND_DIRECTION`, and renumbered `ePedScriptConfigFlags`).
 - [Luau Mod Starter Pack](../scripts/examples/README.md) — Complete hotkey matrix for all bundled `.luau` mods.
 - [GTA VI `1.0.2.1` ECS & Engine Architecture Reference](architecture/gta6-scarlett-ecs-reference.md) — Deep engine internals for native & RE developers.
-- [Release Notes (`v0.2.0`)](releases/v0.2.0.md) — Full breakdown of verified features and test coverage.
+- [Release Notes (`v0.2.0`)](releases/v0.2.0.md) — Full breakdown of verified features, RE breakthroughs, and test coverage (**48** CTests + **31** validator tests).

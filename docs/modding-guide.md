@@ -51,21 +51,24 @@ VISE's first-party Luau `0.748` runtime (`vise-luau.asi` with a **`KERNEL32.dll`
 2. Copy [`sdk/vscode/settings.recommended.json`](../sdk/vscode/settings.recommended.json) into `.vscode/settings.json` (sets `*.luau` association, strict diagnostics, inlay hints, and `"luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"]`).
 3. Copy [`sdk/vscode/vise-luau.code-snippets`](../sdk/vscode/vise-luau.code-snippets) and [`sdk/vscode/vise-cpp.code-snippets`](../sdk/vscode/vise-cpp.code-snippets) into `.vscode/` for ready-made VISE Luau and C++20 snippets.
 
-`sdk/luau/vise.d.luau` provides full hover docs, type checking, and autocomplete for `vise.log`, `vise.on_tick`, `vise.wait`/`WAIT`, `vise.joaat`, `vise.events.*`, `vise.storage.*`, `vise.input.*`, `vise.native.*`, `vise.ui.*`, and high-confidence GTA VI `1.0.2.1` native names (all **6,829** synced natives remain callable by name or `"0x..."` 64-bit hash at runtime).
+`sdk/luau/vise.d.luau` provides full hover docs, type checking, and autocomplete for `vise.log`, `vise.on_tick`, `vise.wait`/`WAIT`, `vise.joaat`, `vise.version`, `vise.platform`, `vise.stats`, `vise.events.*`, `vise.storage.*`, `vise.input.*`, `vise.native.*`, `vise.ui.*`, and high-confidence GTA VI `1.0.2.1` native names (all **6,829** synced natives remain callable by name or `"0x..."` 64-bit hash at runtime).
 
-### Static Luau Script Validator (`validate-luau-scripts.py`)
+### Static Luau Script Validator & Offline Catalog Lookup (`validate-luau-scripts.py` / `vise-manage`)
 
-Before dropping a script into GTA VI, validate it statically against `profiles/natives.1.0.2.1.json` and `docs/ragetools-pr-patches.json`:
+Before dropping a script into GTA VI, validate it statically against `profiles/natives.1.0.2.1.json` and `docs/ragetools-pr-patches.json` (backed by **31** unit tests in `scripts/test-validate-luau.py`), or query natives/assets offline via `vise-manage lookup`:
 
 ```bash
-# Validate all 18 bundled scripts (runs in CI)
+# Validate all 18 bundled scripts (runs in CI) — or via `vise-manage validate --strict --check`
 python scripts/validate-luau-scripts.py --strict --check
 
 # Validate a single custom script or directory
 python scripts/validate-luau-scripts.py ./my-luau-mod --strict
+
+# Instant offline lookup across 1.0.2.1 natives, vehicles, weapons, explosions, radio, and mods
+python scripts/vise-manage.py lookup SET_PLAYER_WANTED_LEVEL
 ```
 
-The validator catches unknown/hallucinated 64-bit native hashes, typoed `NAMESPACE::NAME` identifiers (with suggestions), known crash/overflow ABI hazards and NOOP stubs, dead `PLAYER::SET_PLAYER_MODEL` calls, and degree-vs-radian conversion mistakes on `GET_ENTITY_HEADING` / `GET_GAMEPLAY_CAM_ROT`.
+The validator catches unknown/hallucinated 64-bit native hashes, typoed `NAMESPACE::NAME` identifiers (with suggestions), known crash/overflow ABI hazards and NOOP stubs, dead `PLAYER::SET_PLAYER_MODEL` calls, Wave 4/5 scale & misnaming traps (`SET_VEHICLE_ENGINE_HEALTH`/`DIRT_LEVEL` > `1.0`, `SET_PED_ARMOUR` timer trap, `NEW_LOAD_SCENE_STOP`, `SET_RAIN`/`SET_WIND_DIRECTION`), and degree-vs-radian conversion mistakes on `GET_ENTITY_HEADING` / `GET_GAMEPLAY_CAM_ROT`.
 
 ### 18 Strict-Validated `.luau` Scripts (`scripts/examples/` & `scripts/lib/`)
 
@@ -114,6 +117,9 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 | `vise.on_tick` | `vise.on_tick(function(dt) ... end)` | Registers a tick handler during top-level init. Handlers run in registration order. |
 | `WAIT` / `vise.wait` | `WAIT(ms)` or `vise.wait(ms)` | Yields the active tick handler for `0` to `60000` ms of positive finite host time. `WAIT(0)` yields until the next tick. |
 | `vise.joaat` | `vise.joaat(text): number` | Case-insensitive ASCII 32-bit Jenkins One-At-A-Time hash, matching `vise::core::joaat`. |
+| `vise.version` | `vise.version(): {version, abi_major, abi_minor, engine}` | Returns VISE runtime version, C ABI major/minor (`1.1`), and Luau engine identifier. |
+| `vise.platform` | `vise.platform(): "windows" \| "linux" \| "unknown"` | Returns the active host platform identifier. |
+| `vise.stats` | `vise.stats(): {uptime_ms, ticks, scripts_loaded, active_listeners, storage_keys, last_tick_us, max_tick_us}` | Returns a live snapshot of runtime tick latency, loaded scripts, event listeners, and storage telemetry. |
 | `vise.events` | `on(name, fn) -> token`, `off(token) -> bool`, `emit(name, payload?) -> number` | Cross-script pub/sub event bus with isolated value marshaling, recursion-depth caps, and automatic subscription cleanup on hot reload or unload. |
 | `vise.storage` | `get(k)`, `set(k, v)`, `remove(k)`, `clear()`, `keys()` | Sandboxed per-script JSON KV persistence under `<scripts_dir>/.data/<script_stem>.json` with atomic replacement, strict path-traversal rejection, and a `64 KiB` cap. |
 | `vise.input` | `is_key_down(vk)`, `is_down(vk_or_name)`, `just_pressed(vk_or_name)` | Polls held keys or per-script rising-edge presses using numeric VKs (`0..255`) or case-insensitive friendly names (`"F7"`, `"W"`, `"SPACE"`, `"SHIFT"`, `"NUMPAD5"`, etc.); returns `false` on Linux/offline. |
@@ -248,15 +254,20 @@ For most C++20 mods, include [`<vise_game.hpp>`](../sdk/include/vise_game.hpp) i
 - **`constexpr` Hashing**: `vise::game::model_hash64("comet7")` (64-bit case-insensitive MurmurHash3_x64_128 low64 for `CModelInfo`/IPLs/MLOs) and `vise::game::joaat32("NITROUS_BOOST_BASIC")` (32-bit case-insensitive JOAAT for mod items, weapons, radio, weather, timecycles, AnimPostFX).
 - **`vise::game::AlignedVec3`**: `alignas(16)` 4-float buffer for native out-pointers that emit aligned `vmovaps` stores (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, `GET_SHAPE_TEST_RESULT`).
 - **`vise::game::NativeInvoker`**: Variadic `call<Ret>(hash, args...)`, `try_call<Ret>(...)`, and `invoke_void(...)` over `vise::Host` with automatic 16-byte `NativeHandle`, packed 16-byte `Vec3`, scalar, and pointer marshaling.
-- **Verified `1.0.2.1` Domain Wrappers**:
+- **Verified `1.0.2.1` Domain Wrappers (`vise::game::*`)**:
   - `Protagonist` — `get_character_hash()`, `is_jason()`, `is_lucia()`, `get_partner_ped()`, safe synchronous Path A `change_player_to_ped(...)`, `PersChar` helpers, and bit-30 guarded async Path B `change_player_perschar_async(...)` (automatically refuses `script_res_id` with bit 30 set such as `-1`).
-  - `Player` & `Entity` — Invincibility, health/armor, coords, explicit `heading_rad()` / `heading_deg()`, teleport, and vehicle access.
-  - `Vehicle` — Repair/wash/boost/nitrous plus `1.0.2.1` **Vehicle Mod Shop** (`add_mod_item`, `remove_mod_item`, slot queries).
+  - `Player` — Local player access, invincibility, **6-star Ped-handle wanted API** (`0..6`), police/everyone ignore, and persistent native cheats (`set_explosive_ammo_cheat`, `set_fire_ammo_cheat`).
+  - `Ped` & `Task` — Health, **real 6-zone body armour** (`force_set_armour_on_body_part` / `set_armour_zone_health`), verified `1.0.2.1` **`ePedScriptConfigFlags`** (`6=Seatbelt`, `51=PreventAutoShuffle`, `209=NoCriticalHits`, `211=DrownsInWater`, `540=InfiniteStamina`), **true outgoing damage modifiers** (`set_damage_modifier_for_damage_type`), ragdoll blocking, and safe `Task` / scenario hash helpers.
+  - `Entity` — Coords, velocity (with `boneIdx = -1`), explicit `heading_rad()` / `heading_deg()`, teleport, proofs, and existence/model queries.
+  - `Vehicle` — Repair/wash/boost using verified **normalized `[0..1]` engine/body/petrol health and dirt level**, **Infinite Nitrous & Fuel** (`override_nitrous_capacity`, `set_nitrous_level`, `set_min_petrol_level_fraction`), lights (`1`/`2` + `_SET_VEHICLE_ALL_LIGHTS_ON`), doors/windows/tyres, and `1.0.2.1` **Vehicle Mod Shop** (`add_mod_item`, `remove_mod_item`, slot queries).
   - `Fire` — Exact 7-cell packed-`Vec3` `add_explosion(...)`, 8-cell `add_explosion_with_user_vfx(...)`, 9-cell `add_owned_explosion(...)`, and the binary-verified `ExplosionTag` enum (`Rocket = 38`, `Flashbang = 53`, `BreachingCharge = 58`, `CarElectric = 61`, etc.).
   - `Audio` — JOAAT32 radio controls (`change_entity_radio_station`, `skip_radio_forward`, `get_player_radio_station_hash`, `get_num_unlocked_radio_stations`, `get_radio_station_hash`, `turn_player_radio_on`/`off`).
   - `Object` — `create_object(...)` & `create_object_no_offset(...)` (automatically zero-inserting the unread `+0x28` padding slot at cell 5) and `delete_object(handle&)` (automatically using an `alignas(16)` 16-byte handle buffer).
   - `Graphics` — `animpostfx_play`/`play_timed`/`stop`/`stop_all`/`is_playing` (with verified stack hash constants), `set_nightvision`, `set_thermal_vision`, and JOAAT32 timecycle controls.
-  - `Camera`, `World`, and `Weapon` — Explicit `cam_rot_rad()` / `cam_forward()`, clock/weather/ocean controls, and weapon helpers.
+  - `Camera` — Explicit `*_rad()` / `*_deg()` rotations & FOV `[1..130]`, `JOAAT32` camera creation & shakes, screen fade initiate/revoke, and trailing dirty-flag `BOOL` cells on `SET_CAM_COORD`/`SET_CAM_ROT`.
+  - `Map` & `Streaming` — Waypoint queries + unpacked-`f32` `HUD::_SET_NEW_WAYPOINT_AT_COORD`, `JOAAT32` blips, 64-bit `MM3-64` model/IPL streaming, and safe `LOAD_SCENE_START_SPHERE` / `LOAD_SCENE_STOP` (avoiding misnamed `NEW_LOAD_SCENE_STOP`).
+  - `Weapon` & `Inventory` — Weapon acquire/equip, Infinite Ammo / No Reload, **Longarm Carry Limit (`2..50`)** (`set_longarm_carry_limit`), and **Wallet / Bank / Stash** currency (`PATHSET_PLAYER_CURRENCY*`).
+  - `Water`, `Clock` & `World` — **Beaufort Ocean Waves (`-1..12`)**, **Global Water Height Offset (Flood Leonida)**, 4-arg `CLOCK::SET_CLOCK_TIME`, unified 7-arg `MISC::SET_WEATHER_TYPE`, surface wetness override, and lock-free `alignas(16)` ground-Z probes.
 
 ```cpp
 #include <vise_game.hpp>
@@ -454,6 +465,67 @@ Passing a 32-bit JOAAT hash where GTA VI expects a 64-bit `MurmurHash3_x64_128` 
 
 ### 8. Script-Thread TLS & Thread Ownership
 - Gameplay and spawner natives require an active `scrThread` with valid TLS (`gs:[0x58]->[0]+0x1454` and `+0x1478`). Never invoke `vise.native.*` or `invoke_native` from `vise.ui.*` / `register_ui` render callbacks, `vise_plugin_init`, or `vise_plugin_shutdown` — cache state in `on_tick` and exchange flags with the UI thread.
+
+### 9. 6-Star Wanted Cap (`0..6`) & Ped-Handle Wanted ABI
+- `PLAYER::SET_MAX_WANTED_LEVEL` (`0x11DC91E6D75B42D3`) hard-clamps to **`6`** (`WANTED_CLEAN (0)` .. `WANTED_LEVEL6 (6)`), and `PLAYER::SET_PLAYER_WANTED_LEVEL` (`0x88C97E5E37D82C5F`) applies immediately (`SET_PLAYER_WANTED_LEVEL_NOW` is **removed**) while automatically raising `g_MaxWantedLevel` when the requested star level exceeds the current cap.
+- **Breaking ABI change vs GTA V**: Almost all `PLAYER::` wanted natives (`SET_PLAYER_WANTED_LEVEL`, `GET_PLAYER_WANTED_LEVEL`, `CLEAR_PLAYER_WANTED_LEVEL`, `IS_PLAYER_WANTED_LEVEL_GREATER`, `SET_POLICE_IGNORE_PLAYER`, `SET_EVERYONE_IGNORE_PLAYER`) now take a **16-byte `Ped` `scrGuid`**, **NOT** a 32-bit `Player` index! And `PLAYER::SET_DISPATCH_COPS_FOR_PLAYER` (`0x7042B9CCAD69C9EC`) takes an **`int32_t incidentId`**, not a `Player` index (see [`law-peds-world-1.0.2.1.md`](re-deep/law-peds-world-1.0.2.1.md)).
+
+### 10. `PED::SET_PED_ARMOUR` Expiry-Timer Trap vs 6-Zone Body Armour
+- `PED::ADD_ARMOUR_TO_PED` is **removed**, and `PED::SET_PED_ARMOUR` (`0x344739AAF8F29535`) **does NOT set body armour** — it writes a millisecond expiry timestamp (`g_GameTimeMs + arg1 * 1000`) to `CPedECS_C3E + 0x10` (or expiry flag `+0x14 = 1` when `<= 0`).
+- Real ped armour uses GTA VI's **6-zone body-part system**: `PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART`, `PED::_SET_PED_ARMOUR_ZONE_HEALTH`, and `PED::_GET_PED_TOTAL_ARMOUR` (wrapped in `vise::game::Ped`; see [`law-peds-world-1.0.2.1.md`](re-deep/law-peds-world-1.0.2.1.md)).
+
+### 11. Normalized `[0..1]` Vehicle Health/Dirt & `SET_VEHICLE_LIGHTS` `1`/`2` Only
+- **Normalized `[0.0f .. 1.0f]` health (NOT `0..1000`!)**: `VEHICLE::SET_VEHICLE_ENGINE_HEALTH`, `SET_VEHICLE_BODY_HEALTH`, and `SET_VEHICLE_PETROL_TANK_HEALTH` compute `damage = 1.0f - normHealth` against `GlobalECS_G15` part groups (`0xC647B0E0`, `0x7570E9F7`, `0x1A5B72CC`). Passing GTA V's `1000.0f` submits `-999.0f` damage.
+- **Normalized `[0.0f .. 1.0f]` dirt (NOT `0..15`!)**: `VEHICLE::SET_VEHICLE_DIRT_LEVEL` (`0x116EA2F58A73CB9F`) strictly rejects any value `< 0.0f` or `> 1.0f` (`15.0f` is silently discarded).
+- **`SET_VEHICLE_LIGHTS` (`0x58E0259`) rejects `0`, `3`, and `4`**: Only **`mode = 1` (off)** and **`mode = 2` (on)** are accepted; use `VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON` (`0x330984446DA4D737`) for forced all-lights-on.
+- **Nitrous & Infinite Fuel**: Call `VEHICLE::_OVERRIDE_NITROUS_CAPACITY(veh, cap)` + `_SET_NITROUS_LEVEL(veh, 1.0f)` for nitrous on any vehicle, and `VEHICLE::_SET_MIN_PETROL_LEVEL_FRACTION(veh, 1.0f)` to lock multi-tank fuel permanently full (see [`vehicle-physics-controls-1.0.2.1.md`](re-deep/vehicle-physics-controls-1.0.2.1.md)).
+
+### 12. 2-Longarm / 2-Shortarm Carry Cap, `SET_AMMO_IN_CLIP` `Guid*` & `MONEY::` Removal
+- **Strict carry caps**: Protagonist inventories (`0xC0xxxxxx`) default to **2 Longarms**, **2 Shortarms/Sidearms**, and **1 Class-1 weapon** (`CWeaponInventory+0x234/+0x238/+0x244`). Dumping dozens of weapons in one tick breaches carry limits, triggers world drops, and can exhaust fixed `fwPool`s. Raise the longarm cap up to **`50`** via `INVENTORY::_SET_LONGARM_CARRY_LIMIT` (`0x04A90490`, `2..50`).
+- **`WEAPON::SET_AMMO_IN_CLIP` (`0x29A34B68232D56CB`) ABI break**: Takes `(Ped[16B], Guid* weaponGuid, int ammo)` — passing a 32-bit weapon hash dereferences it as a pointer and crashes.
+- **`MONEY::` removed**: All player cash lives in `INVENTORY::` as `CURRENCY_CASH` (`0x7C407083`) across `PATHSET_PLAYER_CURRENCY` (`0x96F2DE61`, Wallet), `PATHSET_PLAYER_CURRENCY_BANK` (`0x545AA73A`, Bank), and `PATHSET_PLAYER_CURRENCY_STASH` (`0xA1768710`, Stash) (see [`inventory-weapons-combat-1.0.2.1.md`](re-deep/inventory-weapons-combat-1.0.2.1.md)).
+
+### 13. `PED::_SET_TOTAL_PED_DAMAGE_MODIFIER` Incoming-Only Trap & Native Cheats
+- `PED::_SET_TOTAL_PED_DAMAGE_MODIFIER` (`CPedDamageModifier+0x20`) scales **INCOMING damage taken by the ped**, NOT outgoing damage! Setting a high multiplier on the player makes the player die instantly instead of dealing one-hit kills.
+- For **true outgoing One-Hit Kill**, use `PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE(playerPed, 0..18, mult)`, `PED::_SET_DAMAGE_MODIFIER_FOR_WEAPON`, or `PED::_SET_DAMAGE_MODIFIER_FOR_WEAPON_GROUP`.
+- Persistent native weapon cheats remain live in `CPlayerInfo+0x10A`: **`PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT`** (`0xFC2FB742A0E6A6F3`) and **`PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG`** (`0x080FFE81EDA3499E`, Fire Ammo) (see [`inventory-weapons-combat-1.0.2.1.md`](re-deep/inventory-weapons-combat-1.0.2.1.md)).
+
+### 14. `HUD::_SET_NEW_WAYPOINT_AT_COORD` Unpacked-`f32`, `NEW_LOAD_SCENE_STOP` Misnaming & Camera Dirty Flags
+- **`HUD::_SET_NEW_WAYPOINT_AT_COORD` (`0x43D5F41AED047FF0`) takes 3 UNPACKED `f32` cells**: `+0x00 f32 x`, `+0x08 f32 y`, `+0x10 f32 z`, `+0x18 i32 flagsOrType`. Unlike nearly every other coordinate native in `1.0.2.1`, passing a packed 16-byte `Vector3` corrupts `y` and `z`.
+- **`STREAMING::NEW_LOAD_SCENE_STOP` (`0x0027EED4D15D9B32`) is MISNAMED upstream and does NOT stop the load scene!** It only zeroes a timer if flag `0x08` matches the owning `scrThreadId`. Always stop load scenes with **`STREAMING::LOAD_SCENE_STOP`** (`0x63C1863CA574FEE6`).
+- **Camera trailing dirty-flag cells**: `CAMERA::SET_CAM_COORD` (4 cells) and `CAMERA::SET_CAM_ROT` (5 cells) gained a trailing `BOOL bSetDirtyFlag` cell (`false` by default; omitting it reads stack garbage). Classic `CREATE_CAM*` and `DO_SCREEN_FADE_IN/OUT` are removed — use `JOAAT32`-based `CAMERA::CREATE_CAMERA*` and `_INITIATE_SCREEN_FADE_OUT` / `_REVOKE_SCREEN_FADE_OUT` (see [`cam-hud-streaming-1.0.2.1.md`](re-deep/cam-hud-streaming-1.0.2.1.md)).
+
+### 15. `MISC::SET_RAIN` Orphaned, `MISC::SET_WIND_DIRECTION` Wetness Override & `WATER::` Flood Controls
+- **`MISC::SET_RAIN` (`0xD97CF029E6C203FA`) is write-only / orphaned**: It writes `0x14AB46404`, which has **zero readers** anywhere in `.text`. Rain is driven by the volumetric cloud/weather state (`MISC::SET_WEATHER_TYPE`, 7 args, `JOAAT32` hash).
+- **`MISC::SET_WIND_DIRECTION` (`0xA0A82DD5D52BBF6E`) & `_CLEAR_WIND_DIRECTION` (`0xA117AF47CF2C2E11`) are MISNAMED upstream**: They do **not** change wind direction — they write/clear **`g_wetnessOverride`** (`0x14AB46410`), controlling global surface wetness! Likewise `MISC::SET_SNOW` blends scripted weather rather than snow depth.
+- **`CLOCK::SET_CLOCK_TIME` takes 4 args** (`hour, minute, second, bTriggerSkipTimeEvent`), and default game day length is **2 real hours** (`5000 ms` per game minute).
+- **Ocean & Flood Leonida**: Classic `SET_DEEP_OCEAN_SCALER` / `MODIFY_WATER` are removed; use **`WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE`** (`-1..12`) and **`WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET`** (see [`weather-time-water-1.0.2.1.md`](re-deep/weather-time-water-1.0.2.1.md)).
+
+### 16. Renumbered `ePedScriptConfigFlags` (`6`/`51`/`209`/`211`/`540`) & Removed Ped/Anim Natives
+- **Never pass GTA V flag IDs to `PED::SET_PED_CONFIG_FLAG`!** `1.0.2.1` indexes the `1,116`-entry **`ePedScriptConfigFlags`** enum with completely renumbered (and inverted) IDs:
+  - **`6`** (`PCF_DisableExitThroughWindscreen`) — **Seatbelt** (`true` = seatbelt ON; inverted & renumbered from GTA V `32`)
+  - **`51`** (`PCF_PreventAutoShuffleToDriversSeat`, was `184`)
+  - **`209`** (`PCF_NoCriticalHits` — headshot/crit immunity; replaces removed `SET_PED_SUFFERS_CRITICAL_HITS`, was `2`)
+  - **`211`** (`PCF_DrownsInWater`, was `3` — set **`false`** for NeverDrown)
+  - **`540`** (`PCF_InfiniteStamina` — single-flag Infinite Stamina)
+- **Removals & ABI traps**: `PED::SET_PED_RESET_FLAG`, `PED::SET_PED_TO_RAGDOLL` (use `PED::_REQUEST_RAGDOLL_FOR_PED`), and `TASK::TASK_PLAY_ANIM` (use `TASK::PLAY_ENTITY_SCRIPTED_ANIM`) are removed. All `STREAMING::*ANIM_DICT*` / `*CLIP_SET*` and `ENTITY::*ANIM*` natives take **`JOAAT32` hashes** (not `const char*`). Never pass raw C strings to `TASK::TASK_START_SCENARIO_IN_PLACE` (managed `scrString` crash trap — use `TASK_START_SCENARIO_IN_PLACE_HASH`), and note `TASK::TASK_GO_STRAIGHT_TO_COORD` packs a native 4-byte-aligned C++ struct across cells `+0x10..+0x5F` (see [`ped-flags-anims-tasks-1.0.2.1.md`](re-deep/ped-flags-anims-tasks-1.0.2.1.md)).
+
+### Deep Binary RE Reference Index (`docs/re-deep/` — 10 Subsystem Guides + Unnamed Discovery)
+
+All **700+** individually disassembled `1.0.2.1` native implementations, `parEnumData` tables, ECS offsets, and ABI notes are cataloged in these **10** deep binary RE references (alongside the [349 Unnamed Native Discovery Report](re-deep/discovered-unnamed-natives.md)):
+
+| # | Deep RE Reference | Coverage |
+| :---: | :--- | :--- |
+| 1 | [`scarlett-1.0.2.1-assets.md`](re-deep/scarlett-1.0.2.1-assets.md) | 329 vehicles (25 classes), MM3-64 hashing, Leonida bounds, `SET_PLAYER_MODEL` dead queue, `PED::_CREATE_PED_OUTFIT` |
+| 2 | [`player-swap-and-mods-1.0.2.1.md`](re-deep/player-swap-and-mods-1.0.2.1.md) | `Jason <-> Lucia` swap core (`0x01EBA830`), Path A vs Path B, `scriptResourceId = -1` trap, `CVehicleModComponent` |
+| 3 | [`explosions-radio-weapons-1.0.2.1.md`](re-deep/explosions-radio-weapons-1.0.2.1.md) | 69 `eExplosionTag` entries (59 dual-hash verified), 7-cell `ADD_EXPLOSION`, 79 `RadioGenre` & JOAAT32 `AUDIO::`, weapons/ammo |
+| 4 | [`interiors-props-timecycles-1.0.2.1.md`](re-deep/interiors-props-timecycles-1.0.2.1.md) | 17 timecycles, 39 AnimPostFX stack hashes, 27 `INTERIOR::` natives, 64-bit IPLs, `CREATE_OBJECT` `+0x28` padding slot |
+| 5 | [`law-peds-world-1.0.2.1.md`](re-deep/law-peds-world-1.0.2.1.md) | 6-star wanted (`0..6`, `CPedECS_C4A`, `CIncident`), Ped-handle wanted ABI, 14 `DispatchType`, `SET_PED_ARMOUR` trap vs 6-zone armour |
+| 6 | [`cam-hud-streaming-1.0.2.1.md`](re-deep/cam-hud-streaming-1.0.2.1.md) | 100 `CAMERA::`/`MAP::`/`HUD::`/`STREAMING::` natives, radians vs degree FOV, unpacked-`f32` waypoint, `NEW_LOAD_SCENE_STOP` misnaming |
+| 7 | [`vehicle-physics-controls-1.0.2.1.md`](re-deep/vehicle-physics-controls-1.0.2.1.md) | 90 `VEHICLE::` natives, normalized `[0..1]` health/dirt, `SET_VEHICLE_LIGHTS` `1/2`, nitrous/fuel (`CVehicleECS_C12`), 10 `parEnumData` tables |
+| 8 | [`inventory-weapons-combat-1.0.2.1.md`](re-deep/inventory-weapons-combat-1.0.2.1.md) | 97 `INVENTORY::` natives, 2-longarm/2-shortarm caps (`2..50`), Wallet/Bank/Stash (`MONEY::` removed), native cheats, incoming-only damage trap |
+| 9 | [`weather-time-water-1.0.2.1.md`](re-deep/weather-time-water-1.0.2.1.md) | 64 `MISC::` weather/wind/wetness natives, orphaned `SET_RAIN`, misnamed `SET_WIND_DIRECTION`, 4-arg `CLOCK::`, Beaufort waves & Flood Leonida |
+| 10 | [`ped-flags-anims-tasks-1.0.2.1.md`](re-deep/ped-flags-anims-tasks-1.0.2.1.md) | 1,116 `ePedScriptConfigFlags` (`6`/`51`/`209`/`211`/`540`), `eCombatAttributes` (`163`), ragdoll, `JOAAT32` anims & scenario/task ABI traps |
 
 ---
 
