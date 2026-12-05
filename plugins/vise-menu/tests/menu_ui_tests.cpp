@@ -1710,6 +1710,10 @@ void test_1021_native_abi_fixes() {
         float veh_speed = 0.0f;
         int32_t next_cam_handle = 0x1201;
         int32_t active_cam_handle = -1;
+        uint32_t weather_prev_hash = 0x47AE791Au; // SUN
+        uint32_t weather_next_hash = 0x54A69840u; // RAIN
+        float weather_blend = 0.25f;
+        bool weather_frozen = false;
         std::vector<RecordedCall> calls;
 
         static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) {}
@@ -1923,6 +1927,19 @@ void test_1021_native_abi_fixes() {
                     break;
                 case natives::hash::GET_CLOCK_MINUTES:
                     ret_i32(30);
+                    break;
+                case natives::hash::GET_CURR_WEATHER_STATE:
+                    if (nc->arg_count >= 3u) {
+                        auto* out_prev = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[0]));
+                        auto* out_next = reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[1]));
+                        auto* out_blend = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2]));
+                        if (out_prev) *out_prev = st->weather_prev_hash;
+                        if (out_next) *out_next = st->weather_next_hash;
+                        if (out_blend) *out_blend = st->weather_blend;
+                    }
+                    break;
+                case natives::hash::GET_WEATHER_TYPE_FROZEN:
+                    ret_bool(st->weather_frozen);
                     break;
                 case natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED:
                     ret_i32(st->inventory_id);
@@ -2921,9 +2938,223 @@ void test_1021_native_abi_fixes() {
         trainer.set_toast_sink({});
     }
 
+    // 6c. Binary-verified 1.0.2.1 Weather, Clock, Surface Wetness, and Ocean/Water (Flood Leonida) ABI:
+    //     - 4-arg CLOCK::SET_CLOCK_TIME (+0x18 BOOL skipTime)
+    //     - 4-arg MISC::SET_CURR_WEATHER_STATE (+0x18 BOOL freeze)
+    //     - Surface Wetness Override & Clear (0xA0A82DD5D52BBF6E / 0xA117AF47CF2C2E11), NEVER orphaned MISC::SET_RAIN
+    //     - WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE clamped [-1..12]
+    //     - WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET [-10.0m..+100.0m] + quick Reset Water Level (0m)
+    //     - WATER::SET_CALMED_WAVE_HEIGHT_SCALER [0.1..5.0] strictly > 0.0f
+    {
+        auto unpack_f32 = [](uint64_t cell) noexcept -> float {
+            float v = 0.0f;
+            const uint32_t bits = static_cast<uint32_t>(cell);
+            std::memcpy(&v, &bits, sizeof(v));
+            return v;
+        };
+
+        constexpr uint64_t kOrphanedSetRainHash = 0xD97CF029E6C203FAULL;
+
+        // (a) 4-arg CLOCK::SET_CLOCK_TIME across presets and +1h / -1h
+        mock.calls.clear();
+        MenuPage time_page = trainer.build_page("world_time");
+        const MenuRow* noon_row = find_row(time_page, "Noon (12:00)");
+        const MenuRow* plus_1h = find_row(time_page, "+1 Hour");
+        const MenuRow* minus_1h = find_row(time_page, "-1 Hour");
+        CHECK(noon_row != nullptr && noon_row->on_activate);
+        CHECK(plus_1h != nullptr && plus_1h->on_activate);
+        CHECK(minus_1h != nullptr && minus_1h->on_activate);
+        noon_row->on_activate();
+        plus_1h->on_activate();
+        minus_1h->on_activate();
+        trainer.on_script_tick(0.016);
+
+        std::vector<std::array<int32_t, 4>> clock_calls;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_CLOCK_TIME) {
+                CHECK(c.arg_count == 4u);
+                clock_calls.push_back({
+                    static_cast<int32_t>(c.args[0]),
+                    static_cast<int32_t>(c.args[1]),
+                    static_cast<int32_t>(c.args[2]),
+                    static_cast<int32_t>(c.args[3]),
+                });
+            }
+        }
+        CHECK(clock_calls.size() == 3u);
+        if (clock_calls.size() == 3u) {
+            CHECK(clock_calls[0][0] == 12 && clock_calls[0][1] == 0  && clock_calls[0][2] == 0 && clock_calls[0][3] == 1);
+            CHECK(clock_calls[1][0] == 15 && clock_calls[1][1] == 30 && clock_calls[1][2] == 0 && clock_calls[1][3] == 1);
+            CHECK(clock_calls[2][0] == 13 && clock_calls[2][1] == 30 && clock_calls[2][2] == 0 && clock_calls[2][3] == 1);
+        }
+
+        // (b) 4-arg MISC::SET_CURR_WEATHER_STATE + Surface Wetness Override / Clear (NEVER SET_RAIN)
+        mock.calls.clear();
+        MenuPage weather_page = trainer.build_page("world_weather");
+        CHECK(find_row(weather_page, "Rain Intensity") == nullptr);
+        const MenuRow* thunder_row = find_row(weather_page, "Thunder");
+        const MenuRow* restore_weather_row = find_row(weather_page, "Restore Original Weather");
+        const MenuRow* wetness_row = find_row(weather_page, "Surface Wetness Override");
+        const MenuRow* clear_wetness_row = find_row(weather_page, "Clear Surface Wetness Override");
+        CHECK(thunder_row != nullptr && thunder_row->on_activate);
+        CHECK(restore_weather_row != nullptr && restore_weather_row->on_activate);
+        CHECK(wetness_row != nullptr && wetness_row->kind == RowKind::FloatSlider &&
+              approx_eq(wetness_row->float_min, 0.0f) && approx_eq(wetness_row->float_max, 1.0f) &&
+              wetness_row->on_float);
+        CHECK(clear_wetness_row != nullptr && clear_wetness_row->on_activate);
+
+        thunder_row->on_activate();
+        wetness_row->on_float(-0.5f);                                  // clamps -> 0.0f
+        wetness_row->on_float(0.75f);                                  // exact -> 0.75f
+        wetness_row->on_float(3.0f);                                   // clamps -> 1.0f
+        wetness_row->on_float(std::numeric_limits<float>::quiet_NaN()); // NaN -> 0.0f
+        clear_wetness_row->on_activate();
+        restore_weather_row->on_activate();
+        trainer.on_script_tick(0.016);
+
+        CHECK(find_last_call(kOrphanedSetRainHash) == nullptr);
+
+        std::vector<const RecordedCall*> weather_calls;
+        std::vector<float> wetness_vals;
+        int clear_wetness_calls = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_CURR_WEATHER_STATE) {
+                CHECK(c.arg_count == 4u);
+                weather_calls.push_back(&c);
+            } else if (c.hash == natives::hash::SET_WETNESS_OVERRIDE) {
+                CHECK(c.arg_count == 1u);
+                const float wv = unpack_f32(c.args[0]);
+                CHECK(std::isfinite(wv) && wv >= 0.0f && wv <= 1.0f);
+                wetness_vals.push_back(wv);
+            } else if (c.hash == natives::hash::CLEAR_WETNESS_OVERRIDE) {
+                CHECK(c.arg_count == 0u);
+                ++clear_wetness_calls;
+            }
+        }
+        CHECK(weather_calls.size() == 2u);
+        if (weather_calls.size() == 2u) {
+            const uint32_t thunder_hash = natives::joaat32("thunder");
+            CHECK(thunder_hash == 0xB677829Fu);
+            CHECK(static_cast<uint32_t>(weather_calls[0]->args[0]) == thunder_hash);
+            CHECK(static_cast<uint32_t>(weather_calls[0]->args[1]) == thunder_hash);
+            CHECK(approx_eq(unpack_f32(weather_calls[0]->args[2]), 0.0f));
+            CHECK(weather_calls[0]->args[3] == 1u);
+
+            CHECK(static_cast<uint32_t>(weather_calls[1]->args[0]) == mock.weather_prev_hash);
+            CHECK(static_cast<uint32_t>(weather_calls[1]->args[1]) == mock.weather_next_hash);
+            CHECK(approx_eq(unpack_f32(weather_calls[1]->args[2]), mock.weather_blend));
+            CHECK(weather_calls[1]->args[3] == (mock.weather_frozen ? 1u : 0u));
+        }
+        CHECK(wetness_vals.size() == 4u);
+        if (wetness_vals.size() == 4u) {
+            CHECK(approx_eq(wetness_vals[0], 0.0f));
+            CHECK(approx_eq(wetness_vals[1], 0.75f));
+            CHECK(approx_eq(wetness_vals[2], 1.0f));
+            CHECK(approx_eq(wetness_vals[3], 0.0f));
+        }
+        CHECK(clear_wetness_calls == 2); // Clear action + Restore Original Weather
+
+        // (c) Ocean & Water (Flood Leonida): Beaufort [-1..12], Flood [-10..+100m] + Reset (0m),
+        //     Calmed Wave Height Scaler [0.1..5.0] strictly > 0.0f
+        mock.calls.clear();
+        MenuPage world_page = trainer.build_page("world");
+        const MenuRow* water_sub = find_row(world_page, "Ocean & Water");
+        CHECK(water_sub != nullptr && water_sub->kind == RowKind::Submenu &&
+              water_sub->target_menu == "world_water");
+
+        MenuPage water_page = trainer.build_page("world_water");
+        const MenuRow* beaufort_row = find_row(water_page, "Ocean Wave Intensity (Beaufort)");
+        const MenuRow* flood_row = find_row(water_page, "Global Water Height Offset (Flood)");
+        const MenuRow* reset_water_lvl_row = find_row(water_page, "Reset Water Level (0m)");
+        const MenuRow* calmed_row = find_row(water_page, "Calmed Wave Height Scaler");
+        CHECK(beaufort_row != nullptr && beaufort_row->kind == RowKind::IntSlider &&
+              beaufort_row->int_min == -1 && beaufort_row->int_max == 12 &&
+              beaufort_row->int_val == -1 && beaufort_row->on_int);
+        CHECK(flood_row != nullptr && flood_row->kind == RowKind::FloatSlider &&
+              approx_eq(flood_row->float_min, -10.0f) && approx_eq(flood_row->float_max, 100.0f) &&
+              approx_eq(flood_row->float_val, 0.0f) && flood_row->on_float);
+        CHECK(reset_water_lvl_row != nullptr && reset_water_lvl_row->on_activate);
+        CHECK(calmed_row != nullptr && calmed_row->kind == RowKind::FloatSlider &&
+              approx_eq(calmed_row->float_min, 0.1f) && approx_eq(calmed_row->float_max, 5.0f) &&
+              approx_eq(calmed_row->float_val, 1.0f) && calmed_row->on_float);
+
+        beaufort_row->on_int(-5); // clamps -> -1, bImmediate=false
+        beaufort_row->on_int(0);  // 0 Glassy Calm, bImmediate=true
+        beaufort_row->on_int(12); // 12 Hurricane, bImmediate=true
+        beaufort_row->on_int(99); // clamps -> 12, bImmediate=true
+
+        flood_row->on_float(-50.0f);                                  // clamps -> -10.0f
+        flood_row->on_float(42.5f);                                   // exact -> 42.5f
+        flood_row->on_float(250.0f);                                  // clamps -> 100.0f
+        flood_row->on_float(std::numeric_limits<float>::quiet_NaN()); // NaN -> 0.0f
+        reset_water_lvl_row->on_activate();                           // exact -> 0.0f
+
+        calmed_row->on_float(0.0f);                                    // clamps -> 0.1f (> 0.0f!)
+        calmed_row->on_float(-2.0f);                                   // clamps -> 0.1f (> 0.0f!)
+        calmed_row->on_float(2.5f);                                    // exact -> 2.5f
+        calmed_row->on_float(9.0f);                                    // clamps -> 5.0f
+        calmed_row->on_float(std::numeric_limits<float>::quiet_NaN()); // NaN -> 1.0f
+        trainer.on_script_tick(0.016);
+
+        std::vector<std::pair<int32_t, uint64_t>> beaufort_calls;
+        std::vector<float> flood_vals;
+        std::vector<float> calmed_vals;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE) {
+                CHECK(c.arg_count == 2u);
+                const int32_t sc = static_cast<int32_t>(c.args[0]);
+                CHECK(sc >= -1 && sc <= 12);
+                beaufort_calls.push_back({sc, c.args[1]});
+            } else if (c.hash == natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET) {
+                CHECK(c.arg_count == 1u);
+                const float hv = unpack_f32(c.args[0]);
+                CHECK(std::isfinite(hv) && hv >= -10.0f && hv <= 100.0f);
+                flood_vals.push_back(hv);
+            } else if (c.hash == natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER) {
+                CHECK(c.arg_count == 1u);
+                const float cv = unpack_f32(c.args[0]);
+                CHECK(std::isfinite(cv) && cv >= 0.1f && cv <= 5.0f && cv > 0.0f);
+                calmed_vals.push_back(cv);
+            }
+        }
+        CHECK(beaufort_calls.size() == 4u);
+        if (beaufort_calls.size() == 4u) {
+            CHECK(beaufort_calls[0].first == -1 && beaufort_calls[0].second == 0u);
+            CHECK(beaufort_calls[1].first == 0  && beaufort_calls[1].second == 1u);
+            CHECK(beaufort_calls[2].first == 12 && beaufort_calls[2].second == 1u);
+            CHECK(beaufort_calls[3].first == 12 && beaufort_calls[3].second == 1u);
+        }
+        CHECK(flood_vals.size() == 5u);
+        if (flood_vals.size() == 5u) {
+            CHECK(approx_eq(flood_vals[0], -10.0f));
+            CHECK(approx_eq(flood_vals[1], 42.5f));
+            CHECK(approx_eq(flood_vals[2], 100.0f));
+            CHECK(approx_eq(flood_vals[3], 0.0f));
+            CHECK(approx_eq(flood_vals[4], 0.0f));
+        }
+        CHECK(calmed_vals.size() == 5u);
+        if (calmed_vals.size() == 5u) {
+            CHECK(approx_eq(calmed_vals[0], 0.1f));
+            CHECK(approx_eq(calmed_vals[1], 0.1f));
+            CHECK(approx_eq(calmed_vals[2], 2.5f));
+            CHECK(approx_eq(calmed_vals[3], 5.0f));
+            CHECK(approx_eq(calmed_vals[4], 1.0f));
+        }
+
+        // Leave weather, surface wetness, Beaufort, Flood Leonida, and Calmed Wave active
+        // so section 7 verifies shutdown_restore() cleanly resets every override!
+        thunder_row->on_activate();
+        wetness_row->on_float(0.8f);
+        beaufort_row->on_int(10);
+        flood_row->on_float(35.0f);
+        calmed_row->on_float(2.5f);
+        trainer.on_script_tick(0.016);
+    }
+
     // 7. shutdown_restore restores max wanted level to 6, stops any active load scene via
     //    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6), restores minimap override, clears
-    //    combat cheats / damage modifiers / longarm carry limit, and clears flags.
+    //    combat cheats / damage modifiers / longarm carry limit, restores weather / wetness /
+    //    Beaufort (-1) / global water height (0.0f) / calmed wave scaler (1.0f), and clears flags.
     {
         // Start an in-flight teleport so shutdown_restore must stop the active load scene cleanly.
         mock.load_scene_loaded = false;
@@ -2938,8 +3169,34 @@ void test_1021_native_abi_fixes() {
         CHECK(!mock.load_scene_active);
         constexpr uint64_t kMisnamedNewLoadSceneStop = 0x0027EED4D15D9B32ULL;
         constexpr uint64_t kForbiddenIncomingTotalDamageMod = 0xF14EF1058EFF53D6ULL;
+        constexpr uint64_t kOrphanedSetRainHash = 0xD97CF029E6C203FAULL;
         CHECK(find_last_call(kMisnamedNewLoadSceneStop) == nullptr);
         CHECK(find_last_call(kForbiddenIncomingTotalDamageMod) == nullptr);
+        CHECK(find_last_call(kOrphanedSetRainHash) == nullptr);
+
+        auto unpack_f32_restore = [](uint64_t cell) noexcept -> float {
+            float v = 0.0f;
+            const uint32_t bits = static_cast<uint32_t>(cell);
+            std::memcpy(&v, &bits, sizeof(v));
+            return v;
+        };
+        const auto* c_weather_rst = find_last_call(natives::hash::SET_CURR_WEATHER_STATE);
+        CHECK(c_weather_rst != nullptr && c_weather_rst->arg_count == 4u &&
+              static_cast<uint32_t>(c_weather_rst->args[0]) == mock.weather_prev_hash &&
+              static_cast<uint32_t>(c_weather_rst->args[1]) == mock.weather_next_hash &&
+              approx_eq(unpack_f32_restore(c_weather_rst->args[2]), mock.weather_blend) &&
+              c_weather_rst->args[3] == (mock.weather_frozen ? 1u : 0u));
+        const auto* c_wet_clr = find_last_call(natives::hash::CLEAR_WETNESS_OVERRIDE);
+        CHECK(c_wet_clr != nullptr && c_wet_clr->arg_count == 0u);
+        const auto* c_beaufort_rst = find_last_call(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE);
+        CHECK(c_beaufort_rst != nullptr && c_beaufort_rst->arg_count == 2u &&
+              static_cast<int32_t>(c_beaufort_rst->args[0]) == -1 && c_beaufort_rst->args[1] == 0u);
+        const auto* c_flood_rst = find_last_call(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET);
+        CHECK(c_flood_rst != nullptr && c_flood_rst->arg_count == 1u &&
+              approx_eq(unpack_f32_restore(c_flood_rst->args[0]), 0.0f));
+        const auto* c_calmed_rst = find_last_call(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER);
+        CHECK(c_calmed_rst != nullptr && c_calmed_rst->arg_count == 1u &&
+              approx_eq(unpack_f32_restore(c_calmed_rst->args[0]), 1.0f));
         const auto* c_mm_restore = find_last_call(natives::hash::SET_SHOW_MINIMAP_OVERRIDE);
         CHECK(c_mm_restore != nullptr && c_mm_restore->arg_count == 1u && c_mm_restore->args[0] == 1u);
         const auto* c_max_w = find_last_call(natives::hash::SET_MAX_WANTED_LEVEL);

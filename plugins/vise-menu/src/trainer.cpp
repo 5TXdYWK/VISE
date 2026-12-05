@@ -45,6 +45,13 @@ constexpr int      kMinLongarmCarryLimit = 2;      // Default protagonist longar
 constexpr int      kMaxLongarmCarryLimit = 50;     // Engine hard clamp (0x32, CWeaponInv+0x24C)
 constexpr float    kMinSafeTimeScale     = 0.05f;  // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
 constexpr float    kMaxSafeTimeScale     = 1.0f;
+constexpr int      kMinBeaufortScale     = -1;     // WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE: -1 = Auto
+constexpr int      kMaxBeaufortScale     = 12;     // WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE: 0..12
+constexpr float    kMinWaterHeightOffset = -10.0f; // WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET lower slider bound (m)
+constexpr float    kMaxWaterHeightOffset = 100.0f; // WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET Flood Leonida upper bound (m)
+constexpr float    kMinCalmedWaveScaler  = 0.1f;   // WATER::SET_CALMED_WAVE_HEIGHT_SCALER strictly > 0.0f
+constexpr float    kMaxCalmedWaveScaler  = 5.0f;
+constexpr float    kMaxWindSpeed         = 50.0f;
 
 [[nodiscard]] float sanitize_time_scale(float value) noexcept {
     if (!std::isfinite(value)) {
@@ -58,6 +65,27 @@ constexpr float    kMaxSafeTimeScale     = 1.0f;
         return fallback;
     }
     return std::clamp(value, 0.0f, 1.0f);
+}
+
+[[nodiscard]] float sanitize_water_height_offset(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 0.0f;
+    }
+    return std::clamp(value, kMinWaterHeightOffset, kMaxWaterHeightOffset);
+}
+
+[[nodiscard]] float sanitize_calmed_wave_scaler(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 1.0f;
+    }
+    return std::clamp(value, kMinCalmedWaveScaler, kMaxCalmedWaveScaler);
+}
+
+[[nodiscard]] float sanitize_wind_speed(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 0.0f;
+    }
+    return std::clamp(value, 0.0f, kMaxWindSpeed);
 }
 
 [[nodiscard]] float sanitize_damage_mult(float value) noexcept {
@@ -313,7 +341,7 @@ constexpr std::array<WeaponKeyEntry, 106> kWeaponCatalog = {{
 
 constexpr std::array<const char*, 14> kBeaufortLabels = {{
     "Auto",
-    "0 Glass Calm",
+    "0 Glassy Calm",
     "1 Light Air",
     "2 Light Breeze",
     "3 Gentle",
@@ -390,7 +418,8 @@ constexpr std::array<int, 4> kToggleKeyVks = {
         const char* key;
         const char* label;
     };
-    static constexpr std::array<KnownWeather, 16> kKnown = {{
+    static constexpr std::array<KnownWeather, 19> kKnown = {{
+        {"sun",          "Sun"},
         {"sunny",        "Sunny"},
         {"clear",        "Clear"},
         {"extrasunny",   "Extra Sunny"},
@@ -399,8 +428,10 @@ constexpr std::array<int, 4> kToggleKeyVks = {
         {"overcast",     "Overcast"},
         {"rain",         "Rain"},
         {"drizzle",      "Drizzle"},
+        {"hail",         "Hail"},
         {"thunder",      "Thunder"},
         {"thunderstorm", "Thunderstorm"},
+        {"wind",         "Wind"},
         {"fog",          "Fog"},
         {"foggy",        "Foggy"},
         {"misty",        "Misty"},
@@ -2953,6 +2984,8 @@ void Trainer::shutdown_restore() {
                         orig_weather_->blend, orig_weather_->frozen != 0u);
         orig_weather_.reset();
     }
+    inv_.call<void>(natives::hash::CLEAR_WETNESS_OVERRIDE);
+    inv_.call<void>(natives::hash::SET_WIND_SPEED, -1.0f);
     if (orig_ms_per_game_minute_.has_value()) {
         inv_.call<void>(natives::hash::SET_MS_PER_GAME_MINUTE, *orig_ms_per_game_minute_);
         orig_ms_per_game_minute_.reset();
@@ -2967,6 +3000,15 @@ void Trainer::shutdown_restore() {
         std::lock_guard<std::mutex> lk(state_mutex_);
         misc_.hide_hud = false;
         misc_.hide_minimap = false;
+        world_.wetness_override = 0.0f;
+        world_.wind_speed = 0.0f;
+        world_.freeze_time = false;
+        world_.time_scale = 1.0f;
+        world_.clock_speed_mult = 1.0f;
+        world_.blackout = false;
+        world_.beaufort_scale = -1;
+        world_.water_height_offset = 0.0f;
+        world_.wave_height_scaler = 1.0f;
     }
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
     inv_.call<void>(natives::hash::SET_NIGHTVISION, false);
@@ -5505,7 +5547,7 @@ MenuPage Trainer::build_world_page() {
 
     p.rows.push_back(make_submenu("Weather",                "Apply live loaded weather types via SET_CURR_WEATHER_STATE.",   "world_weather"));
     p.rows.push_back(make_submenu("Time",                   "Jump to time presets, step hours, pause, or scale clock speed.",  "world_time"));
-    p.rows.push_back(make_submenu("Ocean Waves & Water",    "Beaufort wave scale (-1..12), water height offset, wave calm.",   "world_water"));
+    p.rows.push_back(make_submenu("Ocean & Water",          "Beaufort waves (-1..12), Flood Leonida (-10..+100m), wave calm.", "world_water"));
     p.rows.push_back(make_submenu("Audio & Radio",          "Skip radio forward (+5 min), turn vehicle radio off, inspect hash.", "world_audio"));
     p.rows.push_back(make_submenu("Visual FX / PostFX",     "Verified 1.0.2.1 AnimPostFX stacks, vision modes, and timecycles.", "world_fx"));
     p.rows.push_back(make_submenu("Population & Traffic",   "Traffic/ped density multipliers, ambient toggles, area cleanup.", "world_pop"));
@@ -5722,7 +5764,9 @@ MenuPage Trainer::build_weather_page() {
             if (!orig_weather_.has_value()) {
                 OriginalWeatherState orig{};
                 inv_.call<void>(natives::hash::GET_CURR_WEATHER_STATE, &orig.prev_hash, &orig.next_hash, &orig.blend);
-                (void)scarlett::read_weather_frozen_flag(orig.frozen);
+                if (!scarlett::read_weather_frozen_flag(orig.frozen)) {
+                    orig.frozen = inv_.call<bool>(natives::hash::GET_WEATHER_TYPE_FROZEN) ? 1u : 0u;
+                }
                 orig_weather_ = orig;
             }
             inv_.call<void>(natives::hash::SET_CURR_WEATHER_STATE, hash, hash, 0.0f, true);
@@ -5738,7 +5782,7 @@ MenuPage Trainer::build_weather_page() {
             std::snprintf(hexbuf, sizeof(hexbuf), "0x%08X", h);
             p.rows.push_back(make_action(
                 label,
-                "Applies loaded 1.0.2.1 weather via SET_CURR_WEATHER_STATE.",
+                "Applies loaded 1.0.2.1 weather via 4-arg SET_CURR_WEATHER_STATE.",
                 [apply_weather_hash, h, label]() { apply_weather_hash(h, label); },
                 hexbuf));
         }
@@ -5752,15 +5796,20 @@ MenuPage Trainer::build_weather_page() {
             const std::string label = friendly_weather_label(h);
             p.rows.push_back(make_action(
                 label,
-                "Applies weather preset via SET_CURR_WEATHER_STATE.",
+                "Applies weather preset via 4-arg SET_CURR_WEATHER_STATE.",
                 [apply_weather_hash, h, label]() { apply_weather_hash(h, label); }));
         }
     }
 
     p.rows.push_back(make_section("WEATHER CONTROLS"));
 
-    p.rows.push_back(make_action("Restore Original Weather", "Restores the weather state captured before override.",
+    p.rows.push_back(make_action("Restore Original Weather", "Restores the weather state, wetness, and wind speed overrides.",
         [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                world_.wetness_override = 0.0f;
+                world_.wind_speed = 0.0f;
+            }
             enqueue([this]() {
                 if (orig_weather_.has_value()) {
                     inv_.call<void>(natives::hash::SET_CURR_WEATHER_STATE,
@@ -5768,7 +5817,7 @@ MenuPage Trainer::build_weather_page() {
                                     orig_weather_->blend, orig_weather_->frozen != 0u);
                     orig_weather_.reset();
                 }
-                inv_.call<void>(natives::hash::SET_RAIN, -1.0f);
+                inv_.call<void>(natives::hash::CLEAR_WETNESS_OVERRIDE);
                 inv_.call<void>(natives::hash::SET_WIND_SPEED, -1.0f);
                 notify("Weather restored");
             });
@@ -5794,18 +5843,33 @@ MenuPage Trainer::build_weather_page() {
             });
         }));
 
-    p.rows.push_back(make_float_slider("Rain Intensity", "Overrides precipitation intensity (0.0 to 1.0).",
-        wst.rain_intensity, 0.0f, 1.0f, 0.1f, "%.1f",
+    p.rows.push_back(make_float_slider(
+        "Surface Wetness Override",
+        "Overrides world surface wetness (0.0 dry to 1.0 soaked; binary-verified 0xA0A82DD5D52BBF6E).",
+        sanitize_unit_float(wst.wetness_override, 0.0f), 0.0f, 1.0f, 0.1f, "%.1f",
         [this](float v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); world_.rain_intensity = v; }
-            enqueue([this, v]() { inv_.call<void>(natives::hash::SET_RAIN, v); });
+            const float clamped = sanitize_unit_float(v, 0.0f);
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wetness_override = clamped; }
+            enqueue([this, clamped]() { inv_.call<void>(natives::hash::SET_WETNESS_OVERRIDE, clamped); });
         }));
 
-    p.rows.push_back(make_float_slider("Wind Speed", "Overrides global wind speed (0.0 to 50.0).",
-        wst.wind_speed, 0.0f, 50.0f, 5.0f, "%.0f",
+    p.rows.push_back(make_action(
+        "Clear Surface Wetness Override",
+        "Restores dynamic weather-driven surface wetness (binary-verified 0xA117AF47CF2C2E11).",
+        [this]() {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wetness_override = 0.0f; }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_WETNESS_OVERRIDE);
+                notify("Surface wetness override cleared");
+            });
+        }));
+
+    p.rows.push_back(make_float_slider("Wind Speed", "Sets minimum global wind speed floor (0.0 to 50.0).",
+        sanitize_wind_speed(wst.wind_speed), 0.0f, kMaxWindSpeed, 5.0f, "%.0f",
         [this](float v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wind_speed = v; }
-            enqueue([this, v]() { inv_.call<void>(natives::hash::SET_WIND_SPEED, v); });
+            const float clamped = sanitize_wind_speed(v);
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wind_speed = clamped; }
+            enqueue([this, clamped]() { inv_.call<void>(natives::hash::SET_WIND_SPEED, clamped); });
         }));
 
     return p;
@@ -5823,7 +5887,7 @@ MenuPage Trainer::build_water_page() {
     p.subtitle = "OCEAN & WATER";
 
     auto apply_beaufort = [this](int scale) {
-        const int clamped = std::clamp(scale, -1, 12);
+        const int clamped = std::clamp(scale, kMinBeaufortScale, kMaxBeaufortScale);
         { std::lock_guard<std::mutex> lk(state_mutex_); world_.beaufort_scale = clamped; }
         enqueue([this, clamped]() {
             inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE,
@@ -5832,38 +5896,54 @@ MenuPage Trainer::build_water_page() {
     };
 
     p.rows.push_back(make_int_slider(
-        "Beaufort Wave Scale",
-        "Ocean wave spectrum (-1 Auto, 0 Glass Calm .. 12 Hurricane).",
-        wst.beaufort_scale, -1, 12, 1,
+        "Ocean Wave Intensity (Beaufort)",
+        "Ocean wave spectrum (-1 Auto, 0 Glassy Calm .. 12 Hurricane) via WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE.",
+        std::clamp(wst.beaufort_scale, kMinBeaufortScale, kMaxBeaufortScale),
+        kMinBeaufortScale, kMaxBeaufortScale, 1,
         apply_beaufort, {}, beaufort_label(wst.beaufort_scale)));
 
     p.rows.push_back(make_section("OCEAN PRESETS"));
-    p.rows.push_back(make_action("Glass Calm Ocean (0)", "Flat mirror water.", [this, apply_beaufort]() { apply_beaufort(0); notify("Ocean: Glass Calm"); }));
+    p.rows.push_back(make_action("Glassy Calm Ocean (0)", "Flat mirror water.", [this, apply_beaufort]() { apply_beaufort(0); notify("Ocean: Glassy Calm"); }));
     p.rows.push_back(make_action("Rough Seas (6)", "Strong breeze swells.", [this, apply_beaufort]() { apply_beaufort(6); notify("Ocean: Rough Seas"); }));
     p.rows.push_back(make_action("Hurricane Waves (12)", "Maximum storm waves.", [this, apply_beaufort]() { apply_beaufort(12); notify("Ocean: Hurricane Waves"); }));
     p.rows.push_back(make_action("Auto Ocean Waves (-1)", "Restores dynamic weather waves.", [this, apply_beaufort]() { apply_beaufort(-1); notify("Ocean: Auto waves"); }));
 
-    p.rows.push_back(make_section("WATER LEVEL & OVERRIDES"));
+    p.rows.push_back(make_section("FLOOD LEONIDA & WAVE SCALER"));
 
     p.rows.push_back(make_float_slider(
-        "Water Height Offset",
-        "Global water level offset in meters (-10m to +30m).",
-        wst.water_height_offset, -10.0f, 30.0f, 1.0f, "%.1f m",
+        "Global Water Height Offset (Flood)",
+        "Flood Leonida! Global water elevation delta (-10.0m to +100.0m) via WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET.",
+        sanitize_water_height_offset(wst.water_height_offset),
+        kMinWaterHeightOffset, kMaxWaterHeightOffset, 1.0f, "%.1f m",
         [this](float v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); world_.water_height_offset = v; }
-            enqueue([this, v]() { inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, v); });
+            const float clamped = sanitize_water_height_offset(v);
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.water_height_offset = clamped; }
+            enqueue([this, clamped]() { inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, clamped); });
+        }));
+
+    p.rows.push_back(make_action(
+        "Reset Water Level (0m)",
+        "Quickly resets global water height offset back to 0.0m.",
+        [this]() {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.water_height_offset = 0.0f; }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::SET_GLOBAL_WATER_HEIGHT_OFFSET, 0.0f);
+                notify("Water level reset (0.0m)");
+            });
         }));
 
     p.rows.push_back(make_float_slider(
-        "Calmed Wave Scaler",
-        "Calmed-zone wave height multiplier (0.0x to 3.0x).",
-        wst.wave_height_scaler, 0.0f, 3.0f, 0.25f, "%.2fx",
+        "Calmed Wave Height Scaler",
+        "Calmed-zone wave height multiplier (0.1x to 5.0x, strictly > 0.0) via WATER::SET_CALMED_WAVE_HEIGHT_SCALER.",
+        sanitize_calmed_wave_scaler(wst.wave_height_scaler),
+        kMinCalmedWaveScaler, kMaxCalmedWaveScaler, 0.1f, "%.2fx",
         [this](float v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wave_height_scaler = v; }
-            enqueue([this, v]() { inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, v); });
+            const float clamped = sanitize_calmed_wave_scaler(v);
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.wave_height_scaler = clamped; }
+            enqueue([this, clamped]() { inv_.call<void>(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER, clamped); });
         }));
 
-    p.rows.push_back(make_action("Reset All Water Overrides", "Restores Beaufort Auto, 0m height offset, 1.0x wave scaler.",
+    p.rows.push_back(make_action("Reset All Water Overrides", "Restores Beaufort Auto (-1), 0.0m height offset, 1.0x calmed wave scaler.",
         [this]() {
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
@@ -6143,10 +6223,12 @@ MenuPage Trainer::build_time_page() {
     p.subtitle = "TIME OF DAY";
 
     auto add_time_preset = [&](const char* label, int32_t hour, int32_t minute) {
-        p.rows.push_back(make_action(label, "Sets the in-game clock to this time.",
-            [this, label, hour, minute]() {
-                enqueue([this, label, hour, minute]() {
-                    inv_.call<void>(natives::hash::SET_CLOCK_TIME, hour, minute, static_cast<int32_t>(0), true);
+        const int32_t safe_h = std::clamp(hour, 0, 23);
+        const int32_t safe_m = std::clamp(minute, 0, 59);
+        p.rows.push_back(make_action(label, "Sets the in-game clock to this time via 4-arg CLOCK::SET_CLOCK_TIME.",
+            [this, label, safe_h, safe_m]() {
+                enqueue([this, label, safe_h, safe_m]() {
+                    inv_.call<void>(natives::hash::SET_CLOCK_TIME, safe_h, safe_m, static_cast<int32_t>(0), true);
                     notify(std::string("Time: ") + label);
                 });
             }));
