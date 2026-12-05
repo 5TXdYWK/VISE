@@ -348,12 +348,13 @@ void install_signal_guard_handlers() noexcept
     });
 }
 
-// Keep sigsetjmp isolated in a leaf frame that never reads frame after
-// siglongjmp returns non-zero (avoids both -Wclobbered and C++20 -Wvolatile).
-__attribute__((noinline)) bool invoke_posix_trampoline(SignalGuardFrame* frame) noexcept
+// Keep sigsetjmp isolated in a zero-argument leaf frame with no locals live
+// across setjmp/longjmp (eliminates both GCC -Wclobbered and C++20 -Wvolatile).
+__attribute__((noinline)) bool invoke_posix_trampoline() noexcept
 {
-    if (sigsetjmp(frame->env, 1) == 0) {
-        frame->fn(frame->user);
+    if (sigsetjmp(tl_signal_guard->env, 1) == 0) {
+        SignalGuardFrame* const current = tl_signal_guard;
+        current->fn(current->user);
         return false;
     }
     return true;
@@ -371,7 +372,7 @@ __attribute__((noinline)) bool invoke_posix_raw(GuardedFn fn,
     frame.user = user;
     tl_signal_guard = &frame;
 
-    const bool faulted = invoke_posix_trampoline(&frame);
+    const bool faulted = invoke_posix_trampoline();
     tl_signal_guard = frame.prev;
     if (!faulted)
         return false;
