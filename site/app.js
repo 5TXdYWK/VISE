@@ -122,6 +122,26 @@
     lsQuery: "",
     chsView: "camera",
     chsQuery: "",
+    vpView: "natives",
+    vpQuery: "",
+    icView: "inventory",
+    icQuery: "",
+    wtwView: "weather",
+    wtwQuery: "",
+    pfView: "script_flags",
+    pfQuery: "",
+  };
+
+  const WS_TAB_LABELS = {
+    "explosions-audio": "Explosions & Audio",
+    "player-mods": "Player Swap & Mods",
+    "timecycles-props": "Timecycles & Props",
+    "law-sandbox": "Law & Sandbox",
+    "cam-hud-streaming": "Camera, HUD & Streaming",
+    "vehicles-powertrain": "Vehicles & Powertrain",
+    "inventory-combat": "Inventory & Combat",
+    "weather-time-water": "Weather, Clock & Water",
+    "ped-flags-anims": "Ped Flags & Anims",
   };
 
   const els = {
@@ -141,7 +161,9 @@
     statEcsFixed: document.getElementById("stat-ecs-fixed"),
     statEcsGlobal: document.getElementById("stat-ecs-global"),
     statWsDeep: document.getElementById("stat-ws-deep"),
+    statWsDatasets: document.getElementById("stat-ws-datasets"),
     statWsStars: document.getElementById("stat-ws-stars"),
+    statWsPedFlags: document.getElementById("stat-ws-ped-flags"),
     statWsEnums: document.getElementById("stat-ws-enums"),
     statWsMods: document.getElementById("stat-ws-mods"),
     statWsTcFx: document.getElementById("stat-ws-tc-fx"),
@@ -214,6 +236,10 @@
     badgeWsTp: document.getElementById("badge-ws-tp"),
     badgeWsLs: document.getElementById("badge-ws-ls"),
     badgeWsChs: document.getElementById("badge-ws-chs"),
+    badgeWsVp: document.getElementById("badge-ws-vp"),
+    badgeWsIc: document.getElementById("badge-ws-ic"),
+    badgeWsWtw: document.getElementById("badge-ws-wtw"),
+    badgeWsPf: document.getElementById("badge-ws-pf"),
 
     wsEaCallouts: document.getElementById("ws-ea-callouts"),
     wsEaSearch: document.getElementById("ws-ea-search"),
@@ -285,6 +311,62 @@
     wsCntChsStr: document.getElementById("ws-cnt-chs-str"),
     wsCntChsHashes: document.getElementById("ws-cnt-chs-hashes"),
     wsCntChsRemoved: document.getElementById("ws-cnt-chs-removed"),
+
+    wsVpCallouts: document.getElementById("ws-vp-callouts"),
+    wsVpTraps: document.getElementById("ws-vp-traps"),
+    wsVpSearch: document.getElementById("ws-vp-search"),
+    wsVpPills: document.getElementById("ws-vp-pills"),
+    wsVpSummary: document.getElementById("ws-vp-summary"),
+    wsVpHint: document.getElementById("ws-vp-hint"),
+    wsVpHead: document.getElementById("ws-vp-head"),
+    wsVpList: document.getElementById("ws-vp-list"),
+    wsCntVpNat: document.getElementById("ws-cnt-vp-nat"),
+    wsCntVpEnums: document.getElementById("ws-cnt-vp-enums"),
+    wsCntVpLayouts: document.getElementById("ws-cnt-vp-layouts"),
+    wsCntVpLookups: document.getElementById("ws-cnt-vp-lookups"),
+    wsCntVpRem: document.getElementById("ws-cnt-vp-rem"),
+
+    wsIcCallouts: document.getElementById("ws-ic-callouts"),
+    wsIcTraps: document.getElementById("ws-ic-traps"),
+    wsIcSearch: document.getElementById("ws-ic-search"),
+    wsIcPills: document.getElementById("ws-ic-pills"),
+    wsIcSummary: document.getElementById("ws-ic-summary"),
+    wsIcHint: document.getElementById("ws-ic-hint"),
+    wsIcHead: document.getElementById("ws-ic-head"),
+    wsIcList: document.getElementById("ws-ic-list"),
+    wsCntIcInv: document.getElementById("ws-cnt-ic-inv"),
+    wsCntIcWeap: document.getElementById("ws-cnt-ic-weap"),
+    wsCntIcCombat: document.getElementById("ws-cnt-ic-combat"),
+    wsCntIcArch: document.getElementById("ws-cnt-ic-arch"),
+    wsCntIcRem: document.getElementById("ws-cnt-ic-rem"),
+
+    wsWtwCallouts: document.getElementById("ws-wtw-callouts"),
+    wsWtwTraps: document.getElementById("ws-wtw-traps"),
+    wsWtwSearch: document.getElementById("ws-wtw-search"),
+    wsWtwPills: document.getElementById("ws-wtw-pills"),
+    wsWtwSummary: document.getElementById("ws-wtw-summary"),
+    wsWtwHint: document.getElementById("ws-wtw-hint"),
+    wsWtwHead: document.getElementById("ws-wtw-head"),
+    wsWtwList: document.getElementById("ws-wtw-list"),
+    wsCntWtwWeather: document.getElementById("ws-cnt-wtw-weather"),
+    wsCntWtwClock: document.getElementById("ws-cnt-wtw-clock"),
+    wsCntWtwWater: document.getElementById("ws-cnt-wtw-water"),
+    wsCntWtwHashes: document.getElementById("ws-cnt-wtw-hashes"),
+    wsCntWtwRem: document.getElementById("ws-cnt-wtw-rem"),
+
+    wsPfCallouts: document.getElementById("ws-pf-callouts"),
+    wsPfTraps: document.getElementById("ws-pf-traps"),
+    wsPfSearch: document.getElementById("ws-pf-search"),
+    wsPfPills: document.getElementById("ws-pf-pills"),
+    wsPfSummary: document.getElementById("ws-pf-summary"),
+    wsPfHint: document.getElementById("ws-pf-hint"),
+    wsPfHead: document.getElementById("ws-pf-head"),
+    wsPfList: document.getElementById("ws-pf-list"),
+    wsCntPfFlags: document.getElementById("ws-cnt-pf-flags"),
+    wsCntPfEnums: document.getElementById("ws-cnt-pf-enums"),
+    wsCntPfPnat: document.getElementById("ws-cnt-pf-pnat"),
+    wsCntPfAnat: document.getElementById("ws-cnt-pf-anat"),
+    wsCntPfEcs: document.getElementById("ws-cnt-pf-ecs"),
 
     lightbox: document.getElementById("lightbox"),
     lightboxImg: document.getElementById("lightbox-img"),
@@ -915,7 +997,7 @@
         discovered: "Newly Discovered (Binary-Proven)",
         abi: "ABI Discrepancies",
         hazard: "Crash Hazards",
-        deep_re: "Wave-3/4 Deep-RE Audited",
+        deep_re: "Wave-3/4/5 Deep-RE Audited",
         noop: "NOOPs",
         alias: "Impl Aliases",
       };
@@ -1048,7 +1130,7 @@
     const panelCls = w.k === "hazard"
       ? " is-hazard"
       : (w.k === "misnamed" ? " is-misnamed" : (w.k === "radians" ? " is-radians" : ""));
-    const tabLabel = w.tab === "law-sandbox" ? "Law, Wanted & Sandbox" : "Camera, HUD & Streaming";
+    const tabLabel = WS_TAB_LABELS[w.tab] || "World & Systems";
     const metaParts = [];
     if (w.ag) metaParts.push("Cells: <code>" + escapeHtml(w.ag) + "</code>");
     if (w.rt) metaParts.push("Return: <code>" + escapeHtml(w.rt) + "</code>");
@@ -1057,7 +1139,7 @@
     return (
       '<div class="deep-re-panel' + panelCls + '">' +
         '<div class="abi-panel-head">' +
-          '<span class="abi-panel-title">Wave-3/4 Deep Disassembly ABI Audit</span>' +
+          '<span class="abi-panel-title">Wave-3/4/5 Deep Disassembly ABI Audit</span>' +
           '<div class="abi-cats">' +
             '<span class="status-chip ' + (w.k === "hazard" ? "chip-hazard" : (w.k === "misnamed" ? "chip-contradict" : (w.k === "radians" ? "chip-veh" : "chip-high"))) + '">' + escapeHtml(w.l || "DEEP RE") + "</span>" +
             '<button class="ecs-jump-pill" type="button" data-jump-ws-tab="' + escapeHtml(w.tab) + '">Open in ' + escapeHtml(tabLabel) + " &rarr;</button>" +

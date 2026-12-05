@@ -12,6 +12,10 @@ Reads:
   - docs/re-deep/interiors-props-timecycles-1.0.2.1.json (17 timecycles, 39 AnimPostFX, interiors/IPLs & props ABI)
   - docs/re-deep/law-peds-world-1.0.2.1.json            (6-star wanted cap, 158 LAW:: natives, DispatchType 0..13, CPedECS_C4A, sandbox ABI traps)
   - docs/re-deep/cam-hud-streaming-1.0.2.1.json         (100% radians CAMERA::, 4B blip handles, unpacked-f32 waypoint trap, 64-bit MM3-64 streaming)
+  - docs/re-deep/vehicle-physics-controls-1.0.2.1.json  (90 VEHICLE:: natives, normalized [0..1] health/dirt, lights 1/2, 30 eVehicleClass, CVehicleECS_C12)
+  - docs/re-deep/inventory-weapons-combat-1.0.2.1.json  (2L/2S/1C carry limits, Wallet/Bank/Stash buckets, persistent cheat bits, SET_AMMO_IN_CLIP Guid* break)
+  - docs/re-deep/weather-time-water-1.0.2.1.json        (123 MISC/CLOCK/WATER natives, 7 weather hashes, Beaufort -1..12, global water offset, misnamed wind/snow)
+  - docs/re-deep/ped-flags-anims-tasks-1.0.2.1.json     (1,116 ePedScriptConfigFlags, 163 eCombatAttributes, 21 eRagdollBlockingFlags, JOAAT32 anims & tasks)
   - plugins/vise-menu/src/trainer.cpp                   (106 verified 32-bit weapon keys)
   - plugins/vise-menu/src/leonida_landmarks.hpp         (27 verified Leonida landmarks)
   - docs/assets/* (and docs/images/* if present)
@@ -20,7 +24,7 @@ Writes:
   - site/data/natives-index.json               (compact deterministic JSON native + discovery + deep-RE ABI index)
   - site/data/assets-index.json                (compact vehicles, weapons & Leonida map index, < 250 KiB)
   - site/data/ecs-index.json                   (compact ECS component & struct field index, < 350 KiB)
-  - site/data/world-systems.json               (compact Wave-2/3/4 world/audio/swap/mods/timecycles/law/cam/streaming index, < 350 KiB)
+  - site/data/world-systems.json               (compact Wave-2/3/4/5 9-domain deep RE systems index, < 550 KiB)
   - site/data/meta.json                        (portal summary metadata & verified counts, < 32 KiB)
   - site/assets/*                              (synchronized showcase imagery)
 
@@ -51,6 +55,10 @@ EXPLOSIONS_RADIO_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "explosions-radio-we
 INTERIORS_PROPS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "interiors-props-timecycles-1.0.2.1.json"
 LAW_PEDS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "law-peds-world-1.0.2.1.json"
 CAM_HUD_STREAMING_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "cam-hud-streaming-1.0.2.1.json"
+VEHICLE_PHYSICS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "vehicle-physics-controls-1.0.2.1.json"
+INVENTORY_COMBAT_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "inventory-weapons-combat-1.0.2.1.json"
+WEATHER_TIME_WATER_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "weather-time-water-1.0.2.1.json"
+PED_FLAGS_ANIMS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ped-flags-anims-tasks-1.0.2.1.json"
 TRAINER_CPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "trainer.cpp"
 LANDMARKS_HPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "leonida_landmarks.hpp"
 
@@ -68,7 +76,7 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
 MAX_NATIVES_INDEX_BYTES = 2 * 1024 * 1024   # 2 MiB budget
 MAX_ASSETS_INDEX_BYTES = 250 * 1024         # 250 KiB budget
 MAX_ECS_INDEX_BYTES = 350 * 1024            # 350 KiB budget
-MAX_WORLD_SYSTEMS_BYTES = 350 * 1024        # 350 KiB budget
+MAX_WORLD_SYSTEMS_BYTES = 550 * 1024        # 550 KiB budget (9 deep-RE systems)
 MAX_META_BYTES = 32 * 1024                  # 32 KiB budget
 MAX_TOTAL_DATA_BYTES = 2_500_000            # 2.5 MB (~2,441 KiB) combined budget
 
@@ -173,22 +181,35 @@ def trim_text(text: str, max_len: int) -> str:
 
 
 def build_deep_re_notes_map(
+    natives_doc: dict[str, Any],
     law_peds_doc: dict[str, Any],
     cam_hud_doc: dict[str, Any],
+    veh_physics_doc: dict[str, Any],
+    inv_combat_doc: dict[str, Any],
+    weather_doc: dict[str, Any],
+    ped_flags_doc: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
-    """Build a normalized-hash -> deep-RE ABI badge & note map from Wave-3/4 datasets."""
+    """Build a normalized-hash -> deep-RE ABI badge & note map from Wave-3/4/5 datasets."""
     out: dict[str, dict[str, Any]] = {}
+    profile_by_name: dict[str, dict[str, Any]] = {
+        str(n["name"]): n for n in natives_doc.get("natives", []) if n.get("name") and n.get("hash")
+    }
 
     def fmt_args(entry: dict[str, Any]) -> str:
+        if "script_cells" in entry:
+            return _format_native_args(entry.get("script_cells"))
         if "arg_cells" in entry:
             return _format_native_args(entry.get("arg_cells"))
         if "args" in entry:
             return _format_native_args(entry.get("args"))
+        if "abi" in entry and entry.get("abi"):
+            return str(entry["abi"])
         return ""
 
-    # Curated overrides for flagship Wave-3/4 hazards & traps
+    # Curated overrides for flagship Wave-3/4/5 hazards, traps & misnamed natives
     curated: dict[str, tuple[str, str, bool, bool]] = {
         # hash -> (kind, badge_label, is_crash_hazard, is_noop_stub)
+        # Wave-3/4: Law, Sandbox, Camera, HUD & Streaming
         "0x9CE61954D5D63565": ("hazard", "VMOVAPS ALIGN16", True, False),
         "0x43D5F41AED047FF0": ("hazard", "UNPACKED 3×f32", True, False),
         "0xACCB24C8CE258313": ("hazard", "SKIPPED +0x28 CELL", True, False),
@@ -219,6 +240,58 @@ def build_deep_re_notes_map(
         "0x63C1863CA574FEE6": ("live", "REAL SCENE STOP", False, False),
         "0x8E930071290C4928": ("alias", "MM3-64 · ALIAS", False, False),
         "0xAF2E76B07C5728E9": ("alias", "VEC3 · ALIAS", False, False),
+        # Wave-4/5: Vehicle Physics & Powertrain
+        "0xDAE82BAE3137EEBD": ("misnamed", "MISNAMED DOOR BIT", False, False),
+        "0x74B9AB107423A466": ("abi_change", "SCALE [0..1]", False, False),
+        "0x0D73985FAA33551B": ("abi_change", "SCALE [0..1]", False, False),
+        "0x116EA2F58A73CB9F": ("abi_change", "DIRT [0..1]", False, False),
+        "0x6AD351829D60F5F1": ("abi_change", "MODES 1/2 ONLY", False, False),
+        "0x2A6CF278FD7300BD": ("noop", "NOOP STUB", False, True),
+        "0x178990082BD779FC": ("noop", "NOOP STUB", False, True),
+        "0x56B70723DC7E6882": ("noop", "NOOP STUB", False, True),
+        "0x047290F0CA65715E": ("noop", "NOOP STUB", False, True),
+        "0x0F6BB7512E461A16": ("noop", "NOOP STUB", False, True),
+        # Wave-4/5: Inventory, Weapons & Combat
+        "0x29A34B68232D56CB": ("hazard", "GUID* ABI BREAK", True, False),
+        "0xF14EF1058EFF53D6": ("hazard", "INCOMING DMG TRAP", False, False),
+        "0x1CBAF3CD83359F0E": ("noop", "NOOP STUB", False, True),
+        "0x080FFE81EDA3499E": ("misnamed", "FIRE AMMO BIT 1", False, False),
+        "0xFC2FB742A0E6A6F3": ("abi_change", "PERSISTENT BIT 0", False, False),
+        "0x8534B36C6846E0EF": ("abi_change", "CARRY CAP MAX 50", False, False),
+        "0x45784518C096EBA4": ("abi_change", "NPC LOOT ONLY", False, False),
+        "0x797B3E4A563769F1": ("abi_change", "NPC LOOT ONLY", False, False),
+        # Wave-4/5: Weather, Clock & Water
+        "0xA0A82DD5D52BBF6E": ("misnamed", "WETNESS OVERRIDE", False, False),
+        "0xA117AF47CF2C2E11": ("misnamed", "CLEAR WETNESS", False, False),
+        "0x670513015E5CCC78": ("misnamed", "ENV WEATHER BLEND", False, False),
+        "0xD97CF029E6C203FA": ("noop", "ORPHAN WRITE-ONLY", False, True),
+        "0x393BEE86D6E94CF2": ("noop", "NOOP STUB", False, True),
+        "0x06E9466BDBC31217": ("noop", "NOOP STUB", False, True),
+        "0x04D21127C5AD3A60": ("abi_change", "4-ARG SKIP_TIME", False, False),
+        "0x6D40C881B2E5A6F3": ("hazard", "SCRTHREAD CRASH", True, False),
+        "0x5E2192A205C1C357": ("abi_change", "4-ARG · JOAAT32", False, False),
+        "0x23FB56602FF3D27D": ("abi_change", "MIN FLOOR ONLY", False, False),
+        "0x077EC09603F21411": ("abi_change", "BEAUFORT -1..12", False, False),
+        "0x0E6AB09603F21411": ("abi_change", "GLOBAL FLOOD Z", False, False),
+        "0xD77EC09603574DC0": ("abi_change", "PACKED 16B VEC3", False, False),
+        "0x5D9D3FC0230C96F5": ("abi_change", "PACKED 16B VEC3", False, False),
+        # Wave-4/5: Ped Flags, Anims & Tasks
+        "0xB818030E885E113A": ("abi_change", "0x90 STRUCT*", False, False),
+        "0xD3102DEA56E81C60": ("hazard", "SKIPPED +0x18 · KEY64", True, False),
+        "0xB0E190742894A84B": ("hazard", "80B PACKED STRUCT", True, False),
+        "0x9A6288581D5D55D0": ("hazard", "SKIPPED +0x40 CELL", True, False),
+        "0x2DC73A2E11F7366D": ("abi_change", "SKIPPED +0x10", False, False),
+        "0xB92F63573DF1AF55": ("abi_change", "8-CELL · TIMEOUT!=0", False, False),
+        "0xCDE06B4B579D5D52": ("abi_change", "JOAAT32 ANIM DICT", False, False),
+        "0xFF64BF35D8009017": ("abi_change", "JOAAT32 ANIM DICT", False, False),
+        "0xAC5CC2B9B89CEBAF": ("abi_change", "JOAAT32 ANIM DICT", False, False),
+        "0xF280EAF2AC80BB34": ("abi_change", "JOAAT32 ANIM DICT", False, False),
+        "0x857DFED91089EE4A": ("abi_change", "JOAAT32 CLIP SET", False, False),
+        "0x25E33C4DE0DC2949": ("abi_change", "JOAAT32 CLIP SET", False, False),
+        "0x1183290F7E805E4E": ("abi_change", "JOAAT32 CLIP SET", False, False),
+        "0x40BE3B9CE6EC01B3": ("abi_change", "1,116 SCRIPT FLAGS", False, False),
+        "0xF86A1FE660886B8C": ("abi_change", "163 COMBAT ATTRS", False, False),
+        "0x988D727BD996A138": ("abi_change", "21-BIT MASK", False, False),
     }
 
     # Index extra trap findings by hash from law_peds_doc.sandbox_natives_audit.critical_abi_traps
@@ -227,8 +300,13 @@ def build_deep_re_notes_map(
         if tr.get("hash") and tr.get("finding"):
             law_trap_text[normalize_hex(str(tr["hash"]))] = str(tr["finding"])
 
-    def register(entry: dict[str, Any], tab: str, group: str) -> None:
-        h = normalize_hex(str(entry["hash"]))
+    def register(entry: dict[str, Any], tab: str, group: str, force_override: bool = False) -> None:
+        raw_h = entry.get("hash")
+        if not raw_h:
+            return
+        h = normalize_hex(str(raw_h))
+        if h in out and not force_override:
+            return
         st = str(entry.get("status") or "live")
         st_u = st.upper()
         unit = str(entry.get("angle_or_fov_unit") or "")
@@ -236,6 +314,9 @@ def build_deep_re_notes_map(
         ret_s = str(entry.get("return_type") or entry.get("return") or "void")
         note_s = (
             law_trap_text.get(h)
+            or entry.get("gta5_to_gta6_diff")
+            or entry.get("breaking_change")
+            or entry.get("abi_notes")
             or entry.get("notes")
             or entry.get("behavior")
             or entry.get("clamp_range")
@@ -245,10 +326,11 @@ def build_deep_re_notes_map(
             kind, label, is_crash, is_noop = curated[h]
         else:
             is_crash = False
-            is_noop = "NOOP" in st_u or "NO-OP" in str(note_s).upper()
+            is_noop = "NOOP" in st_u or "STUBBED" in st_u or "ORPHAN" in st_u or "NO-OP" in str(note_s).upper()
+            note_u = str(note_s).upper()
             if is_noop:
                 kind, label = "noop", "NOOP STUB"
-            elif "MISNAMED" in st_u:
+            elif "MISNAMED" in st_u or "CONTRADICTS UPSTREAM" in note_u:
                 kind, label = "misnamed", "MISNAMED"
             elif "ALIAS" in st_u:
                 kind, label = "alias", "IMPL ALIAS"
@@ -258,12 +340,16 @@ def build_deep_re_notes_map(
                 kind, label = "fov_deg", "FOV DEGREES"
             elif "TAKES_PED_GUID" in st_u:
                 kind, label = "abi_change", "PED GUID ABI"
-            elif "CHANGED_FROM_GTAV" in st_u:
+            elif "BREAKING" in note_u or "CHANGED_FROM_GTAV" in st_u or "ACTIVE_BEHAVIOR_CHANGED" in st_u:
                 kind, label = "abi_change", "1.0.2.1 ABI"
             elif group == "streaming" and "MM3-64" in args_s.upper():
                 kind, label = "abi_change", "MM3-64 MODEL"
             elif group == "hud_map" and "4B" in (args_s + " " + ret_s):
                 kind, label = "abi_change", "4B BLIP"
+            elif group == "weather_time_water" and "JOAAT32" in args_s.upper():
+                kind, label = "abi_change", "JOAAT32 HASH"
+            elif group == "anim_task" and "JOAAT32" in note_u:
+                kind, label = "abi_change", "JOAAT32 HASH"
             else:
                 kind, label = "live", "DEEP RE"
 
@@ -284,6 +370,7 @@ def build_deep_re_notes_map(
             rec["ir"] = str(entry["impl_rva"])
         out[h] = rec
 
+    # Wave-3/4: Law & Sandbox
     w_law = law_peds_doc.get("wanted_and_law_system", {})
     for e in w_law.get("player_wanted_natives", []):
         register(e, "law-sandbox", "player_wanted")
@@ -295,12 +382,91 @@ def build_deep_re_notes_map(
     for e in law_peds_doc.get("sandbox_natives_audit", {}).get("natives", []):
         register(e, "law-sandbox", "sandbox")
 
+    # Wave-4: Camera, HUD & Streaming
     for e in cam_hud_doc.get("camera", {}).get("natives", []):
         register(e, "cam-hud-streaming", "camera")
     for e in cam_hud_doc.get("hud_and_map", {}).get("natives", []):
         register(e, "cam-hud-streaming", "hud_map")
     for e in cam_hud_doc.get("streaming", {}).get("natives", []):
         register(e, "cam-hud-streaming", "streaming")
+
+    # Wave-4/5: Vehicle Physics & Powertrain
+    for e in veh_physics_doc.get("natives", []):
+        if e.get("hash") and str(e.get("status", "")).upper() != "REMOVED":
+            register(e, "vehicles-powertrain", "vehicle")
+    for e in veh_physics_doc.get("all_stubbed_noop_vehicle_natives", []):
+        register(
+            {
+                "name": e.get("name"),
+                "hash": e.get("hash"),
+                "stub_rva": e.get("stub_rva"),
+                "status": "STUBBED_NOOP",
+                "notes": "One of only 5 true stubbed no-op VEHICLE:: handlers in 1.0.2.1 (locks/unlocks 0x0AAD44E0 with zero side effects).",
+            },
+            "vehicles-powertrain",
+            "vehicle",
+        )
+
+    # Wave-4/5: Inventory, Weapons & Combat
+    inv_audit = inv_combat_doc.get("inventory_architecture", {}).get("inventory_natives_audit", {})
+    for e in inv_audit.get("stubbed_list", []):
+        register(e, "inventory-combat", "inventory")
+    for e in inv_audit.get("key_safe_natives", []):
+        register(e, "inventory-combat", "inventory")
+    gc_warn = inv_audit.get("script_managed_object_natives_warning", {})
+    gc_reason = str(gc_warn.get("reason", ""))
+    for gc_name in gc_warn.get("affected_natives", []):
+        prof_n = profile_by_name.get(str(gc_name))
+        if prof_n:
+            h_gc = normalize_hex(str(prof_n["hash"]))
+            curated.setdefault(h_gc, ("hazard", "SCRIPT GC OBJ*", True, False))
+            register(
+                {
+                    "name": gc_name,
+                    "hash": h_gc,
+                    "stub_rva": prof_n.get("rva"),
+                    "status": "SCRIPT_GC_OBJECT_REQUIRED",
+                    "notes": gc_reason,
+                },
+                "inventory-combat",
+                "inventory",
+            )
+    for e in inv_combat_doc.get("money_wallet_bank_system", {}).get("non_wallet_money_natives_warning", []):
+        register(e, "inventory-combat", "money")
+    for b in inv_combat_doc.get("combat_and_weapon_toggles", {}).get("player_cheat_bitfield", {}).get("bits", []):
+        if b.get("script_native_hash"):
+            register(
+                {
+                    "name": b.get("script_native"),
+                    "hash": b.get("script_native_hash"),
+                    "stub_rva": b.get("script_native_rva"),
+                    "impl_rva": b.get("impl_rva"),
+                    "status": "LIVE",
+                    "notes": b.get("notes") or f"Persistent bit {b.get('bit')} ({b.get('mask')}) {b.get('name')} in CPlayerInfo+0x10A.",
+                },
+                "inventory-combat",
+                "combat",
+            )
+    for e in inv_combat_doc.get("combat_and_weapon_toggles", {}).get("weapon_natives", []):
+        register(e, "inventory-combat", "weapon")
+    for e in inv_combat_doc.get("combat_and_weapon_toggles", {}).get("damage_modifier_architecture", {}).get("natives", []):
+        register(e, "inventory-combat", "combat")
+    for e in inv_combat_doc.get("combat_and_weapon_toggles", {}).get("ped_combat_component", {}).get("natives", []):
+        register(e, "inventory-combat", "combat")
+
+    # Wave-4/5: Weather, Clock & Water
+    for e in weather_doc.get("weather_and_wind", {}).get("natives", []):
+        register(e, "weather-time-water", "weather_time_water")
+    for e in weather_doc.get("clock_and_time", {}).get("natives", []):
+        register(e, "weather-time-water", "weather_time_water")
+    for e in weather_doc.get("water_and_ocean", {}).get("natives", []):
+        register(e, "weather-time-water", "weather_time_water")
+
+    # Wave-4/5: Ped Flags, Anims & Tasks
+    for e in ped_flags_doc.get("ped_flags_and_ragdoll_natives", []):
+        register(e, "ped-flags-anims", "ped_flags")
+    for e in ped_flags_doc.get("anim_and_task_natives", []):
+        register(e, "ped-flags-anims", "anim_task")
 
     return out
 
@@ -966,7 +1132,7 @@ def _compact_wave2_native(
 ) -> dict[str, Any]:
     raw_status = status_override or entry.get("status") or entry.get("layer") or "live"
     status_str = str(raw_status)
-    ret_str = str(entry.get("return_type") or entry.get("return") or "void")
+    ret_str = str(entry.get("return_type") or entry.get("return") or "")
 
     args_text = ""
     if "script_cells" in entry:
@@ -975,10 +1141,24 @@ def _compact_wave2_native(
         args_text = _format_native_args(entry.get("arg_cells"))
     elif "args" in entry:
         args_text = _format_native_args(entry.get("args"))
+    elif "abi" in entry and entry.get("abi"):
+        abi_raw = str(entry["abi"])
+        args_text = abi_raw
+        if not ret_str and "(" in abi_raw:
+            ret_str = abi_raw.split("(", 1)[0].strip()
     elif "cells" in entry:
         args_text = f"{entry['cells']} cells"
+    if not ret_str:
+        ret_str = "void"
 
-    notes = entry.get("abi_notes") or entry.get("notes") or entry.get("behavior") or entry.get("clamp_range") or ""
+    notes_parts = []
+    for key in ("gta5_to_gta6_diff", "breaking_change", "abi_notes", "notes", "behavior", "clamp_range"):
+        val = entry.get(key)
+        if val and str(val).strip():
+            sval = str(val).strip()
+            if sval not in notes_parts:
+                notes_parts.append(sval)
+    notes = " · ".join(notes_parts[:2]) if notes_parts else ""
     thread_safety = entry.get("thread_safety") or ""
     unit_str = str(entry.get("angle_or_fov_unit") or "")
 
@@ -987,12 +1167,24 @@ def _compact_wave2_native(
     st_upper = status_str.upper()
     notes_upper = f"{notes} {thread_safety}".upper()
     args_upper = args_text.upper()
-    if "DEAD" in st_upper or "NOOP" in st_upper or "INLINE NO-OP" in notes_upper:
+    if (
+        "DEAD" in st_upper
+        or "NOOP" in st_upper
+        or "STUBBED" in st_upper
+        or "ORPHAN" in st_upper
+        or "INLINE NO-OP" in notes_upper
+    ):
         if "VEHICLE_NOOP" in st_upper:
             warn = "abi_note"
         else:
             warn = "dead_stub"
-    elif "EVENT_0X24A" in st_upper or "MISNAMED" in st_upper:
+    elif (
+        "EVENT_0X24A" in st_upper
+        or "MISNAMED" in st_upper
+        or "ACTIVE_BEHAVIOR_CHANGED" in st_upper
+        or "CONTRADICTS UPSTREAM" in notes_upper
+        or "CRITICAL ANOMALY" in notes_upper
+    ):
         warn = "misnamed_or_event"
     elif (
         "UNREAD" in notes_upper
@@ -1002,20 +1194,29 @@ def _compact_wave2_native(
         or "ALIGN16" in st_upper
         or "UNPACKED" in args_upper
         or "SKIPPED_CELL" in st_upper
+        or "SKIPPED" in notes_upper
         or "NOT PLAYERINDEX" in args_upper
         or "OVERFLOW" in notes_upper
+        or "SCRIPT_GC_OBJECT" in st_upper
+        or "CRITICAL TRAP" in notes_upper
+        or "CRITICAL PACKED-STRUCT" in notes_upper
+        or "GUID*" in args_upper
+        or "WITHOUT NULL-CHECKING" in notes_upper
     ):
         warn = "crash_trap"
-    elif "NOT RENDER-THREAD SAFE" in notes_upper or "REQUIRES_SCRTHREAD" in st_upper:
+    elif "NOT RENDER-THREAD SAFE" in notes_upper or "REQUIRES_SCRTHREAD" in st_upper or "CRASHES OUTSIDE SCRIPT THREAD" in notes_upper:
         warn = "thread_trap"
     elif (
         "CHANGED_FROM_GTAV" in st_upper
+        or "BREAKING" in notes_upper
         or "ABI BREAK" in notes_upper
         or "64-BIT" in notes_upper
         or "MM3-64" in notes_upper
         or "MM3-64" in args_upper
         or "NEW TRAILING BOOL" in notes_upper
         or "NOT STRING" in args_upper
+        or "NOT CONST CHAR" in notes_upper
+        or "INCOMING DAMAGE" in notes_upper
     ):
         warn = "abi_note"
 
@@ -1024,19 +1225,19 @@ def _compact_wave2_native(
 
     obj: dict[str, Any] = {
         "n": str(entry["name"]),
-        "h": normalize_hex(str(entry["hash"])),
-        "sr": normalize_hex(str(entry.get("stub_rva", "0x0"))),
+        "h": normalize_hex(str(entry["hash"])) if entry.get("hash") else "REMOVED",
+        "sr": normalize_hex(str(entry.get("stub_rva") or "0x0")),
         "ir": impl_str,
         "g": group,
         "st": status_str,
         "rt": ret_str,
     }
     if args_text:
-        obj["ag"] = trim_text(args_text, 220)
+        obj["ag"] = trim_text(args_text, 200)
     if notes:
-        obj["nt"] = trim_text(str(notes), 260)
+        obj["nt"] = trim_text(str(notes), 240)
     if thread_safety:
-        obj["ts"] = trim_text(str(thread_safety), 180)
+        obj["ts"] = trim_text(str(thread_safety), 160)
     if unit_str:
         obj["u"] = unit_str
     if warn:
@@ -1045,12 +1246,20 @@ def _compact_wave2_native(
 
 
 def build_world_systems_payload(
+    natives_doc: dict[str, Any],
     player_mods_doc: dict[str, Any],
     explosions_radio_doc: dict[str, Any],
     interiors_props_doc: dict[str, Any],
     law_peds_doc: dict[str, Any],
     cam_hud_doc: dict[str, Any],
+    veh_physics_doc: dict[str, Any],
+    inv_combat_doc: dict[str, Any],
+    weather_doc: dict[str, Any],
+    ped_flags_doc: dict[str, Any],
 ) -> dict[str, Any]:
+    profile_by_name: dict[str, dict[str, Any]] = {
+        str(n["name"]): n for n in natives_doc.get("natives", []) if n.get("name") and n.get("hash")
+    }
     # --- 1. Explosions, Radio & Weapon Enums ---
     exp_raw = explosions_radio_doc.get("explosions", {})
     exp_tags = [
@@ -1639,6 +1848,557 @@ def build_world_systems_payload(
         + [{"g": "STREAMING", "n": str(x)} for x in str_sum.get("removed_classic_gtav_natives", [])]
     )
 
+    # --- 6. Vehicles & Powertrain (Wave-4/5) ---
+    vp_sum = veh_physics_doc.get("summary", {})
+    vp_live_natives: list[dict[str, Any]] = []
+    vp_removed_gtav: list[dict[str, Any]] = []
+    seen_vp_hashes: set[str] = set()
+    for n in veh_physics_doc.get("natives", []):
+        if str(n.get("status", "")).upper() == "REMOVED" or not n.get("hash"):
+            vp_removed_gtav.append({
+                "n": str(n["name"]),
+                "cat": str(n.get("category", "")),
+                "rep": trim_text(str(n.get("gta5_to_gta6_diff") or n.get("notes") or "Removed in 1.0.2.1"), 220),
+            })
+        else:
+            h_norm = normalize_hex(str(n["hash"]))
+            seen_vp_hashes.add(h_norm)
+            vp_live_natives.append(_compact_wave2_native(n, str(n.get("category", "vehicle"))))
+
+    vp_stubbed_noops: list[dict[str, Any]] = []
+    for sn in veh_physics_doc.get("all_stubbed_noop_vehicle_natives", []):
+        h_norm = normalize_hex(str(sn["hash"]))
+        vp_stubbed_noops.append({
+            "n": str(sn["name"]),
+            "h": h_norm,
+            "sr": normalize_hex(str(sn.get("stub_rva", "0x0"))),
+        })
+        if h_norm not in seen_vp_hashes:
+            seen_vp_hashes.add(h_norm)
+            vp_live_natives.append(
+                _compact_wave2_native(
+                    {
+                        "name": sn["name"],
+                        "hash": h_norm,
+                        "stub_rva": sn.get("stub_rva", "0x0"),
+                        "impl_rva": "0x0",
+                        "status": "STUBBED_NOOP",
+                        "return_type": "void",
+                        "notes": "One of only 5 true stubbed no-op VEHICLE:: handlers in 1.0.2.1 (locks/unlocks 0x0AAD44E0 with zero side effects).",
+                    },
+                    "stubbed_noop",
+                )
+            )
+
+    vp_enums: list[dict[str, Any]] = []
+    vp_enum_entry_total = 0
+    vp_vehicle_class_count = 30
+    for ek, ed in veh_physics_doc.get("par_enum_data", {}).items():
+        ents = [
+            {
+                "v": int(e["value"]),
+                "n": str(e["name"]) if e.get("name") else None,
+                "h": normalize_hex(str(e["name_hash"])),
+            }
+            for e in ed.get("entries", [])
+        ]
+        vp_enum_entry_total += len(ents)
+        if ek == "eVehicleClass":
+            vp_vehicle_class_count = len(ents)
+        vp_enums.append({
+            "k": str(ek),
+            "rva": normalize_hex(str(ed.get("values_rva", "0x0"))),
+            "nh": normalize_hex(str(ed.get("name_hash", "0x0"))),
+            "cnt": len(ents),
+            "nt": trim_text(str(ed.get("notes", "")), 180),
+            "vals": ents,
+        })
+
+    vp_layouts: list[dict[str, Any]] = []
+    for lk, lv in veh_physics_doc.get("cvehicle_and_ecs_layouts", {}).items():
+        if not isinstance(lv, dict):
+            continue
+        fields_compact = [
+            {
+                "o": str(f.get("offset", "")),
+                "t": str(f.get("type", "")),
+                "n": trim_text(str(f.get("field", "")), 140),
+                "pf": trim_text(str(f.get("proof", "")), 80),
+            }
+            for f in lv.get("fields", [])
+        ]
+        if fields_compact:
+            vp_layouts.append({
+                "tag": str(lk),
+                "nm": str(lv.get("inferred_name", lk)),
+                "cid": str(lv.get("component_id", lv.get("entity_type_byte", ""))),
+                "g": [normalize_hex(str(x)) for x in lv.get("getters", [])[:3]],
+                "f": fields_compact,
+            })
+
+    vp_lookups_raw = veh_physics_doc.get("script_lookup_tables", {})
+    vp_lookups = {
+        "wheels": [
+            [int(r["script_tyre_index"]), int(r["hierarchy_id"]), str(r["hierarchy_name"])]
+            for r in vp_lookups_raw.get("wheel_index_to_hierarchy_id", {}).get("mapping", [])
+        ],
+        "windows": [
+            [int(r["script_window_index"]), int(r["hierarchy_id"]), str(r["hierarchy_name"])]
+            for r in vp_lookups_raw.get("window_index_to_hierarchy_id", {}).get("mapping", [])
+        ],
+        "seat_formula": str(vp_lookups_raw.get("script_seat_index_mapping", {}).get("formula", "")),
+        "door_field": str(vp_lookups_raw.get("script_door_index_mapping", {}).get("field", "")),
+    }
+
+    vp_traps: list[dict[str, Any]] = [
+        {
+            "sev": "abi_note",
+            "title": "Normalized [0.0..1.0] Engine Health, Body Health & Dirt!",
+            "native": "VEHICLE::SET_VEHICLE_ENGINE_HEALTH",
+            "hash": "0x74B9AB107423A466",
+            "detail": (
+                "BREAKING SCALE CHANGE vs GTA V: Engine/Body health use normalized [0.0..1.0] (damage = 1.0f - health, NOT -4000..1000). "
+                "SET_VEHICLE_DIRT_LEVEL (0x116EA2F58A73CB9F) STRICTLY rejects values outside [0.0..1.0] (NOT 0..15)!"
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "VEHICLE::SET_VEHICLE_LIGHTS — ONLY Modes 1 (Off) & 2 (On)!",
+            "native": "VEHICLE::SET_VEHICLE_LIGHTS",
+            "hash": "0x6AD351829D60F5F1",
+            "detail": (
+                "GTA V modes 3 (force on) & 4 (force off) are REJECTED (cmp edi, 3; setae) and mode 0 is a no-op. "
+                "Only mode=1 (off) and mode=2 (on) work; use _SET_VEHICLE_ALL_LIGHTS_ON for forced all-lights."
+            ),
+        },
+        {
+            "sev": "misnamed_or_event",
+            "title": "VEHICLE::IS_VEHICLE_EXTRA_TURNED_ON — Reads CVehicleDoor Bit!",
+            "native": "VEHICLE::IS_VEHICLE_EXTRA_TURNED_ON",
+            "hash": "0xDAE82BAE3137EEBD",
+            "detail": (
+                "CRITICAL ANOMALY: Does NOT inspect vehicle extras! Queries CVehicleECS_C0F (doors) via 0x051F88F0(doorId) "
+                "and returns CVehicleDoor+0x58 bit 17 (0x20000). Classic extras/colors/liveries moved to shop mod items."
+            ),
+        },
+        {
+            "sev": "dead_stub",
+            "title": "Only 5 True Stubbed No-Ops Across All 699 VEHICLE:: Natives",
+            "native": "VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS",
+            "hash": "0x56B70723DC7E6882",
+            "detail": (
+                "DETACH_VEHICLE_FROM_ANY_TOW_TRUCK, SET_DISABLE_RANDOM_TRAINS_THIS_FRAME, "
+                "SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS, SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER, and _GET_IS_VEHICLE_STUCK "
+                "lock/unlock 0x0AAD44E0 and return immediately."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "CVehicleECS_C12 (Powertrain): Nitrous +0xA4 & Fuel +0xA8",
+            "native": "VEHICLE::_SET_VEHICLE_NITROUS_LEVEL",
+            "hash": "0x7F3D1A180D94F488",
+            "detail": (
+                "Live nitrous & fuel state live directly on CVehicleECS_C12 (getters 0x050572A0 / 0x00A57F00): "
+                "+0x10 m_engineFlags, +0xA4 m_nitrousLevel, +0xA8 m_fuelLevel. eVehicleClass expanded to 30 classes (0..29)."
+            ),
+        },
+    ]
+
+    # --- 7. Inventory, Weapons & Combat (Wave-4/5) ---
+    inv_arch = inv_combat_doc.get("inventory_architecture", {})
+    inv_audit = inv_arch.get("inventory_natives_audit", {})
+    inv_money = inv_combat_doc.get("money_wallet_bank_system", {})
+    inv_combat = inv_combat_doc.get("combat_and_weapon_toggles", {})
+    inv_ns_counts = inv_combat_doc.get("namespace_native_counts", {})
+
+    inv_natives: list[dict[str, Any]] = []
+    for n in inv_audit.get("key_safe_natives", []):
+        inv_natives.append(_compact_wave2_native(n, "inventory"))
+    for n in inv_audit.get("stubbed_list", []):
+        inv_natives.append(_compact_wave2_native(n, "inventory_stub", status_override="STUBBED"))
+    gc_warn = inv_audit.get("script_managed_object_natives_warning", {})
+    gc_reason = str(gc_warn.get("reason", ""))
+    for gc_name in gc_warn.get("affected_natives", []):
+        prof_n = profile_by_name.get(str(gc_name))
+        if prof_n:
+            inv_natives.append(
+                _compact_wave2_native(
+                    {
+                        "name": gc_name,
+                        "hash": prof_n["hash"],
+                        "stub_rva": prof_n["rva"],
+                        "impl_rva": "0x0",
+                        "status": "SCRIPT_GC_OBJECT_REQUIRED",
+                        "notes": gc_reason,
+                    },
+                    "inventory_gc_trap",
+                )
+            )
+    for n in inv_money.get("non_wallet_money_natives_warning", []):
+        inv_natives.append(_compact_wave2_native(n, "money_warning"))
+
+    inv_weapon_natives: list[dict[str, Any]] = [
+        _compact_wave2_native(n, "weapon") for n in inv_combat.get("weapon_natives", [])
+    ]
+    inv_combat_natives: list[dict[str, Any]] = []
+    for b in inv_combat.get("player_cheat_bitfield", {}).get("bits", []):
+        if b.get("script_native_hash"):
+            inv_combat_natives.append(
+                _compact_wave2_native(
+                    {
+                        "name": b["script_native"],
+                        "hash": b["script_native_hash"],
+                        "stub_rva": b.get("script_native_rva", "0x0"),
+                        "impl_rva": b.get("impl_rva", "0x0"),
+                        "status": "LIVE",
+                        "abi": "void(uint8_t playerIdx, bool enable)",
+                        "notes": b.get("notes") or f"Persistent cheat bit {b['bit']} ({b['mask']}) {b['name']} in CPlayerInfo+0x10A.",
+                    },
+                    "cheat_bit",
+                )
+            )
+    for n in inv_combat.get("damage_modifier_architecture", {}).get("natives", []):
+        inv_combat_natives.append(_compact_wave2_native(n, "damage_mod"))
+    for n in inv_combat.get("ped_combat_component", {}).get("natives", []):
+        inv_combat_natives.append(_compact_wave2_native(n, "ped_combat"))
+
+    carry_raw = inv_arch.get("weapon_carry_limits", {})
+    carry_fields = [
+        {
+            "o": str(f.get("c_inventory_offset", "")),
+            "wo": str(f.get("c_weapon_inv_offset", "")),
+            "n": str(f.get("name", "")),
+            "def": f.get("default_value"),
+            "max": f.get("hard_clamp_max"),
+            "sn": str(f.get("setter_native", "")),
+        }
+        for f in carry_raw.get("fields", [])
+    ]
+    inv_slots = [
+        {
+            "h": normalize_hex(str(s["hash"])),
+            "n": str(s["name"]),
+            "rl": trim_text(str(s.get("role", "")), 160),
+            "pf": [normalize_hex(str(x)) for x in s.get("proof_rvas", [])[:3]],
+        }
+        for s in inv_arch.get("slot_hashes", [])
+    ]
+    inv_buckets = [
+        {
+            "h": normalize_hex(str(b["hash"])),
+            "n": str(b["name"]),
+            "rl": trim_text(str(b.get("role", "")), 160),
+            "pf": [normalize_hex(str(x)) for x in b.get("proof_rvas", [])[:3]],
+        }
+        for b in inv_money.get("pathset_buckets", [])
+    ]
+    inv_cheat_bits = [
+        {
+            "b": int(b["bit"]),
+            "m": normalize_hex(str(b["mask"])),
+            "n": str(b["name"]),
+            "sn": b.get("script_native") or "(engine-only — direct ObfuscatedByte write)",
+            "h": normalize_hex(str(b["script_native_hash"])) if b.get("script_native_hash") else "",
+            "per": bool(b.get("persistent", True)),
+            "nt": trim_text(str(b.get("notes") or (b.get("engine_readers") or [""])[0]), 180),
+        }
+        for b in inv_combat.get("player_cheat_bitfield", {}).get("bits", [])
+    ]
+    inv_dmg_fields = [
+        {
+            "o": str(f["offset"]),
+            "t": str(f["type"]),
+            "dir": str(f.get("direction", "")),
+            "def": f.get("default"),
+            "nt": trim_text(str(f.get("notes", "")), 180),
+        }
+        for f in inv_combat.get("damage_modifier_architecture", {}).get("fields", [])
+    ]
+    inv_removed = [
+        {
+            "n": str(r["legacy_name"]),
+            "h": normalize_hex(str(r["legacy_hash"])),
+            "rep": trim_text(str(r["replacement_1_0_2_1"]), 220),
+        }
+        for r in inv_combat.get("removed_gtav_rdr2_natives", [])
+    ]
+
+    inv_traps: list[dict[str, Any]] = [
+        {
+            "sev": "crash_trap",
+            "title": "WEAPON::SET_AMMO_IN_CLIP — arg1 is Guid*, NOT weaponHash!",
+            "native": "WEAPON::SET_AMMO_IN_CLIP",
+            "hash": "0x29A34B68232D56CB",
+            "detail": (
+                "BREAKING ABI CRASH vs GTA V: arg1 (+0x10) is a 64-bit Guid* unpacked via 0x010FF7B0, NOT a u32 weaponHash! "
+                "Passing a weapon hash dereferences garbage memory. Use _REFILL_AMMO_IN_CURRENT_PED_WEAPON or query item GUID first."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER — INCOMING Damage Trap!",
+            "native": "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER",
+            "hash": "0xF14EF1058EFF53D6",
+            "detail": (
+                "Modifies INCOMING damage TAKEN by target ped (CPedDamageModifier+0x20), NOT outgoing damage! "
+                "Setting >1.0 on player makes you one-shot killed! For One-Hit Kill use PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE(ped, 0..18, 100.0f)."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "2 Longarms / 2 Shortarms / 1 Class-1 Carry Cap (Max 50)",
+            "native": "INVENTORY::_SET_LONGARM_CARRY_LIMIT",
+            "hash": "0x8534B36C6846E0EF",
+            "detail": (
+                "Default carry caps: 2 longarms (+0x3C4), 2 shortarms (+0x3C8), 1 class-1 item — explaining why dumping 68 weapons overflows! "
+                "Raise up to 50 via INVENTORY::_SET_LONGARM_CARRY_LIMIT / _SET_SHORTARM_CARRY_LIMIT."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "MONEY:: Removed (0 Natives) — Wallet / Bank / Stash Pathsets",
+            "native": "INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET",
+            "hash": "0xF130826A5222E183",
+            "detail": (
+                "Currency lives as CURRENCY_CASH (0x7C407083, int64 qty@+0x18) across PATHSET_PLAYER_CURRENCY (Wallet 0x96F2DE61), "
+                "BANK (0x545AA73A) & STASH (0xA1768710). PED::GET/SET_PED_MONEY only touches NPC loot-drop uint16!"
+            ),
+        },
+        {
+            "sev": "misnamed_or_event",
+            "title": "Persistent Obfuscated Cheat Bits (Fire/Explosive/Melee/SuperJump)",
+            "native": "PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG",
+            "hash": "0x080FFE81EDA3499E",
+            "detail": (
+                "CPlayerInfo+0x10A holds active-low persistent cheat bits: Bit 0 Explosive Ammo (_SET_EXPLOSIVE_AMMO_CHEAT), "
+                "Bit 1 Fire Ammo (_SET_FORCE_PLAYER_CHEAT_FLAG!), Bit 2 Explosive Melee & Bit 3 Super Jump (engine-live, no native; top nibble MUST stay 0xF or int3!)."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "9 INVENTORY:: Mutation Natives Require Script-VM GC Objects",
+            "native": "INVENTORY::_INVENTORY_ADD_ITEM_BY_GUID",
+            "hash": "0x89A26B655BE4EE2C",
+            "detail": (
+                "_INVENTORY_ADD_ITEM_BY_GUID, _SPEND_ITEM, _SELL_ITEM, _MOVE/_SWAP/_COMMIT_ITEMS validate [rcx+0x10] == script GC typeHash; "
+                "passing raw C++ structs from a native plugin fails validation or crashes."
+            ),
+        },
+    ]
+
+    # --- 8. Weather, Clock & Water (Wave-4/5) ---
+    ww_raw = weather_doc.get("weather_and_wind", {})
+    ww_sum = ww_raw.get("summary", {})
+    ck_raw = weather_doc.get("clock_and_time", {})
+    ck_sum = ck_raw.get("summary", {})
+    wt_raw = weather_doc.get("water_and_ocean", {})
+    wt_sum = wt_raw.get("summary", {})
+
+    wtw_weather_natives = [_compact_wave2_native(n, "weather") for n in ww_raw.get("natives", [])]
+    wtw_clock_natives = [_compact_wave2_native(n, "clock") for n in ck_raw.get("natives", [])]
+    wtw_water_natives = [_compact_wave2_native(n, "water") for n in wt_raw.get("natives", [])]
+
+    wtw_weather_hashes = [
+        {
+            "n": str(wh["name"]),
+            "h": normalize_hex(str(wh["joaat32"])),
+            "pt": str(wh.get("proof_type", "")),
+            "pf": trim_text(" · ".join(str(x) for x in wh.get("binary_proof", [])[:2]), 200),
+        }
+        for wh in ww_raw.get("binary_verified_weather_hashes", [])
+    ]
+
+    wtw_removed = (
+        [{"g": "WEATHER / WIND", "n": str(x)} for x in ww_sum.get("classic_gta5_natives_removed", [])]
+        + [{"g": "CLOCK", "n": str(x)} for x in ck_sum.get("classic_gta5_natives_removed", [])]
+        + [{"g": "WATER", "n": str(x)} for x in wt_sum.get("classic_gta5_natives_removed", [])]
+    )
+
+    cweather = ww_raw.get("engine_internals", {}).get("CWeather", {})
+    cclock = ck_raw.get("engine_internals", {}).get("CClock", {})
+    cwater = wt_raw.get("engine_internals", {}).get("CWater", {})
+
+    wtw_traps: list[dict[str, Any]] = [
+        {
+            "sev": "misnamed_or_event",
+            "title": "MISC::SET_WIND_DIRECTION Is Actually SET_WETNESS_OVERRIDE!",
+            "native": "MISC::SET_WIND_DIRECTION",
+            "hash": "0xA0A82DD5D52BBF6E",
+            "detail": (
+                "Writes f32 g_wetnessOverride (0x14AB46410), NOT wind direction! _CLEAR_WIND_DIRECTION writes -0.01f to clear wetness. "
+                "MISC::SET_SNOW (0x670513015E5CCC78) is actually _SET_SCRIPTED_ENVIRONMENT_WEATHER_BLEND!"
+            ),
+        },
+        {
+            "sev": "dead_stub",
+            "title": "MISC::SET_RAIN Is Orphaned Write-Only (ZERO Readers in .text!)",
+            "native": "MISC::SET_RAIN",
+            "hash": "0xD97CF029E6C203FA",
+            "detail": (
+                "Writes float to 0x14AB46404 which has ZERO readers in .text (rain is driven by volumetric cloud sim 0x149E6FC4C/50). "
+                "_EXCLUDE_WEATHER_TYPE & _RESET_WEATHER_OVERRIDES are complete no-op stubs."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "CLOCK::SET_CLOCK_TIME Takes 4 Args (+bTriggerSkipTimeEvent)",
+            "native": "CLOCK::SET_CLOCK_TIME",
+            "hash": "0x04D21127C5AD3A60",
+            "detail": (
+                "4 args: (h, m, s, BOOL bTriggerSkipTimeEvent dispatches SKIP_TIME 0x9636DA06). Default msPerGameMinute = 5000 "
+                "(120 real min/day vs 48 in GTA V). Base year 1970 (1970..2499, month 0..11)."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "CLOCK::PAUSE_CLOCK Crashes Outside scrThread Context!",
+            "native": "CLOCK::PAUSE_CLOCK",
+            "hash": "0x6D40C881B2E5A6F3",
+            "detail": (
+                "Writes 0x1492E0031 AND dereferences [0x00A54D90() + 0x123] without null-checking current scrThread — "
+                "always call from a live script thread tick, never from a render/detached thread."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "Beaufort Scale (-1..12) & Global Flood Offset (_SET_GLOBAL_WATER_HEIGHT_OFFSET)",
+            "native": "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE",
+            "hash": "0x077EC09603F21411",
+            "detail": (
+                "SET_DEEP_OCEAN_SCALER / MODIFY_WATER removed. Use _OVERRIDE_OCEAN_BEAUFORT_SCALE(i32 -1..12, BOOL immediate), "
+                "SET_CALMED_WAVE_HEIGHT_SCALER (>0.0f), and _SET_GLOBAL_WATER_HEIGHT_OFFSET(f32 @ 0x14A91D744)."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "All WATER:: Height/Probe Natives Take Packed 16B Vec3!",
+            "native": "WATER::GET_WATER_HEIGHT",
+            "hash": "0xD77EC09603574DC0",
+            "detail": (
+                "GET_WATER_HEIGHT, GET_WATER_HEIGHT_NO_WAVES & TEST_VERTICAL_PROBE_AGAINST_ALL_WATER take a packed 16-byte Vector3 "
+                "(2 script cells), NOT 3 separate floats. _SET_WATER_GRID_CENTRE_COORDS takes packed 8-byte vec2."
+            ),
+        },
+    ]
+
+    # --- 9. Ped Flags, Anims & Tasks (Wave-4/5) ---
+    pf_natives = [_compact_wave2_native(n, "ped_flags_ragdoll") for n in ped_flags_doc.get("ped_flags_and_ragdoll_natives", [])]
+    at_natives = [_compact_wave2_native(n, "anim_task") for n in ped_flags_doc.get("anim_and_task_natives", [])]
+
+    pf_tables_raw = ped_flags_doc.get("parenum_tables", {})
+    pf_enum_summaries: list[dict[str, Any]] = []
+    pf_total_enum_capacity = 0
+    pf_verified_enum_entries = 0
+    for tk, tv in pf_tables_raw.items():
+        cnt = int(tv.get("count", 0))
+        pf_total_enum_capacity += cnt
+        raw_ents = tv.get("verified_entries") or tv.get("entries") or []
+        ents_compact = []
+        for e in raw_ents:
+            ents_compact.append({
+                "i": int(e.get("index", e.get("value", 0))),
+                "v": int(e.get("value", e.get("index", 0))),
+                "n": str(e["name"]) if e.get("name") else None,
+                "h": normalize_hex(str(e.get("atLiteralHashValue", "0x0"))),
+                "bm": str(e.get("bitmask", "")) if e.get("bitmask") else "",
+            })
+        for unc in tv.get("disassembly_proven_uncracked_flags", []):
+            ents_compact.append({
+                "i": int(unc.get("index", 0)),
+                "v": int(unc.get("index", 0)),
+                "n": f"(proven) {trim_text(str(unc.get('proven_semantics', '')), 70)}",
+                "h": normalize_hex(str(unc.get("atLiteralHashValue", "0x0"))),
+                "bm": "",
+            })
+        pf_verified_enum_entries += len(ents_compact)
+        pf_enum_summaries.append({
+            "k": str(tk),
+            "cnt": cnt,
+            "ver": len(ents_compact),
+            "rva": normalize_hex(str(tv.get("rdata_rva", "0x0"))),
+            "bp": trim_text(str(tv.get("bounds_check_proof") or tv.get("role") or tv.get("notes") or ""), 170),
+            "vals": ents_compact,
+        })
+
+    pf_ecs_list: list[dict[str, Any]] = []
+    for ck, cv in ped_flags_doc.get("ecs_components", {}).items():
+        fields_c = []
+        for f in cv.get("fields", []):
+            if isinstance(f, dict):
+                fields_c.append({
+                    "o": str(f.get("offset", "")),
+                    "t": str(f.get("type", "")),
+                    "n": trim_text(str(f.get("name") or f.get("field") or ""), 130),
+                })
+        pf_ecs_list.append({
+            "tag": str(ck),
+            "cid": str(cv.get("local_component_id", "")),
+            "g": [normalize_hex(str(x)) for x in cv.get("getters", [])[:3]],
+            "rl": trim_text(str(cv.get("role") or cv.get("notes") or ""), 170),
+            "f": fields_c,
+        })
+
+    pf_removed = [
+        {
+            "n": str(r.get("name") or r.get("legacy_name") or ""),
+            "rep": trim_text(str(r.get("replacement") or r.get("notes") or "Removed in 1.0.2.1"), 220),
+        }
+        for r in ped_flags_doc.get("removed_legacy_natives", [])
+    ]
+
+    pf_traps: list[dict[str, Any]] = [
+        {
+            "sev": "abi_note",
+            "title": "100% JOAAT32 Anim Dicts & Clip Sets (Zero String Natives!)",
+            "native": "STREAMING::REQUEST_ANIM_DICT",
+            "hash": "0xCDE06B4B579D5D52",
+            "detail": (
+                "REQUEST/HAS/REMOVE/DOES_ANIM_DICT_EXIST, REQUEST/HAS/REMOVE_CLIP_SET, IS_ENTITY_PLAYING_ANIM, "
+                "GET_ENTITY_ANIM_CURRENT_TIME & STOP_ANIM_TASK ALL take 32-bit JOAAT32 hashes, NEVER const char*!"
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "TASK::PLAY_ENTITY_SCRIPTED_ANIM — 0x90-Byte Struct* (No GC)",
+            "native": "TASK::PLAY_ENTITY_SCRIPTED_ANIM",
+            "hash": "0xB818030E885E113A",
+            "detail": (
+                "Replaces removed TASK_PLAY_ANIM / TASK_PLAY_ANIM_ADVANCED! Takes a raw 0x90-byte ScriptedAnimParams* "
+                "(ZERO GC header check; +0x38 64-bit eAnimFlags, +0x48 64-bit eIkControlFlags)."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "TASK::TASK_GO_STRAIGHT_TO_COORD — 80B AVX2 Packed Struct ABI!",
+            "native": "TASK::TASK_GO_STRAIGHT_TO_COORD",
+            "hash": "0xB0E190742894A84B",
+            "detail": (
+                "Cells +0x10..+0x5F (80 bytes / 10 cells) are copied raw via 3 ymm loads into the task struct! "
+                "TASK_START_SCENARIO_IN_PLACE skips +0x18 & takes a 64-bit Swiss-table key at +0x10."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "TASK::TASK_VEHICLE_DRIVE_TO_COORD — Skipped +0x40 Cell!",
+            "native": "TASK::TASK_VEHICLE_DRIVE_TO_COORD",
+            "hash": "0x9A6288581D5D55D0",
+            "detail": (
+                "Takes packed 16B Vec3 at +0x20 AND skips cell +0x40 in the stub — you MUST still pad +0x40 so drivingFlags align! "
+                "TASK_ENTER_VEHICLE (8 cells) silently aborts if timeoutMs == 0."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "ePedScriptConfigFlags (1,116) & eCombatAttributes (163)",
+            "native": "PED::SET_PED_CONFIG_FLAG",
+            "hash": "0x40BE3B9CE6EC01B3",
+            "detail": (
+                "Flagship IDs: 6=Seatbelt (DisableExitThroughWindscreen), 51=PreventAutoShuffle, 209=NoCriticalHits, "
+                "211=DrownsInWater, 540=InfiniteStamina! CombatAttr 107=UseInfiniteClips; eRagdollBlockingFlags = 21-bit mask 0x1FFFFF."
+            ),
+        },
+    ]
+
     weapon_enum_total = sum(v["count"] for v in weap_enums.values())
     animpostfx_resolved = sum(1 for x in animpostfx if x.get("n"))
     mod_slots_cracked = sum(1 for x in mod_slots if x["cr"])
@@ -1651,10 +2411,22 @@ def build_world_systems_payload(
     )
     law_sandbox_natives_count = len(law_player_natives) + len(law_all_ns_natives) + len(sandbox_natives)
     cam_hud_streaming_natives_count = len(camera_natives) + len(hud_map_natives) + len(streaming_natives)
-    all_world_natives_count = all_wave2_natives_count + law_sandbox_natives_count + cam_hud_streaming_natives_count
+    veh_physics_natives_count = len(vp_live_natives) + len(vp_removed_gtav)
+    inv_combat_natives_count = len(inv_natives) + len(inv_weapon_natives) + len(inv_combat_natives)
+    weather_time_water_natives_count = len(wtw_weather_natives) + len(wtw_clock_natives) + len(wtw_water_natives)
+    ped_flags_anims_natives_count = len(pf_natives) + len(at_natives)
+    all_world_natives_count = (
+        all_wave2_natives_count
+        + law_sandbox_natives_count
+        + cam_hud_streaming_natives_count
+        + veh_physics_natives_count
+        + inv_combat_natives_count
+        + weather_time_water_natives_count
+        + ped_flags_anims_natives_count
+    )
 
     return {
-        "schema": "vise.docs_site_world_systems.v2",
+        "schema": "vise.docs_site_world_systems.v3",
         "build": player_mods_doc.get("build", "1.0.2.1"),
         "binary": player_mods_doc.get("binary", {}).get("filename", "game_scarlett_master.exe"),
         "stats": {
@@ -1705,8 +2477,35 @@ def build_world_systems_payload(
             "cam_hud_streaming_natives": cam_hud_streaming_natives_count,
             "cracked_color_blip_hashes": cracked_color_blip_count,
             "verified_cam_hashes": len(verified_cam_hashes),
+            "vehicle_physics_natives": veh_physics_natives_count,
+            "vehicle_physics_live": len(vp_live_natives),
+            "vehicle_stubbed_noops": len(vp_stubbed_noops),
+            "vehicle_classes": vp_vehicle_class_count,
+            "vehicle_enum_entries": vp_enum_entry_total,
+            "inventory_combat_natives": inv_combat_natives_count,
+            "inventory_natives_total": int(inv_ns_counts.get("INVENTORY", 97)),
+            "currency_buckets": len(inv_buckets),
+            "cheat_bits": len(inv_cheat_bits),
+            "weather_time_water_natives": weather_time_water_natives_count,
+            "weather_natives": len(wtw_weather_natives),
+            "clock_natives": len(wtw_clock_natives),
+            "water_natives": len(wtw_water_natives),
+            "weather_hashes_verified": len(wtw_weather_hashes),
+            "ped_flags_anims_natives": ped_flags_anims_natives_count,
+            "ped_script_config_flags": int(pf_tables_raw.get("ePedScriptConfigFlags", {}).get("count", 1116)),
+            "combat_attributes": int(pf_tables_raw.get("eCombatAttributes", {}).get("count", 163)),
+            "ragdoll_blocking_bits": int(pf_tables_raw.get("eRagdollBlockingFlags", {}).get("count", 21)),
+            "ped_enum_total_capacity": pf_total_enum_capacity,
+            "ped_enum_verified_entries": pf_verified_enum_entries,
+            "deep_re_datasets": 10,
             "wave2_natives": all_wave2_natives_count,
             "wave34_natives": law_sandbox_natives_count + cam_hud_streaming_natives_count,
+            "wave45_natives": (
+                veh_physics_natives_count
+                + inv_combat_natives_count
+                + weather_time_water_natives_count
+                + ped_flags_anims_natives_count
+            ),
             "total_world_natives": all_world_natives_count,
         },
         "explosions_audio": {
@@ -1858,6 +2657,76 @@ def build_world_systems_payload(
             "hud_map_natives": hud_map_natives,
             "streaming_natives": streaming_natives,
         },
+        "vehicle_physics": {
+            "summary": {
+                "profile_total": int(vp_sum.get("total_vehicle_natives_in_profile", 699)),
+                "audited": int(vp_sum.get("audited_entries", 90)),
+                "active": int(vp_sum.get("active_audited", 80)),
+                "stubbed_total": int(vp_sum.get("total_true_stubbed_noops_across_all_699_vehicle_natives", 5)),
+                "classes": vp_vehicle_class_count,
+            },
+            "traps": vp_traps,
+            "natives": vp_live_natives,
+            "stubbed_noops": vp_stubbed_noops,
+            "removed_gtav": vp_removed_gtav,
+            "enums": vp_enums,
+            "layouts": vp_layouts,
+            "lookups": vp_lookups,
+        },
+        "inventory_combat": {
+            "summary": {
+                "inv_total": int(inv_ns_counts.get("INVENTORY", 97)),
+                "money_total": int(inv_ns_counts.get("MONEY", 0)),
+                "weapon_total": int(inv_ns_counts.get("WEAPON", 169)),
+                "currency_hash": normalize_hex(str(inv_money.get("currency_item", {}).get("hash", "0x7C407083"))),
+                "currency_name": str(inv_money.get("currency_item", {}).get("name", "CURRENCY_CASH")),
+                "anti_tamper": trim_text(str(inv_combat.get("player_cheat_bitfield", {}).get("anti_tamper_warning", "")), 220),
+                "cheat_decode": str(inv_combat.get("player_cheat_bitfield", {}).get("decode_formula", "")),
+            },
+            "traps": inv_traps,
+            "carry_limits": carry_fields,
+            "slot_hashes": inv_slots,
+            "currency_buckets": inv_buckets,
+            "cheat_bits": inv_cheat_bits,
+            "damage_fields": inv_dmg_fields,
+            "removed_gtav": inv_removed,
+            "inventory_natives": inv_natives,
+            "weapon_natives": inv_weapon_natives,
+            "combat_natives": inv_combat_natives,
+        },
+        "weather_time_water": {
+            "summary": {
+                "weather_abi": trim_text(str(ww_sum.get("weather_parameter_abi", "")), 180),
+                "ms_per_min": int(ck_sum.get("default_ms_per_game_minute", 5000)),
+                "day_real_min": int(ck_sum.get("default_day_length_real_minutes", 120)),
+                "date_range": str(ck_sum.get("valid_date_range", "1970-01-01 to 2499-12-31")),
+                "night_rule": str(ck_sum.get("night_time_threshold", "")),
+                "cweather_va": normalize_hex(str(cweather.get("base_va", "0x0"))),
+                "cclock_va": normalize_hex(str(cclock.get("datetime_va", "0x0"))),
+                "water_offset_rva": normalize_hex(str(cwater.get("OverrideOceanBeaufortScale_rva", "0x0"))),
+            },
+            "traps": wtw_traps,
+            "weather_hashes": wtw_weather_hashes,
+            "weather_natives": wtw_weather_natives,
+            "clock_natives": wtw_clock_natives,
+            "water_natives": wtw_water_natives,
+            "removed_gtav": wtw_removed,
+        },
+        "ped_flags_anims": {
+            "summary": {
+                "script_flags": int(pf_tables_raw.get("ePedScriptConfigFlags", {}).get("count", 1116)),
+                "combat_attrs": int(pf_tables_raw.get("eCombatAttributes", {}).get("count", 163)),
+                "ragdoll_bits": int(pf_tables_raw.get("eRagdollBlockingFlags", {}).get("count", 21)),
+                "driving_flags": int(pf_tables_raw.get("eDrivingFlags", {}).get("count", 31)),
+                "default_wander_mask": str(pf_tables_raw.get("eDrivingFlags", {}).get("default_wander_mask", "0x00104083")),
+            },
+            "traps": pf_traps,
+            "enums": pf_enum_summaries,
+            "ecs": pf_ecs_list,
+            "ped_natives": pf_natives,
+            "anim_natives": at_natives,
+            "removed_gtav": pf_removed,
+        },
     }
 
 
@@ -1910,6 +2779,10 @@ def run_build(check_only: bool) -> int:
         ("interiors, props & timecycles catalog", INTERIORS_PROPS_RE_PATH),
         ("law, wanted & sandbox catalog", LAW_PEDS_RE_PATH),
         ("camera, HUD & streaming catalog", CAM_HUD_STREAMING_RE_PATH),
+        ("vehicle physics & controls catalog", VEHICLE_PHYSICS_RE_PATH),
+        ("inventory, weapons & combat catalog", INVENTORY_COMBAT_RE_PATH),
+        ("weather, clock & water catalog", WEATHER_TIME_WATER_RE_PATH),
+        ("ped flags, anims & tasks catalog", PED_FLAGS_ANIMS_RE_PATH),
         ("trainer weapon catalog", TRAINER_CPP_PATH),
         ("Leonida landmarks catalog", LANDMARKS_HPP_PATH),
     ]
@@ -1928,17 +2801,38 @@ def run_build(check_only: bool) -> int:
     interiors_props_doc = json.loads(INTERIORS_PROPS_RE_PATH.read_text(encoding="utf-8"))
     law_peds_doc = json.loads(LAW_PEDS_RE_PATH.read_text(encoding="utf-8"))
     cam_hud_doc = json.loads(CAM_HUD_STREAMING_RE_PATH.read_text(encoding="utf-8"))
+    veh_physics_doc = json.loads(VEHICLE_PHYSICS_RE_PATH.read_text(encoding="utf-8"))
+    inv_combat_doc = json.loads(INVENTORY_COMBAT_RE_PATH.read_text(encoding="utf-8"))
+    weather_doc = json.loads(WEATHER_TIME_WATER_RE_PATH.read_text(encoding="utf-8"))
+    ped_flags_doc = json.loads(PED_FLAGS_ANIMS_RE_PATH.read_text(encoding="utf-8"))
     trainer_cpp_text = TRAINER_CPP_PATH.read_text(encoding="utf-8")
     landmarks_hpp_text = LANDMARKS_HPP_PATH.read_text(encoding="utf-8")
 
-    deep_re_notes = build_deep_re_notes_map(law_peds_doc, cam_hud_doc)
+    deep_re_notes = build_deep_re_notes_map(
+        natives_doc,
+        law_peds_doc,
+        cam_hud_doc,
+        veh_physics_doc,
+        inv_combat_doc,
+        weather_doc,
+        ped_flags_doc,
+    )
     natives_payload = build_index_payload(
         natives_doc, patches_doc, discoveries_doc, deep_re_notes
     )
     assets_payload = build_assets_payload(assets_re_doc, trainer_cpp_text, landmarks_hpp_text)
     ecs_payload = build_ecs_payload(ecs_re_doc)
     world_payload = build_world_systems_payload(
-        player_mods_doc, explosions_radio_doc, interiors_props_doc, law_peds_doc, cam_hud_doc
+        natives_doc,
+        player_mods_doc,
+        explosions_radio_doc,
+        interiors_props_doc,
+        law_peds_doc,
+        cam_hud_doc,
+        veh_physics_doc,
+        inv_combat_doc,
+        weather_doc,
+        ped_flags_doc,
     )
     meta_payload = build_meta_payload(
         natives_payload, assets_payload, ecs_payload, world_payload
@@ -2023,6 +2917,8 @@ def run_build(check_only: bool) -> int:
             f"weap_enums={wstats['weapon_enum_entries']}, mods={wstats['vehicle_mods_total']}, "
             f"tc={wstats['timecycle_hashes']}, postfx={wstats['animpostfx_stack_hashes']}, "
             f"law={wstats['law_sandbox_natives']}, cam_hud_str={wstats['cam_hud_streaming_natives']}, "
+            f"veh={wstats['vehicle_physics_natives']}, inv={wstats['inventory_combat_natives']}, "
+            f"wtw={wstats['weather_time_water_natives']}, ped_flags={wstats['ped_flags_anims_natives']}, "
             f"deep_natives={wstats['total_world_natives']}]; "
             f"sizes: natives={len(natives_bytes) / 1024:.1f} KiB, "
             f"assets={len(assets_bytes) / 1024:.1f} KiB, "
@@ -2075,6 +2971,8 @@ def run_build(check_only: bool) -> int:
         f"{wstats['timecycle_hashes']} timecycles, {wstats['animpostfx_stack_hashes']} AnimPostFX stacks, "
         f"{wstats['max_wanted_stars']}-star law/sandbox ({wstats['law_sandbox_natives']} natives), "
         f"cam/HUD/streaming ({wstats['cam_hud_streaming_natives']} natives), "
+        f"vehicles ({wstats['vehicle_physics_natives']}), inv/combat ({wstats['inventory_combat_natives']}), "
+        f"weather/clock/water ({wstats['weather_time_water_natives']}), ped-flags/anims ({wstats['ped_flags_anims_natives']}), "
         f"{wstats['total_world_natives']} total deep-disassembled natives [{len(world_bytes) / 1024:.1f} KiB]."
     )
     print(
