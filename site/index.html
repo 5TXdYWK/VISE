@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub</title>
-  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 706 deep-disassembled natives across all 10 binary RE datasets, 6-star wanted, vehicles/powertrain, inventory/combat, weather/clock/water, 1,116 ped flags, 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
+  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 873 deep-disassembled natives across all 12 binary RE datasets, 6-star wanted, vehicles/powertrain, paints/plates/lights, ped spawning/population, inventory/combat, weather/clock/water, 1,116 ped flags, 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
   <meta name="theme-color" content="#070911">
   <meta property="og:title" content="VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub">
-  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 706 deep-disassembled natives across all 10 binary RE datasets (Law, Camera/HUD/Streaming, Vehicles, Inventory/Combat, Weather/Clock/Water, Ped Flags/Anims), 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
+  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 873 deep-disassembled natives across all 12 binary RE datasets (Law, Camera/HUD/Streaming, Vehicles, Paints/Plates/Lights, Ped Spawning/Population, Inventory/Combat, Weather/Clock/Water, Ped Flags/Anims), 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
   <meta property="og:image" content="assets/banner.jpg">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2e93'/%3E%3Cstop offset='0.55' stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%2300e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0f1c'/%3E%3Cpath d='M14 16h10l8 24 8-24h10L36 50h-8L14 16z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -78,9 +78,10 @@
           </div>
 
           <div class="hero-badges">
-            <span class="pill-badge">706 Deep-Disassembled Natives</span>
-            <span class="pill-badge">10 Binary RE Datasets (100% Coverage)</span>
+            <span class="pill-badge">873 Deep-Disassembled Natives</span>
+            <span class="pill-badge">12 Binary RE Datasets (100% Coverage)</span>
             <span class="pill-badge">6-Star Wanted &middot; 158 <code>LAW::</code> &middot; 100% Radians <code>CAMERA::</code></span>
+            <span class="pill-badge">Paints, Plates, 21 Light Groups &amp; 3x Traffic Cap</span>
             <span class="pill-badge">Vehicles, Inventory, Weather/Water &amp; 1,116 Ped Flags</span>
             <span class="pill-badge">349 Newly Discovered Natives &middot; 227 ECS Components</span>
             <span class="pill-badge"><code>&lt;vise_game.hpp&gt;</code> C++20 &amp; Luau 0.748</span>
@@ -109,7 +110,7 @@
           <div class="stat-card">
             <div class="stat-value accent-amber" id="stat-patches">1,051</div>
             <div class="stat-label">Binary x64 ABI Diffs</div>
-            <div class="stat-meta"><span id="stat-hazards">73</span> crash hazards &middot; <span id="stat-noops">110</span> NOOP stubs</div>
+            <div class="stat-meta"><span id="stat-hazards">81</span> crash hazards &middot; <span id="stat-noops">110</span> NOOP stubs</div>
           </div>
           <div class="stat-card">
             <div class="stat-value accent-cyan"><span id="stat-vehicles">329</span> / <span id="stat-weapons">106</span></div>
@@ -122,7 +123,7 @@
             <div class="stat-meta"><span id="stat-ecs-fixed">159</span> fixed-domain &middot; <span id="stat-ecs-global">68</span> global IDs</div>
           </div>
           <div class="stat-card">
-            <div class="stat-value accent-emerald"><span id="stat-ws-deep">706</span> / <span id="stat-ws-datasets">10</span></div>
+            <div class="stat-value accent-emerald"><span id="stat-ws-deep">873</span> / <span id="stat-ws-datasets">12</span></div>
             <div class="stat-label">Deep-Audited &amp; RE Datasets</div>
             <div class="stat-meta"><span id="stat-ws-stars">6</span>&#9733; Law &middot; <span id="stat-ws-ped-flags">1,116</span> ped flags &middot; <span id="stat-ws-enums">193</span>+<span id="stat-ws-mods">30</span>+<span id="stat-ws-tc-fx">56</span> tables</div>
           </div>
@@ -148,9 +149,9 @@
             <p>Complete reverse-engineered map of <code>CVehicleECS</code>, <code>CPedECS</code>, <code>CObjectECS</code>, and <code>GlobalECS</code> getters, dispatchers, touching natives, and struct field offsets.</p>
           </article>
           <article class="feature-card">
-            <div class="feature-tag tag-amber">All 10 Binary RE Datasets</div>
-            <h3>706 Deep-Audited Natives Across 9 Systems</h3>
-            <p>100% coverage of all <strong>10</strong> binary RE files: <strong>6-star</strong> <code>LAW::</code>, 100% radians <code>CAMERA::</code>, <code>CVehicleECS_C12</code> physics/powertrain, Wallet/Bank/Stash &amp; persistent cheat bits, Beaufort <code>-1..12</code> weather/water, <strong>1,116</strong> ped flags, JOAAT32 anims, explosions, swap &amp; PostFX.</p>
+            <div class="feature-tag tag-amber">All 12 Binary RE Datasets</div>
+            <h3>873 Deep-Audited Natives Across 11 Systems</h3>
+            <p>100% coverage of all <strong>12</strong> binary RE files: <strong>6-star</strong> <code>LAW::</code>, 100% radians <code>CAMERA::</code>, <code>CVehicleECS_C12</code> powertrain, <strong>Paints/Plates/21 Light Groups</strong>, <strong>Ped Spawning &amp; 3x Traffic Cap</strong>, Wallet/Bank/Stash &amp; persistent cheat bits, Beaufort <code>-1..12</code> weather/water, <strong>1,116</strong> ped flags, JOAAT32 anims, explosions, swap &amp; PostFX.</p>
           </article>
         </div>
       </div>
@@ -232,10 +233,10 @@
                     NOOPs <span class="pill-count" data-count="noop">110</span>
                   </button>
                   <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="Multi-cell return overflows, out-pointer mismatches, alignment traps, GC-object traps, and unzeroed partial returns">
-                    Crash Hazards <span class="pill-count" data-count="hazard">73</span>
+                    Crash Hazards <span class="pill-count" data-count="hazard">81</span>
                   </button>
-                  <button class="filter-pill pill-pink" data-filter="deep_re" type="button" title="485 Wave-3/4/5 deep-disassembled Law, Sandbox, Camera, HUD, Streaming, Vehicle, Inventory, Weather/Water &amp; Ped-Flag natives with verified ABI badges">
-                    Deep-RE Audit <span class="pill-count" data-count="deep_re">485</span>
+                  <button class="filter-pill pill-pink" data-filter="deep_re" type="button" title="645 Wave-3..6 deep-disassembled Law, Sandbox, Camera, HUD, Streaming, Vehicle, Paints/Lights, Ped Spawning, Inventory, Weather/Water &amp; Ped-Flag natives with verified ABI badges">
+                    Deep-RE Audit <span class="pill-count" data-count="deep_re">645</span>
                   </button>
                   <button class="filter-pill pill-cyan" data-filter="alias" type="button" title="Natives sharing an identical underlying implementation VA">
                     Impl Aliases <span class="pill-count" data-count="alias">23</span>
@@ -554,10 +555,10 @@
       <div class="container">
         <div class="section-header">
           <div>
-            <span class="section-kicker">All 10 Binary Deep-Dive Datasets &middot; Build 1.0.2.1</span>
+            <span class="section-kicker">All 12 Binary Deep-Dive Datasets &middot; Build 1.0.2.1</span>
             <h2>1.0.2.1 World &amp; Systems Reference</h2>
             <p class="section-desc">
-              100% coverage of all <strong>10</strong> binary-verified <code>1.0.2.1</code> reverse-engineering datasets (<strong>706</strong> deep-disassembled natives): Explosions &amp; Audio, Jason &harr; Lucia Swap &amp; Vehicle Mods, Timecycles &amp; PostFX, <strong>6-star</strong> <code>LAW::</code> &amp; Sandbox, 100% radians <code>CAMERA::</code> &amp; <code>MM3-64</code> Streaming, <strong>Vehicles &amp; Powertrain</strong>, <strong>Inventory &amp; Combat</strong>, <strong>Weather, Clock &amp; Water</strong>, plus <strong>1,116 Ped Flags &amp; JOAAT32 Anims</strong>.
+              100% coverage of all <strong>12</strong> binary-verified <code>1.0.2.1</code> reverse-engineering datasets (<strong>873</strong> deep-disassembled natives): Explosions &amp; Audio, Jason &harr; Lucia Swap &amp; Vehicle Mods, Timecycles &amp; PostFX, <strong>6-star</strong> <code>LAW::</code> &amp; Sandbox, 100% radians <code>CAMERA::</code> &amp; <code>MM3-64</code> Streaming, <strong>Vehicles &amp; Powertrain</strong>, <strong>Inventory &amp; Combat</strong>, <strong>Weather, Clock &amp; Water</strong>, <strong>1,116 Ped Flags &amp; JOAAT32 Anims</strong>, <strong>Paints, Plates &amp; Lights</strong>, plus <strong>Ped Spawning &amp; Population</strong>.
             </p>
           </div>
         </div>
@@ -590,6 +591,12 @@
             </button>
             <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-ped-flags-anims" id="ws-tab-ped-flags-anims" data-ws-tab="ped-flags-anims" type="button">
               Ped Flags &amp; Anims <span class="tab-badge" id="badge-ws-pf">1,116</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-paints-cosmetics" id="ws-tab-paints-cosmetics" data-ws-tab="paints-cosmetics" type="button">
+              Paints, Plates &amp; Lights <span class="tab-badge" id="badge-ws-pc">86</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-ped-spawning" id="ws-tab-ped-spawning" data-ws-tab="ped-spawning" type="button">
+              Ped Spawning &amp; Population <span class="tab-badge" id="badge-ws-ps">81</span>
             </button>
           </div>
 
@@ -1070,6 +1077,112 @@
                 <div class="loading-state">
                   <div class="spinner" aria-hidden="true"></div>
                   <span>Loading Ped Flags &amp; Anims dataset...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 10: Paints, Plates & Lights -->
+          <div class="tab-panel" role="tabpanel" id="ws-panel-paints-cosmetics" aria-labelledby="ws-tab-paints-cosmetics">
+            <div class="ws-callout-grid" id="ws-pc-callouts"></div>
+            <div class="ws-traps-grid" id="ws-pc-traps"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-pc-search">Search cosmetic VEHICLE:: natives, g_PaintCatalog, CPlateData, 21 light-group hashes, hazard lights, or RPM anomaly</label>
+                <input id="ws-pc-search" class="search-input" type="search" placeholder="Search g_PaintCatalog, CPlateData, GET_VEHICLE_ENVEFF_SCALE (RPM), hazard lights, IS_VEHICLE_WHEEL_DESTROYED, 0xE91D4563..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-pc-pills" role="group" aria-label="Paints, Plates and Lights views">
+              <button class="filter-pill active" data-pc-view="natives" type="button">
+                Cosmetic <code>VEHICLE::</code> Natives <span class="pill-count" id="ws-cnt-pc-nat">86</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-pc-view="lights" type="button">
+                21 Light-Group Hashes <span class="pill-count" id="ws-cnt-pc-lights">21</span>
+              </button>
+              <button class="filter-pill pill-pink" data-pc-view="catalogs" type="button">
+                Catalogs, Traits &amp; Structs <span class="pill-count" id="ws-cnt-pc-cat">38</span>
+              </button>
+              <button class="filter-pill pill-emerald" data-pc-view="enums" type="button">
+                6 Cosmetic <code>parEnum</code> Tables <span class="pill-count" id="ws-cnt-pc-enums">68</span>
+              </button>
+              <button class="filter-pill pill-amber" data-pc-view="removed" type="button">
+                Removed Classic GTA V <span class="pill-count" id="ws-cnt-pc-rem">58</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-pc-summary">Loading Paints, Plates &amp; Lights...</div>
+              <div class="sub-hint" id="ws-pc-hint"><code>g_PaintCatalog</code> <code>0x0A922F70</code> &middot; <code>CPlateData::SetPlateText</code> <code>0x038A34C0</code> (8 chars) &middot; 21 light-group hashes</div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-native-cols" id="ws-pc-head" aria-hidden="true">
+                <span>Native Symbol</span>
+                <span>Status / ABI</span>
+                <span>64-bit Hash</span>
+                <span>Arguments &amp; Binary Proof</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-pc-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading Paints, Plates &amp; Lights dataset...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 11: Ped Spawning & Population -->
+          <div class="tab-panel" role="tabpanel" id="ws-panel-ped-spawning" aria-labelledby="ws-tab-ped-spawning">
+            <div class="ws-callout-grid" id="ws-ps-callouts"></div>
+            <div class="ws-traps-grid" id="ws-ps-traps"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-ps-search">Search async _CREATE_PED_*, 16B CPedGroup, _SET_VEHICLE_DENSITY_MULTIPLIER_CAP, CLEAR_AREA, relationship groups, or eAcquaintanceType</label>
+                <input id="ws-ps-search" class="search-input" type="search" placeholder="Search _CREATE_PED_OUTFIT, _SET_VEHICLE_DENSITY_MULTIPLIER_CAP (3x), GET_PLAYER_GROUP, CLEAR_AREA, COP, RESPECT, Ghost Town..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-ps-pills" role="group" aria-label="Ped Spawning and Population views">
+              <button class="filter-pill active" data-ps-view="spawn" type="button">
+                Async Ped Spawning &amp; Deletion <span class="pill-count" id="ws-cnt-ps-spawn">16</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-ps-view="groups" type="button">
+                16B <code>CPedGroup</code> &amp; Relationships <span class="pill-count" id="ws-cnt-ps-grp">36</span>
+              </button>
+              <button class="filter-pill pill-pink" data-ps-view="population" type="button">
+                Traffic &amp; Ped Population <span class="pill-count" id="ws-cnt-ps-pop">29</span>
+              </button>
+              <button class="filter-pill pill-emerald" data-ps-view="rel_enums" type="button">
+                Rel Groups, Enums &amp; Globals <span class="pill-count" id="ws-cnt-ps-meta">63</span>
+              </button>
+              <button class="filter-pill pill-amber" data-ps-view="removed" type="button">
+                Removed Legacy Natives <span class="pill-count" id="ws-cnt-ps-rem">11</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-ps-summary">Loading Ped Spawning &amp; Population...</div>
+              <div class="sub-hint" id="ws-ps-hint"><code>_SET_VEHICLE_DENSITY_MULTIPLIER_CAP</code> 3x chaos &middot; 16B <code>CPedGroup</code> (19 max) &middot; <code>PCF_NeverLeavesGroup=222</code> &middot; 4-cell <code>CLEAR_AREA</code></div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-native-cols" id="ws-ps-head" aria-hidden="true">
+                <span>Native Symbol</span>
+                <span>Status / ABI</span>
+                <span>64-bit Hash</span>
+                <span>Arguments &amp; Binary Proof</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-ps-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading Ped Spawning &amp; Population dataset...</span>
                 </div>
               </div>
             </div>
