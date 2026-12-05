@@ -1701,20 +1701,43 @@ void Trainer::apply_wanted_tick(vise::NativeHandle ped) {
         prev_crimes_no_stars_ = false;
     }
 
+    auto set_story_ignore_flags = [this](vise::NativeHandle p, bool police_only, bool enable) {
+        if (!p.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, p)) {
+            return;
+        }
+        // Story-mode ePedScriptConfigFlags (credit: joeplenty/menyoo-dx12):
+        // 7=DontInfluenceWantedLevel, 96=DontBehaveLikeLaw, 97=DisablePoliceInvestigatingBody,
+        // 113=CantWitnessCrimes, 57=Avoidance_Ignored_by_All, 193=DontAttackPlayerWithoutWantedLevel.
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(7), enable);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(96), enable);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(97), enable);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(113), enable);
+        if (!police_only) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(57), enable);
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(193), enable);
+        }
+    };
+
     if (wst.police_ignore) {
         if (ext.police_ignore_ped.valid() && !handles_equal(ext.police_ignore_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.police_ignore_ped)) {
             inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ext.police_ignore_ped, false);
+            set_story_ignore_flags(ext.police_ignore_ped, true, false);
         }
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, true);
+        set_story_ignore_flags(ped, true, true);
         ext.police_ignore_ped = ped;
         prev_police_ignore_ = true;
     } else if (prev_police_ignore_ || ext.police_ignore_ped.valid()) {
         if (ext.police_ignore_ped.valid() && !handles_equal(ext.police_ignore_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.police_ignore_ped)) {
             inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ext.police_ignore_ped, false);
+            set_story_ignore_flags(ext.police_ignore_ped, true, false);
         }
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
+        if (!wst.everyone_ignore) {
+            set_story_ignore_flags(ped, true, false);
+        }
         ext.police_ignore_ped = {};
         prev_police_ignore_ = false;
     }
@@ -1723,16 +1746,23 @@ void Trainer::apply_wanted_tick(vise::NativeHandle ped) {
         if (ext.everyone_ignore_ped.valid() && !handles_equal(ext.everyone_ignore_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.everyone_ignore_ped)) {
             inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ext.everyone_ignore_ped, false);
+            set_story_ignore_flags(ext.everyone_ignore_ped, false, false);
         }
         inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, true);
+        set_story_ignore_flags(ped, false, true);
         ext.everyone_ignore_ped = ped;
         prev_everyone_ignore_ = true;
     } else if (prev_everyone_ignore_ || ext.everyone_ignore_ped.valid()) {
         if (ext.everyone_ignore_ped.valid() && !handles_equal(ext.everyone_ignore_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.everyone_ignore_ped)) {
             inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ext.everyone_ignore_ped, false);
+            set_story_ignore_flags(ext.everyone_ignore_ped, false, false);
         }
         inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, false);
+        set_story_ignore_flags(ped, false, false);
+        if (wst.police_ignore) {
+            set_story_ignore_flags(ped, true, true);
+        }
         ext.everyone_ignore_ped = {};
         prev_everyone_ignore_ = false;
     }
@@ -1794,28 +1824,36 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
 
     // Seatbelt (binary-verified 1.0.2.1 PCF_DisableExitThroughWindscreen = 6 [true = ON, NOT GTA V 32!]
     // + SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(ped, 1) for bikes)
-    if (vst.seatbelt) {
-        if (ext.seatbelt_ped.valid() && !handles_equal(ext.seatbelt_ped, ped) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
-            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
-                            natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
-            inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ext.seatbelt_ped, static_cast<int32_t>(0));
+    auto apply_seatbelt_flags = [this](vise::NativeHandle p, bool on) {
+        if (!p.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, p)) {
+            return;
         }
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
-                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, true);
-        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(1));
+        // Full 1.0.2.1 Seatbelt ePedScriptConfigFlags (credit: joeplenty/menyoo-dx12):
+        // 3=DontAllowToBeDraggedOutOfVehicle, 6=DisableExitThroughWindscreen,
+        // 21=FallsOutOfVehicleWhenKilled, 37=CanActivateRagdollWhenVehicleUpsideDown,
+        // 90=DisableJumpingFromVehiclesAfterLeader, 125=DisableDragDamage.
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
+                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, on);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(3), on);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(21), !on);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(37), !on);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(90), on);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(125), on);
+        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, p, static_cast<int32_t>(on ? 1 : 0));
+    };
+
+    if (vst.seatbelt) {
+        if (ext.seatbelt_ped.valid() && !handles_equal(ext.seatbelt_ped, ped)) {
+            apply_seatbelt_flags(ext.seatbelt_ped, false);
+        }
+        apply_seatbelt_flags(ped, true);
         ext.seatbelt_ped = ped;
         prev_seatbelt_ = true;
     } else if (prev_seatbelt_ || ext.seatbelt_ped.valid()) {
-        if (ext.seatbelt_ped.valid() && !handles_equal(ext.seatbelt_ped, ped) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
-            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
-                            natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
-            inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ext.seatbelt_ped, static_cast<int32_t>(0));
+        if (ext.seatbelt_ped.valid() && !handles_equal(ext.seatbelt_ped, ped)) {
+            apply_seatbelt_flags(ext.seatbelt_ped, false);
         }
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
-                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
-        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(0));
+        apply_seatbelt_flags(ped, false);
         ext.seatbelt_ped = {};
         prev_seatbelt_ = false;
     }
@@ -2128,10 +2166,11 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         prev_no_reload_ = false;
     }
 
-    // Persistent Explosive Ammo (CPlayerInfo+0x10A bit 0) -> PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT
+    // Persistent Explosive Ammo (CPlayerInfo+0x10A bit 0 + per-frame CPlayerInfo+0x14 bit 0x01)
     if (wst.explosive_ammo) {
         const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
         inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, true);
+        (void)scarlett::apply_player_reset_flags(ped, scarlett::kPlayerResetExplosiveAmmo);
         prev_explosive_ammo_ = true;
     } else if (prev_explosive_ammo_) {
         const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
@@ -2139,10 +2178,11 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         prev_explosive_ammo_ = false;
     }
 
-    // Persistent Fire Ammo (CPlayerInfo+0x10A bit 1) -> PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG
+    // Persistent Fire Ammo (CPlayerInfo+0x10A bit 1 + per-frame CPlayerInfo+0x14 bit 0x02)
     if (wst.fire_ammo) {
         const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
         inv_.call<void>(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG, pid, true);
+        (void)scarlett::apply_player_reset_flags(ped, scarlett::kPlayerResetFireAmmo);
         prev_fire_ammo_ = true;
     } else if (prev_fire_ammo_) {
         const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
