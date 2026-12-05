@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub</title>
-  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 349 unnamed discoveries, 329 vehicles, 106 weapons, 27 Leonida landmarks, and 227 ECS components.">
+  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 349 unnamed discoveries, 329 vehicles, 106 weapons, 227 ECS components, 69 explosions, 79 radio genres, Jason/Lucia swap, 30 vehicle mods, and 56 Timecycle/PostFX hashes.">
   <meta name="theme-color" content="#070911">
   <meta property="og:title" content="VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub">
-  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 349 binary-proven unnamed discoveries, 329 vehicles, 106 weapons, interactive Leonida 2D map, and 227 ECS components.">
+  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 349 binary-proven unnamed discoveries, 329 vehicles, 106 weapons, 227 ECS components, 69 explosions, 79 radio genres, Jason/Lucia swap, 30 vehicle mods, and 56 Timecycle/PostFX hashes.">
   <meta property="og:image" content="assets/banner.jpg">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2e93'/%3E%3Cstop offset='0.55' stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%2300e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0f1c'/%3E%3Cpath d='M14 16h10l8 24 8-24h10L36 50h-8L14 16z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -32,6 +32,7 @@
         <a href="#natives" class="nav-highlight">Native DB</a>
         <a href="#assets">Assets &amp; Map</a>
         <a href="#ecs">ECS Explorer</a>
+        <a href="#world-systems">World &amp; Systems</a>
         <a href="#showcase">Showcase</a>
         <a href="#quickstart">Quick Start</a>
         <a href="#credits">Credits</a>
@@ -70,6 +71,7 @@
               Browse 6,829 Natives
               <kbd class="kbd-inline">/</kbd>
             </a>
+            <a class="btn btn-secondary" href="#world-systems">1.0.2.1 World &amp; Systems</a>
             <a class="btn btn-secondary" href="#assets">Vehicles, Weapons &amp; Map</a>
             <a class="btn btn-secondary" href="#ecs">ECS Explorer</a>
             <a class="btn btn-ghost" href="#quickstart">Quick Start</a>
@@ -77,9 +79,10 @@
 
           <div class="hero-badges">
             <span class="pill-badge">349 Newly Discovered Natives</span>
-            <span class="pill-badge"><code>&lt;vise_game.hpp&gt;</code> C++20 SDK</span>
-            <span class="pill-badge">Luau 0.748 + <code>events</code> / <code>storage</code></span>
-            <span class="pill-badge"><code>vise-manage.py</code> CLI &amp; Doctor</span>
+            <span class="pill-badge">69 Explosions &middot; 79 Radio Genres</span>
+            <span class="pill-badge">Jason &harr; Lucia Swap &amp; 30 Vehicle Mods</span>
+            <span class="pill-badge">17 Timecycles &middot; 39 AnimPostFX</span>
+            <span class="pill-badge"><code>&lt;vise_game.hpp&gt;</code> C++20 &amp; Luau 0.748</span>
           </div>
         </div>
 
@@ -96,7 +99,7 @@
 
       <!-- Live Stats Strip -->
       <div class="container">
-        <div class="stats-grid" aria-label="VISE verified metrics">
+        <div class="stats-grid stats-grid-5" aria-label="VISE verified metrics">
           <div class="stat-card">
             <div class="stat-value" id="stat-total">6,829</div>
             <div class="stat-label">Verified 1.0.2.1 Natives</div>
@@ -116,6 +119,11 @@
             <div class="stat-value accent-pink" id="stat-ecs-total">227</div>
             <div class="stat-label">Mapped ECS Components</div>
             <div class="stat-meta"><span id="stat-ecs-fixed">159</span> fixed-domain &middot; <span id="stat-ecs-global">68</span> global IDs</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value accent-emerald"><span id="stat-ws-enums">193</span> / <span id="stat-ws-mods">30</span></div>
+            <div class="stat-label">World Enums &amp; Mods</div>
+            <div class="stat-meta"><span id="stat-ws-exp">69</span> exp &middot; <span id="stat-ws-radio">79</span> radio &middot; <span id="stat-ws-tc-fx">56</span> TC/PostFX</div>
           </div>
         </div>
       </div>
@@ -139,9 +147,9 @@
             <p>Complete reverse-engineered map of <code>CVehicleECS</code>, <code>CPedECS</code>, <code>CObjectECS</code>, and <code>GlobalECS</code> getters, dispatchers, touching natives, and struct field offsets.</p>
           </article>
           <article class="feature-card">
-            <div class="feature-tag tag-amber">Modern SDK</div>
-            <h3>C++20, Luau &amp; CLI Tooling</h3>
-            <p>Header-only <code>&lt;vise_game.hpp&gt;</code>, hot-reloadable Luau <code>events</code> / <code>storage</code> / <code>input</code> APIs, first-party <code>vise-menu.asi</code>, and <code>vise-manage.py doctor</code> diagnostics.</p>
+            <div class="feature-tag tag-amber">Wave-2 Systems</div>
+            <h3>Explosions, Swap, Mods &amp; PostFX</h3>
+            <p>Binary-audited <strong>69</strong> <code>eExplosionTag</code>, <strong>79</strong> <code>RadioGenre</code>, <strong>45</strong> weapon enums, <strong>Jason &harr; Lucia</strong> swap traps, <strong>30</strong> vehicle mods, <strong>17</strong> timecycles, <strong>39</strong> AnimPostFX stacks, and <code>CREATE_OBJECT</code> ABI traps.</p>
           </article>
         </div>
       </div>
@@ -532,6 +540,198 @@
           <div class="pagination-bar" id="ecs-pagination-bar">
             <div class="pagination-info" id="ecs-pagination-info">Showing 0&ndash;0 of 0</div>
             <div class="pagination-controls" id="ecs-pagination-controls"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1.0.2.1 World & Systems Explorer Section -->
+    <section class="section world-section" id="world-systems">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">Wave-2 Binary Deep-Dive &middot; Build 1.0.2.1</span>
+            <h2>1.0.2.1 World &amp; Systems Reference</h2>
+            <p class="section-desc">
+              Explore all three binary-verified <code>1.0.2.1</code> Wave-2 reverse-engineering datasets: <strong>69</strong> <code>eExplosionTag</code> &amp; <strong>79</strong> <code>RadioGenre</code> enums, <strong>45</strong> weapon/damage/fire enums, <strong>Jason &harr; Lucia</strong> protagonist swap &amp; <strong>30</strong> vehicle mod slots/parts, plus <strong>17</strong> timecycles, <strong>39</strong> AnimPostFX stacks, and critical <strong>ABI crash traps</strong>.
+            </p>
+          </div>
+        </div>
+
+        <div class="tabs-shell world-shell">
+          <div class="tab-list" role="tablist" aria-label="1.0.2.1 World and Systems datasets">
+            <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="ws-panel-explosions-audio" id="ws-tab-explosions-audio" data-ws-tab="explosions-audio" type="button">
+              Explosions &amp; Audio <span class="tab-badge" id="badge-ws-ea">193</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-player-mods" id="ws-tab-player-mods" data-ws-tab="player-mods" type="button">
+              Player Swap &amp; Vehicle Mods <span class="tab-badge" id="badge-ws-pm">30</span>
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="ws-panel-timecycles-props" id="ws-tab-timecycles-props" data-ws-tab="timecycles-props" type="button">
+              Timecycles, PostFX &amp; Props <span class="tab-badge" id="badge-ws-tp">56</span>
+            </button>
+          </div>
+
+          <!-- Sub-tab 1: Explosions & Audio -->
+          <div class="tab-panel active" role="tabpanel" id="ws-panel-explosions-audio" aria-labelledby="ws-tab-explosions-audio">
+            <div class="ws-callout-grid" id="ws-ea-callouts"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-ea-search">Search explosions, radio genres, weapon enums, or hashes</label>
+                <input id="ws-ea-search" class="search-input" type="search" placeholder="Search eExplosionTag, RadioGenre, weapon enums, 0x hash, or native (e.g. EXP_TAG_GRENADE, Synthwave, ATTACH_POINT)..." autocomplete="off" spellcheck="false">
+              </div>
+              <div class="sub-toolbar-controls">
+                <button id="ws-ea-verified-toggle" class="filter-pill pill-emerald" type="button" aria-pressed="false" title="Hide uncracked hash-only entries">
+                  Resolved Names Only
+                </button>
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-ea-pills" role="group" aria-label="Explosions and audio categories">
+              <button class="filter-pill active" data-ea-view="explosions" type="button">
+                <code>eExplosionTag</code> <span class="pill-count" id="ws-cnt-exp">69</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-ea-view="radio" type="button">
+                <code>RadioGenre</code> <span class="pill-count" id="ws-cnt-radio">79</span>
+              </button>
+              <button class="filter-pill pill-pink" data-ea-view="eWeaponAttachPoint" type="button">
+                <code>eWeaponAttachPoint</code> <span class="pill-count" id="ws-cnt-attach">21</span>
+              </button>
+              <button class="filter-pill pill-amber" data-ea-view="eDamageType" type="button">
+                <code>eDamageType</code> <span class="pill-count" id="ws-cnt-dmg">19</span>
+              </button>
+              <button class="filter-pill pill-violet" data-ea-view="eFireType" type="button">
+                <code>eFireType</code> <span class="pill-count" id="ws-cnt-fire">5</span>
+              </button>
+              <button class="filter-pill" data-ea-view="natives" type="button">
+                Audited Natives <span class="pill-count" id="ws-cnt-ea-natives">86</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-ea-summary">Loading explosions &amp; audio datasets...</div>
+              <div class="sub-hint" id="ws-ea-hint">parEnum tables extracted directly from <code>game_scarlett_master.exe</code></div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-ea-cols" id="ws-ea-head" aria-hidden="true">
+                <span>ID / Index</span>
+                <span>Enum Symbol</span>
+                <span>Status</span>
+                <span>JOAAT32 Hashes</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-ea-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading 1.0.2.1 World &amp; Systems data...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 2: Player Swap & Vehicle Mods -->
+          <div class="tab-panel" role="tabpanel" id="ws-panel-player-mods" aria-labelledby="ws-tab-player-mods">
+            <div class="ws-protag-grid" id="ws-protag-grid"></div>
+            <div class="ws-traps-grid" id="ws-pm-traps"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-pm-search">Search player swap natives, PersChar natives, vehicle mod slots, parts, or hashes</label>
+                <input id="ws-pm-search" class="search-input" type="search" placeholder="Search mod slots/parts (NITROUS_BOOST_BASIC, TRACKER, PAINT1), player swap/PersChar natives, or 0x hash..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-pm-pills" role="group" aria-label="Player swap and vehicle mods views">
+              <button class="filter-pill active" data-pm-view="mods" type="button">
+                Vehicle Mod Slots &amp; Parts <span class="pill-count" id="ws-cnt-mods">30</span>
+              </button>
+              <button class="filter-pill pill-pink" data-pm-view="swap_natives" type="button">
+                Player Swap &amp; PersChar Natives <span class="pill-count" id="ws-cnt-swap-nat">26</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-pm-view="mod_natives" type="button">
+                Vehicle Mod Natives <span class="pill-count" id="ws-cnt-mod-nat">16</span>
+              </button>
+              <button class="filter-pill pill-emerald" data-pm-view="ped_models" type="button">
+                Verified Ped Models <span class="pill-count" id="ws-cnt-peds">6</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-pm-summary">Loading Player Swap &amp; Vehicle Mods...</div>
+              <div class="sub-hint" id="ws-pm-hint">Mod/PersChar keys: <code>JOAAT32</code> &middot; Ped/Vehicle models: <code>MM3-64</code></div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-pm-cols" id="ws-pm-head" aria-hidden="true">
+                <span>Slot / Part / Symbol</span>
+                <span>Kind / Status</span>
+                <span>Hash (JOAAT32 / 64)</span>
+                <span>Proof / ABI Notes</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-pm-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading Player Swap &amp; Vehicle Mods...</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab 3: Timecycles, PostFX & Props -->
+          <div class="tab-panel" role="tabpanel" id="ws-panel-timecycles-props" aria-labelledby="ws-tab-timecycles-props">
+            <div class="ws-hash-rules-grid" id="ws-hash-rules"></div>
+            <div class="ws-traps-grid" id="ws-tp-traps"></div>
+
+            <div class="sub-toolbar">
+              <div class="search-wrap sub-search">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="ws-tp-search">Search timecycles, AnimPostFX stack hashes, interiors, IPLs, props, or ABI notes</label>
+                <input id="ws-tp-search" class="search-input" type="search" placeholder="Search timecycles, AnimPostFX (SwitchHUDIn, PauseMenu), CREATE_OBJECT +0x28, IPL/Interior natives, or 0x hash..." autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+
+            <div class="filter-pills ws-sub-pills" id="ws-tp-pills" role="group" aria-label="Timecycles, PostFX, Interiors, and Props views">
+              <button class="filter-pill active" data-tp-view="timecycles" type="button">
+                Timecycles <span class="pill-count" id="ws-cnt-tc">17</span>
+              </button>
+              <button class="filter-pill pill-pink" data-tp-view="animpostfx" type="button">
+                AnimPostFX Stacks <span class="pill-count" id="ws-cnt-fx">39</span>
+              </button>
+              <button class="filter-pill pill-cyan" data-tp-view="tc_fx_natives" type="button">
+                Timecycle &amp; PostFX Natives <span class="pill-count" id="ws-cnt-tcfx-nat">28</span>
+              </button>
+              <button class="filter-pill pill-amber" data-tp-view="interiors" type="button">
+                Interiors &amp; IPLs <span class="pill-count" id="ws-cnt-int-nat">36</span>
+              </button>
+              <button class="filter-pill pill-crimson" data-tp-view="props" type="button">
+                Props &amp; PropSets ABI <span class="pill-count" id="ws-cnt-prop-nat">20</span>
+              </button>
+            </div>
+
+            <div class="sub-meta-row">
+              <div class="results-summary" id="ws-tp-summary">Loading Timecycles, PostFX &amp; Props...</div>
+              <div class="sub-hint" id="ws-tp-hint">Check hash width badges: <code>MM3-64</code> (Models/IPL/MLO) vs <code>JOAAT32</code> (Timecycles/PostFX/EntitySets/PropSets)</div>
+            </div>
+
+            <div class="data-table-wrap">
+              <div class="asset-table-head ws-tp-cols" id="ws-tp-head" aria-hidden="true">
+                <span>Hash / Symbol</span>
+                <span>Width / Status</span>
+                <span>Refs / Return</span>
+                <span>Binary Role &amp; ABI Notes</span>
+                <span>1-Click Copy</span>
+              </div>
+              <div class="asset-table-body ws-table-body" id="ws-tp-list">
+                <div class="loading-state">
+                  <div class="spinner" aria-hidden="true"></div>
+                  <span>Loading Timecycles, PostFX &amp; Props...</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
