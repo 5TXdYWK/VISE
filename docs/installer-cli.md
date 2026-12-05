@@ -1,0 +1,142 @@
+# VISE Installer, Diagnostics Doctor & Mod Manager CLI (`vise-manage`)
+
+`vise-manage` is a zero-dependency Python 3 CLI (`scripts/vise-manage.py` with thin wrappers `scripts/vise-manage.ps1` and `scripts/vise-manage.sh`) for installing VISE, diagnosing runner health and `vise.log`, toggling `.asi`/`.so` plugins and `.luau` scripts, and scaffolding new mods on both **Windows** (`ReVIctory` / `Vesper`) and **Linux** (`xmem` / Linux Vesper).
+
+- **Requirements:** Python `3.8+` (standard library only — zero `pip` packages).
+- **Safety Guarantees:**
+  - Preserves existing `vise.ini` on update unless `--force-config` is passed.
+  - Enforces safe `enable_overlay = false` default on new installs (and `--force-config`).
+  - Only writes allowlisted VISE runtime files — **never touches user save files** (`data/`, `saves/`, `*.toml`, runner executables).
+  - Strictly rejects path traversal (`..`, absolute paths, drive letters, symlinks) across archives, plugins, and scripts.
+
+---
+
+## Quickstart
+
+### Windows (`ReVIctory` / `Vesper`)
+
+```powershell
+# Preview installation without modifying any files
+.\scripts\vise-manage.ps1 install --target "F:\gta6\ReVIctory-v0.5.0" --bundle .\VISE-Runner-Bundle-0.1.0-windows-x64.zip --dry-run
+
+# Install or update VISE runtime, profiles, plugins, and default vise.ini
+.\scripts\vise-manage.ps1 install --target "F:\gta6\ReVIctory-v0.5.0" --bundle .\VISE-Runner-Bundle-0.1.0-windows-x64.zip
+
+# Run read-only health & vise.log diagnostics
+.\scripts\vise-manage.ps1 doctor --target "F:\gta6\ReVIctory-v0.5.0"
+```
+
+### Linux (`xmem` / Linux Vesper)
+
+```bash
+# Preview installation from a Linux runner tarball
+./scripts/vise-manage.sh install --target /opt/xmem --bundle ./VISE-Linux-Runner-Bundle-0.1.0-linux-x64.tar.gz --dry-run
+
+# Install or update libvise_core.so, plugins/*.so, profiles/, and vise.ini
+./scripts/vise-manage.sh install --target /opt/xmem --bundle ./VISE-Linux-Runner-Bundle-0.1.0-linux-x64.tar.gz
+
+# Run read-only health & vise.log diagnostics
+./scripts/vise-manage.sh doctor --target /opt/xmem
+
+# Launch xmem with LD_PRELOAD
+LD_PRELOAD=/opt/xmem/libvise_core.so /opt/xmem/xmem --game /path/to/game_scarlett_master.exe
+```
+
+> You can also invoke `python scripts/vise-manage.py ...` (Windows) or `python3 scripts/vise-manage.py ...` (Linux) directly.
+
+---
+
+## Commands
+
+### 1. `install` — Install or Update VISE
+
+```text
+vise-manage install --target <runner_dir> [--bundle <dir_or_zip_or_tar.gz>] [--platform auto|windows|linux] [--dry-run] [--force-config] [--json]
+```
+
+- `--bundle`: Accepts a release `.zip`, Linux `.tar.gz`, or extracted bundle directory (automatically strips single top-level archive directories). If omitted, auto-discovers a local build or bundle under `build*/dist/`.
+- `--platform`: Defaults to `auto` (inferred from target runner files, bundle contents, then host OS).
+- `--dry-run`: Prints planned actions (`CREATE`, `UPDATE`, `KEEP`, `UNCHANGED`) without writing to disk.
+- `--force-config`: Overwrites an existing `vise.ini` while keeping `enable_overlay = false`.
+- On Windows, if an unknown pre-existing `xinput1_4.dll` is detected on a fresh install, it is safely backed up to `xinput1_4.dll.pre-vise.bak`.
+
+### 2. `doctor` — Comprehensive Runner Diagnostics
+
+```text
+vise-manage doctor --target <runner_dir> [--platform auto|windows|linux] [--json]
+```
+
+Performs read-only checks on `<runner_dir>`:
+
+1. **Core binaries:** Verifies PE64 (`xinput1_4.dll`, `vise_core.dll` + `vise_core_bootstrap`) on Windows or ELF64 (`libvise_core.so`) on Linux.
+2. **Configuration (`vise.ini`):** Validates sections, keys, integer ranges (`tick_hz`, `poll_interval_ms`), `log_level`, booleans, and relative directory paths using the same rules as `core/src/core_config.cpp`.
+3. **Profiles:** Validates `profiles/1.0.2.1.json` (`vise.profile.v1` + `hooks.script_tick`) and `profiles/natives.1.0.2.1.json` (`vise.native_map.v1` + entry count).
+4. **Plugins (`plugins/` & `plugins/.disabled/`):** Inspects PE64/ELF64 headers and dynamic export tables in pure Python to confirm each active `.asi`/`.so` exports `vise_plugin_init`.
+5. **Luau scripts (`scripts/` & `scripts/.disabled/`):** Inventories `.luau` scripts, checks the 8-script / 64 KiB watcher limits, and verifies an enabled Luau plugin (`vise-luau.asi` / `libvise-luau.so`) when scripts are active.
+6. **Runtime log (`vise.log`):** Extracts matched image base, verified native count, loaded plugins, Luau directory watch state, script-thread inline hook status (`0x03DE2550`), and every `[WARN]`/`[ERROR]` line paired with actionable fixes.
+
+Exits `0` when healthy (or warnings-only) and `1` if any error is detected.
+
+### 3. `plugins` — Manage Native Plugins (`.asi` / `.so`)
+
+```powershell
+# List enabled and disabled plugins (with binary format & ABI export check)
+.\scripts\vise-manage.ps1 plugins list --target "F:\gta6\ReVIctory-v0.5.0"
+
+# Disable a plugin (moves plugins/hello.asi -> plugins/.disabled/hello.asi)
+.\scripts\vise-manage.ps1 plugins disable hello --target "F:\gta6\ReVIctory-v0.5.0"
+
+# Re-enable a plugin (moves plugins/.disabled/hello.asi -> plugins/hello.asi)
+.\scripts\vise-manage.ps1 plugins enable hello.asi --target "F:\gta6\ReVIctory-v0.5.0"
+```
+
+### 4. `scripts` — Manage Luau Scripts (`.luau`)
+
+```bash
+# List active and disabled .luau scripts
+./scripts/vise-manage.sh scripts list --target /opt/xmem
+
+# Disable a script (moves scripts/vise_trainer.luau -> scripts/.disabled/vise_trainer.luau)
+./scripts/vise-manage.sh scripts disable vise_trainer --target /opt/xmem
+
+# Re-enable a script
+./scripts/vise-manage.sh scripts enable vise_trainer --target /opt/xmem
+```
+
+### 5. `new-mod` — Scaffold a New Mod
+
+Delegates to `scripts/create-vise-mod.ps1` (Windows) or `scripts/create-vise-mod.sh` (Linux):
+
+```powershell
+# Scaffold a C++20, C11, or Luau mod
+.\scripts\vise-manage.ps1 new-mod MyCoolMod --template cpp --out .\my-cool-mod --author "YourName"
+.\scripts\vise-manage.ps1 new-mod MyHud --template luau --out .\my-hud --author "YourName"
+```
+
+---
+
+## Automation & GUI Frontend Integration (`--json`)
+
+Pass `--json` to `doctor`, `plugins list`, `scripts list`, or `install` for stable machine-readable output:
+
+```powershell
+.\scripts\vise-manage.ps1 doctor --target "F:\gta6\ReVIctory-v0.5.0" --json
+.\scripts\vise-manage.ps1 plugins list --target "F:\gta6\ReVIctory-v0.5.0" --json
+.\scripts\vise-manage.ps1 scripts list --target "F:\gta6\ReVIctory-v0.5.0" --json
+```
+
+JSON schemas emitted:
+- `vise.doctor.v1` — overall `status` (`healthy` | `warnings` | `unhealthy`), `summary`, `runtime_binaries`, `config`, `profiles`, `plugins`, `scripts`, `log`, and `checks`.
+- `vise.plugins.v1` — plugin inventory with `state`, `format`, `valid_binary`, and `exports_vise_plugin_init`.
+- `vise.scripts.v1` — script inventory with `state`, `size_bytes`, and `over_size_limit`.
+- `vise.install.v1` — planned or applied install actions and `dry_run` flag.
+
+---
+
+## Running the Test Suite
+
+```bash
+python scripts/test-vise-manage.py
+```
+
+The `unittest` suite runs completely offline in isolated temporary directories and validates PE64/ELF64 export inspection, `install` (dry-run, ZIP, `.tar.gz`, directory, `vise.ini` preservation, save-file safety), `doctor` (healthy, broken config/profiles/plugins, `vise.log` warnings/errors, `--json`), `plugins`/`scripts` enable/disable/list, `new-mod` delegation, and path-traversal rejection.
