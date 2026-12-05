@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -12,94 +13,36 @@ namespace vise::offline {
 
 namespace {
 
-template <std::size_t Capacity>
-class StackTextBuffer {
-public:
-    void append(std::string_view text) noexcept
-    {
-        if (text.empty() || len_ >= Capacity)
-            return;
-        const std::size_t available = Capacity - len_;
-        const std::size_t count = text.size() < available ? text.size() : available;
-        std::copy_n(text.data(), count, data_.data() + len_);
-        len_ += count;
-    }
-
-    void push_back(char ch) noexcept
-    {
-        if (len_ < Capacity)
-            data_[len_++] = ch;
-    }
-
-    void append_hex_u32_fixed(std::uint32_t value) noexcept
-    {
-        static constexpr char digits[] = "0123456789ABCDEF";
-        append("0x");
-        for (std::size_t i = 0u; i < 8u; ++i) {
-            const auto shift = static_cast<unsigned>((7u - i) * 4u);
-            push_back(digits[(value >> shift) & 0x0Fu]);
-        }
-    }
-
-    void append_hex_u64_compact(std::uint64_t value) noexcept
-    {
-        static constexpr char digits[] = "0123456789ABCDEF";
-        append("0x");
-        if (value == 0u) {
-            push_back('0');
-            return;
-        }
-        char buf[16]{};
-        std::size_t count = 0u;
-        while (value != 0u) {
-            buf[count++] = digits[value & 0x0Fu];
-            value >>= 4u;
-        }
-        while (count > 0u)
-            push_back(buf[--count]);
-    }
-
-    vise_str_view_t view() const noexcept
-    {
-        return {data_.data(), len_};
-    }
-
-private:
-    std::array<char, Capacity> data_{};
-    std::size_t len_ = 0u;
-};
-
 void log_fault_message(Core::LogSink sink, void* log_context, std::string_view prefix,
                        const vise::core::FaultReport& report) noexcept
 {
     if (!sink)
         return;
 
-    StackTextBuffer<384> buffer;
-    buffer.append(prefix);
-    buffer.append(vise::core::fault_code_name(report.exception_code));
-    buffer.append(" (");
-    buffer.append_hex_u32_fixed(report.exception_code);
-    buffer.append(") at ");
-
-    std::size_t name_len = 0u;
-    while (name_len < report.module_name.size() && report.module_name[name_len] != '\0')
-        ++name_len;
-
-    if (name_len > 0u) {
-        buffer.append(std::string_view(report.module_name.data(), name_len));
-        buffer.push_back('+');
-        buffer.append_hex_u64_compact(report.module_rva);
-    } else if (report.module_base != 0u) {
-        buffer.append("module(");
-        buffer.append_hex_u64_compact(report.module_base);
-        buffer.append(")+");
-        buffer.append_hex_u64_compact(report.module_rva);
-    } else {
-        buffer.append_hex_u64_compact(report.exception_address);
+    try {
+        const std::string formatted = vise::core::format_fault_report(report);
+        std::string message;
+        message.reserve(prefix.size() + formatted.size());
+        message.append(prefix);
+        message.append(formatted);
+        sink(log_context, VISE_LOG_ERROR, {message.data(), message.size()});
+        return;
+    } catch (...) {
     }
 
-    sink(log_context, VISE_LOG_ERROR, buffer.view());
+    std::array<char, 512> fallback{};
+    std::size_t pos = 0u;
+    const std::size_t max_prefix =
+        prefix.size() < fallback.size() ? prefix.size() : fallback.size();
+    if (max_prefix > 0u) {
+        std::copy_n(prefix.data(), max_prefix, fallback.data());
+        pos = max_prefix;
+    }
+    if (pos < fallback.size()) {
+        pos += vise::core::format_fault_report_into(
+            report, fallback.data() + pos, fallback.size() - pos);
+    }
+    sink(log_context, VISE_LOG_ERROR, {fallback.data(), pos});
 }
 
 struct StartInvokeContext {

@@ -6,6 +6,7 @@
 #include "../offline_plugin.hpp"
 #include "../offline_plugin_manager.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -13,6 +14,12 @@
 
 #ifdef exception_code
 #  undef exception_code
+#endif
+
+#if defined(_MSC_VER)
+#  define VISE_ISO_NOINLINE __declspec(noinline)
+#else
+#  define VISE_ISO_NOINLINE __attribute__((noinline))
 #endif
 
 namespace {
@@ -68,19 +75,119 @@ bool contains(std::string_view text, std::string_view needle) noexcept
     return text.find(needle) != std::string_view::npos;
 }
 
-#if defined(_WIN32) && defined(_MSC_VER)
+#if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
 bool has_error_log(const CapturedLogs& logs,
                    std::string_view first_needle,
-                   std::string_view second_needle) noexcept
+                   std::string_view second_needle,
+                   std::string_view third_needle = {}) noexcept
 {
     for (const auto& entry : logs.entries) {
         if (entry.level == VISE_LOG_ERROR &&
             contains(entry.text, first_needle) &&
-            contains(entry.text, second_needle)) {
+            contains(entry.text, second_needle) &&
+            (third_needle.empty() || contains(entry.text, third_needle))) {
             return true;
         }
     }
     return false;
+}
+
+VISE_ISO_NOINLINE void trigger_bad_read_at(std::uintptr_t target)
+{
+    const volatile std::uintptr_t addr = target;
+    static volatile int sink = 0;
+    const auto* bad_ptr = reinterpret_cast<const volatile int*>(addr);
+    sink = *bad_ptr;
+}
+
+void VISE_CALL faulting_ui_callback(void*)
+{
+    trigger_bad_read_at(0x48u);
+}
+
+vise_status_t VISE_CALL ui_fault_plugin_init(const vise_host_api_v1* host,
+                                             vise_plugin_info_v1* info)
+{
+    const vise::Host api(host);
+    if (const auto status = api.check(); status != VISE_OK)
+        return status;
+    if (const auto status = vise::fill_info(info, "ui-fault-inline", "0.1.0", "VISE");
+        status != VISE_OK)
+        return status;
+
+    vise_handle_t ui_handle{};
+    return api.register_ui("FaultTab", faulting_ui_callback, nullptr, &ui_handle);
+}
+
+vise_status_t VISE_CALL shutdown_fault_plugin_init(const vise_host_api_v1* host,
+                                                   vise_plugin_info_v1* info)
+{
+    const vise::Host api(host);
+    if (const auto status = api.check(); status != VISE_OK)
+        return status;
+    return vise::fill_info(info, "shutdown-fault-inline", "0.1.0", "VISE");
+}
+
+void VISE_CALL faulting_shutdown_callback(const vise_host_api_v1*)
+{
+    trigger_bad_read_at(0x60u);
+}
+
+int test_fault_during_ui_and_shutdown()
+{
+    CapturedLogs logs;
+    Core core(capture_log, &logs, /*enable_overlay=*/true);
+
+    Core::Plugin ui_plugin(core);
+    if (ui_plugin.start(ui_fault_plugin_init, nullptr) != VISE_OK || core.ui_count() != 1u)
+        return fail("ui-fault-inline did not start cleanly");
+
+    if (core.dispatch_ui() != VISE_OK)
+        return fail("core.dispatch_ui failed during UI fault isolation test");
+
+    if (!ui_plugin.faulted() ||
+        ui_plugin.info() != nullptr ||
+        core.ui_count() != 0u ||
+        ui_plugin.last_fault().exception_code != 0xC0000005u ||
+        ui_plugin.last_fault().fault_ip == 0u ||
+        !ui_plugin.last_fault().has_access_info ||
+        ui_plugin.last_fault().access_type != vise::core::fault_access_read ||
+        ui_plugin.last_fault().fault_addr != 0x48u ||
+        ui_plugin.last_fault().module_rva == 0u ||
+        ui_plugin.last_fault().module_name[0] == '\0') {
+        return fail("ui-fault-inline did not record rich AV fault metadata and quarantine");
+    }
+
+    if (!has_error_log(logs, "plugin ui faulted: EXCEPTION_ACCESS_VIOLATION",
+                       "reading 0x0000000000000048", "+0x")) {
+        return fail("core did not log rich formatted UI fault telemetry");
+    }
+
+    Core::Plugin shutdown_plugin(core);
+    if (shutdown_plugin.start(shutdown_fault_plugin_init, faulting_shutdown_callback) != VISE_OK)
+        return fail("shutdown-fault-inline did not start cleanly");
+
+    shutdown_plugin.stop();
+    if (!shutdown_plugin.faulted() ||
+        shutdown_plugin.info() != nullptr ||
+        shutdown_plugin.last_fault().exception_code != 0xC0000005u ||
+        shutdown_plugin.last_fault().fault_ip == 0u ||
+        !shutdown_plugin.last_fault().has_access_info ||
+        shutdown_plugin.last_fault().fault_addr != 0x60u ||
+        shutdown_plugin.last_fault().module_rva == 0u ||
+        shutdown_plugin.last_fault().module_name[0] == '\0') {
+        return fail("shutdown-fault-inline did not record rich AV fault metadata");
+    }
+
+    if (!has_error_log(logs, "plugin shutdown faulted: EXCEPTION_ACCESS_VIOLATION",
+                       "reading 0x0000000000000060", "+0x")) {
+        return fail("core did not log rich formatted shutdown fault telemetry");
+    }
+
+    // Core must remain healthy for subsequent dispatches.
+    if (core.dispatch(0.016) != VISE_OK || core.dispatch_ui() != VISE_OK)
+        return fail("core was not healthy after UI and shutdown faults");
+    return 0;
 }
 #endif
 
@@ -107,27 +214,41 @@ int test_fault_during_init()
         }
 
 #if defined(_WIN32) && defined(_MSC_VER)
+        const auto& fault = session.last_fault();
         if (diagnostic.start.failure != Core::StartFailure::plugin_faulted ||
             !diagnostic.start.fault.faulted ||
             diagnostic.start.fault.exception_code != 0xC0000005u ||
             !session.faulted() ||
-            !session.last_fault().faulted ||
-            session.last_fault().exception_code != 0xC0000005u) {
+            !fault.faulted ||
+            fault.exception_code != 0xC0000005u ||
+            fault.fault_ip == 0u ||
+            fault.fault_ip != fault.exception_address ||
+            !fault.has_access_info ||
+            fault.access_type != vise::core::fault_access_read ||
+            fault.fault_addr != 0u ||
+            fault.module_base == 0u ||
+            fault.module_rva == 0u ||
+            fault.fault_ip != fault.module_base + fault.module_rva ||
+            !contains(fault.module_name.data(), "fault-init.asi")) {
             std::fprintf(stderr, "unexpected fault-init fault metadata: %s\n",
                          diagnostic.message.c_str());
-            return fail("fault-init.asi did not record access_violation SEH fault");
+            return fail("fault-init.asi did not record rich EXCEPTION_ACCESS_VIOLATION SEH fault");
         }
 
         if (!contains(diagnostic.message, "faulted during vise_plugin_init") ||
-            !contains(diagnostic.message, "access_violation") ||
-            !contains(diagnostic.message, "fault-init.asi")) {
+            !contains(diagnostic.message, "EXCEPTION_ACCESS_VIOLATION") ||
+            !contains(diagnostic.message, "reading 0x0000000000000000") ||
+            !contains(diagnostic.message, "fault-init.asi+0x") ||
+            !contains(diagnostic.message, "(ip=0x")) {
             std::fprintf(stderr, "unexpected fault-init message: %s\n",
                          diagnostic.message.c_str());
-            return fail("fault-init.asi diagnostic message missing expected fields");
+            return fail("fault-init.asi diagnostic message missing expected rich telemetry fields");
         }
 
-        if (!has_error_log(logs, "access_violation", "fault-init.asi"))
-            return fail("core did not log access_violation for fault-init.asi");
+        if (!has_error_log(logs, "EXCEPTION_ACCESS_VIOLATION", "reading 0x0000000000000000",
+                           "fault-init.asi+0x")) {
+            return fail("core did not log rich EXCEPTION_ACCESS_VIOLATION for fault-init.asi");
+        }
 #endif
     }
 
@@ -150,11 +271,14 @@ int test_fault_during_init()
         if (pm_diag.start.failure != Core::StartFailure::plugin_faulted ||
             !pm_diag.start.fault.faulted ||
             pm_diag.start.fault.exception_code != 0xC0000005u ||
+            pm_diag.start.fault.fault_ip == 0u ||
+            pm_diag.start.fault.module_rva == 0u ||
             !contains(pm_diag.message, "faulted during vise_plugin_init") ||
-            !contains(pm_diag.message, "access_violation")) {
+            !contains(pm_diag.message, "EXCEPTION_ACCESS_VIOLATION") ||
+            !contains(pm_diag.message, "fault-init.asi+0x")) {
             std::fprintf(stderr, "unexpected PluginManager fault-init message: %s\n",
                          pm_diag.message.c_str());
-            return fail("PluginManager fault-init diagnostic missing SEH details");
+            return fail("PluginManager fault-init diagnostic missing rich SEH details");
         }
 #endif
     }
@@ -211,15 +335,27 @@ int test_fault_during_tick_isolation()
         }
 
 #if defined(_WIN32) && defined(_MSC_VER)
+        const auto& fault = fault_session.last_fault();
         if (!fault_session.faulted() ||
-            !fault_session.last_fault().faulted ||
-            fault_session.last_fault().exception_code != 0xC0000005u ||
+            !fault.faulted ||
+            fault.exception_code != 0xC0000005u ||
+            fault.fault_ip == 0u ||
+            fault.fault_ip != fault.exception_address ||
+            !fault.has_access_info ||
+            fault.access_type != vise::core::fault_access_read ||
+            fault.fault_addr != 0u ||
+            fault.module_base == 0u ||
+            fault.module_rva == 0u ||
+            fault.fault_ip != fault.module_base + fault.module_rva ||
+            !contains(fault.module_name.data(), "fault-tick.asi") ||
             fault_session.info() != nullptr) {
-            return fail("fault-tick.asi did not record access_violation fault and quarantine");
+            return fail("fault-tick.asi did not record rich EXCEPTION_ACCESS_VIOLATION fault and quarantine");
         }
 
-        if (!has_error_log(logs, "access_violation", "fault-tick.asi"))
-            return fail("core did not log access_violation for fault-tick.asi");
+        if (!has_error_log(logs, "EXCEPTION_ACCESS_VIOLATION", "reading 0x0000000000000000",
+                           "fault-tick.asi+0x")) {
+            return fail("core did not log rich EXCEPTION_ACCESS_VIOLATION for fault-tick.asi");
+        }
 
         if (logs.fault_tick_entries != 1)
             return fail("fault-tick.asi was not quarantined after faulting on tick 1");
@@ -264,7 +400,11 @@ int main()
         return status;
     if (const int status = test_fault_during_tick_isolation(); status != 0)
         return status;
+#if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
+    if (const int status = test_fault_during_ui_and_shutdown(); status != 0)
+        return status;
+#endif
 
-    std::puts("VISE fault isolation tests: init fault rollback and tick quarantine passed");
+    std::puts("VISE fault isolation tests: init fault rollback, tick/ui quarantine, and shutdown fault logging passed");
     return 0;
 }
