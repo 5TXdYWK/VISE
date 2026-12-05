@@ -28,7 +28,8 @@ inline constexpr uint64_t SET_POLICE_IGNORE_PLAYER           = 0x3CDC5451252F750
 inline constexpr uint64_t SET_EVERYONE_IGNORE_PLAYER         = 0x76DA47ADCB9CF589ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_PLAYER_INVINCIBLE              = 0x7FB384F8DD8F14DFULL; // (i32, b) -> void (2 -> 0)
 inline constexpr uint64_t SET_WANTED_ACTION_IGNORED_FOR_PED  = 0xC6E004E4798B2EC7ULL; // (Ped, b) -> void (3 -> 0)
-inline constexpr uint64_t SET_EXPLOSIVE_AMMO_CHEAT           = 0xFC2FB742A0E6A6F3ULL; // (i32, b) -> void (2 -> 0)
+inline constexpr uint64_t SET_EXPLOSIVE_AMMO_CHEAT           = 0xFC2FB742A0E6A6F3ULL; // (i32, b) -> void (2 -> 0, persistent bit 0)
+inline constexpr uint64_t SET_FORCE_PLAYER_CHEAT_FLAG        = 0x080FFE81EDA3499EULL; // (i32, b) -> void (2 -> 0, persistent bit 1 Fire Ammo)
 // Binary-verified 1.0.2.1 Protagonist Switcher (Path A safe sync) & PersChar
 inline constexpr uint64_t GET_PLAYER_CHARACTER_HASH          = 0x6BB683FC651CCE47ULL; // (i32) -> u32 (1 -> 1)
 inline constexpr uint64_t GET_PARTNER_PLAYER_CHARACTER_HASH  = 0xD619914E19AA62DDULL; // () -> u32 (0 -> 1)
@@ -94,6 +95,10 @@ inline constexpr uint64_t SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE = 0xE4B883B7859ACA9
 inline constexpr uint64_t REMOVE_PED_ALL_WEAPONS             = 0x85733301156C236FULL; // (Ped, b, b) -> void (4 -> 0)
 inline constexpr uint64_t CLEAR_PED_TASKS_IMMEDIATELY        = 0x834CDF67555CB075ULL; // (Ped, b, b) -> void (4 -> 0)
 inline constexpr uint64_t IS_PED_SHOOTING                    = 0x32F80E5ECB9E97D7ULL; // (Ped) -> b (2 -> 1)
+// Outgoing damage modifiers (CPedDamageModifier+0xE0, damageType 0..18).
+// NEVER use PED::_SET_TOTAL_PED_DAMAGE_MODIFIER (0xF14EF1058EFF53D6) for outgoing damage — it scales INCOMING damage!
+inline constexpr uint64_t SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE = 0x382010F8E2E729CBULL; // (Ped, i32 0..18, f32) -> void (4 -> 0, OUTGOING)
+inline constexpr uint64_t GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE = 0xF5F81D30CBD8EC18ULL; // (Ped, i32 0..18) -> f32 (3 -> 1, OUTGOING)
 inline constexpr uint64_t CREATE_GRAVITY_WELL                = 0xCF8DF71A16CBEA4CULL; // (i32, Entity, 6x f32, b) -> i32 (10 -> 1)
 
 // Vehicle (binary-verified GTA VI Xbox Series 1.0.2.1 VEHICLE:: ABI)
@@ -171,9 +176,17 @@ inline constexpr uint64_t IS_WEAPON_VALID                    = 0xA30CCB4C6C838EE
 inline constexpr uint64_t HAS_PED_GOT_WEAPON                 = 0x770BD74372134FD0ULL; // (Ped, u32, i32, b) -> b (5 -> 1)
 inline constexpr uint64_t GET_CURRENT_PED_WEAPON             = 0x465FE2ABC5781BB4ULL; // (Ped, u32*, i32, b) -> b (5 -> 1)
 inline constexpr uint64_t SET_CURRENT_PED_WEAPON             = 0xAB6883F352096D4DULL; // (Ped, u32, b, i32, b, b, i32) -> void (8 -> 0)
+inline constexpr uint64_t SET_PED_INFINITE_AMMO_ALL          = 0xB97496400434A90CULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_PED_INFINITE_AMMO_CLIP         = 0x494358BE0455E1F9ULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t REMOVE_ALL_PED_WEAPONS_OF_CATEGORY = 0xB6BD7F776A5B4AECULL; // (Ped, i32 carryClass 1..3) -> void (3 -> 0)
 inline constexpr uint64_t REFILL_CURRENT_WEAPON_AMMO         = 0x543FAA0BF5D54848ULL; // (Ped) -> b (2 -> 1)
 inline constexpr uint64_t ADD_EXPLOSION                      = 0x6256DACF8290A709ULL; // (Vec3, i32, f32, b, b, f32) -> void (7 -> 0)
+
+// Inventory (binary-verified 1.0.2.1 plain-arg INVENTORY:: natives)
+inline constexpr uint64_t INVENTORY_GET_INVENTORY_ID_FROM_PED    = 0x5C09919CEC2DCB5DULL; // (Ped) -> i32 (2 -> 1)
+inline constexpr uint64_t INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET = 0xF130826A5222E183ULL; // (i32, u32, u32) -> i64 (3 -> 1)
+inline constexpr uint64_t SET_LONGARM_CARRY_LIMIT                = 0x8534B36C6846E0EFULL; // (i32 invId, u32 limit [0..50]) -> b (2 -> 1)
+inline constexpr uint64_t RESET_LONGARM_CARRY_LIMIT              = 0xE099B0504524EC04ULL; // (i32 invId) -> b (1 -> 1)
 
 // Streaming & Models
 inline constexpr uint64_t REQUEST_MODEL                      = 0x9DB903CF05D701C5ULL; // (u64) -> void (1 -> 0)
@@ -452,6 +465,8 @@ public:
             return nc.return_i32();
         } else if constexpr (std::is_same_v<Ret, uint32_t>) {
             return static_cast<uint32_t>(nc.return_u64());
+        } else if constexpr (std::is_same_v<Ret, int64_t>) {
+            return static_cast<int64_t>(nc.return_u64());
         } else if constexpr (std::is_same_v<Ret, uint64_t>) {
             return nc.return_u64();
         } else if constexpr (std::is_same_v<Ret, float>) {

@@ -35,10 +35,16 @@ constexpr uint32_t kProofFire      = 0x02u;
 constexpr uint32_t kProofExplosion = 0x04u;
 constexpr uint32_t kProofMelee     = 0x10u;
 
-constexpr int      kMaxWantedStars    = 6;     // Binary-verified 1.0.2.1 eWantedLevel (WANTED_CLEAN..WANTED_LEVEL6)
-constexpr int32_t  kArmourZoneCount   = 6;     // 6 body-part armour zones on CPedECS_C4B
-constexpr float    kMinSafeTimeScale  = 0.05f; // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
-constexpr float    kMaxSafeTimeScale  = 1.0f;
+constexpr int      kMaxWantedStars       = 6;      // Binary-verified 1.0.2.1 eWantedLevel (WANTED_CLEAN..WANTED_LEVEL6)
+constexpr int32_t  kArmourZoneCount      = 6;      // 6 body-part armour zones on CPedECS_C4B
+constexpr int32_t  kDamageTypeCount      = 19;     // Binary-verified 1.0.2.1 CPedDamageModifier+0xE0[0..18]
+constexpr float    kOneHitKillDamageMult = 100.0f; // Outgoing damage multiplier for One-Hit Kill
+constexpr float    kMinDamageMult        = 0.1f;
+constexpr float    kMaxDamageMult        = 100.0f;
+constexpr int      kMinLongarmCarryLimit = 2;      // Default protagonist longarm limit (CWeaponInv+0x23C)
+constexpr int      kMaxLongarmCarryLimit = 50;     // Engine hard clamp (0x32, CWeaponInv+0x24C)
+constexpr float    kMinSafeTimeScale     = 0.05f;  // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
+constexpr float    kMaxSafeTimeScale     = 1.0f;
 
 [[nodiscard]] float sanitize_time_scale(float value) noexcept {
     if (!std::isfinite(value)) {
@@ -52,6 +58,48 @@ constexpr float    kMaxSafeTimeScale  = 1.0f;
         return fallback;
     }
     return std::clamp(value, 0.0f, 1.0f);
+}
+
+[[nodiscard]] float sanitize_damage_mult(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 1.0f;
+    }
+    return std::clamp(value, kMinDamageMult, kMaxDamageMult);
+}
+
+// Binary-verified 1.0.2.1 outgoing damage modifier across all 19 damage types (0..18).
+// NEVER call PED::_SET_TOTAL_PED_DAMAGE_MODIFIER (0xF14EF1058EFF53D6) for outgoing damage —
+// it writes CPedDamageModifier+0x20 which scales INCOMING damage taken by the ped!
+void apply_outgoing_damage_modifier(const natives::Invoker& inv,
+                                    vise::NativeHandle ped,
+                                    float mult) noexcept {
+    const float safe_mult = sanitize_damage_mult(mult);
+    for (int32_t dmg_type = 0; dmg_type < kDamageTypeCount; ++dmg_type) {
+        inv.call<void>(natives::hash::SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, ped, dmg_type, safe_mult);
+    }
+}
+
+[[nodiscard]] scarlett::CashBucket clamp_cash_bucket(int index) noexcept {
+    const int clamped = std::clamp(index, 0, static_cast<int>(scarlett::CashBucket::Count) - 1);
+    return static_cast<scarlett::CashBucket>(clamped);
+}
+
+[[nodiscard]] bool apply_longarm_carry_limit_for_ped(const natives::Invoker& inv,
+                                                     vise::NativeHandle ped,
+                                                     int limit,
+                                                     int32_t& out_inv_id) noexcept {
+    out_inv_id = -1;
+    if (!inv.ready() || !ped.valid()) {
+        return false;
+    }
+    const int32_t inv_id = inv.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+    if (inv_id == -1 || inv_id == 0) {
+        return false;
+    }
+    out_inv_id = inv_id;
+    const int clamped = std::clamp(limit, kMinLongarmCarryLimit, kMaxLongarmCarryLimit);
+    (void)inv.call<bool>(natives::hash::SET_LONGARM_CARRY_LIMIT, inv_id, static_cast<uint32_t>(clamped));
+    return true;
 }
 
 // Binary-verified 1.0.2.1 full vehicle repair:
@@ -398,6 +446,9 @@ struct TrainerRuntimeExt {
     vise::NativeHandle no_ragdoll_ped{};
     vise::NativeHandle inf_stamina_ped{};
     vise::NativeHandle inf_ammo_ped{};
+    vise::NativeHandle no_reload_ped{};
+    vise::NativeHandle damage_mod_ped{};
+    int32_t longarm_limit_inv_id = -1;
     vise::NativeHandle proofs_ped{};
     vise::NativeHandle fast_run_ped{};
     vise::NativeHandle top_speed_veh{};
@@ -744,6 +795,12 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     shutting_down_.store(false, std::memory_order_release);
     logged_first_live_tick_ = false;
     uptime_seconds_ = 0.0;
+    prev_inf_ammo_ = false;
+    prev_no_reload_ = false;
+    prev_explosive_ammo_ = false;
+    prev_fire_ammo_ = false;
+    prev_damage_mod_ = false;
+    longarm_limit_modified_ = false;
     reset_runtime_ext(this);
     load_saved_locations();
     load_favorites();
@@ -771,6 +828,12 @@ void Trainer::detach_host() {
     last_spawned_veh_ = {};
     orig_ms_per_game_minute_.reset();
     orig_weather_.reset();
+    prev_inf_ammo_ = false;
+    prev_no_reload_ = false;
+    prev_explosive_ammo_ = false;
+    prev_fire_ammo_ = false;
+    prev_damage_mod_ = false;
+    longarm_limit_modified_ = false;
     reset_runtime_ext(this);
     inv_.bind(nullptr);
     host_ = nullptr;
@@ -1894,27 +1957,85 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         wst = weapon_;
     }
 
+    // Infinite Ammo (all weapons) -> WEAPON::_SET_PED_INFINITE_AMMO_ALL
     if (wst.infinite_ammo) {
         if (ext.inf_ammo_ped.valid() && !handles_equal(ext.inf_ammo_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_ammo_ped)) {
-            inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ext.inf_ammo_ped, false);
+            inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ext.inf_ammo_ped, false);
         }
-        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, true);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, true);
         ext.inf_ammo_ped = ped;
         prev_inf_ammo_ = true;
     } else if (prev_inf_ammo_ || ext.inf_ammo_ped.valid()) {
         if (ext.inf_ammo_ped.valid() && !handles_equal(ext.inf_ammo_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_ammo_ped)) {
-            inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ext.inf_ammo_ped, false);
+            inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ext.inf_ammo_ped, false);
         }
-        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, false);
         ext.inf_ammo_ped = {};
         prev_inf_ammo_ = false;
     }
 
+    // No Reload / Infinite Clip -> WEAPON::_SET_PED_INFINITE_AMMO_CLIP
+    if (wst.no_reload) {
+        if (ext.no_reload_ped.valid() && !handles_equal(ext.no_reload_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_reload_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ext.no_reload_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, true);
+        ext.no_reload_ped = ped;
+        prev_no_reload_ = true;
+    } else if (prev_no_reload_ || ext.no_reload_ped.valid()) {
+        if (ext.no_reload_ped.valid() && !handles_equal(ext.no_reload_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_reload_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ext.no_reload_ped, false);
+        }
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
+        ext.no_reload_ped = {};
+        prev_no_reload_ = false;
+    }
+
+    // Persistent Explosive Ammo (CPlayerInfo+0x10A bit 0) -> PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT
     if (wst.explosive_ammo) {
         const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
         inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, true);
+        prev_explosive_ammo_ = true;
+    } else if (prev_explosive_ammo_) {
+        const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+        inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, false);
+        prev_explosive_ammo_ = false;
+    }
+
+    // Persistent Fire Ammo (CPlayerInfo+0x10A bit 1) -> PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG
+    if (wst.fire_ammo) {
+        const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+        inv_.call<void>(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG, pid, true);
+        prev_fire_ammo_ = true;
+    } else if (prev_fire_ammo_) {
+        const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+        inv_.call<void>(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG, pid, false);
+        prev_fire_ammo_ = false;
+    }
+
+    // Outgoing Damage Multiplier / One-Hit Kill -> PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE(0..18)
+    const float effective_dmg_mult = wst.one_hit_kill ? kOneHitKillDamageMult : sanitize_damage_mult(wst.damage_mult);
+    const bool dmg_mod_active = wst.one_hit_kill || std::fabs(effective_dmg_mult - 1.0f) > 0.001f;
+    if (dmg_mod_active) {
+        if (ext.damage_mod_ped.valid() && !handles_equal(ext.damage_mod_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.damage_mod_ped)) {
+            apply_outgoing_damage_modifier(inv_, ext.damage_mod_ped, 1.0f);
+        }
+        apply_outgoing_damage_modifier(inv_, ped, effective_dmg_mult);
+        ext.damage_mod_ped = ped;
+        prev_damage_mod_ = true;
+    } else if (prev_damage_mod_ || ext.damage_mod_ped.valid()) {
+        if (ext.damage_mod_ped.valid() && !handles_equal(ext.damage_mod_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.damage_mod_ped)) {
+            apply_outgoing_damage_modifier(inv_, ext.damage_mod_ped, 1.0f);
+        }
+        apply_outgoing_damage_modifier(inv_, ped, 1.0f);
+        ext.damage_mod_ped = {};
+        prev_damage_mod_ = false;
     }
 
     if (special_ammo_cooldown_ > 0.0) {
@@ -2760,7 +2881,19 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ext.inf_stamina_ped, 1.0f);
     }
     if (ext.inf_ammo_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_ammo_ped)) {
-        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ext.inf_ammo_ped, false);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ext.inf_ammo_ped, false);
+    }
+    if (ext.no_reload_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_reload_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ext.no_reload_ped, false);
+    }
+    if (ext.damage_mod_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.damage_mod_ped)) {
+        apply_outgoing_damage_modifier(inv_, ext.damage_mod_ped, 1.0f);
+    }
+    if (ext.longarm_limit_inv_id != -1 && ext.longarm_limit_inv_id != 0) {
+        (void)inv_.call<bool>(natives::hash::SET_LONGARM_CARRY_LIMIT,
+                              ext.longarm_limit_inv_id,
+                              static_cast<uint32_t>(kMinLongarmCarryLimit));
+        (void)inv_.call<bool>(natives::hash::RESET_LONGARM_CARRY_LIMIT, ext.longarm_limit_inv_id);
     }
     if (ext.fast_run_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
@@ -2784,8 +2917,20 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
         inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, false);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, false);
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
+        apply_outgoing_damage_modifier(inv_, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(0));
+
+        if (longarm_limit_modified_) {
+            const int32_t cur_inv = inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+            if (cur_inv != -1 && cur_inv != 0 && cur_inv != ext.longarm_limit_inv_id) {
+                (void)inv_.call<bool>(natives::hash::SET_LONGARM_CARRY_LIMIT,
+                                      cur_inv,
+                                      static_cast<uint32_t>(kMinLongarmCarryLimit));
+                (void)inv_.call<bool>(natives::hash::RESET_LONGARM_CARRY_LIMIT, cur_inv);
+            }
+        }
 
         if (veh.valid()) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, veh, false);
@@ -2799,6 +2944,7 @@ void Trainer::shutdown_restore() {
     const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
     inv_.call<void>(natives::hash::SET_PLAYER_INVINCIBLE, pid, false);
     inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, false);
+    inv_.call<void>(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG, pid, false);
     inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(kMaxWantedStars));
 
     if (orig_weather_.has_value()) {
@@ -2844,6 +2990,15 @@ void Trainer::shutdown_restore() {
     prev_no_ragdoll_ = false;
     prev_inf_stamina_ = false;
     prev_inf_ammo_ = false;
+    prev_no_reload_ = false;
+    prev_explosive_ammo_ = false;
+    prev_fire_ammo_ = false;
+    prev_damage_mod_ = false;
+    longarm_limit_modified_ = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        weapon_.longarm_carry_limit = kMinLongarmCarryLimit;
+    }
     prev_never_wanted_ = false;
     prev_crimes_no_stars_ = false;
     prev_police_ignore_ = false;
@@ -3249,7 +3404,7 @@ MenuPage Trainer::build_self_page() {
         st.noclip_speed, 5.0f, 150.0f, 5.0f, "%.0f m/s",
         [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.noclip_speed = v; }));
 
-    p.rows.push_back(make_section("RECOVERY & WALLET CASH"));
+    p.rows.push_back(make_section("RECOVERY & CURRENCY (WALLET / BANK / STASH)"));
 
     p.rows.push_back(make_action("Heal & Full Armor", "Restores max health (7-cell ABI) and all 6 body armor zones.",
         [this]() {
@@ -3291,47 +3446,112 @@ MenuPage Trainer::build_self_page() {
             });
         }));
 
-    p.rows.push_back(make_action("Check Wallet Cash", "Reads your current inventory cash balance.",
+    const scarlett::CashBucket active_bucket = clamp_cash_bucket(st.cash_bucket);
+    const std::string bucket_label = scarlett::cash_bucket_name(active_bucket);
+
+    p.rows.push_back(make_choice("Cash Bucket",
+        "Select verified 1.0.2.1 currency bucket: Wallet (0x96F2DE61), Bank (0x545AA73A), or Stash (0xA1768710).",
+        {"Wallet", "Bank", "Stash"},
+        static_cast<int>(active_bucket),
+        [this](int idx) {
+            const scarlett::CashBucket next = clamp_cash_bucket(idx);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                self_.cash_bucket = static_cast<int>(next);
+            }
+            notify(std::string("Cash Bucket: ") + scarlett::cash_bucket_name(next));
+        }));
+
+    p.rows.push_back(make_action("Check All Cash Balances",
+        "Reads Wallet (0x96F2DE61), Bank (0x545AA73A), and Stash (0xA1768710) CURRENCY_CASH balances.",
         [this]() {
             enqueue([this]() {
-                int64_t bal = 0;
-                if (scarlett::read_wallet_cash(bal)) {
-                    notify("Wallet Cash: " + format_cash(bal));
-                } else {
-                    notify("Wallet cash inventory unavailable");
+                const auto ped = get_player_ped();
+                auto read_one = [&](scarlett::CashBucket b, int64_t& out) -> bool {
+                    if (scarlett::read_cash_bucket(b, out)) {
+                        return true;
+                    }
+                    return scarlett::read_cash_bucket_native(inv_, ped, b, out);
+                };
+                int64_t wallet = 0, bank = 0, stash = 0;
+                const bool ok_w = read_one(scarlett::CashBucket::Wallet, wallet);
+                const bool ok_b = read_one(scarlett::CashBucket::Bank, bank);
+                const bool ok_s = read_one(scarlett::CashBucket::Stash, stash);
+                if (!ok_w && !ok_b && !ok_s) {
+                    notify("Currency inventory unavailable");
+                    return;
                 }
+                std::string msg = "Wallet: " + (ok_w ? format_cash(wallet) : std::string("N/A")) +
+                                  " | Bank: " + (ok_b ? format_cash(bank) : std::string("N/A")) +
+                                  " | Stash: " + (ok_s ? format_cash(stash) : std::string("N/A"));
+                notify(std::move(msg));
             });
         }));
 
+    p.rows.push_back(make_action("Check Cash Balance",
+        "Reads your current CURRENCY_CASH balance in the selected bucket (" + bucket_label + ").",
+        [this]() {
+            scarlett::CashBucket b = scarlett::CashBucket::Wallet;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                b = clamp_cash_bucket(self_.cash_bucket);
+            }
+            enqueue([this, b]() {
+                const auto ped = get_player_ped();
+                int64_t bal = 0;
+                if (scarlett::read_cash_bucket(b, bal) ||
+                    scarlett::read_cash_bucket_native(inv_, ped, b, bal)) {
+                    notify(std::string(scarlett::cash_bucket_name(b)) + " Cash: " + format_cash(bal));
+                } else {
+                    notify(std::string(scarlett::cash_bucket_name(b)) + " cash inventory unavailable");
+                }
+            });
+        },
+        bucket_label));
+
     auto add_cash_row = [&](const char* label, int64_t delta) {
-        p.rows.push_back(make_action(label, "Adds cash directly to the player's inventory wallet.",
+        p.rows.push_back(make_action(label,
+            "Adds cash directly to the selected currency bucket (" + bucket_label + ").",
             [this, delta]() {
-                enqueue([this, delta]() {
+                scarlett::CashBucket b = scarlett::CashBucket::Wallet;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    b = clamp_cash_bucket(self_.cash_bucket);
+                }
+                enqueue([this, b, delta]() {
                     int64_t actual = 0;
-                    if (scarlett::add_wallet_cash(delta, actual)) {
-                        notify("Wallet Cash: " + format_cash(actual));
+                    if (scarlett::add_cash_bucket(b, delta, actual)) {
+                        notify(std::string(scarlett::cash_bucket_name(b)) + " Cash: " + format_cash(actual));
                     } else {
-                        notify("Failed to update wallet cash");
+                        notify(std::string("Failed to update ") + scarlett::cash_bucket_name(b) + " cash");
                     }
                 });
-            }));
+            },
+            bucket_label));
     };
     add_cash_row("Add Cash +$1,000",     1000LL);
     add_cash_row("Add Cash +$10,000",    10000LL);
     add_cash_row("Add Cash +$100,000",   100000LL);
     add_cash_row("Add Cash +$1,000,000", 1000000LL);
 
-    p.rows.push_back(make_action("Set Cash to $10,000,000", "Sets wallet balance directly to $10,000,000.",
+    p.rows.push_back(make_action("Set Cash to $10,000,000",
+        "Sets selected currency bucket (" + bucket_label + ") balance directly to $10,000,000.",
         [this]() {
-            enqueue([this]() {
+            scarlett::CashBucket b = scarlett::CashBucket::Wallet;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                b = clamp_cash_bucket(self_.cash_bucket);
+            }
+            enqueue([this, b]() {
                 int64_t actual = 0;
-                if (scarlett::set_wallet_cash(10000000LL, actual)) {
-                    notify("Wallet Cash: " + format_cash(actual));
+                if (scarlett::set_cash_bucket(b, 10000000LL, actual)) {
+                    notify(std::string(scarlett::cash_bucket_name(b)) + " Cash: " + format_cash(actual));
                 } else {
-                    notify("Failed to set wallet cash");
+                    notify(std::string("Failed to set ") + scarlett::cash_bucket_name(b) + " cash");
                 }
             });
-        }));
+        },
+        bucket_label));
 
     p.rows.push_back(make_action("Unstick / Rescue Self", "Unfreezes ped/vehicle, restores collision and clears tasks.",
         [this]() {
@@ -4663,22 +4883,107 @@ MenuPage Trainer::build_weapon_page() {
     p.id = "weapon";
     p.subtitle = "WEAPON MENU";
 
+    p.rows.push_back(make_section("WEAPONS & INVENTORY"));
+
     p.rows.push_back(make_submenu("Acquire / Equip Weapon", "Acquire or equip individual verified GTA VI weapons (respects inventory slots).", "weap_give"));
 
-    p.rows.push_back(make_toggle("Infinite Ammo / No Reload", "Keeps weapon clip and ammo infinite via _SET_PED_INFINITE_AMMO_CLIP.", wst.infinite_ammo,
+    const int clamped_longarm = std::clamp(wst.longarm_carry_limit, kMinLongarmCarryLimit, kMaxLongarmCarryLimit);
+    p.rows.push_back(make_int_slider("Longarm Carry Limit",
+        "Raises protagonist longarm slot cap [2..50] via INVENTORY::_SET_LONGARM_CARRY_LIMIT (default 2, hard-clamped at 50).",
+        clamped_longarm, kMinLongarmCarryLimit, kMaxLongarmCarryLimit, 1,
+        [this](int v) {
+            const int next = std::clamp(v, kMinLongarmCarryLimit, kMaxLongarmCarryLimit);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                weapon_.longarm_carry_limit = next;
+            }
+            enqueue([this, next]() {
+                auto& ext = runtime_ext(this);
+                const auto ped = get_player_ped();
+                int32_t inv_id = -1;
+                if (apply_longarm_carry_limit_for_ped(inv_, ped, next, inv_id)) {
+                    ext.longarm_limit_inv_id = inv_id;
+                    longarm_limit_modified_ = (next != kMinLongarmCarryLimit);
+                    notify("Longarm Carry Limit: " + std::to_string(next));
+                } else {
+                    notify("Longarm Carry Limit unavailable (no player inventory)");
+                }
+            });
+        },
+        {},
+        clamped_longarm == kMinLongarmCarryLimit ? "2 (Default)" : std::to_string(clamped_longarm)));
+
+    p.rows.push_back(make_section("COMBAT CHEATS & DAMAGE"));
+
+    p.rows.push_back(make_toggle("Infinite Ammo",
+        "Keeps reserve ammo infinite across all weapons via WEAPON::_SET_PED_INFINITE_AMMO_ALL.",
+        wst.infinite_ammo,
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.infinite_ammo = v; }
             notify(v ? "Infinite Ammo ON" : "Infinite Ammo OFF");
         }));
 
-    p.rows.push_back(make_toggle("Explosive Ammo", "Enables built-in explosive ammo cheat flag.", wst.explosive_ammo,
+    p.rows.push_back(make_toggle("No Reload / Infinite Clip",
+        "Eliminates reloading via WEAPON::_SET_PED_INFINITE_AMMO_CLIP (clip + CombatAttribute 0x6B).",
+        wst.no_reload,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.no_reload = v; }
+            notify(v ? "No Reload / Infinite Clip ON" : "No Reload / Infinite Clip OFF");
+        }));
+
+    p.rows.push_back(make_toggle("Explosive Ammo",
+        "Persistent explosive ammo cheat via PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT (CPlayerInfo+0x10A bit 0).",
+        wst.explosive_ammo,
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.explosive_ammo = v; }
             enqueue([this, v]() {
                 const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
                 inv_.call<void>(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT, pid, v);
+                prev_explosive_ammo_ = v;
             });
+            notify(v ? "Explosive Ammo ON" : "Explosive Ammo OFF");
         }));
+
+    p.rows.push_back(make_toggle("Fire Ammo",
+        "Persistent fire ammo cheat via PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG (CPlayerInfo+0x10A bit 1).",
+        wst.fire_ammo,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.fire_ammo = v; }
+            enqueue([this, v]() {
+                const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
+                inv_.call<void>(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG, pid, v);
+                prev_fire_ammo_ = v;
+            });
+            notify(v ? "Fire Ammo ON" : "Fire Ammo OFF");
+        }));
+
+    p.rows.push_back(make_toggle("One-Hit Kill",
+        "Scales outgoing damage 100x across damage types 0..18 via PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE.",
+        wst.one_hit_kill,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.one_hit_kill = v; }
+            notify(v ? "One-Hit Kill ON (100x Outgoing)" : "One-Hit Kill OFF");
+        }));
+
+    p.rows.push_back(make_float_slider("Damage Multiplier",
+        "Scales outgoing damage across damage types 0..18 via PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE.",
+        sanitize_damage_mult(wst.damage_mult), 0.5f, 25.0f, 0.5f, "%.1fx",
+        [this](float v) {
+            const float safe = std::isfinite(v) ? std::clamp(v, 0.5f, 25.0f) : 1.0f;
+            bool ohk = false;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                weapon_.damage_mult = safe;
+                ohk = weapon_.one_hit_kill;
+            }
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf),
+                          ohk ? "Damage Multiplier: %.1fx (One-Hit Kill ON)" : "Damage Multiplier: %.1fx",
+                          static_cast<double>(safe));
+            notify(buf);
+        }));
+
+    p.rows.push_back(make_section("SPECIAL GUNS & ACTIONS"));
 
     p.rows.push_back(make_toggle("Teleport Gun", "Teleports you to where your weapon shots land.", wst.teleport_gun,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.teleport_gun = v; }));
@@ -4735,12 +5040,14 @@ MenuPage Trainer::build_weapon_page() {
             });
         }));
 
-    p.rows.push_back(make_action("Remove All Weapons", "Clears all weapons from your inventory.",
+    p.rows.push_back(make_action("Remove All Weapons", "Clears all carried weapon categories (Class 1, Shortarms, Longarms).",
         [this]() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
                 if (ped.valid()) {
-                    inv_.call<void>(natives::hash::REMOVE_PED_ALL_WEAPONS, ped, false, false);
+                    for (int32_t carry_class = 1; carry_class <= 3; ++carry_class) {
+                        inv_.call<void>(natives::hash::REMOVE_ALL_PED_WEAPONS_OF_CATEGORY, ped, carry_class);
+                    }
                     notify("All weapons removed");
                 }
             });

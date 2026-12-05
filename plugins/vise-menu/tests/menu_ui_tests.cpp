@@ -1694,7 +1694,11 @@ void test_1021_native_abi_fixes() {
         vise::NativeHandle ped{0x1122334455667788ULL, 0x99AABBCCDDEEFF01ULL};
         vise::NativeHandle veh{0xCAFEBABE12345678ULL, 0x0FEDBCA987654321ULL};
         int32_t player_id = 0;
+        int32_t inventory_id = static_cast<int32_t>(0xC0000003u); // Jason protagonist inventory ID (negative signed int32)
         int32_t wanted_level = 6;
+        int64_t cash_wallet = 12500LL;
+        int64_t cash_bank = 250000LL;
+        int64_t cash_stash = 45000LL;
         bool in_vehicle = true;
         bool waypoint_active = true;
         bool load_scene_active = false;
@@ -1920,6 +1924,30 @@ void test_1021_native_abi_fixes() {
                 case natives::hash::GET_CLOCK_MINUTES:
                     ret_i32(30);
                     break;
+                case natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED:
+                    ret_i32(st->inventory_id);
+                    break;
+                case natives::hash::SET_LONGARM_CARRY_LIMIT:
+                case natives::hash::RESET_LONGARM_CARRY_LIMIT:
+                    ret_bool(true);
+                    break;
+                case natives::hash::INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET: {
+                    int64_t bal = 0;
+                    if (nc->arg_count >= 3u &&
+                        static_cast<uint32_t>(nc->args[1]) == scarlett::kCurrencyCashHash) {
+                        const uint32_t ps = static_cast<uint32_t>(nc->args[2]);
+                        if (ps == scarlett::kPathsetPlayerCurrency) {
+                            bal = st->cash_wallet;
+                        } else if (ps == scarlett::kPathsetPlayerCurrencyBank) {
+                            bal = st->cash_bank;
+                        } else if (ps == scarlett::kPathsetPlayerCurrencyStash) {
+                            bal = st->cash_stash;
+                        }
+                    }
+                    nc->returns[0] = static_cast<uint64_t>(bal);
+                    nc->return_count = 1u;
+                    break;
+                }
                 default:
                     break;
             }
@@ -2657,8 +2685,245 @@ void test_1021_native_abi_fixes() {
         CHECK(ts_calls == 4);
     }
 
+    // 6b. Combat Cheats, Outgoing Damage Modifier (One-Hit Kill direction safety),
+    //     Longarm Carry Limit [2..50], and Wallet/Bank/Stash Currency Buckets.
+    {
+        auto unpack_f32 = [](uint64_t cell) noexcept -> float {
+            float v = 0.0f;
+            const uint32_t bits = static_cast<uint32_t>(cell);
+            std::memcpy(&v, &bits, sizeof(v));
+            return v;
+        };
+
+        std::vector<std::string> toasts;
+        trainer.set_toast_sink([&](std::string msg) {
+            toasts.push_back(std::move(msg));
+        });
+
+        constexpr uint64_t kForbiddenIncomingTotalDamageMod = 0xF14EF1058EFF53D6ULL;
+
+        MenuPage weapon_page = trainer.build_page("weapon");
+        const MenuRow* inf_ammo_row = find_row(weapon_page, "Infinite Ammo");
+        const MenuRow* no_reload_row = find_row(weapon_page, "No Reload / Infinite Clip");
+        const MenuRow* exp_ammo_row = find_row(weapon_page, "Explosive Ammo");
+        const MenuRow* fire_ammo_row = find_row(weapon_page, "Fire Ammo");
+        const MenuRow* ohk_row = find_row(weapon_page, "One-Hit Kill");
+        const MenuRow* dmg_mult_row = find_row(weapon_page, "Damage Multiplier");
+        const MenuRow* longarm_row = find_row(weapon_page, "Longarm Carry Limit");
+
+        CHECK(inf_ammo_row != nullptr && inf_ammo_row->kind == RowKind::Toggle && inf_ammo_row->on_toggle);
+        CHECK(no_reload_row != nullptr && no_reload_row->kind == RowKind::Toggle && no_reload_row->on_toggle);
+        CHECK(exp_ammo_row != nullptr && exp_ammo_row->kind == RowKind::Toggle && exp_ammo_row->on_toggle);
+        CHECK(fire_ammo_row != nullptr && fire_ammo_row->kind == RowKind::Toggle && fire_ammo_row->on_toggle);
+        CHECK(ohk_row != nullptr && ohk_row->kind == RowKind::Toggle && ohk_row->on_toggle);
+        CHECK(dmg_mult_row != nullptr && dmg_mult_row->kind == RowKind::FloatSlider && dmg_mult_row->on_float);
+        CHECK(longarm_row != nullptr && longarm_row->kind == RowKind::IntSlider && longarm_row->on_int);
+        CHECK(longarm_row != nullptr && longarm_row->int_min == 2 && longarm_row->int_max == 50 && longarm_row->int_val == 2);
+
+        // (a) Explosive Ammo -> PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT
+        mock.calls.clear();
+        exp_ammo_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        const auto* c_exp_on = find_last_call(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT);
+        CHECK(c_exp_on != nullptr && c_exp_on->arg_count == 2u &&
+              static_cast<int32_t>(c_exp_on->args[0]) == mock.player_id && c_exp_on->args[1] == 1u);
+
+        mock.calls.clear();
+        exp_ammo_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        const auto* c_exp_off = find_last_call(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT);
+        CHECK(c_exp_off != nullptr && c_exp_off->arg_count == 2u &&
+              static_cast<int32_t>(c_exp_off->args[0]) == mock.player_id && c_exp_off->args[1] == 0u);
+
+        // (b) Fire Ammo -> PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG
+        mock.calls.clear();
+        fire_ammo_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        const auto* c_fire_on = find_last_call(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG);
+        CHECK(c_fire_on != nullptr && c_fire_on->arg_count == 2u &&
+              static_cast<int32_t>(c_fire_on->args[0]) == mock.player_id && c_fire_on->args[1] == 1u);
+
+        mock.calls.clear();
+        fire_ammo_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        const auto* c_fire_off = find_last_call(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG);
+        CHECK(c_fire_off != nullptr && c_fire_off->arg_count == 2u &&
+              static_cast<int32_t>(c_fire_off->args[0]) == mock.player_id && c_fire_off->args[1] == 0u);
+
+        // (c) Infinite Ammo -> WEAPON::_SET_PED_INFINITE_AMMO_ALL, No Reload -> WEAPON::_SET_PED_INFINITE_AMMO_CLIP
+        mock.calls.clear();
+        inf_ammo_row->on_toggle(true);
+        no_reload_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        const auto* c_ia_on = find_last_call(natives::hash::SET_PED_INFINITE_AMMO_ALL);
+        const auto* c_nr_on = find_last_call(natives::hash::SET_PED_INFINITE_AMMO_CLIP);
+        CHECK(c_ia_on != nullptr && c_ia_on->arg_count == 3u &&
+              c_ia_on->args[0] == mock.ped.lo && c_ia_on->args[1] == mock.ped.hi && c_ia_on->args[2] == 1u);
+        CHECK(c_nr_on != nullptr && c_nr_on->arg_count == 3u &&
+              c_nr_on->args[0] == mock.ped.lo && c_nr_on->args[1] == mock.ped.hi && c_nr_on->args[2] == 1u);
+
+        mock.calls.clear();
+        inf_ammo_row->on_toggle(false);
+        no_reload_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        const auto* c_ia_off = find_last_call(natives::hash::SET_PED_INFINITE_AMMO_ALL);
+        const auto* c_nr_off = find_last_call(natives::hash::SET_PED_INFINITE_AMMO_CLIP);
+        CHECK(c_ia_off != nullptr && c_ia_off->arg_count == 3u && c_ia_off->args[2] == 0u);
+        CHECK(c_nr_off != nullptr && c_nr_off->arg_count == 3u && c_nr_off->args[2] == 0u);
+
+        // (d) One-Hit Kill & Damage Multiplier -> PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE(ped, 0..18, mult)
+        //     and NEVER PED::_SET_TOTAL_PED_DAMAGE_MODIFIER (0xF14EF1058EFF53D6)!
+        mock.calls.clear();
+        ohk_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(find_last_call(kForbiddenIncomingTotalDamageMod) == nullptr);
+        uint32_t seen_ohk_mask = 0u;
+        int ohk_calls = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE) {
+                ++ohk_calls;
+                CHECK(c.arg_count == 4u);
+                CHECK(c.args[0] == mock.ped.lo && c.args[1] == mock.ped.hi);
+                const int32_t dt = static_cast<int32_t>(c.args[2]);
+                CHECK(dt >= 0 && dt <= 18);
+                if (dt >= 0 && dt <= 18) {
+                    seen_ohk_mask |= (1u << static_cast<uint32_t>(dt));
+                }
+                CHECK(approx_eq(unpack_f32(c.args[3]), 100.0f));
+            }
+        }
+        CHECK(ohk_calls == 19);
+        CHECK(seen_ohk_mask == 0x7FFFFu);
+
+        // Disable One-Hit Kill -> restores 1.0f across all 0..18
+        mock.calls.clear();
+        ohk_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        CHECK(find_last_call(kForbiddenIncomingTotalDamageMod) == nullptr);
+        uint32_t seen_restore_mask = 0u;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE) {
+                const int32_t dt = static_cast<int32_t>(c.args[2]);
+                if (dt >= 0 && dt <= 18) {
+                    seen_restore_mask |= (1u << static_cast<uint32_t>(dt));
+                }
+                CHECK(approx_eq(unpack_f32(c.args[3]), 1.0f));
+            }
+        }
+        CHECK(seen_restore_mask == 0x7FFFFu);
+
+        // Damage Multiplier slider -> applies outgoing multiplier across 0..18, then restores 1.0f
+        mock.calls.clear();
+        dmg_mult_row->on_float(5.5f);
+        trainer.on_script_tick(0.016);
+        CHECK(find_last_call(kForbiddenIncomingTotalDamageMod) == nullptr);
+        uint32_t seen_mult_mask = 0u;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE) {
+                const int32_t dt = static_cast<int32_t>(c.args[2]);
+                if (dt >= 0 && dt <= 18) {
+                    seen_mult_mask |= (1u << static_cast<uint32_t>(dt));
+                }
+                CHECK(approx_eq(unpack_f32(c.args[3]), 5.5f));
+            }
+        }
+        CHECK(seen_mult_mask == 0x7FFFFu);
+        dmg_mult_row->on_float(1.0f);
+        trainer.on_script_tick(0.016);
+
+        // (e) Longarm Carry Limit -> INVENTORY::_SET_LONGARM_CARRY_LIMIT strictly clamped [2..50]
+        mock.calls.clear();
+        longarm_row->on_int(0);   // clamps -> 2
+        longarm_row->on_int(1);   // clamps -> 2
+        longarm_row->on_int(12);  // exact -> 12
+        longarm_row->on_int(999); // clamps -> 50
+        trainer.on_script_tick(0.016);
+
+        std::vector<uint32_t> longarm_vals;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_LONGARM_CARRY_LIMIT) {
+                CHECK(c.arg_count == 2u);
+                CHECK(static_cast<int32_t>(c.args[0]) == mock.inventory_id);
+                const uint32_t lim = static_cast<uint32_t>(c.args[1]);
+                CHECK(lim >= 2u && lim <= 50u);
+                longarm_vals.push_back(lim);
+            }
+        }
+        CHECK(longarm_vals.size() == 4u);
+        if (longarm_vals.size() == 4u) {
+            CHECK(longarm_vals[0] == 2u && longarm_vals[1] == 2u &&
+                  longarm_vals[2] == 12u && longarm_vals[3] == 50u);
+        }
+
+        // (f) Wallet / Bank / Stash Currency Buckets (0x96F2DE61, 0x545AA73A, 0xA1768710)
+        CHECK(scarlett::cash_bucket_pathset_hash(scarlett::CashBucket::Wallet) == 0x96F2DE61u);
+        CHECK(scarlett::cash_bucket_pathset_hash(scarlett::CashBucket::Bank) == 0x545AA73Au);
+        CHECK(scarlett::cash_bucket_pathset_hash(scarlett::CashBucket::Stash) == 0xA1768710u);
+
+        mock.calls.clear();
+        toasts.clear();
+        MenuPage self_page = trainer.build_page("self");
+        const MenuRow* bucket_row = find_row(self_page, "Cash Bucket");
+        const MenuRow* check_all_row = find_row(self_page, "Check All Cash Balances");
+        const MenuRow* check_one_row = find_row(self_page, "Check Cash Balance");
+        CHECK(bucket_row != nullptr && bucket_row->kind == RowKind::Choice &&
+              bucket_row->choices.size() == 3u &&
+              bucket_row->choices[0] == "Wallet" &&
+              bucket_row->choices[1] == "Bank" &&
+              bucket_row->choices[2] == "Stash");
+        CHECK(check_all_row != nullptr && check_all_row->on_activate);
+        CHECK(check_one_row != nullptr && check_one_row->on_activate);
+
+        check_all_row->on_activate();
+        bucket_row->on_choice(1); // Bank
+        check_one_row->on_activate();
+        bucket_row->on_choice(2); // Stash
+        check_one_row->on_activate();
+        trainer.on_script_tick(0.016);
+
+        std::unordered_set<uint32_t> queried_pathsets;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET) {
+                CHECK(c.arg_count == 3u);
+                CHECK(static_cast<int32_t>(c.args[0]) == mock.inventory_id);
+                CHECK(static_cast<uint32_t>(c.args[1]) == scarlett::kCurrencyCashHash);
+                queried_pathsets.insert(static_cast<uint32_t>(c.args[2]));
+            }
+        }
+        CHECK(queried_pathsets.count(scarlett::kPathsetPlayerCurrency) == 1u);
+        CHECK(queried_pathsets.count(scarlett::kPathsetPlayerCurrencyBank) == 1u);
+        CHECK(queried_pathsets.count(scarlett::kPathsetPlayerCurrencyStash) == 1u);
+
+        bool saw_combined_toast = false;
+        bool saw_bank_toast = false;
+        bool saw_stash_toast = false;
+        for (const auto& t : toasts) {
+            if (t.find("Wallet: $12,500") != std::string::npos &&
+                t.find("Bank: $250,000") != std::string::npos &&
+                t.find("Stash: $45,000") != std::string::npos) {
+                saw_combined_toast = true;
+            }
+            if (t == "Bank Cash: $250,000") saw_bank_toast = true;
+            if (t == "Stash Cash: $45,000") saw_stash_toast = true;
+        }
+        CHECK(saw_combined_toast);
+        CHECK(saw_bank_toast);
+        CHECK(saw_stash_toast);
+
+        // Leave combat cheats + longarm limit active so section 7 verifies shutdown_restore()!
+        exp_ammo_row->on_toggle(true);
+        fire_ammo_row->on_toggle(true);
+        inf_ammo_row->on_toggle(true);
+        no_reload_row->on_toggle(true);
+        ohk_row->on_toggle(true);
+        longarm_row->on_int(16);
+        trainer.on_script_tick(0.016);
+        trainer.set_toast_sink({});
+    }
+
     // 7. shutdown_restore restores max wanted level to 6, stops any active load scene via
-    //    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6), restores minimap override, and clears flags.
+    //    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6), restores minimap override, clears
+    //    combat cheats / damage modifiers / longarm carry limit, and clears flags.
     {
         // Start an in-flight teleport so shutdown_restore must stop the active load scene cleanly.
         mock.load_scene_loaded = false;
@@ -2672,7 +2937,9 @@ void test_1021_native_abi_fixes() {
         CHECK(c_ls_stop != nullptr && c_ls_stop->arg_count == 0u);
         CHECK(!mock.load_scene_active);
         constexpr uint64_t kMisnamedNewLoadSceneStop = 0x0027EED4D15D9B32ULL;
+        constexpr uint64_t kForbiddenIncomingTotalDamageMod = 0xF14EF1058EFF53D6ULL;
         CHECK(find_last_call(kMisnamedNewLoadSceneStop) == nullptr);
+        CHECK(find_last_call(kForbiddenIncomingTotalDamageMod) == nullptr);
         const auto* c_mm_restore = find_last_call(natives::hash::SET_SHOW_MINIMAP_OVERRIDE);
         CHECK(c_mm_restore != nullptr && c_mm_restore->arg_count == 1u && c_mm_restore->args[0] == 1u);
         const auto* c_max_w = find_last_call(natives::hash::SET_MAX_WANTED_LEVEL);
@@ -2680,6 +2947,39 @@ void test_1021_native_abi_fixes() {
         const auto* c_pinv = find_last_call(natives::hash::SET_PLAYER_INVINCIBLE);
         CHECK(c_pinv != nullptr && c_pinv->arg_count == 2u &&
               static_cast<int32_t>(c_pinv->args[0]) == mock.player_id && c_pinv->args[1] == 0u);
+        const auto* c_exp_rst = find_last_call(natives::hash::SET_EXPLOSIVE_AMMO_CHEAT);
+        CHECK(c_exp_rst != nullptr && c_exp_rst->arg_count == 2u &&
+              static_cast<int32_t>(c_exp_rst->args[0]) == mock.player_id && c_exp_rst->args[1] == 0u);
+        const auto* c_fire_rst = find_last_call(natives::hash::SET_FORCE_PLAYER_CHEAT_FLAG);
+        CHECK(c_fire_rst != nullptr && c_fire_rst->arg_count == 2u &&
+              static_cast<int32_t>(c_fire_rst->args[0]) == mock.player_id && c_fire_rst->args[1] == 0u);
+        const auto* c_ia_rst = find_last_call(natives::hash::SET_PED_INFINITE_AMMO_ALL);
+        CHECK(c_ia_rst != nullptr && c_ia_rst->arg_count == 3u &&
+              c_ia_rst->args[0] == mock.ped.lo && c_ia_rst->args[1] == mock.ped.hi && c_ia_rst->args[2] == 0u);
+        const auto* c_nr_rst = find_last_call(natives::hash::SET_PED_INFINITE_AMMO_CLIP);
+        CHECK(c_nr_rst != nullptr && c_nr_rst->arg_count == 3u &&
+              c_nr_rst->args[0] == mock.ped.lo && c_nr_rst->args[1] == mock.ped.hi && c_nr_rst->args[2] == 0u);
+        uint32_t dmg_rst_mask = 0u;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE) {
+                float mult = 0.0f;
+                const uint32_t bits = static_cast<uint32_t>(c.args[3]);
+                std::memcpy(&mult, &bits, sizeof(mult));
+                CHECK(approx_eq(mult, 1.0f));
+                const int32_t dt = static_cast<int32_t>(c.args[2]);
+                if (dt >= 0 && dt <= 18) {
+                    dmg_rst_mask |= (1u << static_cast<uint32_t>(dt));
+                }
+            }
+        }
+        CHECK(dmg_rst_mask == 0x7FFFFu);
+        const auto* c_longarm_rst = find_last_call(natives::hash::SET_LONGARM_CARRY_LIMIT);
+        CHECK(c_longarm_rst != nullptr && c_longarm_rst->arg_count == 2u &&
+              static_cast<int32_t>(c_longarm_rst->args[0]) == mock.inventory_id &&
+              static_cast<uint32_t>(c_longarm_rst->args[1]) == 2u);
+        const auto* c_longarm_reset_fn = find_last_call(natives::hash::RESET_LONGARM_CARRY_LIMIT);
+        CHECK(c_longarm_reset_fn != nullptr && c_longarm_reset_fn->arg_count == 1u &&
+              static_cast<int32_t>(c_longarm_reset_fn->args[0]) == mock.inventory_id);
         const auto* c_pol = find_last_call(natives::hash::SET_POLICE_IGNORE_PLAYER);
         CHECK(c_pol != nullptr && c_pol->arg_count == 3u &&
               c_pol->args[0] == mock.ped.lo && c_pol->args[1] == mock.ped.hi && c_pol->args[2] == 0u);
