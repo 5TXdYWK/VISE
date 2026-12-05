@@ -10,8 +10,17 @@ int resolve_virtual_key(std::string_view name) noexcept;
 
 // Dynamically resolves user32.dll (GetAsyncKeyState + GetForegroundWindow +
 // GetWindowThreadProcessId) via KERNEL32.dll on Windows so vise-luau.asi keeps
-// strictly KERNEL32.dll-only static imports. Returns false when the current process
-// is not foreground, when vk is out of range, or on non-Windows platforms.
+// strictly KERNEL32.dll-only static imports. On Linux, queries the opt-in
+// zero-X11 evdev input backend (controlled by VISE_LINUX_INPUT /
+// VISE_LINUX_INPUT_DEV) and safely returns false when disabled or unreadable.
 bool is_virtual_key_down_foreground(int vk) noexcept;
+
+// Polls platform input state once per tick (no-op on Windows; drains pending
+// non-blocking Linux evdev events when active).
+void poll_input_backend() noexcept;
+
+// Releases any platform input resources on plugin shutdown (no-op on Windows;
+// closes open Linux evdev file descriptors and clears tracked key state).
+void shutdown_input_backend() noexcept;
 
 } // namespace vise::luau

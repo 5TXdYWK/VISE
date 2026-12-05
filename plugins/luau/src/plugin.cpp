@@ -2933,6 +2933,7 @@ void VISE_CALL Runtime::tick(void* userdata, double dt) noexcept
     ScopedLock lock(runtime_mutex);
     if (!runtime || runtime.get() != userdata || runtime->shutting_down)
         return;
+    vise::luau::poll_input_backend();
     runtime->tick_locked(dt);
 }
 
@@ -2996,6 +2997,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
         if (runtime && runtime->host.get() == host)
             runtime.reset();
     }
+    vise::luau::shutdown_input_backend();
 }
 
 VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
