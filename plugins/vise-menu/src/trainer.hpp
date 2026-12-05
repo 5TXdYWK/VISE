@@ -7,6 +7,7 @@
 #include "menu_settings.hpp"
 #include "menu_ui.hpp"
 #include "natives.hpp"
+#include "plugin_menu_registry.hpp"
 #include "scarlett_runtime.hpp"
 #include "vehicle_favorites.hpp"
 
@@ -115,6 +116,10 @@ public:
     bool save_loadouts() const;
     [[nodiscard]] std::vector<LoadoutPreset> loadout_presets() const;
     [[nodiscard]] bool has_pre_swap_spot() const;
+
+    // Optional override for isolated testing; defaults to global_plugin_menu_registry().
+    void set_extension_registry(PluginMenuRegistry* registry) noexcept;
+    [[nodiscard]] PluginMenuRegistry& extension_registry() const noexcept;
 
 private:
     struct SelfState {
@@ -422,6 +427,8 @@ private:
     MenuPage build_time_page();
     MenuPage build_luau_scripts_page();
     MenuPage build_luau_examples_page();
+    MenuPage build_extensions_page();
+    MenuPage build_extension_submenu_page(const std::string& page_id);
     MenuPage build_misc_page();
     MenuPage build_live_diagnostics_page();
     MenuPage build_loadouts_page();
@@ -538,6 +545,8 @@ private:
     double breath_timer_ = 0.0;
     double time_scale_timer_ = 0.0;
     double hud_clock_timer_ = 15.0;
+    double ext_json_sync_timer_ = 0.0;
+    std::atomic<PluginMenuRegistry*> ext_registry_{nullptr};
 
     vise::NativeHandle noclip_target_{};
     vise::Vec3 noclip_pos_{};

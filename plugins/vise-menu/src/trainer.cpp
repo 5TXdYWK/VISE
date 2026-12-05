@@ -910,6 +910,12 @@ void Trainer::on_script_tick(double dt_seconds) {
         clear_crash_guard();
     }
 
+    ext_json_sync_timer_ += dt;
+    if (ext_json_sync_timer_ >= 1.0) {
+        ext_json_sync_timer_ = 0.0;
+        (void)extension_registry().sync_json_bridge(false);
+    }
+
     std::deque<std::function<void()>> pending;
     {
         std::lock_guard<std::mutex> lk(queue_mutex_);
@@ -4098,6 +4104,10 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "world_time")      return build_time_page();
     if (menu_id == "luau_scripts")    return build_luau_scripts_page();
     if (menu_id == "luau_examples")   return build_luau_examples_page();
+    if (menu_id == "extensions")      return build_extensions_page();
+    if (menu_id.rfind("ext_", 0) == 0 && menu_id.size() > 4u) {
+        return build_extension_submenu_page(menu_id.substr(4u));
+    }
     if (menu_id == "misc")            return build_misc_page();
     if (menu_id == "misc_diagnostics") return build_live_diagnostics_page();
     if (menu_id == "loadouts")        return build_loadouts_page();
@@ -4126,6 +4136,24 @@ MenuPage Trainer::build_main_page() {
             (void)luau_snapshot(true);
         };
         p.rows.push_back(std::move(luau_row));
+    }
+    {
+        auto& reg = extension_registry();
+        const std::size_t ext_pages = reg.submenu_count();
+        const std::size_t root_items = reg.snapshot_items("").size();
+        MenuRow ext_row = make_submenu(
+            "Extensions & Custom Menus",
+            "Custom submenus, actions, and toggles registered by third-party C++ .asi plugins and .luau scripts.",
+            "extensions");
+        if (ext_pages > 0u) {
+            ext_row.right_text = std::to_string(ext_pages) + (ext_pages == 1u ? " menu" : " menus");
+        } else if (root_items > 0u) {
+            ext_row.right_text = std::to_string(root_items) + (root_items == 1u ? " item" : " items");
+        }
+        ext_row.on_activate = [this]() {
+            (void)extension_registry().sync_json_bridge(false);
+        };
+        p.rows.push_back(std::move(ext_row));
     }
     p.rows.push_back(make_submenu("Misc & Radio",    "Radio skip, HUD/minimap visibility, and pause controls.",       "misc"));
     p.rows.push_back(make_submenu("Loadout Presets", "Save, apply, and delete JSON-backed vehicle/player loadouts.",  "loadouts"));
@@ -8959,6 +8987,170 @@ MenuPage Trainer::build_loadouts_delete_page() {
     return p;
 }
 
+void Trainer::set_extension_registry(PluginMenuRegistry* registry) noexcept {
+    ext_registry_.store(registry, std::memory_order_release);
+}
+
+PluginMenuRegistry& Trainer::extension_registry() const noexcept {
+    PluginMenuRegistry* custom = ext_registry_.load(std::memory_order_acquire);
+    return custom ? *custom : global_plugin_menu_registry();
+}
+
+MenuPage Trainer::build_extensions_page() {
+    auto& reg = extension_registry();
+    const auto submenus = reg.snapshot_submenus();
+    const auto root_items = reg.snapshot_items("");
+
+    MenuPage p{};
+    p.id = "extensions";
+    p.subtitle = "EXTENSIONS & CUSTOM MENUS";
+    p.searchable = (submenus.size() + root_items.size()) >= 8u;
+
+    if (!root_items.empty()) {
+        p.rows.push_back(make_section("QUICK ITEMS"));
+        for (const auto& item : root_items) {
+            const vise_menu_ext_handle_t h = item.handle;
+            const std::string item_label = item.label;
+            const std::string item_desc = item.description.empty()
+                ? "Registered custom item."
+                : item.description;
+            if (item.kind == ExtItemKind::Toggle) {
+                MenuRow r = make_toggle(item_label, item_desc, item.toggle_state,
+                    [this, h, item_label](bool enabled) {
+                        auto* reg_ptr = &extension_registry();
+                        if (inv_.ready()) {
+                            enqueue([reg_ptr, h, enabled]() {
+                                (void)reg_ptr->invoke_toggle(h, enabled);
+                            });
+                        } else {
+                            (void)reg_ptr->invoke_toggle(h, enabled);
+                        }
+                        notify(item_label + (enabled ? " ON" : " OFF"));
+                    });
+                r.right_text = (item.source == ExtSource::LuauJson) ? "Luau" : "Plugin";
+                p.rows.push_back(std::move(r));
+            } else {
+                MenuRow r = make_action(item_label, item_desc,
+                    [this, h]() {
+                        auto* reg_ptr = &extension_registry();
+                        if (inv_.ready()) {
+                            enqueue([reg_ptr, h]() {
+                                (void)reg_ptr->invoke_action(h);
+                            });
+                        } else {
+                            (void)reg_ptr->invoke_action(h);
+                        }
+                    });
+                r.right_text = (item.source == ExtSource::LuauJson) ? "Luau" : "Plugin";
+                p.rows.push_back(std::move(r));
+            }
+        }
+    }
+
+    if (!submenus.empty()) {
+        p.rows.push_back(make_section("REGISTERED SUBMENUS"));
+        for (const auto& sub : submenus) {
+            MenuRow r = make_submenu(
+                sub.title,
+                sub.description,
+                "ext_" + sub.page_id);
+            const char* tag = (sub.source == ExtSource::LuauJson) ? "Luau" : "Plugin";
+            r.right_text = std::string(tag) + " (" + std::to_string(sub.item_count) + ")";
+            p.rows.push_back(std::move(r));
+        }
+    }
+
+    if (submenus.empty() && root_items.empty()) {
+        p.rows.push_back(make_section("NO EXTENSIONS REGISTERED"));
+        p.rows.push_back(make_action(
+            "No custom plugin or script menus yet",
+            "C++ .asi plugins can call GetProcAddress(vise-menu.asi, \"vise_menu_get_ext_v1\") to mount submenus. "
+            "Luau scripts can write %LOCALAPPDATA%\\VISE\\custom_menu.json.",
+            [this]() {
+                notify("See %LOCALAPPDATA%\\VISE\\custom_menu.json or vise_menu_get_ext_v1()");
+            }));
+    }
+
+    p.rows.push_back(make_section("SCRIPT BRIDGE"));
+    p.rows.push_back(make_action(
+        "Refresh Script Menus (custom_menu.json)",
+        "Re-reads %LOCALAPPDATA%\\VISE\\custom_menu.json to pick up newly registered .luau script menus.",
+        [this]() {
+            if (extension_registry().sync_json_bridge(true)) {
+                notify("Custom script menus reloaded");
+            } else {
+                notify("No custom_menu.json found or no changes");
+            }
+        }));
+
+    return p;
+}
+
+MenuPage Trainer::build_extension_submenu_page(const std::string& page_id) {
+    auto& reg = extension_registry();
+    const auto sub_opt = reg.find_submenu(page_id);
+    const auto items = reg.snapshot_items(page_id);
+
+    MenuPage p{};
+    p.id = "ext_" + page_id;
+    p.subtitle = sub_opt.has_value() ? sub_opt->title : page_id;
+    p.searchable = items.size() >= 10u;
+
+    if (!sub_opt.has_value()) {
+        p.rows.push_back(make_action(
+            "Submenu no longer registered",
+            "The plugin or script that registered this submenu has unloaded it.",
+            []() {}));
+        return p;
+    }
+
+    if (items.empty()) {
+        p.rows.push_back(make_action(
+            "No items in this submenu",
+            "This extension submenu has no registered actions or toggles yet.",
+            []() {}));
+        return p;
+    }
+
+    for (const auto& item : items) {
+        const vise_menu_ext_handle_t h = item.handle;
+        const std::string item_label = item.label;
+        const std::string item_desc = item.description.empty()
+            ? sub_opt->description
+            : item.description;
+        if (item.kind == ExtItemKind::Toggle) {
+            MenuRow r = make_toggle(item_label, item_desc, item.toggle_state,
+                [this, h, item_label](bool enabled) {
+                    auto* reg_ptr = &extension_registry();
+                    if (inv_.ready()) {
+                        enqueue([reg_ptr, h, enabled]() {
+                            (void)reg_ptr->invoke_toggle(h, enabled);
+                        });
+                    } else {
+                        (void)reg_ptr->invoke_toggle(h, enabled);
+                    }
+                    notify(item_label + (enabled ? " ON" : " OFF"));
+                });
+            p.rows.push_back(std::move(r));
+        } else {
+            MenuRow r = make_action(item_label, item_desc,
+                [this, h]() {
+                    auto* reg_ptr = &extension_registry();
+                    if (inv_.ready()) {
+                        enqueue([reg_ptr, h]() {
+                            (void)reg_ptr->invoke_action(h);
+                        });
+                    } else {
+                        (void)reg_ptr->invoke_action(h);
+                    }
+                });
+            p.rows.push_back(std::move(r));
+        }
+    }
+
+    return p;
+}
+
 MenuPage Trainer::build_settings_page() {
     const MenuSettings cfg = menu_settings();
     int speedo_mode = 0;
@@ -8971,11 +9163,25 @@ MenuPage Trainer::build_settings_page() {
     p.id = "settings";
     p.subtitle = "SETTINGS";
 
+    p.rows.push_back(make_section("APPEARANCE"));
+
     p.rows.push_back(make_choice("Theme", "Switches header banner and accent color palette.",
         {"Classic Blue", "Vice Dusk", "Crimson", "Emerald", "Midnight"}, cfg.theme,
         [this](int idx) {
             auto s = menu_settings();
             s.theme = idx;
+            set_menu_settings(s);
+            maybe_auto_save_profile();
+        }));
+
+    p.rows.push_back(make_choice("UI Scale",
+        "Scales menu dimensions, typography, speedometer, and telemetry HUD for 1440p/4K or Steam Deck.",
+        {"0.85x", "1.0x", "1.15x", "1.3x", "1.5x"}, ui_scale_to_preset_index(cfg.ui_scale),
+        [this](int idx) {
+            auto s = menu_settings();
+            const std::size_t ci = static_cast<std::size_t>(
+                std::clamp(idx, 0, static_cast<int>(kUiScalePresets.size()) - 1));
+            s.ui_scale = kUiScalePresets[ci];
             set_menu_settings(s);
             maybe_auto_save_profile();
         }));

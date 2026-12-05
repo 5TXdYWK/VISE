@@ -1,5 +1,6 @@
 #include "menu_ui.hpp"
 #include "overlay_d3d11.hpp"
+#include "plugin_menu_registry.hpp"
 #include "trainer.hpp"
 
 #include <vise.hpp>
@@ -143,6 +144,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         // Stop the overlay unconditionally so no render callback accesses MenuUi or Trainer during teardown.
         rt->overlay.stop();
         rt->overlay_started = false;
+        vise_menu::global_plugin_menu_registry().clear();
 
         const vise_host_api_v1* active_host = host ? host : rt->host;
         if (active_host != nullptr) {
@@ -166,3 +168,59 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     } catch (...) {
     }
 }
+
+extern "C" {
+
+VISE_PLUGIN_EXPORT const vise_menu_ext_v1* VISE_CALL vise_menu_get_ext_v1(void) {
+    return vise_menu::global_plugin_menu_ext_v1();
+}
+
+VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_register_submenu(
+    const char* page_id,
+    const char* title,
+    const char* description,
+    vise_menu_ext_handle_t* out_handle) {
+    return vise_menu::plugin_menu_abi_trampolines::ext_register_submenu(
+        page_id, title, description, out_handle);
+}
+
+VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_unregister_submenu(
+    vise_menu_ext_handle_t handle) {
+    return vise_menu::plugin_menu_abi_trampolines::ext_unregister_submenu(handle);
+}
+
+VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_register_action(
+    const char* page_id,
+    const char* label,
+    const char* description,
+    vise_menu_action_fn fn,
+    void* user,
+    vise_menu_ext_handle_t* out_handle) {
+    return vise_menu::plugin_menu_abi_trampolines::ext_register_action(
+        page_id, label, description, fn, user, out_handle);
+}
+
+VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_register_toggle(
+    const char* page_id,
+    const char* label,
+    const char* description,
+    int32_t initial_value,
+    vise_menu_toggle_fn fn,
+    void* user,
+    vise_menu_ext_handle_t* out_handle) {
+    return vise_menu::plugin_menu_abi_trampolines::ext_register_toggle(
+        page_id, label, description, initial_value, fn, user, out_handle);
+}
+
+VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_unregister_item(
+    vise_menu_ext_handle_t handle) {
+    return vise_menu::plugin_menu_abi_trampolines::ext_unregister_item(handle);
+}
+
+VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_menu_set_toggle_state(
+    vise_menu_ext_handle_t handle,
+    int32_t enabled) {
+    return vise_menu::plugin_menu_abi_trampolines::ext_set_toggle_state(handle, enabled);
+}
+
+} // extern "C"
