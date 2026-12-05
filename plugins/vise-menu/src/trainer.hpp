@@ -2,6 +2,7 @@
 
 #include "explosion_catalog.hpp"
 #include "input_nav.hpp"
+#include "loadout_presets.hpp"
 #include "luau_script_manager.hpp"
 #include "menu_settings.hpp"
 #include "menu_ui.hpp"
@@ -104,6 +105,12 @@ public:
     bool load_favorites();
     bool save_favorites() const;
 
+    void set_loadouts_file_path(std::filesystem::path path);
+    bool load_loadouts();
+    bool save_loadouts() const;
+    [[nodiscard]] std::vector<LoadoutPreset> loadout_presets() const;
+    [[nodiscard]] bool has_pre_swap_spot() const;
+
 private:
     struct SelfState {
         bool god_mode = false;
@@ -165,6 +172,10 @@ private:
         float interior_light_intensity = 1.0f;
         float dirt_level = 0.0f;          // Normalized [0.0f..1.0f]
         float interior_dirt_level = 0.0f; // Normalized [0.0f..1.0f]
+        float mud_level = 0.0f;           // Normalized [0.0f..1.0f] via _SET_MUD_LEVEL_FOR_VEHICLE
+        bool unbreakable_lights = false;  // SET_VEHICLE_HAS_UNBREAKABLE_LIGHTS
+        bool wheels_can_break = true;     // SET_VEHICLE_WHEELS_CAN_BREAK
+        std::string last_paint_preset_name;
         float engine_health = 1.0f;       // Normalized [0.0f..1.0f] (GlobalECS_G15: damage = 1.0f - health)
         int lights_mode = 2;              // Verified 1.0.2.1 SET_VEHICLE_LIGHTS: 1=Off, 2=On
         float boost_speed = 70.0f;
@@ -387,7 +398,11 @@ private:
     MenuPage build_luau_examples_page();
     MenuPage build_misc_page();
     MenuPage build_live_diagnostics_page();
+    MenuPage build_loadouts_page();
+    MenuPage build_loadouts_delete_page();
     MenuPage build_settings_page();
+
+    void apply_loadout_preset(const LoadoutPreset& preset);
 
     // Profile persistence helpers (capture_profile_locked requires state_mutex_).
     [[nodiscard]] MenuProfileData capture_profile_locked() const;
@@ -401,6 +416,7 @@ private:
     static std::filesystem::path settings_path();
     static std::filesystem::path locations_path();
     static std::filesystem::path favorites_path();
+    std::filesystem::path resolved_loadouts_path() const;
     static std::filesystem::path crash_guard_path();
     void clear_crash_guard();
 
@@ -433,6 +449,11 @@ private:
     MenuSettingsStore settings_store_{};
     bool auto_save_enabled_ = false;
     VehicleFavoritesStore favorites_{};
+    LoadoutPresetStore loadouts_{};
+    std::filesystem::path loadouts_path_override_;
+    bool has_pre_swap_spot_ = false;
+    vise::Vec3 last_pre_swap_pos_{};
+    float last_pre_swap_hdg_ = 0.0f;
     VehicleSearchFilter vehicle_search_{};
     std::string last_spawned_model_;
     std::vector<uint32_t> cached_weather_hashes_;

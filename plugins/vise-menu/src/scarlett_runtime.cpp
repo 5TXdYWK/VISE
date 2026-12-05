@@ -52,6 +52,8 @@ constexpr uintptr_t kRvaWeatherCount         = 0x0AB45E80u;
 constexpr uintptr_t kRvaWeatherTable         = 0x0AB45EB8u;
 constexpr uintptr_t kRvaWeatherFrozen        = 0x0AB461D0u;
 constexpr uintptr_t kRvaPlayerSwitchInProg   = 0x0A9515A0u;
+constexpr uintptr_t kRvaItemDatabaseBase     = 0x0AB83EC0u;
+constexpr uintptr_t kRvaModItemCatalog       = 0x0AB83EB8u;
 
 constexpr int64_t kMaxCashBalance = 999999999LL;
 
@@ -981,6 +983,158 @@ bool read_vehicle_mod_part(vise::NativeHandle vehicle,
         return false;
     }
     return seh_read_vehicle_mod_part(base, entity_id, category_hash, &out_part_hash);
+}
+
+// ---------------------------------------------------------------------------
+// Verified 1.0.2.1 Vehicle Paints, Window Tints & Cosmetic Trait Enumerators
+// ---------------------------------------------------------------------------
+
+bool find_closest_paint_mod_item(const std::vector<PaintModItem>& items,
+                                 uint8_t target_r,
+                                 uint8_t target_g,
+                                 uint8_t target_b,
+                                 uint32_t preferred_slot_hash,
+                                 uint32_t& out_mod_item_hash) noexcept {
+    out_mod_item_hash = 0u;
+    if (items.empty()) {
+        return false;
+    }
+
+    auto search_pass = [&](bool require_slot) -> bool {
+        uint64_t best_dist_sq = std::numeric_limits<uint64_t>::max();
+        uint32_t best_hash = 0u;
+        bool found = false;
+        for (const auto& item : items) {
+            if (item.mod_item_hash == 0u) {
+                continue;
+            }
+            if (require_slot && preferred_slot_hash != 0u && item.slot_hash != preferred_slot_hash) {
+                continue;
+            }
+            const int64_t dr = static_cast<int64_t>(item.r) - static_cast<int64_t>(target_r);
+            const int64_t dg = static_cast<int64_t>(item.g) - static_cast<int64_t>(target_g);
+            const int64_t db = static_cast<int64_t>(item.b) - static_cast<int64_t>(target_b);
+            const uint64_t dist_sq = static_cast<uint64_t>(dr * dr + dg * dg + db * db);
+            if (!found || dist_sq < best_dist_sq) {
+                best_dist_sq = dist_sq;
+                best_hash = item.mod_item_hash;
+                found = true;
+            }
+        }
+        if (found) {
+            out_mod_item_hash = best_hash;
+        }
+        return found;
+    };
+
+    if (preferred_slot_hash != 0u && search_pass(true)) {
+        return true;
+    }
+    return search_pass(false);
+}
+
+std::vector<uint32_t> enumerate_trait_mod_items(uint32_t trait_id) noexcept {
+    std::vector<uint32_t> out;
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return out;
+    }
+
+    uintptr_t cat_ptr = 0u;
+    uintptr_t db_base = 0u;
+    if (!safe_read(base + kRvaModItemCatalog, cat_ptr) || cat_ptr < 0x10000u ||
+        !safe_read(base + kRvaItemDatabaseBase, db_base) || db_base < 0x10000u) {
+        return out;
+    }
+
+    uint32_t count = 0u;
+    uintptr_t offsets_ptr = 0u;
+    if (!safe_read(cat_ptr + 0x14u, count) || count == 0u || count > 32768u ||
+        !safe_read(cat_ptr + 0x18u, offsets_ptr) || offsets_ptr < 0x10000u) {
+        return out;
+    }
+
+    try {
+        for (uint32_t i = 0u; i < count; ++i) {
+            uint32_t rel_off = 0u;
+            if (!safe_read(offsets_ptr + static_cast<uintptr_t>(i) * sizeof(uint32_t), rel_off) ||
+                rel_off == 0u) {
+                continue;
+            }
+            const uintptr_t item_ptr = db_base + static_cast<uintptr_t>(rel_off);
+            uint8_t valid_flag = 0u;
+            if (!safe_read(item_ptr + 0x19u, valid_flag) || valid_flag != 1u) {
+                continue;
+            }
+            uint32_t total = 0u;
+            uint8_t start = 0u;
+            uint8_t id_off_units = 0u;
+            uintptr_t trait_base = 0u;
+            if (!safe_read(item_ptr + 0x2Cu, total) ||
+                !safe_read(item_ptr + 0x70u, start) ||
+                !safe_read(item_ptr + 0x71u, id_off_units) ||
+                !safe_read(item_ptr + 0x50u, trait_base) ||
+                trait_base < 0x10000u) {
+                continue;
+            }
+            if (total <= start || (total - start) > 64u) {
+                continue;
+            }
+            const uint32_t n = total - start;
+            const uintptr_t trait_arr = trait_base + static_cast<uintptr_t>(id_off_units) * 4u;
+            bool has_trait = false;
+            for (uint32_t t = 0u; t < n; ++t) {
+                uint32_t tid = 0u;
+                if (!safe_read(trait_arr + static_cast<uintptr_t>(t) * sizeof(uint32_t), tid)) {
+                    break;
+                }
+                if (tid == trait_id) {
+                    has_trait = true;
+                    break;
+                }
+            }
+            if (!has_trait) {
+                continue;
+            }
+            uint32_t mod_hash = 0u;
+            if (safe_read(item_ptr + 0x20u, mod_hash) && mod_hash != 0u) {
+                out.push_back(mod_hash);
+            }
+        }
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+std::vector<PaintModItem> enumerate_paint_mod_items(const natives::Invoker& inv) noexcept {
+    std::vector<PaintModItem> out;
+    if (!inv.ready()) {
+        return out;
+    }
+    const std::vector<uint32_t> hashes = enumerate_trait_mod_items(kTraitPaint);
+    try {
+        out.reserve(hashes.size());
+        for (uint32_t mod_hash : hashes) {
+            int32_t r = 0;
+            int32_t g = 0;
+            int32_t b = 0;
+            if (!inv.call<bool>(natives::hash::GET_PURCHASABLE_PAINT_RGB, mod_hash, &r, &g, &b)) {
+                continue;
+            }
+            const uint32_t slot = inv.call<uint32_t>(natives::hash::GET_VEHICLE_MOD_ITEM_SLOT, mod_hash);
+            PaintModItem item{};
+            item.mod_item_hash = mod_hash;
+            item.slot_hash = (slot == 0xFFFFFFFFu) ? 0u : slot;
+            item.r = static_cast<uint8_t>(std::clamp(r, 0, 255));
+            item.g = static_cast<uint8_t>(std::clamp(g, 0, 255));
+            item.b = static_cast<uint8_t>(std::clamp(b, 0, 255));
+            out.push_back(item);
+        }
+    } catch (...) {
+        out.clear();
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------

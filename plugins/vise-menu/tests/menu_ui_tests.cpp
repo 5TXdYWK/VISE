@@ -1,6 +1,7 @@
 #include "../src/explosion_catalog.hpp"
 #include "../src/input_nav.hpp"
 #include "../src/leonida_landmarks.hpp"
+#include "../src/loadout_presets.hpp"
 #include "../src/luau_script_manager.hpp"
 #include "../src/menu_settings.hpp"
 #include "../src/menu_ui.hpp"
@@ -4495,6 +4496,340 @@ void test_overlay_visibility_and_panel_bounds() {
     ImGui::DestroyContext(ctx);
 }
 
+void test_interactive_catalog_search_filter() {
+    std::string last_activated;
+
+    vise_menu::MenuUi ui{};
+    ui.set_open(true);
+    ui.set_page_builder([&](const std::string& id) {
+        vise_menu::MenuPage page{};
+        page.id = id;
+        if (id == "main") {
+            page.subtitle = "Main Menu";
+            page.rows.push_back(make_submenu("Vehicles", "catalog"));
+            page.rows.push_back(make_submenu("Short Searchable", "short_search"));
+        } else if (id == "catalog") {
+            page.subtitle = "Vehicle Catalog";
+            page.rows.push_back(make_header("Supercars"));
+            {
+                vise_menu::MenuRow trig{};
+                trig.kind = vise_menu::RowKind::SearchTrigger;
+                trig.label = "[Search...]";
+                trig.description = "Filter this catalog";
+                page.rows.push_back(std::move(trig));
+            }
+            const std::vector<std::pair<std::string, std::string>> items = {
+                {"Grotti Cheetah Classic", "cheetah2"},
+                {"Pegassi Tempesta", "tempesta"},
+                {"Bravado Banshee", "banshee"},
+                {"Vapid Dominator", "dominator"},
+                {"Pfister Comet", "comet2"},
+                {"Declasse Sabre Turbo", "sabregt"},
+                {"Karin Sultan RS", "sultanrs"},
+                {"Albany Buccaneer", "buccaneer"},
+                {"Benefactor Schafter", "schafter2"},
+                {"Dinka Jester", "jester"},
+                {"Nagasaki Shotaro", "shotaro"},
+                {"Western Bagger", "bagger"},
+            };
+            for (const auto& [disp, model] : items) {
+                vise_menu::MenuRow r = make_action(disp, [&, disp]() { last_activated = disp; });
+                r.right_text = model;
+                r.description = "Spawn " + disp + " (" + model + ")";
+                page.rows.push_back(std::move(r));
+            }
+        } else if (id == "short_search") {
+            page.subtitle = "Short Searchable";
+            page.searchable = true;
+            page.rows.push_back(make_action("Alpha Item", [&]() { last_activated = "Alpha Item"; }));
+            page.rows.push_back(make_action("Beta Item", [&]() { last_activated = "Beta Item"; }));
+        }
+        return page;
+    });
+
+    // Main menu has only 2 rows and searchable=false -> not searchable.
+    CHECK(!ui.is_page_searchable());
+    ui.begin_filter();
+    CHECK(!ui.is_filter_active());
+
+    // Enter catalog (>= 12 selectable rows -> auto-searchable).
+    ui.nav_select();
+    CHECK(ui.current_menu_id() == "catalog");
+    CHECK(ui.is_page_searchable());
+    CHECK(!ui.is_filter_active());
+    CHECK(ui.filter_text().empty());
+
+    // Selecting the [Search...] trigger row activates filter mode.
+    CHECK(ui.selected_row() != nullptr && ui.selected_row()->kind == vise_menu::RowKind::SearchTrigger);
+    ui.nav_select();
+    CHECK(ui.is_filter_active());
+
+    // Case-insensitive typing filters by label and right_text/description.
+    ui.filter_push_char('C');
+    ui.filter_push_char('h');
+    ui.filter_push_char('E');
+    ui.filter_push_char('e');
+    CHECK(ui.filter_text() == "ChEe");
+    CHECK(ui.filtered_row_count() == 1);
+    CHECK(ui.selected_index() == 0);
+    CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Grotti Cheetah Classic");
+
+    // Enter activates the filtered item!
+    ui.nav_select();
+    CHECK(last_activated == "Grotti Cheetah Classic");
+
+    // Typing a non-matching query clamps cleanly to 0 rows without crashing.
+    ui.set_filter_text("zzzz_no_match");
+    CHECK(ui.filtered_row_count() == 0);
+    CHECK(ui.selected_index() == 0);
+    CHECK(ui.selected_row() == nullptr);
+    ui.nav_down();
+    ui.nav_up();
+    ui.nav_select();
+    CHECK(ui.selected_index() == 0);
+
+    // Backspace & filter matching on right_text (model name "sultanrs").
+    ui.set_filter_text("SULTANR");
+    ui.filter_push_char('S');
+    CHECK(ui.filtered_row_count() == 1);
+    CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Karin Sultan RS");
+    ui.filter_backspace();
+    CHECK(ui.filter_text() == "SULTANR");
+    CHECK(ui.filtered_row_count() == 1);
+
+    // Control characters are ignored and length is capped at 48 chars.
+    ui.filter_push_char('\n');
+    ui.filter_push_char('\t');
+    CHECK(ui.filter_text() == "SULTANR");
+    for (int i = 0; i < 60; ++i) {
+        ui.filter_push_char('x');
+    }
+    CHECK(ui.filter_text().size() == 48u);
+
+    // First nav_back() clears the filter without leaving the submenu.
+    ui.nav_back();
+    CHECK(ui.current_menu_id() == "catalog");
+    CHECK(!ui.is_filter_active());
+    CHECK(ui.filter_text().empty());
+    CHECK(ui.filtered_row_count() == 14); // 1 header + 1 trigger + 12 vehicles
+
+    // Second nav_back() pops back to main.
+    ui.nav_back();
+    CHECK(ui.current_menu_id() == "main");
+
+    // Enter short_search (explicit searchable=true), activate filter, then close menu -> clears cleanly.
+    ui.nav_down();
+    ui.nav_select();
+    CHECK(ui.current_menu_id() == "short_search");
+    CHECK(ui.is_page_searchable());
+    ui.begin_filter();
+    ui.filter_push_char('b');
+    CHECK(ui.filtered_row_count() == 1);
+    CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Beta Item");
+
+    // Headless render while filter bar is active.
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+    unsigned char* tex_px = nullptr;
+    int tex_w = 0, tex_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&tex_px, &tex_w, &tex_h);
+    vise_menu::HudState hud{};
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const int before = dl->VtxBuffer.Size;
+    ui.render(dl, 1280.0f, 720.0f, nullptr, nullptr, nullptr, hud, 0.016f);
+    CHECK(dl->VtxBuffer.Size > before);
+    ImGui::EndFrame();
+    ImGui::DestroyContext(ctx);
+
+    // Closing menu clears filter cleanly.
+    ui.set_open(false);
+    CHECK(!ui.is_filter_active());
+    CHECK(ui.filter_text().empty());
+}
+
+void test_loadout_presets_json_and_edge_cases() {
+    vise_menu::LoadoutPresetStore store{};
+    CHECK(store.empty());
+
+    vise_menu::LoadoutPreset p1{};
+    p1.name = "  Vice Drift  ";
+    p1.vehicle_model = "  CHEETAH2 ";
+    p1.vehicle_display_name = "Grotti Cheetah Classic";
+    p1.paint_primary_mod_hash = 0x12345678u;
+    p1.paint_secondary_mod_hash = 0x87654321u;
+    p1.paint_preset_name = "Vice Sunset";
+    p1.plate_text = "  vice-6!@#123 ";
+    p1.vehicle_god_mode = true;
+    p1.bulletproof_tyres = true;
+    p1.infinite_nitrous = true;
+    p1.god_mode = true;
+    p1.never_wanted = true;
+    p1.super_jump = true;
+    p1.infinite_ammo = true;
+    p1.no_reload = true;
+    p1.fast_run_mult = 2.5f;
+    p1.primary_weapon_hash = 0xCAFEBABEu;
+    p1.has_position = true;
+    p1.pos_x = 123.45f;
+    p1.pos_y = -678.90f;
+    p1.pos_z = 24.50f;
+    p1.heading_rad = 1.5708f;
+
+    const auto stored = store.upsert(p1);
+    CHECK(stored.name == "Vice Drift");
+    CHECK(stored.vehicle_model == "cheetah2");
+    CHECK(stored.plate_text == "VICE6123"); // sanitized uppercase, stripped punctuation, capped 8 chars
+    CHECK(store.size() == 1u);
+
+    // Case-insensitive upsert replaces existing preset.
+    vise_menu::LoadoutPreset p1_update = p1;
+    p1_update.name = "vice drift";
+    p1_update.fast_run_mult = 9.0f; // should clamp to 3.0f
+    p1_update.plate_text = "LEONIDA";
+    store.upsert(p1_update);
+    CHECK(store.size() == 1u);
+    CHECK(approx_eq(store.presets()[0].fast_run_mult, 3.0f));
+    CHECK(store.presets()[0].plate_text == "LEONIDA");
+
+    // NaN coordinates sanitize safely to has_position=false.
+    vise_menu::LoadoutPreset bad_pos{};
+    bad_pos.name = "";
+    bad_pos.vehicle_model = "banshee";
+    bad_pos.has_position = true;
+    bad_pos.pos_x = std::numeric_limits<float>::quiet_NaN();
+    bad_pos.pos_y = 10.0f;
+    bad_pos.pos_z = 20.0f;
+    const auto stored_bad = store.upsert(bad_pos);
+    CHECK(!stored_bad.name.empty());
+    CHECK(!stored_bad.has_position);
+    CHECK(store.size() == 2u);
+
+    // JSON round-trip via string and atomic disk save/load.
+    const std::string json = store.serialize_json();
+    vise_menu::LoadoutPresetStore parsed{};
+    CHECK(parsed.parse_json(json));
+    CHECK(parsed.size() == 2u);
+    CHECK(parsed.presets()[0].vehicle_model == "cheetah2");
+    CHECK(parsed.presets()[0].paint_primary_mod_hash == 0x12345678u);
+    CHECK(parsed.presets()[0].paint_secondary_mod_hash == 0x87654321u);
+    CHECK(parsed.presets()[0].plate_text == "LEONIDA");
+    CHECK(parsed.presets()[0].primary_weapon_hash == 0xCAFEBABEu);
+    CHECK(parsed.presets()[0].has_position);
+    CHECK(approx_eq(parsed.presets()[0].pos_x, 123.45f, 0.01f));
+    CHECK(approx_eq(parsed.presets()[0].pos_y, -678.90f, 0.01f));
+
+    // Temp file atomic round-trip.
+    std::error_code ec;
+    const auto tmp_path = std::filesystem::temp_directory_path(ec) / L"vise_test_loadouts_roundtrip.json";
+    std::filesystem::remove(tmp_path, ec);
+    CHECK(store.save_to_file(tmp_path));
+    vise_menu::LoadoutPresetStore from_disk{};
+    CHECK(from_disk.load_from_file(tmp_path));
+    CHECK(from_disk.size() == 2u);
+    std::filesystem::remove(tmp_path, ec);
+
+    // Malformed JSON rejected safely.
+    vise_menu::LoadoutPresetStore bad_store{};
+    CHECK(!bad_store.parse_json("not json"));
+    CHECK(!bad_store.parse_json("{}"));
+
+    // Removal by name & index.
+    CHECK(from_disk.remove_by_name("VICE DRIFT"));
+    CHECK(from_disk.size() == 1u);
+    CHECK(from_disk.remove_by_index(0u));
+    CHECK(from_disk.empty());
+
+    // Cap enforcement at kMaxLoadoutPresets (32).
+    for (int i = 0; i < 40; ++i) {
+        vise_menu::LoadoutPreset lp{};
+        lp.name = "Slot " + std::to_string(i);
+        from_disk.upsert(lp);
+    }
+    CHECK(from_disk.size() == vise_menu::kMaxLoadoutPresets);
+}
+
+void test_verified_paints_cosmetics_and_pre_swap_ux() {
+    // Verify binary-verified 1.0.2.1 cosmetic native hashes.
+    CHECK(vise_menu::natives::hash::GET_PURCHASABLE_PAINT_RGB == 0xCC9674C536710C5CULL);
+    CHECK(vise_menu::natives::hash::APPLY_VEHICLE_PRESET_BY_HASH == 0x6641A3E95C5A9BCFULL);
+    CHECK(vise_menu::natives::hash::GET_VEHICLE_WINDOW_TINT == 0x7B4F18B61EF608ECULL);
+    CHECK(vise_menu::natives::hash::SET_MUD_LEVEL_FOR_VEHICLE == 0x9B34CD75B2EA1B68ULL);
+    CHECK(vise_menu::natives::hash::SET_INTERIOR_DIRT_COLOUR == 0xF572D40E6E37C972ULL);
+    CHECK(vise_menu::natives::hash::LOWER_CONVERTIBLE_ROOF == 0x2B04D92D74EB602DULL);
+    CHECK(vise_menu::natives::hash::RAISE_CONVERTIBLE_ROOF == 0x7B979FB614C5499EULL);
+    CHECK(vise_menu::natives::hash::SET_VEHICLE_HAS_UNBREAKABLE_LIGHTS == 0xFD75FA0D36FC7AA1ULL);
+    CHECK(vise_menu::natives::hash::SET_VEHICLE_WHEELS_CAN_BREAK == 0xFD8A04887C6EC83BULL);
+    CHECK(vise_menu::natives::hash::RESET_VEHICLE_WHEELS == 0x2D591A002FDD2F1DULL);
+
+    // Test closest paint matching with slot preference and fallback.
+    const std::vector<vise_menu::scarlett::PaintModItem> catalog = {
+        {0x11111111u, vise_menu::scarlett::kSlotPaint1, 250, 60, 140},
+        {0x22222222u, vise_menu::scarlett::kSlotPaint2, 255, 160, 40},
+        {0x33333333u, vise_menu::scarlett::kSlotPaint1, 20, 22, 28},
+    };
+    uint32_t matched = 0u;
+    CHECK(vise_menu::scarlett::find_closest_paint_mod_item(
+        catalog, 255, 62, 142, vise_menu::scarlett::kSlotPaint1, matched));
+    CHECK(matched == 0x11111111u);
+
+    CHECK(vise_menu::scarlett::find_closest_paint_mod_item(
+        catalog, 255, 158, 44, vise_menu::scarlett::kSlotPaint2, matched));
+    CHECK(matched == 0x22222222u);
+
+    // Fallback when preferred slot is absent.
+    CHECK(vise_menu::scarlett::find_closest_paint_mod_item(
+        catalog, 22, 24, 29, vise_menu::scarlett::kSlotPaint3, matched));
+    CHECK(matched == 0x33333333u);
+
+    // Empty catalog returns false cleanly.
+    const std::vector<vise_menu::scarlett::PaintModItem> empty_cat;
+    CHECK(!vise_menu::scarlett::find_closest_paint_mod_item(
+        empty_cat, 255, 0, 0, vise_menu::scarlett::kSlotPaint1, matched));
+
+    // Verify Trainer page builders for Mod Parts, Protagonist (Pre-Swap Spot), and Loadout Presets.
+    vise_menu::Trainer trainer{};
+    const auto mods_page = trainer.build_page("veh_mods");
+    CHECK(mods_page.searchable);
+    bool found_vice_sunset = false;
+    bool found_tint = false;
+    bool found_mud = false;
+    bool found_roof = false;
+    for (const auto& r : mods_page.rows) {
+        if (r.label == "Paint: Vice Sunset") found_vice_sunset = true;
+        if (r.label == "Apply Dark Window Tint") found_tint = true;
+        if (r.label == "Mud Level") found_mud = true;
+        if (r.label == "Lower Convertible Roof") found_roof = true;
+    }
+    CHECK(found_vice_sunset);
+    CHECK(found_tint);
+    CHECK(found_mud);
+    CHECK(found_roof);
+
+    const auto protag_page = trainer.build_page("self_protagonist");
+    bool found_pre_swap_tp = false;
+    for (const auto& r : protag_page.rows) {
+        if (r.label == "Teleport to Pre-Swap Spot") {
+            found_pre_swap_tp = true;
+        }
+    }
+    CHECK(found_pre_swap_tp);
+    CHECK(!trainer.has_pre_swap_spot());
+
+    const auto loadouts_page = trainer.build_page("loadouts");
+    CHECK(loadouts_page.id == "loadouts");
+    bool found_save_loadout = false;
+    for (const auto& r : loadouts_page.rows) {
+        if (r.label == "Save Current Loadout") {
+            found_save_loadout = true;
+        }
+    }
+    CHECK(found_save_loadout);
+}
+
 } // namespace
 
 int main() {
@@ -4518,6 +4853,9 @@ int main() {
     test_menu_settings_and_bookmarks();
     test_paints_rpm_hazards_light_groups_and_plates();
     test_overlay_visibility_and_panel_bounds();
+    test_interactive_catalog_search_filter();
+    test_loadout_presets_json_and_edge_cases();
+    test_verified_paints_cosmetics_and_pre_swap_ux();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

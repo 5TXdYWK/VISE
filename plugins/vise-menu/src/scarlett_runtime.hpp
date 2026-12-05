@@ -195,6 +195,66 @@ inline constexpr std::array<VerifiedModPart, 6> kVerifiedModParts = {{
                                          uint32_t& out_part_hash) noexcept;
 
 // ---------------------------------------------------------------------------
+// Verified 1.0.2.1 Vehicle Paints, Window Tints & Cosmetic Trait Catalogs
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t kSlotPaint1         = 0xFDB508CBu; // PAINT1_COLOUR
+inline constexpr uint32_t kSlotPaint2         = 0x96853611u; // PAINT2_COLOUR
+inline constexpr uint32_t kSlotPaint3         = 0x5A3D8325u; // PAINT3_COLOUR
+inline constexpr uint32_t kSlotPaintSecondary = 0x32A87BF6u; // Paired secondary/accent paint slot
+
+inline constexpr uint32_t kTraitPaint         = 0x03u; // 0xC679DB7E
+inline constexpr uint32_t kTraitPlateText     = 0x48u; // 0xEE1C7E33
+inline constexpr uint32_t kTraitPlateStyle    = 0x49u; // 0xB967E648
+inline constexpr uint32_t kTraitWindowTint    = 0x86u; // 0xF67067EF
+
+struct VehiclePaintPreset {
+    const char* name;
+    const char* description;
+    uint8_t primary_r;
+    uint8_t primary_g;
+    uint8_t primary_b;
+    uint8_t secondary_r;
+    uint8_t secondary_g;
+    uint8_t secondary_b;
+};
+
+inline constexpr std::array<VehiclePaintPreset, 8> kVehiclePaintPresets = {{
+    {"Vice Sunset",      "Leonida magenta-pink primary with warm sunset orange accent.", 255, 62, 142, 255, 158, 44},
+    {"Midnight Chrome",  "Deep midnight steel primary with crisp silver-chrome accent.", 26, 34, 51, 200, 214, 232},
+    {"Matte Stealth",    "Low-sheen charcoal primary with dark graphite secondary.",     22, 24, 29, 36, 40, 48},
+    {"Pearlescent Cyan", "Oceanic indigo primary with electric Vice cyan secondary.",    13, 76, 115, 46, 232, 255},
+    {"Neon Blue",        "Vibrant neon cobalt primary with bright aqua accent.",         10, 102, 255, 0, 229, 255},
+    {"Classic Red",      "Iconic Rosso Corsa red primary with jet black secondary.",     200, 29, 37, 30, 30, 36},
+    {"Leonida Emerald",  "Rich tropical emerald primary with champagne gold accent.",    20, 138, 82, 212, 175, 55},
+    {"Sunset Gold",      "Metallic gold primary with deep espresso-bronze secondary.",   230, 168, 23, 32, 26, 20},
+}};
+
+struct PaintModItem {
+    uint32_t mod_item_hash = 0u;
+    uint32_t slot_hash = 0u;
+    uint8_t r = 0u;
+    uint8_t g = 0u;
+    uint8_t b = 0u;
+};
+
+// Pure helper: selects the PaintModItem closest to (r, g, b) in Euclidean RGB space,
+// preferring items matching preferred_slot_hash when non-zero.
+[[nodiscard]] bool find_closest_paint_mod_item(const std::vector<PaintModItem>& items,
+                                               uint8_t target_r,
+                                               uint8_t target_g,
+                                               uint8_t target_b,
+                                               uint32_t preferred_slot_hash,
+                                               uint32_t& out_mod_item_hash) noexcept;
+
+// SEH-guarded runtime enumerator walking g_ModItemCatalog (0x0AB83EB8) for trait 0x03
+// paint items and resolving their RGB via VEHICLE::_GET_PURCHASABLE_PAINT_RGB (0xCC9674C536710C5C).
+[[nodiscard]] std::vector<PaintModItem> enumerate_paint_mod_items(const natives::Invoker& inv) noexcept;
+
+// SEH-guarded runtime enumerator walking g_ModItemCatalog (0x0AB83EB8) for any CModItemInfo
+// carrying `trait_id` (e.g. kTraitWindowTint = 0x86, kTraitPlateStyle = 0x49).
+[[nodiscard]] std::vector<uint32_t> enumerate_trait_mod_items(uint32_t trait_id) noexcept;
+
+// ---------------------------------------------------------------------------
 // Verified 1.0.2.1 Radio & AnimPostFX Hashes
 // ---------------------------------------------------------------------------
 inline constexpr uint32_t kRadioStationOffHash     = 0x077E9145u; // joaat32("OFF")
