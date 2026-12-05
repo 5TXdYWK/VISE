@@ -413,6 +413,10 @@ void invoke_gta6_native_thunk(void* user)
     ctx.handler(ctx.call_ctx);
 }
 
+void log_runtime_fault(std::string_view prefix,
+                       const void* target,
+                       const vise::core::FaultReport& report) noexcept;
+
 vise_status_t live_gta6_native_trampoline(void* user,
                                           vise::core::NativeCallContext& ctx) noexcept
 {
@@ -449,8 +453,10 @@ vise_status_t live_gta6_native_trampoline(void* user,
     };
     LiveNativeInvokeContext invoke_ctx{handler, &native_ctx};
     const auto report = vise::core::invoke_guarded(invoke_gta6_native_thunk, &invoke_ctx);
-    if (report.faulted)
+    if (report.faulted) {
+        log_runtime_fault("live native trampoline faulted", user, report);
         return VISE_ERR_INTERNAL;
+    }
 
     ctx.return_count = static_cast<uint32_t>(vise::core::NativeCallContext::max_native_returns);
     for (uint32_t i = 0u; i < ctx.return_count; ++i)
@@ -810,6 +816,14 @@ public:
 
         log(VISE_LOG_INFO, "vise_core shutdown complete");
         close_log();
+    }
+
+    void log_error(std::string_view message) noexcept
+    {
+        try {
+            log(VISE_LOG_ERROR, message);
+        } catch (...) {
+        }
     }
 
 private:
@@ -1374,6 +1388,24 @@ CoreRuntime& runtime()
     // vise_core_shutdown().
     static CoreRuntime* instance = new CoreRuntime();
     return *instance;
+}
+
+void log_runtime_fault(std::string_view prefix,
+                       const void* target,
+                       const vise::core::FaultReport& report) noexcept
+{
+    try {
+        std::string message(prefix);
+        if (target != nullptr) {
+            message += " (handler=";
+            message += format_hex_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(target)));
+            message += ")";
+        }
+        message += ": ";
+        message += vise::core::format_fault_report(report);
+        runtime().log_error(message);
+    } catch (...) {
+    }
 }
 
 } // namespace
