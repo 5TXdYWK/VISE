@@ -2007,6 +2007,935 @@ def cmd_scripts(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Offline Terminal Lookup (1.0.2.1 Binary-Verified Datasets)
+# ---------------------------------------------------------------------------
+
+LOOKUP_KINDS = ("all", "native", "vehicle", "weapon", "explosion", "radio", "mod")
+
+_LOOKUP_KIND_ORDER: Dict[str, int] = {
+    "native": 0,
+    "vehicle": 1,
+    "weapon": 2,
+    "explosion": 3,
+    "radio": 4,
+    "mod": 5,
+    "protagonist": 6,
+    "landmark": 7,
+}
+
+_KNOWN_NATIVE_ABI_NOTES: Dict[str, str] = {
+    "0X895CEAF912BFC7FF": "DEAD write-only queue in 1.0.2.1; use PERSCHAR swap",
+    "0X91D0AAF83DCF226A": "Returns RADIANS (not degrees) in 1.0.2.1",
+    "0XA7D6A859FDAD2D4A": "Returns RADIANS (not degrees) in 1.0.2.1",
+    "0XA0A1CFBB9A79C349": "Always pass scriptResourceId=0 (-1 crashes on bit 30)",
+}
+
+
+def discover_repo_root(repo_arg: Optional[str] = None) -> Path:
+    """Resolve the VISE repository root containing profiles/ and docs/re-deep/."""
+    if repo_arg:
+        repo_path = Path(repo_arg).resolve()
+        if not repo_path.is_dir():
+            raise CliError(f"Repository path does not exist or is not a directory: '{repo_path}'")
+        return repo_path
+
+    candidates = [
+        Path(__file__).resolve().parent.parent,
+        Path.cwd().resolve(),
+    ]
+    for cand in candidates:
+        if (cand / "profiles" / "natives.1.0.2.1.json").is_file() or (
+            cand / "docs" / "re-deep"
+        ).is_dir():
+            return cand
+    return candidates[0]
+
+
+def _normalize_hex_str(raw: str) -> str:
+    s = raw.strip().lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    return s.lstrip("0") or "0"
+
+
+def _parse_hex_query(query: str) -> Optional[str]:
+    s = query.strip().lower()
+    if s.startswith("0x"):
+        body = s[2:]
+        if body and all(ch in "0123456789abcdef" for ch in body):
+            return body.lstrip("0") or "0"
+        return None
+    if len(s) in (8, 16) and all(ch in "0123456789abcdef" for ch in s):
+        return s.lstrip("0") or "0"
+    return None
+
+
+def _compact_note(text: str, limit: int = 120) -> str:
+    clean = " ".join(text.split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 3].rstrip() + "..."
+
+
+def _score_lookup_candidate(
+    query_low: str,
+    query_hex: Optional[str],
+    *,
+    name: str,
+    hashes: Sequence[str],
+    exact_ids: Sequence[str] = (),
+    primary_fields: Sequence[str] = (),
+    secondary_fields: Sequence[str] = (),
+) -> Optional[int]:
+    """Return a match tier (0=best .. 4=broadest) or None if no match."""
+    name_low = name.lower()
+    short_name_low = name_low.split("::", 1)[1] if "::" in name_low else name_low
+
+    # Tier 0: Exact match on hash, canonical/short name, or explicit numeric ID
+    if query_hex is not None:
+        for h in hashes:
+            if h and _normalize_hex_str(h) == query_hex:
+                return 0
+    if query_low == name_low or query_low == short_name_low:
+        return 0
+    for eid in exact_ids:
+        if eid and query_low == eid.lower():
+            return 0
+    if name_low.startswith("exp_tag_") and query_low == name_low[8:]:
+        return 0
+    if name_low.startswith("radio_genre_") and query_low == name_low[12:]:
+        return 0
+    if name_low.startswith("weapon_") and query_low == name_low[7:]:
+        return 0
+
+    # Tier 1: Prefix match on name, short name, or stripped enum prefix
+    if (
+        name_low.startswith(query_low)
+        or short_name_low.startswith(query_low)
+        or (name_low.startswith("exp_tag_") and name_low[8:].startswith(query_low))
+        or (name_low.startswith("radio_genre_") and name_low[12:].startswith(query_low))
+        or (name_low.startswith("weapon_") and name_low[7:].startswith(query_low))
+    ):
+        return 1
+    for pf in primary_fields:
+        if pf and pf.lower() == query_low:
+            return 1
+
+    # Tier 2: Underscore/space token match in name or primary fields
+    tokens = [t for t in re.split(r"[^a-z0-9]+", name_low) if t]
+    if query_low in tokens:
+        return 2
+    for pf in primary_fields:
+        if not pf:
+            continue
+        p_low = pf.lower()
+        if p_low.startswith(query_low) or query_low in [
+            t for t in re.split(r"[^a-z0-9]+", p_low) if t
+        ]:
+            return 2
+
+    # Tier 3: Substring match in name, hashes, or primary fields
+    if query_low in name_low:
+        return 3
+    if query_hex is not None:
+        for h in hashes:
+            if h and query_hex in _normalize_hex_str(h):
+                return 3
+    for pf in primary_fields:
+        if pf and query_low in pf.lower():
+            return 3
+
+    # Tier 4: Substring match in secondary metadata/notes
+    for sf in secondary_fields:
+        if sf and query_low in sf.lower():
+            return 4
+
+    return None
+
+
+def _load_json_optional(
+    path: Path,
+    rel_label: str,
+    loaded: List[str],
+    missing: List[str],
+) -> Optional[Dict[str, Any]]:
+    if not path.is_file():
+        missing.append(rel_label)
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CliError(f"Failed to parse dataset '{path}': {exc}") from exc
+    if not isinstance(data, dict):
+        raise CliError(f"Dataset '{path}' root must be a JSON object.")
+    loaded.append(rel_label)
+    return data
+
+
+def perform_lookup(
+    query: str,
+    *,
+    kind: str = "all",
+    limit: int = 25,
+    repo_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Search VISE's offline binary-verified 1.0.2.1 datasets."""
+    clean_query = query.strip()
+    if not clean_query:
+        raise CliError("Lookup query must not be empty.")
+    if kind not in LOOKUP_KINDS:
+        raise CliError(f"Invalid --kind '{kind}'. Expected one of: {', '.join(LOOKUP_KINDS)}.")
+    if limit < 1:
+        raise CliError("--limit must be a positive integer (>= 1).")
+
+    root = repo_root if repo_root is not None else discover_repo_root()
+    q_low = clean_query.lower()
+    q_hex = _parse_hex_query(clean_query)
+
+    datasets_loaded: List[str] = []
+    datasets_missing: List[str] = []
+    scored: List[Tuple[Tuple[int, int, int, str], Dict[str, Any]]] = []
+
+    def add_match(tier: int, entry: Dict[str, Any]) -> None:
+        sort_key = (
+            tier,
+            _LOOKUP_KIND_ORDER.get(str(entry["kind"]), 99),
+            len(str(entry["name"])),
+            str(entry["name"]).lower(),
+        )
+        scored.append((sort_key, entry))
+
+    # 1. Natives: profiles/natives.1.0.2.1.json + docs/re-deep/discovered-unnamed-natives.json
+    #    (+ optional ABI audit enrichment from docs/ragetools-pr-patches.json)
+    if kind in ("all", "native"):
+        natives_data = _load_json_optional(
+            root / "profiles" / "natives.1.0.2.1.json",
+            "profiles/natives.1.0.2.1.json",
+            datasets_loaded,
+            datasets_missing,
+        )
+        disc_data = _load_json_optional(
+            root / "docs" / "re-deep" / "discovered-unnamed-natives.json",
+            "docs/re-deep/discovered-unnamed-natives.json",
+            datasets_loaded,
+            datasets_missing,
+        )
+        patches_path = root / "docs" / "ragetools-pr-patches.json"
+        patches_by_hash: Dict[str, Dict[str, Any]] = {}
+        if patches_path.is_file():
+            try:
+                pdata = json.loads(patches_path.read_text(encoding="utf-8"))
+                for patch in pdata.get("patches", []):
+                    ph = str(patch.get("hash", "")).strip().upper()
+                    if ph:
+                        patches_by_hash[ph] = patch
+                datasets_loaded.append("docs/ragetools-pr-patches.json")
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        disc_by_hash: Dict[str, Dict[str, Any]] = {}
+        if disc_data:
+            for item in disc_data.get("discoveries", []):
+                dh = str(item.get("hash", "")).strip().upper()
+                if dh:
+                    disc_by_hash[dh] = item
+
+        seen_native_hashes: Dict[str, bool] = {}
+
+        def evaluate_native(
+            h_raw: str,
+            name: str,
+            rva: str,
+            source: str,
+            disc_item: Optional[Dict[str, Any]],
+        ) -> None:
+            h_upper = h_raw.upper()
+            patch = patches_by_hash.get(h_upper)
+            ns = name.split("::", 1)[0] if "::" in name else (
+                str(disc_item.get("namespace", "")) if disc_item else ""
+            )
+
+            primary: List[str] = [ns, rva]
+            secondary: List[str] = []
+            notes_parts: List[str] = []
+
+            if rva:
+                notes_parts.append(f"RVA {rva}")
+
+            if disc_item:
+                prop = str(disc_item.get("proposed_name", "")).strip()
+                orig = str(disc_item.get("original_handlers_name", "")).strip()
+                prior = str(disc_item.get("prior_vi_name", "")).strip()
+                abi_sig = str(disc_item.get("abi_sig", "")).strip()
+                conf = str(disc_item.get("confidence", "")).strip()
+                if prop and prop != name:
+                    primary.append(prop)
+                    notes_parts.append(f"proposed={prop}")
+                if orig:
+                    primary.append(orig)
+                if prior and prior != name:
+                    secondary.append(prior)
+                if abi_sig:
+                    notes_parts.append(f"sig={abi_sig}")
+                    secondary.append(abi_sig)
+                if conf:
+                    notes_parts.append(f"discovered:{conf}")
+                for ev in disc_item.get("evidence_strings") or []:
+                    secondary.append(str(ev))
+
+            if patch:
+                vsig = str(patch.get("verified_x64_sig", "")).strip()
+                sev = str(patch.get("severity", "")).strip()
+                cats = [str(c) for c in (patch.get("categories") or [])]
+                if vsig:
+                    notes_parts.append(f"x64={vsig}")
+                    secondary.append(vsig)
+                if sev == "critical_crash_hazard":
+                    notes_parts.append("CRASH-HAZARD")
+                elif "noop_or_const_stub" in cats:
+                    notes_parts.append("NOOP/STUB")
+                elif "u64_width_mismatch" in cats:
+                    notes_parts.append("u64-arg")
+                pnote = str(patch.get("note", "")).strip()
+                if pnote:
+                    secondary.append(pnote)
+
+            known_note = _KNOWN_NATIVE_ABI_NOTES.get(h_upper)
+            if known_note:
+                notes_parts.append(known_note)
+                secondary.append(known_note)
+
+            tier = _score_lookup_candidate(
+                q_low,
+                q_hex,
+                name=name,
+                hashes=[h_raw],
+                primary_fields=primary,
+                secondary_fields=secondary,
+            )
+            if tier is None:
+                return
+
+            entry: Dict[str, Any] = {
+                "kind": "native",
+                "name": name,
+                "hash": h_raw,
+                "id_or_class": ns or "-",
+                "rva": rva,
+                "abi_notes": "; ".join(notes_parts) if notes_parts else "-",
+                "source": source,
+            }
+            if disc_item:
+                entry["discovered_unnamed"] = True
+                entry["confidence"] = disc_item.get("confidence")
+                if disc_item.get("abi_sig"):
+                    entry["abi_sig"] = disc_item["abi_sig"]
+                if disc_item.get("proposed_name"):
+                    entry["proposed_name"] = disc_item["proposed_name"]
+                if disc_item.get("original_handlers_name"):
+                    entry["original_handlers_name"] = disc_item["original_handlers_name"]
+            if patch:
+                if patch.get("verified_x64_sig"):
+                    entry["verified_x64_sig"] = patch["verified_x64_sig"]
+                if patch.get("severity"):
+                    entry["abi_severity"] = patch["severity"]
+                if patch.get("categories"):
+                    entry["abi_categories"] = list(patch["categories"])
+            add_match(tier, entry)
+
+        if natives_data:
+            for n in natives_data.get("natives", []):
+                h_raw = str(n.get("hash", "")).strip()
+                name = str(n.get("name", "")).strip()
+                rva = str(n.get("rva", "")).strip()
+                if not h_raw or not name:
+                    continue
+                h_upper = h_raw.upper()
+                seen_native_hashes[h_upper] = True
+                disc_item = disc_by_hash.get(h_upper)
+                src = (
+                    "profiles/natives.1.0.2.1.json+discovered-unnamed-natives.json"
+                    if disc_item
+                    else "profiles/natives.1.0.2.1.json"
+                )
+                evaluate_native(h_raw, name, rva, src, disc_item)
+
+        if disc_data:
+            for item in disc_data.get("discoveries", []):
+                h_raw = str(item.get("hash", "")).strip()
+                if not h_raw or h_raw.upper() in seen_native_hashes:
+                    continue
+                name = str(
+                    item.get("proposed_name")
+                    or item.get("original_handlers_name")
+                    or h_raw
+                ).strip()
+                rva = str(item.get("rva", "")).strip()
+                evaluate_native(
+                    h_raw,
+                    name,
+                    rva,
+                    "docs/re-deep/discovered-unnamed-natives.json",
+                    item,
+                )
+
+    # 2. Vehicles & Landmarks: docs/re-deep/scarlett-1.0.2.1-assets.json
+    if kind in ("all", "vehicle"):
+        assets_data = _load_json_optional(
+            root / "docs" / "re-deep" / "scarlett-1.0.2.1-assets.json",
+            "docs/re-deep/scarlett-1.0.2.1-assets.json",
+            datasets_loaded,
+            datasets_missing,
+        )
+        if assets_data:
+            veh_sec = assets_data.get("vehicles") or {}
+            for v in veh_sec.get("catalog", []):
+                model = str(v.get("model", "")).strip()
+                mm3 = str(v.get("mm3_lo64", "")).strip()
+                joaat = str(v.get("joaat32", "")).strip()
+                disp = str(v.get("display_name", "")).strip()
+                cat = str(v.get("category", "")).strip()
+                gxt = str(v.get("gxt_label", "")).strip()
+                verified = bool(v.get("binary_verified", False))
+                tier = _score_lookup_candidate(
+                    q_low,
+                    q_hex,
+                    name=model,
+                    hashes=[mm3, joaat],
+                    primary_fields=[disp, cat, gxt],
+                )
+                if tier is not None:
+                    v_tag = "binary-verified" if verified else "catalog"
+                    notes = f"{disp} ({v_tag}); MM3_lo64 u64 model hash"
+                    if joaat:
+                        notes += f"; joaat32={joaat}"
+                    add_match(
+                        tier,
+                        {
+                            "kind": "vehicle",
+                            "name": model,
+                            "hash": mm3,
+                            "id_or_class": cat or "-",
+                            "display_name": disp,
+                            "category": cat,
+                            "mm3_lo64": mm3,
+                            "joaat32": joaat,
+                            "binary_verified": verified,
+                            "abi_notes": notes,
+                            "source": "docs/re-deep/scarlett-1.0.2.1-assets.json",
+                        },
+                    )
+
+            for v in veh_sec.get("binary_only_extra_vehicle_hashes", []):
+                model = str(v.get("model", "")).strip()
+                mm3 = str(v.get("mm3_lo64", "")).strip()
+                vnotes = str(v.get("notes", "")).strip()
+                tier = _score_lookup_candidate(
+                    q_low,
+                    q_hex,
+                    name=model,
+                    hashes=[mm3],
+                    secondary_fields=[vnotes],
+                )
+                if tier is not None:
+                    add_match(
+                        tier,
+                        {
+                            "kind": "vehicle",
+                            "name": model,
+                            "hash": mm3,
+                            "id_or_class": "binary_only_extra",
+                            "mm3_lo64": mm3,
+                            "binary_verified": True,
+                            "abi_notes": f"MM3_lo64 u64; {_compact_note(vnotes, 90)}"
+                            if vnotes
+                            else "MM3_lo64 u64 (binary-only extra)",
+                            "source": "docs/re-deep/scarlett-1.0.2.1-assets.json",
+                        },
+                    )
+
+            # Landmarks included in broad (`all`) queries
+            if kind == "all":
+                coords_sec = assets_data.get("leonida_map_coordinates") or {}
+                for lm in coords_sec.get("binary_verified_coordinates", []):
+                    lm_id = str(lm.get("id", "")).strip()
+                    region = str(lm.get("region", "")).strip()
+                    x = lm.get("x")
+                    y = lm.get("y")
+                    z = lm.get("z")
+                    safe_z = lm.get("safe_teleport_z", z)
+                    proof = str(lm.get("proof", "")).strip()
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=lm_id,
+                        hashes=[],
+                        primary_fields=[region, str(lm.get("kind", ""))],
+                        secondary_fields=[proof],
+                    )
+                    if tier is not None:
+                        coord_str = f"({x:.1f}, {y:.1f}, {z:.1f})" if isinstance(x, (int, float)) else "-"
+                        add_match(
+                            tier,
+                            {
+                                "kind": "landmark",
+                                "name": lm_id,
+                                "hash": str(lm.get("rdata_rva", "-")),
+                                "id_or_class": region or "leonida",
+                                "coords": {"x": x, "y": y, "z": z, "safe_teleport_z": safe_z},
+                                "abi_notes": f"pos={coord_str} safe_z={safe_z}",
+                                "source": "docs/re-deep/scarlett-1.0.2.1-assets.json",
+                            },
+                        )
+
+                for anc in coords_sec.get("live_gameplay_reference_anchors", []):
+                    aname = str(anc.get("name", "")).strip()
+                    x = anc.get("x")
+                    y = anc.get("y")
+                    z = anc.get("z")
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=aname,
+                        hashes=[],
+                        primary_fields=["leonida", "anchor"],
+                        secondary_fields=[str(anc.get("source", ""))],
+                    )
+                    if tier is not None:
+                        coord_str = f"({x:.2f}, {y:.2f}, {z:.2f})" if isinstance(x, (int, float)) else "-"
+                        add_match(
+                            tier,
+                            {
+                                "kind": "landmark",
+                                "name": aname,
+                                "hash": "-",
+                                "id_or_class": "live_anchor",
+                                "coords": {"x": x, "y": y, "z": z},
+                                "abi_notes": f"live-verified pos={coord_str}",
+                                "source": "docs/re-deep/scarlett-1.0.2.1-assets.json",
+                            },
+                        )
+
+    # 3. Explosions, Radio Genres & Weapons: docs/re-deep/explosions-radio-weapons-1.0.2.1.json
+    if kind in ("all", "explosion", "radio", "weapon"):
+        erw_data = _load_json_optional(
+            root / "docs" / "re-deep" / "explosions-radio-weapons-1.0.2.1.json",
+            "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+            datasets_loaded,
+            datasets_missing,
+        )
+        if erw_data:
+            if kind in ("all", "explosion"):
+                exp_sec = erw_data.get("explosions") or {}
+                for tag in exp_sec.get("tags", []):
+                    tid = tag.get("id")
+                    tname = str(tag.get("name") or f"EXP_TAG_#{tid}").strip()
+                    jl = str(tag.get("joaat32_lower", "")).strip()
+                    jcs = str(tag.get("joaat32_case_sensitive", "")).strip()
+                    status = str(tag.get("status", "")).strip()
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=tname,
+                        hashes=[jl, jcs],
+                        exact_ids=[str(tid)],
+                        primary_fields=["eExplosionTag", status],
+                    )
+                    if tier is not None:
+                        add_match(
+                            tier,
+                            {
+                                "kind": "explosion",
+                                "name": tname,
+                                "hash": jl or jcs or "-",
+                                "id_or_class": f"id={tid}",
+                                "id": tid,
+                                "joaat32_lower": jl,
+                                "joaat32_case_sensitive": jcs,
+                                "status": status,
+                                "abi_notes": (
+                                    f"eExplosionTag={tid} ({status}); "
+                                    "FIRE::ADD_EXPLOSION takes 7-cell packed Vec3"
+                                ),
+                                "source": "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+                            },
+                        )
+
+            if kind in ("all", "radio"):
+                radio_sec = erw_data.get("radio") or {}
+                genre_enum = radio_sec.get("radio_genre_enum") or {}
+                for g in genre_enum.get("entries", []):
+                    idx = g.get("index")
+                    gname = str(g.get("name") or f"RadioGenre_{idx}").strip()
+                    jl = str(g.get("joaat32_lower", "")).strip()
+                    jcs = str(g.get("joaat32_case_sensitive", "")).strip()
+                    status = str(g.get("status", "")).strip()
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=gname,
+                        hashes=[jl, jcs],
+                        exact_ids=[str(idx)],
+                        primary_fields=["RadioGenre", status],
+                    )
+                    if tier is not None:
+                        add_match(
+                            tier,
+                            {
+                                "kind": "radio",
+                                "name": gname,
+                                "hash": jl or jcs or "-",
+                                "id_or_class": f"genre[{idx}]",
+                                "index": idx,
+                                "joaat32_lower": jl,
+                                "joaat32_case_sensitive": jcs,
+                                "status": status,
+                                "abi_notes": f"RadioGenre[{idx}] ({status}); JOAAT32 u32",
+                                "source": "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+                            },
+                        )
+
+                for st in radio_sec.get("binary_verified_station_identifiers", []):
+                    sname = str(st.get("name", "")).strip()
+                    jl = str(st.get("joaat32_lower", "")).strip()
+                    proof = str(st.get("proof", "")).strip()
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=sname,
+                        hashes=[jl] if ".." not in jl else [],
+                        primary_fields=["radio_station"],
+                        secondary_fields=[proof],
+                    )
+                    if tier is not None:
+                        add_match(
+                            tier,
+                            {
+                                "kind": "radio",
+                                "name": sname,
+                                "hash": jl or "-",
+                                "id_or_class": "station_id",
+                                "abi_notes": f"JOAAT32 u32; {_compact_note(proof, 90)}",
+                                "source": "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+                            },
+                        )
+
+            if kind in ("all", "weapon"):
+                weap_sec = erw_data.get("weapons_and_ammo") or {}
+                for w in weap_sec.get("binary_verified_weapon_hashes", []):
+                    wname = str(w.get("name", "")).strip()
+                    jl = str(w.get("joaat32_lower", "")).strip()
+                    fn_rva = str(w.get("example_fn_rva", "")).strip()
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=wname,
+                        hashes=[jl],
+                        primary_fields=["weapon_hash", fn_rva],
+                        secondary_fields=[str(w.get("example_disasm", ""))],
+                    )
+                    if tier is not None:
+                        add_match(
+                            tier,
+                            {
+                                "kind": "weapon",
+                                "name": wname,
+                                "hash": jl,
+                                "id_or_class": "weapon_hash",
+                                "joaat32_lower": jl,
+                                "abi_notes": f"JOAAT32 u32 weapon hash (verified @ {fn_rva})",
+                                "source": "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+                            },
+                        )
+
+                for wg in weap_sec.get("binary_verified_weapon_groups", []):
+                    gname = str(wg.get("name", "")).strip()
+                    jl = str(wg.get("joaat32_lower", "")).strip()
+                    sw_idx = wg.get("switch_index_0x0049F170")
+                    tier = _score_lookup_candidate(
+                        q_low,
+                        q_hex,
+                        name=gname,
+                        hashes=[jl],
+                        primary_fields=["weapon_group"],
+                    )
+                    if tier is not None:
+                        add_match(
+                            tier,
+                            {
+                                "kind": "weapon",
+                                "name": gname,
+                                "hash": jl,
+                                "id_or_class": "weapon_group",
+                                "joaat32_lower": jl,
+                                "abi_notes": f"JOAAT32 u32 weapon group (switch_idx={sw_idx})",
+                                "source": "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+                            },
+                        )
+
+                for enum_name, enum_obj in (weap_sec.get("enums") or {}).items():
+                    if not isinstance(enum_obj, dict):
+                        continue
+                    for item in enum_obj.get("entries", []):
+                        ename = str(item.get("name", "")).strip()
+                        val = item.get("value")
+                        ehash = str(
+                            item.get("joaat32_lower")
+                            or item.get("joaat32_case_sensitive")
+                            or ""
+                        ).strip()
+                        tier = _score_lookup_candidate(
+                            q_low,
+                            q_hex,
+                            name=ename,
+                            hashes=[ehash],
+                            exact_ids=[str(val)] if val is not None else (),
+                            primary_fields=[enum_name],
+                        )
+                        if tier is not None:
+                            add_match(
+                                tier,
+                                {
+                                    "kind": "weapon",
+                                    "name": ename,
+                                    "hash": ehash or "-",
+                                    "id_or_class": f"{enum_name}={val}",
+                                    "value": val,
+                                    "abi_notes": f"{enum_name} value={val}",
+                                    "source": "docs/re-deep/explosions-radio-weapons-1.0.2.1.json",
+                                },
+                            )
+
+    # 4. Vehicle Mod Slots/Parts & Protagonist PersChar Hashes:
+    #    docs/re-deep/player-swap-and-mods-1.0.2.1.json
+    if kind in ("all", "mod"):
+        pm_data = _load_json_optional(
+            root / "docs" / "re-deep" / "player-swap-and-mods-1.0.2.1.json",
+            "docs/re-deep/player-swap-and-mods-1.0.2.1.json",
+            datasets_loaded,
+            datasets_missing,
+        )
+        if pm_data:
+            vm_sec = pm_data.get("vehicle_mod_system") or {}
+            for slot in vm_sec.get("binary_verified_mod_slots_and_categories", []):
+                sname = str(slot.get("name", "")).strip()
+                shash = str(slot.get("hash", "")).strip()
+                tier = _score_lookup_candidate(
+                    q_low,
+                    q_hex,
+                    name=sname,
+                    hashes=[shash],
+                    primary_fields=["mod_slot", "vehicle_mod"],
+                )
+                if tier is not None:
+                    add_match(
+                        tier,
+                        {
+                            "kind": "mod",
+                            "name": sname,
+                            "hash": shash,
+                            "id_or_class": "mod_slot",
+                            "abi_notes": "Vehicle mod slot/category (JOAAT32 u32; hash-addressed Mod Shop)",
+                            "source": "docs/re-deep/player-swap-and-mods-1.0.2.1.json",
+                        },
+                    )
+
+            for part in vm_sec.get("binary_verified_mod_parts", []):
+                pname = str(part.get("name", "")).strip()
+                phash = str(part.get("hash", "")).strip()
+                pslot = str(part.get("slot", "")).strip()
+                proofs = [str(p) for p in (part.get("proof") or [])]
+                tier = _score_lookup_candidate(
+                    q_low,
+                    q_hex,
+                    name=pname,
+                    hashes=[phash],
+                    primary_fields=["mod_part", pslot],
+                    secondary_fields=proofs,
+                )
+                if tier is not None:
+                    add_match(
+                        tier,
+                        {
+                            "kind": "mod",
+                            "name": pname,
+                            "hash": phash,
+                            "id_or_class": f"slot:{pslot}" if pslot else "mod_part",
+                            "slot": pslot,
+                            "abi_notes": f"Vehicle mod shop item (slot={pslot or 'unknown'}, JOAAT32 u32)",
+                            "source": "docs/re-deep/player-swap-and-mods-1.0.2.1.json",
+                        },
+                    )
+
+            ps_sec = pm_data.get("player_swap_and_perschar") or {}
+            for prot in ps_sec.get("protagonists", []):
+                pname = str(prot.get("name", "")).strip()
+                short = str(prot.get("short_name", "")).strip()
+                pchash = str(prot.get("perschar_hash", "")).strip()
+                short_j = str(prot.get("short_name_joaat32", "")).strip()
+                slot_id = str(prot.get("story_slot_id", "")).strip()
+                mm3 = str(prot.get("mm3_lo64", "")).strip()
+                tier = _score_lookup_candidate(
+                    q_low,
+                    q_hex,
+                    name=pname,
+                    hashes=[pchash, short_j, slot_id, mm3],
+                    primary_fields=[short, "protagonist", "perschar"],
+                )
+                if tier is not None:
+                    add_match(
+                        tier,
+                        {
+                            "kind": "protagonist",
+                            "name": pname,
+                            "hash": pchash,
+                            "id_or_class": f"perschar ({slot_id})",
+                            "short_name": short,
+                            "perschar_hash": pchash,
+                            "short_name_joaat32": short_j,
+                            "story_slot_id": slot_id,
+                            "mm3_lo64": mm3,
+                            "abi_notes": (
+                                f"MM3_lo64={mm3}; swap via _CHANGE_PLAYER_PERSCHAR_ASYNC(hash, 0)"
+                            ),
+                            "source": "docs/re-deep/player-swap-and-mods-1.0.2.1.json",
+                        },
+                    )
+
+    if not datasets_loaded:
+        raise CliError(
+            f"No VISE 1.0.2.1 lookup datasets found under '{root}'. "
+            "Run from the VISE repository root or pass --repo <path>."
+        )
+
+    scored.sort(key=lambda pair: pair[0])
+    total_matches = len(scored)
+    results = [item for _, item in scored[:limit]]
+
+    return {
+        "schema": "vise.lookup.v1",
+        "build": "1.0.2.1",
+        "repo_root": str(root),
+        "query": clean_query,
+        "kind": kind,
+        "limit": limit,
+        "total_matches": total_matches,
+        "returned": len(results),
+        "datasets_loaded": datasets_loaded,
+        "datasets_missing": datasets_missing,
+        "results": results,
+    }
+
+
+def _format_lookup_table(payload: Dict[str, Any]) -> str:
+    results = payload["results"]
+    header = (
+        f"VISE Lookup ({payload['build']}) - query='{payload['query']}' "
+        f"kind={payload['kind']} ({payload['returned']} of {payload['total_matches']} match(es))"
+    )
+    if not results:
+        return header + "\n  No matches found."
+
+    rows: List[Tuple[str, str, str, str, str]] = []
+    for item in results:
+        rows.append(
+            (
+                str(item.get("kind", "-")),
+                str(item.get("name", "-")),
+                str(item.get("hash", "-")),
+                str(item.get("id_or_class", "-")),
+                _compact_note(str(item.get("abi_notes", "-")), 96),
+            )
+        )
+
+    cols = ("KIND", "NAME", "HASH", "ID / CLASS", "ABI / NOTES")
+    widths = [
+        max(len(cols[i]), max(len(r[i]) for r in rows))
+        for i in range(4)
+    ]
+    # Cap overly wide NAME / ID columns so table remains readable in terminals
+    widths[1] = min(widths[1], 46)
+    widths[3] = min(widths[3], 24)
+
+    def fmt_row(vals: Tuple[str, str, str, str, str]) -> str:
+        parts = []
+        for idx in range(4):
+            cell = vals[idx]
+            if len(cell) > widths[idx]:
+                cell = cell[: widths[idx] - 3] + "..."
+            parts.append(cell.ljust(widths[idx]))
+        parts.append(vals[4])
+        return "  ".join(parts)
+
+    lines = [
+        header,
+        "",
+        fmt_row(cols),
+        "  ".join("-" * w for w in widths) + "  " + ("-" * 11),
+    ]
+    for r in rows:
+        lines.append(fmt_row(r))
+
+    if payload["total_matches"] > payload["returned"]:
+        lines.append(
+            f"\nShowing top {payload['returned']} of {payload['total_matches']} matches "
+            "(pass --limit N to show more)."
+        )
+    return "\n".join(lines)
+
+
+def cmd_lookup(args: argparse.Namespace) -> int:
+    repo_root = discover_repo_root(args.repo)
+    payload = perform_lookup(
+        args.query,
+        kind=args.kind,
+        limit=args.limit,
+        repo_root=repo_root,
+    )
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(_format_lookup_table(payload))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# validate Subcommand (delegates to scripts/validate-luau-scripts.py)
+# ---------------------------------------------------------------------------
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    scripts_root = Path(__file__).resolve().parent
+    validator = scripts_root / "validate-luau-scripts.py"
+    if not validator.is_file():
+        msg = (
+            f"Luau validator script not found: '{validator}'. "
+            "Ensure scripts/validate-luau-scripts.py is present."
+        )
+        if args.json:
+            print(json.dumps({"error": msg}, indent=2))
+            return 2
+        raise CliError(msg)
+
+    cmd = [sys.executable, "-B", str(validator)]
+    if args.paths:
+        cmd.extend(args.paths)
+    if args.repo:
+        repo_root = discover_repo_root(args.repo)
+        cmd.extend(["--natives", str(repo_root / "profiles" / "natives.1.0.2.1.json")])
+        cmd.extend(["--patches", str(repo_root / "docs" / "ragetools-pr-patches.json")])
+    if args.strict:
+        cmd.append("--strict")
+    if args.check:
+        cmd.append("--check")
+    if args.json:
+        cmd.append("--json")
+
+    proc = subprocess.run(cmd, check=False)
+    return int(proc.returncode)
+
+
+# ---------------------------------------------------------------------------
 # new-mod Subcommand (delegates to create-vise-mod.ps1 / create-vise-mod.sh)
 # ---------------------------------------------------------------------------
 
@@ -2170,6 +3099,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_new.add_argument("--vise-root", default=None, help="Optional path to VISE repository or SDK root.")
     p_new.add_argument("--force", action="store_true", help="Allow writing into a non-empty directory.")
     p_new.set_defaults(func=cmd_new_mod)
+
+    # lookup
+    p_lookup = sub.add_parser(
+        "lookup",
+        help="Instant offline search across VISE 1.0.2.1 natives, vehicles, weapons, explosions, radio, and mods.",
+    )
+    p_lookup.add_argument(
+        "query",
+        help="Search term, native name, numeric ID, or 0x... hash.",
+    )
+    p_lookup.add_argument(
+        "--kind",
+        choices=LOOKUP_KINDS,
+        default="all",
+        help="Filter dataset category (default: all).",
+    )
+    p_lookup.add_argument(
+        "--limit",
+        type=int,
+        default=25,
+        help="Maximum number of results to display (default: 25).",
+    )
+    p_lookup.add_argument(
+        "--repo",
+        default=None,
+        help="Path to VISE repository root (auto-discovered if omitted).",
+    )
+    p_lookup.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_lookup.set_defaults(func=cmd_lookup)
+
+    # validate
+    p_validate = sub.add_parser(
+        "validate",
+        help="Validate .luau mod script(s) or a scripts/ folder against 1.0.2.1 native & ABI profiles.",
+    )
+    p_validate.add_argument(
+        "paths",
+        nargs="*",
+        default=None,
+        help="One or more .luau files or directories to validate (default: scripts/).",
+    )
+    p_validate.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat warnings as validation failures (exit code 1).",
+    )
+    p_validate.add_argument(
+        "--check",
+        action="store_true",
+        help="Concise CI check mode.",
+    )
+    p_validate.add_argument(
+        "--repo",
+        default=None,
+        help="Optional path to VISE repository root for native & ABI profiles.",
+    )
+    p_validate.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_validate.set_defaults(func=cmd_validate)
 
     return parser
 

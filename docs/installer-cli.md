@@ -113,16 +113,68 @@ Delegates to `scripts/create-vise-mod.ps1` (Windows) or `scripts/create-vise-mod
 .\scripts\vise-manage.ps1 new-mod MyHud --template luau --out .\my-hud --author "YourName"
 ```
 
+Generated C++20 templates reference `<vise_game.hpp>` Wave 2 helpers (`Protagonist`, `Vehicle` Mod Shop, `Fire`, `Audio`, `Object`, `Graphics`), and generated Luau templates use `vise.events`, `vise.storage`, and `vise.input` while passing strict static validation out of the box.
+
+### 6. `lookup` — Offline 1.0.2.1 Terminal Lookup
+
+```text
+vise-manage lookup <query> [--kind all|native|vehicle|weapon|explosion|radio|mod] [--limit N] [--repo <path>] [--json]
+```
+
+Searches VISE's binary-verified GTA VI `1.0.2.1` datasets completely offline:
+- `profiles/natives.1.0.2.1.json` (6,829 natives by name, namespace, or `0x...` hash, enriched with `docs/ragetools-pr-patches.json` ABI notes)
+- `docs/re-deep/discovered-unnamed-natives.json` (349 newly discovered unnamed natives with ABI signatures and proof confidence)
+- `docs/re-deep/scarlett-1.0.2.1-assets.json` (329 vehicles across 25 classes + Leonida map landmarks)
+- `docs/re-deep/explosions-radio-weapons-1.0.2.1.json` (69 `eExplosionTag` entries, 79 `RadioGenre` entries, weapon hashes/groups/enums)
+- `docs/re-deep/player-swap-and-mods-1.0.2.1.json` (30 vehicle mod slots/parts + Jason/Lucia `PersChar` hashes)
+
+```powershell
+# Look up an explosion tag ID (e.g. EXP_TAG_ROCKET = 38, EXP_TAG_FLASHBANG = 53)
+.\scripts\vise-manage.ps1 lookup rocket --kind explosion
+
+# Look up a vehicle mod shop item or Jason/Lucia PersChar hash
+.\scripts\vise-manage.ps1 lookup NITROUS_BOOST_BASIC --kind mod
+.\scripts\vise-manage.ps1 lookup jason --kind mod
+
+# Look up a native by name or 64-bit hash (including discovered unnamed natives)
+.\scripts\vise-manage.ps1 lookup GET_PLAYER_PED --kind native
+.\scripts\vise-manage.ps1 lookup 0xF03D6B0B7AB5351B --kind native
+
+# Look up a vehicle MM3_lo64 model hash or RadioGenre entry as JSON
+./scripts/vise-manage.sh lookup comet --kind vehicle --json
+./scripts/vise-manage.sh lookup hiphop --kind radio --limit 10
+```
+
+### 7. `validate` — Static Luau Script Validator
+
+```text
+vise-manage validate [paths...] [--strict] [--check] [--repo <path>] [--json]
+```
+
+Delegates to `scripts/validate-luau-scripts.py` to statically verify `.luau` scripts (defaulting to `scripts/`) against `profiles/natives.1.0.2.1.json` and `docs/ragetools-pr-patches.json` (catching unknown native names/hashes, NOOP stubs, crash hazards, `u64` width mismatches, and radian-vs-degree pitfalls):
+
+```powershell
+# Validate all scripts in scripts/ in strict CI mode
+.\scripts\vise-manage.ps1 validate scripts/ --strict --check
+
+# Validate a single mod script with JSON output
+./scripts/vise-manage.sh validate ./my-hud/my_hud.luau --strict --json
+```
+
+Exits `0` on pass, `1` on validation errors (or warnings under `--strict`), and `2` if a path or validator file is missing.
+
 ---
 
 ## Automation & GUI Frontend Integration (`--json`)
 
-Pass `--json` to `doctor`, `plugins list`, `scripts list`, or `install` for stable machine-readable output:
+Pass `--json` to `doctor`, `plugins list`, `scripts list`, `install`, `lookup`, or `validate` for stable machine-readable output:
 
 ```powershell
 .\scripts\vise-manage.ps1 doctor --target "F:\gta6\ReVIctory-v0.5.0" --json
 .\scripts\vise-manage.ps1 plugins list --target "F:\gta6\ReVIctory-v0.5.0" --json
 .\scripts\vise-manage.ps1 scripts list --target "F:\gta6\ReVIctory-v0.5.0" --json
+.\scripts\vise-manage.ps1 lookup rocket --kind explosion --json
+.\scripts\vise-manage.ps1 validate scripts/ --strict --json
 ```
 
 JSON schemas emitted:
@@ -130,6 +182,8 @@ JSON schemas emitted:
 - `vise.plugins.v1` — plugin inventory with `state`, `format`, `valid_binary`, and `exports_vise_plugin_init`.
 - `vise.scripts.v1` — script inventory with `state`, `size_bytes`, and `over_size_limit`.
 - `vise.install.v1` — planned or applied install actions and `dry_run` flag.
+- `vise.lookup.v1` — offline dataset search matches (`results`, `total_matches`, `returned`, `datasets_loaded`).
+- `vise.luau-validator.v1` — Luau static validation `passed`, `summary`, `files`, and `diagnostics`.
 
 ---
 
@@ -139,4 +193,4 @@ JSON schemas emitted:
 python scripts/test-vise-manage.py
 ```
 
-The `unittest` suite runs completely offline in isolated temporary directories and validates PE64/ELF64 export inspection, `install` (dry-run, ZIP, `.tar.gz`, directory, `vise.ini` preservation, save-file safety), `doctor` (healthy, broken config/profiles/plugins, `vise.log` warnings/errors, `--json`), `plugins`/`scripts` enable/disable/list, `new-mod` delegation, and path-traversal rejection.
+The `unittest` suite runs completely offline in isolated temporary directories and validates PE64/ELF64 export inspection, `install` (dry-run, ZIP, `.tar.gz`, directory, `vise.ini` preservation, save-file safety), `doctor` (healthy, broken config/profiles/plugins, `vise.log` warnings/errors, `--json`), `plugins`/`scripts` enable/disable/list, `new-mod` delegation & strict Luau template validation, `lookup`, `validate`, and path-traversal rejection.

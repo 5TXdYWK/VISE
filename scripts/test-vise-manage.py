@@ -725,6 +725,180 @@ class ViseManageTests(unittest.TestCase):
             self.assertTrue((cpp_dir / "CMakeLists.txt").is_file())
             self.assertTrue((cpp_dir / "src" / "plugin.cpp").is_file())
 
+    def test_lookup_natives_vehicles_explosions_mods_radio_weapons_and_json(self) -> None:
+        # 1. Native by name
+        res_nat = run_cli("lookup", "PLAYER::GET_PLAYER_PED", "--kind", "native", "--json")
+        self.assertEqual(res_nat.returncode, 0, res_nat.stderr)
+        data_nat = json.loads(res_nat.stdout)
+        self.assertEqual(data_nat["schema"], "vise.lookup.v1")
+        self.assertEqual(data_nat["build"], "1.0.2.1")
+        self.assertGreaterEqual(data_nat["returned"], 1)
+        self.assertEqual(data_nat["results"][0]["name"], "PLAYER::GET_PLAYER_PED")
+        self.assertTrue(data_nat["results"][0]["hash"].startswith("0x"))
+        self.assertTrue(data_nat["results"][0]["rva"].startswith("0x"))
+
+        # 2. Native by 64-bit hex hash (canonical + discovered unnamed native)
+        res_hex = run_cli("lookup", "0x5192505EB68D5FDD", "--kind", "native", "--json")
+        self.assertEqual(res_hex.returncode, 0, res_hex.stderr)
+        data_hex = json.loads(res_hex.stdout)
+        self.assertEqual(data_hex["results"][0]["name"], "AICOVERPOINT::TASK_ENTER_COVER")
+
+        res_disc = run_cli("lookup", "0xF03D6B0B7AB5351B", "--kind", "native", "--json")
+        self.assertEqual(res_disc.returncode, 0, res_disc.stderr)
+        data_disc = json.loads(res_disc.stdout)
+        self.assertEqual(data_disc["results"][0]["name"], "AUDIO::_ADD_BLACKBOARD_DATA_ARRAY")
+        self.assertTrue(data_disc["results"][0].get("discovered_unnamed"))
+
+        # 3. Vehicle lookup
+        res_veh = run_cli("lookup", "bmx", "--kind", "vehicle", "--json")
+        self.assertEqual(res_veh.returncode, 0, res_veh.stderr)
+        data_veh = json.loads(res_veh.stdout)
+        self.assertEqual(data_veh["results"][0]["kind"], "vehicle")
+        self.assertEqual(data_veh["results"][0]["name"], "bmx")
+        self.assertEqual(data_veh["results"][0]["mm3_lo64"], "0x70D54E4D43616BCB")
+        self.assertEqual(data_veh["results"][0]["category"], "bicycles")
+
+        # 4. Explosion tags: ROCKET=38 and FLASHBANG=53
+        res_rocket = run_cli("lookup", "ROCKET", "--kind", "explosion", "--json")
+        self.assertEqual(res_rocket.returncode, 0, res_rocket.stderr)
+        data_rocket = json.loads(res_rocket.stdout)
+        rocket_entry = next(r for r in data_rocket["results"] if r["name"] == "EXP_TAG_ROCKET")
+        self.assertEqual(rocket_entry["id"], 38)
+
+        res_flash = run_cli("lookup", "FLASHBANG", "--kind", "explosion", "--json")
+        self.assertEqual(res_flash.returncode, 0, res_flash.stderr)
+        data_flash = json.loads(res_flash.stdout)
+        flash_entry = next(r for r in data_flash["results"] if r["name"] == "EXP_TAG_FLASHBANG")
+        self.assertEqual(flash_entry["id"], 53)
+
+        # Tabular output sanity check
+        res_tbl = run_cli("lookup", "rocket", "--kind", "explosion")
+        self.assertEqual(res_tbl.returncode, 0, res_tbl.stderr)
+        self.assertIn("EXP_TAG_ROCKET", res_tbl.stdout)
+        self.assertIn("id=38", res_tbl.stdout)
+
+        # 5. Vehicle mod shop item + protagonist PersChar hash
+        res_mod = run_cli("lookup", "NITROUS_BOOST_BASIC", "--kind", "mod", "--json")
+        self.assertEqual(res_mod.returncode, 0, res_mod.stderr)
+        data_mod = json.loads(res_mod.stdout)
+        self.assertEqual(data_mod["results"][0]["name"], "NITROUS_BOOST_BASIC")
+        self.assertEqual(data_mod["results"][0]["hash"], "0x587B20F4")
+        self.assertEqual(data_mod["results"][0]["slot"], "BOOST")
+
+        res_jason = run_cli("lookup", "jason", "--kind", "mod", "--json")
+        self.assertEqual(res_jason.returncode, 0, res_jason.stderr)
+        data_jason = json.loads(res_jason.stdout)
+        jason_entry = next(r for r in data_jason["results"] if r["name"] == "player_jason")
+        self.assertEqual(jason_entry["perschar_hash"], "0x072B3FF4")
+
+        # 6. Radio genre, weapon, and --limit cap
+        res_radio = run_cli("lookup", "Radio_Genre_All", "--kind", "radio", "--json")
+        self.assertEqual(res_radio.returncode, 0, res_radio.stderr)
+        self.assertEqual(json.loads(res_radio.stdout)["results"][0]["index"], 0)
+
+        res_weap = run_cli("lookup", "WEAPON_UNARMED", "--kind", "weapon", "--json")
+        self.assertEqual(res_weap.returncode, 0, res_weap.stderr)
+        self.assertEqual(json.loads(res_weap.stdout)["results"][0]["hash"], "0xA2719263")
+
+        res_lim = run_cli("lookup", "a", "--kind", "vehicle", "--limit", "3", "--json")
+        self.assertEqual(res_lim.returncode, 0, res_lim.stderr)
+        data_lim = json.loads(res_lim.stdout)
+        self.assertEqual(data_lim["returned"], 3)
+        self.assertGreater(data_lim["total_matches"], 3)
+
+    def test_validate_valid_and_invalid_luau_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good_script = root / "good_mod.luau"
+            good_script.write_text(
+                "\n".join(
+                    [
+                        "-- Valid VISE Luau script",
+                        "vise.on_tick(function(_dt: number)",
+                        '    if not vise.native.available() then return end',
+                        '    local _ok, _h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")',
+                        '    local _ok2, _p = pcall(vise.native.call, "PLAYER::GET_PLAYER_PED", "i32->h", 0)',
+                        "end)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res_ok = run_cli("validate", str(good_script), "--strict", "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            ok_data = json.loads(res_ok.stdout)
+            self.assertEqual(ok_data["schema"], "vise.luau-validator.v1")
+            self.assertTrue(ok_data["passed"])
+            self.assertEqual(ok_data["summary"]["errors"], 0)
+            self.assertEqual(ok_data["summary"]["warnings"], 0)
+
+            bad_script = root / "bad_mod.luau"
+            bad_script.write_text(
+                "\n".join(
+                    [
+                        "-- Invalid VISE Luau script",
+                        'vise.native.call("PLAYER::FAKE_NONEXISTENT_NATIVE", "->i32")',
+                        'vise.native.call("0xDEADBEEF12345678", "->i32")',
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res_bad = run_cli("validate", str(bad_script), "--json")
+            self.assertEqual(res_bad.returncode, 1, res_bad.stdout + res_bad.stderr)
+            bad_data = json.loads(res_bad.stdout)
+            self.assertFalse(bad_data["passed"])
+            self.assertGreaterEqual(bad_data["summary"]["errors"], 2)
+
+    def test_new_mod_luau_template_passes_strict_validation_and_wave2_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            luau_dir = Path(tmp) / "strict_luau_mod"
+            res = run_cli(
+                "new-mod",
+                "StrictWaveTwoMod",
+                "--template",
+                "luau",
+                "--out",
+                str(luau_dir),
+                "--author",
+                "Tester",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            luau_file = luau_dir / "strict_wave_two_mod.luau"
+            self.assertTrue(luau_file.is_file())
+            luau_text = luau_file.read_text(encoding="utf-8")
+            for token in ("vise.events", "vise.storage", "vise.input", "vise-manage lookup"):
+                self.assertIn(token, luau_text)
+
+            val = run_cli("validate", str(luau_file), "--strict", "--json")
+            self.assertEqual(val.returncode, 0, val.stdout + val.stderr)
+            val_data = json.loads(val.stdout)
+            self.assertTrue(val_data["passed"])
+            self.assertEqual(val_data["summary"]["errors"], 0)
+            self.assertEqual(val_data["summary"]["warnings"], 0)
+
+            cpp_dir = Path(tmp) / "wave2_cpp_mod"
+            res_cpp = run_cli(
+                "new-mod",
+                "WaveTwoCppMod",
+                "--template",
+                "cpp",
+                "--out",
+                str(cpp_dir),
+                "--author",
+                "Tester",
+            )
+            self.assertEqual(res_cpp.returncode, 0, res_cpp.stdout + res_cpp.stderr)
+            cpp_text = (cpp_dir / "src" / "plugin.cpp").read_text(encoding="utf-8")
+            for helper in (
+                "vise::game::Protagonist",
+                "vise::game::Vehicle",
+                "vise::game::Fire",
+                "vise::game::Audio",
+                "vise::game::Object",
+            ):
+                self.assertIn(helper, cpp_text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
