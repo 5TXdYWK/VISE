@@ -9,8 +9,9 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <dcomp.h>
 #include <dwmapi.h>
-#include <dxgi.h>
+#include <dxgi1_2.h>
 
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
@@ -192,7 +193,8 @@ BOOL CALLBACK enum_game_windows_proc(HWND hwnd, LPARAM lparam) {
     // (e.g. ReVIctory/Vesper helper windows or other in-process overlays).
     const LONG_PTR ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     constexpr LONG_PTR kExcludedExStyles =
-        WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT |
+        WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
     if ((ex_style & kExcludedExStyles) != 0) {
         return TRUE;
     }
@@ -306,8 +308,11 @@ LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
 struct D3D11State {
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
-    IDXGISwapChain* swap_chain = nullptr;
+    IDXGISwapChain1* swap_chain = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
+    IDCompositionDevice* dcomp_device = nullptr;
+    IDCompositionTarget* dcomp_target = nullptr;
+    IDCompositionVisual* dcomp_visual = nullptr;
     UINT width = 0;
     UINT height = 0;
 
@@ -318,67 +323,107 @@ struct D3D11State {
             return false;
         }
 
-        DXGI_SWAP_CHAIN_DESC sd{};
-        sd.BufferCount = 2;
-        sd.BufferDesc.Width = init_w;
-        sd.BufferDesc.Height = init_h;
-        sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        sd.BufferDesc.RefreshRate.Numerator = 60;
-        sd.BufferDesc.RefreshRate.Denominator = 1;
-        sd.Flags = 0;
-        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd.OutputWindow = hwnd;
-        sd.SampleDesc.Count = 1;
-        sd.SampleDesc.Quality = 0;
-        sd.Windowed = TRUE;
-        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-
         const D3D_FEATURE_LEVEL feature_levels[] = {
             D3D_FEATURE_LEVEL_11_0,
             D3D_FEATURE_LEVEL_10_0,
         };
         D3D_FEATURE_LEVEL created_level{};
 
-        HRESULT hr = D3D11CreateDeviceAndSwapChain(
+        constexpr UINT create_flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        HRESULT hr = D3D11CreateDevice(
             nullptr,
             D3D_DRIVER_TYPE_HARDWARE,
             nullptr,
-            0,
+            create_flags,
             feature_levels,
             static_cast<UINT>(sizeof(feature_levels) / sizeof(feature_levels[0])),
             D3D11_SDK_VERSION,
-            &sd,
-            &swap_chain,
             &device,
             &created_level,
             &context);
 
         if (FAILED(hr)) {
-            hr = D3D11CreateDeviceAndSwapChain(
+            hr = D3D11CreateDevice(
                 nullptr,
                 D3D_DRIVER_TYPE_WARP,
                 nullptr,
-                0,
+                create_flags,
                 feature_levels,
                 static_cast<UINT>(sizeof(feature_levels) / sizeof(feature_levels[0])),
                 D3D11_SDK_VERSION,
-                &sd,
-                &swap_chain,
                 &device,
                 &created_level,
                 &context);
         }
 
-        if (FAILED(hr) || !device || !context || !swap_chain) {
+        if (FAILED(hr) || !device || !context) {
             release();
             return false;
         }
 
-        // Prevent DXGI from intercepting Alt+Enter or window-state transitions for our overlay.
-        IDXGIFactory* factory = nullptr;
-        if (SUCCEEDED(swap_chain->GetParent(IID_PPV_ARGS(&factory))) && factory) {
-            factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
-            factory->Release();
+        IDXGIDevice* dxgi_device = nullptr;
+        IDXGIAdapter* dxgi_adapter = nullptr;
+        IDXGIFactory2* dxgi_factory = nullptr;
+
+        hr = device->QueryInterface(IID_PPV_ARGS(&dxgi_device));
+        if (SUCCEEDED(hr) && dxgi_device) {
+            hr = dxgi_device->GetAdapter(&dxgi_adapter);
+        }
+        if (SUCCEEDED(hr) && dxgi_adapter) {
+            hr = dxgi_adapter->GetParent(IID_PPV_ARGS(&dxgi_factory));
+        }
+
+        if (SUCCEEDED(hr) && dxgi_factory) {
+            DXGI_SWAP_CHAIN_DESC1 sd{};
+            sd.Width = init_w;
+            sd.Height = init_h;
+            sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            sd.Stereo = FALSE;
+            sd.SampleDesc.Count = 1;
+            sd.SampleDesc.Quality = 0;
+            sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            sd.BufferCount = 2;
+            sd.Scaling = DXGI_SCALING_STRETCH;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            sd.Flags = 0;
+
+            hr = dxgi_factory->CreateSwapChainForComposition(
+                device, &sd, nullptr, &swap_chain);
+        }
+
+        if (SUCCEEDED(hr) && swap_chain && dxgi_device) {
+            hr = DCompositionCreateDevice(dxgi_device, IID_PPV_ARGS(&dcomp_device));
+        }
+        if (SUCCEEDED(hr) && dcomp_device) {
+            hr = dcomp_device->CreateTargetForHwnd(hwnd, TRUE, &dcomp_target);
+        }
+        if (SUCCEEDED(hr) && dcomp_device) {
+            hr = dcomp_device->CreateVisual(&dcomp_visual);
+        }
+        if (SUCCEEDED(hr) && dcomp_visual && dcomp_target) {
+            hr = dcomp_visual->SetContent(swap_chain);
+            if (SUCCEEDED(hr)) {
+                hr = dcomp_target->SetRoot(dcomp_visual);
+            }
+            if (SUCCEEDED(hr)) {
+                hr = dcomp_device->Commit();
+            }
+        }
+
+        if (dxgi_factory) {
+            dxgi_factory->Release();
+        }
+        if (dxgi_adapter) {
+            dxgi_adapter->Release();
+        }
+        if (dxgi_device) {
+            dxgi_device->Release();
+        }
+
+        if (FAILED(hr) || !swap_chain || !dcomp_device || !dcomp_target || !dcomp_visual) {
+            release();
+            return false;
         }
 
         width = init_w;
@@ -436,6 +481,9 @@ struct D3D11State {
             out_device_lost = is_device_lost_hr(device->GetDeviceRemovedReason());
             return false;
         }
+        if (dcomp_device) {
+            (void)dcomp_device->Commit();
+        }
         return true;
     }
 
@@ -444,6 +492,18 @@ struct D3D11State {
             context->OMSetRenderTargets(0, nullptr, nullptr);
         }
         release_rtv();
+        if (dcomp_visual) {
+            dcomp_visual->Release();
+            dcomp_visual = nullptr;
+        }
+        if (dcomp_target) {
+            dcomp_target->Release();
+            dcomp_target = nullptr;
+        }
+        if (dcomp_device) {
+            dcomp_device->Release();
+            dcomp_device = nullptr;
+        }
         if (swap_chain) {
             swap_chain->Release();
             swap_chain = nullptr;
@@ -546,7 +606,9 @@ void OverlayD3D11::thread_main() {
         return;
     }
 
-    const DWORD ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+    // Use WS_EX_NOREDIRECTIONBITMAP for native DirectComposition per-pixel alpha
+    // (DXGI_ALPHA_MODE_PREMULTIPLIED) with zero opaque GDI backing bitmap.
+    const DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
                            WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
     HWND hwnd = CreateWindowExW(
         ex_style,
@@ -578,11 +640,6 @@ void OverlayD3D11::thread_main() {
         running_.store(false, std::memory_order_release);
         return;
     }
-
-    // Enable per-pixel alpha composition via DWM.
-    SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 255, LWA_ALPHA);
-    const MARGINS margins{-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(hwnd, &margins);
 
     D3D11State d3d{};
     if (!d3d.create(hwnd, 1280, 720) || stop_requested_.load(std::memory_order_acquire)) {

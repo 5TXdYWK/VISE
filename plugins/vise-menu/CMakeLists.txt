@@ -61,6 +61,7 @@ target_link_libraries(vise_menu_asi PRIVATE
     vise::sdk
     vise_menu_imgui
     d3d11
+    dcomp
     dxgi
     dwmapi
     user32
