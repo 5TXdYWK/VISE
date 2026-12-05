@@ -1,14 +1,14 @@
 # Building Mods for VISE
 
-This guide covers writing and testing both **Luau scripts** (`.luau`) with VS Code IntelliSense (`sdk/luau/vise.d.luau`) and **native plugins** (`.asi` on Windows x64 or `.so` on Linux x64 in C++20 or C11) against VISE's public `C ABI 1.1`, invoking any of the **6,829** binary-verified `1.0.2.1` natives via `<vise_natives.hpp>` or `vise.native.*`, building HUD/menu overlays, configuring `vise.ini`, and diagnosing plugin load errors.
+This guide covers writing, validating, and testing both **Luau scripts** (`.luau`) with the VS Code Modder Kit (`sdk/vscode/` + `sdk/luau/vise.d.luau`) and **native plugins** (`.asi` on Windows x64 or `.so` on Linux x64 in C++20 or C11) against VISE's public `C ABI 1.1`, invoking any of the **6,829** binary-audited `1.0.2.1` natives via `<vise_game.hpp>`, `<vise_natives.hpp>`, or `vise.native.*`, avoiding critical **GTA VI `1.0.2.1` Modder Gotchas**, building HUD/menu overlays, configuring `vise.ini`, and diagnosing plugin load or runtime faults.
 
-For deeper specifications, see the [C ABI Specification](abi.md), [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md), [GTA VI Native Catalog Sync (`ragetools/vi-natives`)](ragetools-sync.md), [Linux Compatibility Runner Guide (`LD_PRELOAD`)](linux-runner-guide.md), [Luau Plugin Guide](../plugins/luau/README.md), and [Runner Integration Guide](runner-integration.md).
+For deeper specifications, see the [Getting Started Guide](getting-started.md), [C ABI Specification](abi.md), [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md), [GTA VI `1.0.2.1` ECS & Engine Reference](architecture/gta6-scarlett-ecs-reference.md), [Installer & Diagnostics CLI (`vise-manage`)](installer-cli.md), [Linux Compatibility Runner Guide (`LD_PRELOAD`)](linux-runner-guide.md), and [Luau Plugin Guide](../plugins/luau/README.md).
 
 ---
 
 ## Quick-Start: Generate a Mod in One Command
 
-Scaffold a ready-to-build **C++20**, **strict C11**, or **hot-reloadable Luau** mod with zero external dependencies using [`scripts/create-vise-mod.ps1`](../scripts/create-vise-mod.ps1) (Windows PowerShell 5.1 & 7) or [`scripts/create-vise-mod.sh`](../scripts/create-vise-mod.sh) (Linux / macOS / Git Bash):
+Scaffold a ready-to-build **C++20**, **strict C11**, or **hot-reloadable Luau** mod with zero external dependencies using [`scripts/create-vise-mod.ps1`](../scripts/create-vise-mod.ps1) (Windows PowerShell 5.1 & 7), [`scripts/create-vise-mod.sh`](../scripts/create-vise-mod.sh) (Linux / macOS / Git Bash), or `vise-manage new-mod`:
 
 **Windows (PowerShell):**
 
@@ -35,7 +35,7 @@ Scaffold a ready-to-build **C++20**, **strict C11**, or **hot-reloadable Luau** 
 | :--- | :--- | :--- |
 | `cpp` | `CMakeLists.txt`, `src/plugin.cpp`, `README.md` | C++20 ABI 1.1 plugin using `find_package(VISE 0.1 CONFIG)` or `VISE_ROOT/sdk/include`, compile-time `PLAYER`/`ENTITY`/`CLOCK` natives, offline-safe guard, `/W4 /WX` clean |
 | `c` | `CMakeLists.txt`, `src/plugin.c`, `README.md` | Strict C11 ABI 1.1 plugin using `VISE_PLUGIN_ENTRY`/`VISE_PLUGIN_SHUTDOWN`, `register_tick`, `log`, and `resolve_native_name` |
-| `luau` | `<slug>.luau`, `.luaurc`, `.vscode/settings.json`, `README.md` | Offline-safe starter with `vise.native.available()`, `vise.on_tick`, `vise.input.is_key_down` edge detection, `vise.ui.on_hud` + `vise.ui.on_menu`, and `luau-lsp` pointing to `sdk/luau/vise.d.luau` |
+| `luau` | `<slug>.luau`, `.luaurc`, `.vscode/settings.json`, `README.md` | Offline-safe starter with `vise.native.available()`, `vise.on_tick`, `vise.input` edge detection, `vise.ui.on_hud` + `vise.ui.on_menu`, and `luau-lsp` pointing to `sdk/luau/vise.d.luau` |
 
 Both scaffolders validate the mod name, auto-detect the VISE SDK root (overridable via `-ViseRoot` / `--vise-root`), and refuse to overwrite a non-empty target directory unless `-Force` / `--force` is passed.
 
@@ -43,54 +43,66 @@ Both scaffolders validate the mod name, auto-detect the VISE SDK root (overridab
 
 ## 1. Quickstart with Luau
 
-VISE's first-party Luau runtime (`vise-luau.asi`) runs on the same public C ABI as native `.asi` plugins and lets you iterate on scripts without a C/C++ compiler.
+VISE's first-party Luau `0.748` runtime (`vise-luau.asi` with a **`KERNEL32.dll`-only** static runtime on Windows, and native `libvise-luau.so` on Linux) runs on the public C ABI and lets you hot-reload scripts without a C/C++ compiler.
 
-### VS Code Autocomplete (`luau-lsp` + `sdk/luau/vise.d.luau`)
+### VS Code Modder Kit (`sdk/vscode/` + `sdk/luau/vise.d.luau`)
 
-Install the [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp) extension in VS Code and point it at VISE's generated type definitions in `.vscode/settings.json`:
+1. Install the [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp) extension in VS Code.
+2. Copy [`sdk/vscode/settings.recommended.json`](../sdk/vscode/settings.recommended.json) into `.vscode/settings.json` (sets `*.luau` association, strict diagnostics, inlay hints, and `"luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"]`).
+3. Copy [`sdk/vscode/vise-luau.code-snippets`](../sdk/vscode/vise-luau.code-snippets) and [`sdk/vscode/vise-cpp.code-snippets`](../sdk/vscode/vise-cpp.code-snippets) into `.vscode/` for ready-made VISE Luau and C++20 snippets.
 
-```json
-{
-  "luau-lsp.types.definitionFiles": [
-    "sdk/luau/vise.d.luau"
-  ]
-}
+`sdk/luau/vise.d.luau` provides full hover docs, type checking, and autocomplete for `vise.log`, `vise.on_tick`, `vise.wait`/`WAIT`, `vise.joaat`, `vise.events.*`, `vise.storage.*`, `vise.input.*`, `vise.native.*`, `vise.ui.*`, and high-confidence GTA VI `1.0.2.1` native names (all **6,829** synced natives remain callable by name or `"0x..."` 64-bit hash at runtime).
+
+### Static Luau Script Validator (`validate-luau-scripts.py`)
+
+Before dropping a script into GTA VI, validate it statically against `profiles/natives.1.0.2.1.json` and `docs/ragetools-pr-patches.json`:
+
+```bash
+# Validate all 18 bundled scripts (runs in CI)
+python scripts/validate-luau-scripts.py --strict --check
+
+# Validate a single custom script or directory
+python scripts/validate-luau-scripts.py ./my-luau-mod --strict
 ```
 
-This provides full hover docs, type checking, and autocomplete for `vise.log`, `vise.on_tick`, `vise.wait`, `WAIT`, `vise.joaat`, `vise.native.*`, `vise.input.*`, `vise.ui.*`, and **2,273** high-confidence GTA VI `1.0.2.1` native names across 18 core namespaces (all 6,829 synced natives remain callable by name or `"0x..."` hash at runtime).
+The validator catches unknown/hallucinated 64-bit native hashes, typoed `NAMESPACE::NAME` identifiers (with suggestions), known crash/overflow ABI hazards and NOOP stubs, dead `PLAYER::SET_PLAYER_MODEL` calls, and degree-vs-radian conversion mistakes on `GET_ENTITY_HEADING` / `GET_GAMEPLAY_CAM_ROT`.
 
-### Luau Mod Starter Pack (`scripts/examples/`)
+### 18 Strict-Validated `.luau` Scripts (`scripts/examples/` & `scripts/lib/`)
 
-VISE ships a ready-to-drop starter pack in [`scripts/examples/`](../scripts/examples/) (see [`scripts/examples/README.md`](../scripts/examples/README.md) for the full hotkey matrix):
+VISE ships [`scripts/lib/vise_helpers.luau`](../scripts/lib/vise_helpers.luau) (entity/vehicle/world/input helpers + bit-for-bit MurmurHash3_x64_128 `model_hash64()`) and **17** strict-validated `.luau` example scripts in [`scripts/examples/`](../scripts/examples/) (**18** total strict-validated `.luau` files; see [`scripts/examples/README.md`](../scripts/examples/README.md) for the complete hotkey matrix):
 
 | Script | Highlights |
 | :--- | :--- |
+| [`leonida_tour.luau`](../scripts/examples/leonida_tour.luau) | Guided sightseeing tour across 10 binary-verified `1.0.2.1` Leonida landmarks with collision-streaming ground placement, Auto-Tour slideshow, persistent last-stop memory (`vise.storage`), and `leonida_tour:arrived` broadcasts (`vise.events`) |
+| [`stunt_vehicle_plus.luau`](../scripts/examples/stunt_vehicle_plus.luau) | Rocket Boost, Car Jump vertical impulse, Instant Flip & Full 6-Tyre Repair + Wash, and Siren/Fullbeam Lightshow with `vise.storage` tuning |
+| [`storm_director.luau`](../scripts/examples/storm_director.luau) | Dynamic Vice Coast Hurricane & Ocean Wave Director cycling weather via `SET_CURR_WEATHER_STATE`, Beaufort wave scale (`0`–`12`), lightning flashes, and `leonida_tour:arrived` coastal synergy |
+| [`gravity_sandbox.luau`](../scripts/examples/gravity_sandbox.luau) | Camera-aimed gravity wells (`PED::CREATE_GRAVITY_WELL` using radian `GET_GAMEPLAY_CAM_ROT`), Zero-Gravity float thruster, and Slow-Mo Bullet Time |
+| [`native_inspector.luau`](../scripts/examples/native_inspector.luau) | Live entity/coord/heading (radians + `math.deg`)/64-bit model/protagonist (`Jason`/`Lucia`) inspector with persistent JSON bookmarks (`vise.storage`) and `"inspector:snapshot"` events |
+| [`protagonist_switcher.luau`](../scripts/examples/protagonist_switcher.luau) | Safe synchronous **Path A `Jason <-> Lucia` Switcher** (`PLAYER::_CHANGE_PLAYER_TO_PED`, zero TLS crash risk) with configurable hotkey & `"protagonist:swapped"` events |
+| [`super_powers.luau`](../scripts/examples/super_powers.luau) | Super Jump, Low-Gravity Glide, Velocity Dash, Explosive Punch, and Super Sprint with `vise.storage` persistence and `vise.events` telemetry |
+| [`session_logger_hud.luau`](../scripts/examples/session_logger_hud.luau) | Cross-script `vise.events` telemetry HUD & persistent Favorite Warp Book with compass heading, odometer, and undo warp |
 | [`freecam.luau`](../scripts/examples/freecam.luau) | Smooth 6-DoF cinematic camera with roll, FOV zoom, streaming focus, and teleport-to-camera (`F7`) |
 | [`chaos_guns.luau`](../scripts/examples/chaos_guns.luau) | Weapon effects cycler (**Teleport / Explosion / Lightning Strike Gun**) + color-coded `vise.ui.*` HUD badge (`F9`) |
-| [`world_director.luau`](../scripts/examples/world_director.luau) | Weather, Clock, Slow-Mo, Rain/Wind, Lightning, and City Blackout studio panel + status bar (`F6`/`F8`/`F10`/`F11`) |
+| [`world_director.luau`](../scripts/examples/world_director.luau) | Weather, Clock, Slow-Mo, Rain/Wind, Lightning, and City Blackout studio panel + status bar |
 | [`vehicle_sandbox.luau`](../scripts/examples/vehicle_sandbox.luau) | Smooth Nitro Boost (`Hold E`), Instant Repair & Wash (`F5`), Auto-Flip, and pure-Luau Digital Speedometer HUD |
-| [`vise_trainer.luau`](../scripts/examples/vise_trainer.luau) | All-in-one showcase trainer (Godmode, Never Wanted, Infinite Ammo, Waypoint TP, Vehicle Boost/Repair, Clock, Slow-Mo) |
+| [`ped_companions.luau`](../scripts/examples/ped_companions.luau) | Combat Aura, Peacekeeper (Police Ignore / Friendly), Clear Nearby Threats, hostile radar, and Nearest Road Teleport |
+| [`vise_trainer.luau`](../scripts/examples/vise_trainer.luau) | All-in-one hotkey trainer (Godmode, Never Wanted, Infinite Ammo, Waypoint TP, Vehicle Boost/Repair, Clock, Slow-Mo) |
 | [`custom_hud_example.luau`](../scripts/examples/custom_hud_example.luau) | Custom-styled *Neon Dusk* floating `vise.ui.on_menu` window paired with a screen-space telemetry HUD |
+| [`heartbeat.luau`](../scripts/examples/heartbeat.luau) & [`state_machine.luau`](../scripts/examples/state_machine.luau) | Minimal `WAIT(ms)` coroutine, `dt` accumulator, and multi-handler state-machine references |
 
-Every example runs cleanly in offline hosts (`vise.native.available() == false`) and hot-reloads live when saved in your watched `scripts/` directory.
+Every example runs cleanly in offline hosts (`vise.native.available() == false`), passes `validate-luau-scripts.py --strict --check`, and hot-reloads live when saved in your watched `scripts/` directory.
 
 ### Live Watch Loop with `vise-offline-demo.exe`
 
-Extract the Windows x64 package (or use your local build output) and launch watch mode against a writable script directory:
-
 ```powershell
 New-Item -ItemType Directory -Path '.\my-scripts' -Force | Out-Null
-Copy-Item -LiteralPath '.\scripts\examples\world_director.luau' -Destination '.\my-scripts\world_director.luau'
+Copy-Item -LiteralPath '.\scripts\examples\leonida_tour.luau' -Destination '.\my-scripts\leonida_tour.luau'
 .\bin\vise-offline-demo.exe --watch '.\my-scripts'
 ```
 
-You can also watch [`scripts/examples/heartbeat.luau`](../scripts/examples/heartbeat.luau) or [`scripts/examples/state_machine.luau`](../scripts/examples/state_machine.luau), or pass `.\scripts\examples` directly to verify the entire starter pack.
-
-In watch mode:
-
-- Pressing **Enter** dispatches two `250 ms` host ticks (`500 ms` total host time). Host time does not advance while you edit or sit at the `watch>` prompt.
-- Saving a `.luau` file triggers hot reload once the watcher observes two matching snapshots at least `250 ms` of host time apart.
-- Type `quit` to stop the host cleanly. Watch mode never modifies or deletes your files.
+- Pressing **Enter** dispatches two `250 ms` host ticks (`500 ms` total host time).
+- Saving a `.luau` file triggers hot reload once two matching snapshots are observed at least `250 ms` of host time apart.
+- Type `quit` to stop the host cleanly.
 
 ### Luau Script API
 
@@ -98,48 +110,53 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 
 | Binding | Signature | Behavior |
 | :--- | :--- | :--- |
-| `vise.log` | `vise.log(message)` | Logs an info message to the host console or `vise.log`. Truncated to `256` bytes. |
-| `vise.on_tick` | `vise.on_tick(function(dt) ... end)` | Registers a tick handler during top-level initialization. Handlers run in registration order. |
-| `WAIT` / `vise.wait` | `WAIT(ms)` or `vise.wait(ms)` | Yields the active tick handler for `0` to `60000` ms of positive finite host time. `WAIT(0)` still yields until the next tick. |
-| `vise.joaat` | `vise.joaat(text): number` | Case-insensitive ASCII Jenkins One-At-A-Time hash (unsigned 32-bit), matching `vise::core::joaat`. |
-| `vise.native.available` | `vise.native.available(): boolean` | Returns `true` when the host exposes the `"natives"` capability (ABI 1.1). |
-| `vise.native.resolve` | `vise.native.resolve(name): string?` | Resolves any of the 6,829 canonical native names (e.g. `"PLAYER::PLAYER_PED_ID"`) to an uppercase `"0x%016llX"` hex string, or `nil` if unavailable / not found. |
+| `vise.log` | `vise.log(message)` | Logs an info message to the host console or `vise.log` (truncated to `256` bytes). |
+| `vise.on_tick` | `vise.on_tick(function(dt) ... end)` | Registers a tick handler during top-level init. Handlers run in registration order. |
+| `WAIT` / `vise.wait` | `WAIT(ms)` or `vise.wait(ms)` | Yields the active tick handler for `0` to `60000` ms of positive finite host time. `WAIT(0)` yields until the next tick. |
+| `vise.joaat` | `vise.joaat(text): number` | Case-insensitive ASCII 32-bit Jenkins One-At-A-Time hash, matching `vise::core::joaat`. |
+| `vise.events` | `on(name, fn) -> token`, `off(token) -> bool`, `emit(name, payload?) -> number` | Cross-script pub/sub event bus with isolated value marshaling, recursion-depth caps, and automatic subscription cleanup on hot reload or unload. |
+| `vise.storage` | `get(k)`, `set(k, v)`, `remove(k)`, `clear()`, `keys()` | Sandboxed per-script JSON KV persistence under `<scripts_dir>/.data/<script_stem>.json` with atomic replacement, strict path-traversal rejection, and a `64 KiB` cap. |
+| `vise.input` | `is_key_down(vk)`, `is_down(vk_or_name)`, `just_pressed(vk_or_name)` | Polls held keys or per-script rising-edge presses using numeric VKs (`0..255`) or case-insensitive friendly names (`"F7"`, `"W"`, `"SPACE"`, `"SHIFT"`, `"NUMPAD5"`, etc.); returns `false` on Linux/offline. |
+| `vise.native.available` | `vise.native.available(): boolean` | Returns `true` when the host exposes the ABI 1.1 `"natives"` capability. |
+| `vise.native.resolve` | `vise.native.resolve(name): string?` | Resolves any of the 6,829 canonical native names (e.g. `"PLAYER::PLAYER_PED_ID"`) to an uppercase `"0x%016llX"` hex string, or `nil`. |
 | `vise.native.handle_valid` | `vise.native.handle_valid(handle): boolean` | Returns `true` iff `handle` is a 16-byte raw string with at least one non-zero byte. |
-| `vise.native.call` | `vise.native.call(target, sig, ...)` | Invokes a native on the active script tick by `"0x..."` hex hash or canonical name using compact slot signature `"<args>-><rets>"` (`i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle`, `v3`/`vec3`). Non-`VISE_OK` status raises a contained Luau error catchable with `pcall`. |
-| `vise.native.interface_call` | `vise.native.interface_call(type_id, slot, sig, ...)` | Invokes a typed interface virtual-slot method on the active script tick with the same signature marshaling as `vise.native.call`. |
-| `vise.input.is_key_down` | `vise.input.is_key_down(vk): boolean` | Checks whether Windows virtual key `vk` (e.g. `0x73` for `F4`) is currently held (`false` when unavailable). |
-| `vise.ui.on_menu` / `vise.ui.on_hud` | `vise.ui.on_menu(fn)` / `vise.ui.on_hud(fn)` | Registers overlay menu or always-on screen-space HUD draw callbacks (`draw_rect`, `draw_text`, buttons, checkboxes, sliders — see [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau) and [`custom_hud_example.luau`](../scripts/examples/custom_hud_example.luau)). Never call `vise.native.*` inside UI callbacks; read cached state and queue flags for `vise.on_tick`. |
+| `vise.native.call` | `vise.native.call(target, sig, ...)` | Invokes a native on the active script tick by `"0x..."` hex hash or canonical name using `"<args>-><rets>"` (`i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle`, `v3`/`vec3`). `u64` returns `"0x%016llX"` to preserve full 64-bit precision. Non-`VISE_OK` raises a contained Luau error catchable with `pcall`. |
+| `vise.native.interface_call` | `vise.native.interface_call(type_id, slot, sig, ...)` | Invokes a typed interface virtual-slot method on the active script tick with the same signature marshaling. |
+| `vise.ui.on_menu` / `vise.ui.on_hud` | `vise.ui.on_menu(fn)` / `vise.ui.on_hud(fn)` | Registers overlay menu or always-on screen-space HUD draw callbacks (`window`, `text`, `button`, `checkbox`, `slider_float`, `slider_int`, `draw_rect`, `draw_text`, `draw_line` — see [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau)). Never call `vise.native.*` inside UI callbacks; exchange state/flags with `vise.on_tick`. |
 
-#### Calling Natives & Checking Hotkeys in Luau
+#### Calling Natives, Friendly Input, Storage & Events in Luau
 
-Always gate native calls on `vise.native.available()`, wrap calls in `pcall` inside a tick handler (never at top-level init or inside `vise.ui.*` callbacks), and edge-trigger hotkeys with `vise.input.is_key_down(vk)`:
+Always gate native calls on `vise.native.available()` and wrap them in `pcall` inside `vise.on_tick` (never at top-level init or inside `vise.ui.*` callbacks):
 
 ```lua
-local VK_F4 = 0x73
-local f4_was_down = false
-local model_hash = vise.joaat("adder")
+local last_x = vise.storage.get("last_x")
+if last_x then
+    vise.log("restored previous X bookmark: " .. tostring(last_x))
+end
 
-vise.log("model hash = " .. model_hash)
+vise.events.on("bookmark:dump", function()
+    vise.log("bookmark:dump requested, last_x=" .. tostring(vise.storage.get("last_x")))
+end)
 
 if not vise.native.available() then
     vise.log("natives unavailable on this host; staying idle")
     return
 end
 
-local ped_native = vise.native.resolve("PLAYER::PLAYER_PED_ID")
-
 vise.on_tick(function()
-    local f4_down = vise.input.is_key_down(VK_F4)
-    if f4_down and not f4_was_down and ped_native then
-        local ok, ped = pcall(vise.native.call, ped_native, "->h")
+    if vise.input.just_pressed("F6") then
+        local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
         if ok and vise.native.handle_valid(ped) then
             local ok_pos, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
-            if ok_pos then
-                vise.log("player coords: " .. x .. ", " .. y .. ", " .. z)
+            local ok_h, h_rad = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", ped)
+            if ok_pos and ok_h then
+                local h_deg = (math.deg(h_rad) % 360 + 360) % 360
+                vise.storage.set("last_x", x)
+                vise.events.emit("bookmark:saved", { x = x, y = y, z = z, heading_deg = h_deg })
+                vise.log(string.format("saved: (%.1f, %.1f, %.1f) hdg=%.1f deg", x, y, z, h_deg))
             end
         end
     end
-    f4_was_down = f4_down
 end)
 ```
 
@@ -148,41 +165,16 @@ end)
 - **Looping coroutine (`while true do ... WAIT(ms) ... end`)**: The handler stays yielded across ticks and resumes right after `WAIT(ms)` with its local variables preserved.
 - **Returning handler (no loop)**: When a handler returns normally, its thread is released and it starts fresh on the next tick with that tick's `dt` (in seconds).
 
-Combining a returning `dt` accumulator with a looping `vise.wait(1000)` handler lets you measure exact host time alongside fixed-interval logging (see [`scripts/examples/heartbeat.luau`](../scripts/examples/heartbeat.luau)):
-
-```lua
-local beats = 0
-local ticks = 0
-local elapsed_seconds = 0
-
-vise.log("heartbeat ready: logging every 1000 ms of host time")
-
-vise.on_tick(function()
-    while true do
-        vise.wait(1000)
-        beats += 1
-        vise.log("heartbeat #" .. beats .. " | host_time=" .. elapsed_seconds .. "s | ticks=" .. ticks)
-    end
-end)
-
-vise.on_tick(function(dt)
-    ticks += 1
-    elapsed_seconds += dt
-end)
-```
-
-For an example coordinating two `WAIT(ms)` handlers (a four-phase state machine and a peer watchdog), see [`scripts/examples/state_machine.luau`](../scripts/examples/state_machine.luau).
-
 ### Error Recovery & Last-Good Reload
 
-- **Syntax or initialization errors**: `vise-luau.asi` compiles and initializes each edit inside a candidate VM before committing it. If compilation or top-level init fails, the candidate is discarded, an error is logged, and the previously active VM and its timers continue uninterrupted.
-- **Undo preservation**: If a broken edit is rejected and you restore the exact previously running source, the existing VM and its in-flight timers remain intact without resetting.
-- **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers in the same script keep ticking.
-- **Clean replacement**: A valid edit replaces the script with a fresh interpreter and cancels timers from the previous version. Deleting a `.luau` file (once stable across two snapshots) retires that script and its timers.
+- **Syntax or initialization errors**: Candidate edits compile and initialize inside an isolated VM before committing. On error, the candidate is discarded and the previously running VM and its timers continue uninterrupted.
+- **Undo preservation**: Restoring the exact previously running source after a rejected edit keeps the active VM and its in-flight timers intact without resetting.
+- **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers keep ticking.
+- **Clean replacement**: Valid edits replace the script with a fresh interpreter and automatically clean up prior `vise.events` subscriptions and timers.
 
 ### Sandbox Limits
 
-The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `require`, `loadfile`, `dofile` are unavailable). Safe pure libraries (`math`, `string`, `table`, `bit32`) alongside the read-only `vise` table (`vise.native`, `vise.input`, `vise.ui`), `WAIT`, and `pcall` are exposed.
+The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `require`, `loadfile`, `dofile` are unavailable). Safe pure libraries (`math`, `string`, `table`, `bit32`) alongside the read-only `vise` table, `WAIT`, and `pcall` are exposed.
 
 | Resource | Limit |
 | :--- | :--- |
@@ -192,6 +184,7 @@ The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `r
 | Execution budget | `20,000` VM safepoints per init or handler resume |
 | `WAIT(ms)` / `vise.wait(ms)` range | `0` to `60,000` ms (finite number) |
 | Log budget | `16` buffered messages during init, `16` per tick, `256` bytes max per line |
+| `vise.storage` per-script JSON file | `64 KiB` max under `<scripts_dir>/.data/<script_stem>.json` |
 | Watched directory | Up to `8` direct regular `.luau` files, `64` total directory entries, `250 ms` debounce |
 
 ---
@@ -200,40 +193,37 @@ The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `r
 
 Native plugins communicate with VISE strictly through the versioned C ABI (`sdk/include/vise.h`, currently **ABI 1.1**, strictly backward compatible with ABI 1.0 plugins). No C++ runtime objects, STL types, or exceptions cross the module boundary.
 
-### Fastest Start: Standalone C++20 Template (`examples/cpp-native-mod/`)
+### Complete Standalone C++20 Examples (`examples/`)
 
-The fastest way to start a native C++20 mod is to copy [`examples/cpp-native-mod/`](../examples/cpp-native-mod/) (see [`examples/cpp-native-mod/README.md`](../examples/cpp-native-mod/README.md)). It builds cleanly out of the box against either the repo's `sdk/include` or an installed VISE SDK with `/W4 /WX` (MSVC) and `-Wall -Wextra -Wpedantic -Werror` (Clang/GCC):
+VISE ships **2** complete, standalone C++20 example mods that build cleanly out of the box against either the repository's `sdk/include` or an installed VISE SDK under `/W4 /WX` (MSVC) and `-Wall -Wextra -Wpedantic -Werror` (GCC/Clang):
+
+- [`examples/cpp-native-mod/`](../examples/cpp-native-mod/) ([README](../examples/cpp-native-mod/README.md)) — Minimal ABI 1.1 `.asi`/`.so` template using `<vise_game.hpp>` and `<vise_natives.hpp>` with graceful offline execution and zero static `user32.dll` imports.
+- [`examples/cpp-telemetry-hud/`](../examples/cpp-telemetry-hud/) ([README](../examples/cpp-telemetry-hud/README.md)) — Standalone zero-ImGui C++20 telemetry HUD demonstrating `<vise_game.hpp>`, radian-to-compass conversion (`GET_ENTITY_HEADING`), protagonist detection (`Jason`/`Lucia`), Leonida region classification (`X ∈ [-10156, +4712], Y ∈ [-8574, +10742]`), mutex-guarded tick-to-UI snapshotting (`register_ui`), and standalone C++20 unit tests (`telemetry_math_tests`).
 
 ```powershell
-# Build directly against this repository's sdk/include
-cmake -S examples/cpp-native-mod -B build/cpp-native-mod -G "Visual Studio 17 2022" -A x64
-cmake --build build/cpp-native-mod --config Release
+# Build & test examples/cpp-telemetry-hud directly against in-tree sdk/
+cmake -S examples/cpp-telemetry-hud -B build/telemetry-hud -G "Visual Studio 17 2022" -A x64 -DVISE_SDK_ROOT=sdk
+cmake --build build/telemetry-hud --config Release
+ctest --test-dir build/telemetry-hud -C Release --output-on-failure
 ```
 
-The template demonstrates `vise::Host`, `vise::fill_info`, high-level C++20 wrappers from `<vise_game.hpp>` (built over `<vise_natives.hpp>`), graceful offline execution in `vise-sdk-host.exe`, and zero static `user32.dll` imports.
-
-### Obtaining the SDK
+### Obtaining the SDK & CMake Setup
 
 Choose either option:
-
-1. **From the Windows x64 package ZIP**: Extract `VISE-Offline-Luau-0.1.0-windows-x64.zip`. It contains `include/`, relocatable CMake config files in `lib/cmake/VISE/`, sample projects in `examples/sdk-consumer/`, and `bin/vise-sdk-host.exe`.
+1. **From a Windows x64 package ZIP**: Extract `VISE-Offline-Luau-0.1.0-windows-x64.zip` (contains `include/`, relocatable `lib/cmake/VISE/`, `examples/sdk-consumer/`, and `bin/vise-sdk-host.exe`).
 2. **Header-only install from source**:
+   ```powershell
+   cmake -S . -B build/sdk
+   cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
+   ```
 
-```powershell
-cmake -S . -B build/sdk
-cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
-```
-
-### CMake Project Setup
-
-Point `CMAKE_PREFIX_PATH` at the extracted kit or installed SDK prefix, call `find_package(VISE 0.1 CONFIG REQUIRED)`, and link one of the header-only targets:
-
-- `vise::sdk_cpp` — C++20 headers (`<vise.hpp>`, `<vise_natives.hpp>`, and `<vise_game.hpp>`)
+Link one of the header-only CMake targets (no runtime `.lib` required):
+- `vise::sdk_cpp` — C++20 headers (`<vise.hpp>`, `<vise_natives.hpp>`, `<vise_game.hpp>`)
 - `vise::sdk` — Pure C11 public ABI (`<vise.h>`)
 - `vise::luau_host_api` — Optional Luau cooperating-host header (`<vise_luau.h>`)
 
 > [!NOTE]
-> The CMake package version follows the `0.1` release line (`find_package(VISE 0.1 CONFIG REQUIRED)`), while the binary plugin contract is `C ABI 1.1` (`VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR == 1`). Compiled ABI `1.0` plugins remain compatible on `1.1` hosts. None of these header targets require linking a VISE runtime `.lib`.
+> The CMake package version follows the `0.1` release line (`find_package(VISE 0.1 CONFIG REQUIRED)`), while the binary plugin contract is `C ABI 1.1` (`VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR == 1`). Compiled ABI `1.0` plugins remain compatible on `1.1` hosts.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
@@ -251,23 +241,22 @@ set_target_properties(my_mod PROPERTIES
 )
 ```
 
-For a pure C11 plugin, link `vise::sdk` and require `c_std_11`:
+### High-Level C++20 SDK (`<vise_game.hpp>`)
 
-```cmake
-add_library(my_mod_c MODULE src/plugin.c)
-target_link_libraries(my_mod_c PRIVATE vise::sdk)
-target_compile_features(my_mod_c PRIVATE c_std_11)
-set_target_properties(my_mod_c PROPERTIES PREFIX "" SUFFIX ".asi")
-```
+For most C++20 mods, include [`<vise_game.hpp>`](../sdk/include/vise_game.hpp) instead of packing `vise::NativeCall` cells by hand. It is pure portable C++20 (zero `<Windows.h>` or third-party dependencies, `/W4 /WX` & `-Werror` clean) and encodes verified GTA VI `1.0.2.1` ABI conventions directly into type-safe wrappers:
 
-### High-Level C++20 SDK (`vise_game.hpp`)
-
-For most C++20 mods, include [`<vise_game.hpp>`](../sdk/include/vise_game.hpp) instead of packing `vise::NativeCall` slots by hand. It is a pure portable C++20 header (zero `<Windows.h>` or third-party dependencies, `/W4 /WX` and `-Wall -Wextra -Wpedantic -Werror` clean) providing:
-
-- **Compile-time (`constexpr`) hashes**: `vise::game::model_hash64("tempesta")` (64-bit case-insensitive MurmurHash3_x64_128 low64 for `CModelInfo` vehicle/ped/object keys) and `vise::game::joaat32("extrasunny")` (32-bit case-insensitive JOAAT for weather, weapons, and timecycles).
-- **`vise::game::AlignedVec3`**: `alignas(16)` 4-float stack buffer for native out-pointers that write via aligned SIMD `vmovaps` stores (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, `GET_SHAPE_TEST_RESULT`).
-- **`vise::game::NativeInvoker`**: Type-safe variadic `call<Ret>(hash, args...)`, `try_call<Ret>(...)`, and `invoke_void(...)` over `vise::Host` with automatic 16-byte `NativeHandle`, `Vec3`, scalar, and pointer marshaling.
-- **Verified `1.0.2.1` domain wrappers**: `Player`, `Entity`, `Vehicle`, `World`, `Camera`, and `Weapon` — including explicit `heading_rad()` / `heading_deg()`, `cam_rot_rad()` / `cam_forward()` helpers (GTA VI `1.0.2.1` returns radians for entity heading and gameplay camera rotation).
+- **`constexpr` Hashing**: `vise::game::model_hash64("comet7")` (64-bit case-insensitive MurmurHash3_x64_128 low64 for `CModelInfo`/IPLs/MLOs) and `vise::game::joaat32("NITROUS_BOOST_BASIC")` (32-bit case-insensitive JOAAT for mod items, weapons, radio, weather, timecycles, AnimPostFX).
+- **`vise::game::AlignedVec3`**: `alignas(16)` 4-float buffer for native out-pointers that emit aligned `vmovaps` stores (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, `GET_SHAPE_TEST_RESULT`).
+- **`vise::game::NativeInvoker`**: Variadic `call<Ret>(hash, args...)`, `try_call<Ret>(...)`, and `invoke_void(...)` over `vise::Host` with automatic 16-byte `NativeHandle`, packed 16-byte `Vec3`, scalar, and pointer marshaling.
+- **Verified `1.0.2.1` Domain Wrappers**:
+  - `Protagonist` — `get_character_hash()`, `is_jason()`, `is_lucia()`, `get_partner_ped()`, safe synchronous Path A `change_player_to_ped(...)`, `PersChar` helpers, and bit-30 guarded async Path B `change_player_perschar_async(...)` (automatically refuses `script_res_id` with bit 30 set such as `-1`).
+  - `Player` & `Entity` — Invincibility, health/armor, coords, explicit `heading_rad()` / `heading_deg()`, teleport, and vehicle access.
+  - `Vehicle` — Repair/wash/boost/nitrous plus `1.0.2.1` **Vehicle Mod Shop** (`add_mod_item`, `remove_mod_item`, slot queries).
+  - `Fire` — Exact 7-cell packed-`Vec3` `add_explosion(...)`, 8-cell `add_explosion_with_user_vfx(...)`, 9-cell `add_owned_explosion(...)`, and the binary-verified `ExplosionTag` enum (`Rocket = 38`, `Flashbang = 53`, `BreachingCharge = 58`, `CarElectric = 61`, etc.).
+  - `Audio` — JOAAT32 radio controls (`change_entity_radio_station`, `skip_radio_forward`, `get_player_radio_station_hash`, `get_num_unlocked_radio_stations`, `get_radio_station_hash`, `turn_player_radio_on`/`off`).
+  - `Object` — `create_object(...)` & `create_object_no_offset(...)` (automatically zero-inserting the unread `+0x28` padding slot at cell 5) and `delete_object(handle&)` (automatically using an `alignas(16)` 16-byte handle buffer).
+  - `Graphics` — `animpostfx_play`/`play_timed`/`stop`/`stop_all`/`is_playing` (with verified stack hash constants), `set_nightvision`, `set_thermal_vision`, and JOAAT32 timecycle controls.
+  - `Camera`, `World`, and `Weapon` — Explicit `cam_rot_rad()` / `cam_forward()`, clock/weather/ocean controls, and weapon helpers.
 
 ```cpp
 #include <vise_game.hpp>
@@ -279,101 +268,42 @@ void VISE_CALL on_tick(void* /*user*/, double /*dt_seconds*/)
         return;
 
     const auto player = vise::game::Player::local(inv);
-    const vise::game::World world(inv);
-    const vise::game::Camera cam(inv);
+    const vise::game::Protagonist protag(inv);
+    const vise::game::Fire fire(inv);
+    const vise::game::Audio audio(inv);
+    const vise::game::Object objects(inv);
+    const vise::game::Graphics gfx(inv);
 
-    player.set_invincible(true);
-    world.set_clock_time(18, 30);
-    world.set_weather("extrasunny");
-
-    const float heading_deg = player.heading_deg();
-    const vise::Vec3 look_dir = cam.cam_forward();
-    if (const auto veh = player.current_vehicle(); veh.valid()) {
-        veh.repair();
-        veh.wash();
+    // 1. Safe Path A Jason <-> Lucia check
+    if (protag.is_jason()) {
+        if (const auto partner = protag.get_partner_ped();
+            partner.valid() && protag.is_ped_ready_for_switch(partner)) {
+            // protag.change_player_to_ped(0, partner);
+        }
     }
-    (void)heading_deg;
-    (void)look_dir;
+
+    // 2. Vehicle Mod Shop (1.0.2.1 hash-addressed shop items) + JOAAT32 Radio
+    if (const auto veh = player.current_vehicle(); veh.valid()) {
+        veh.add_mod_item("NITROUS_BOOST_BASIC");
+        veh.repair();
+        audio.turn_entity_radio_on(veh.handle());
+    }
+
+    // 3. Object spawn (auto-zeroes unread +0x28 padding cell) & Graphics PostFX
+    (void)objects;
+    (void)fire; // e.g. fire.add_explosion(pos, vise::game::ExplosionTag::Rocket);
+    (void)gfx;  // e.g. gfx.animpostfx_play(vise::game::Graphics::kPostFxNightVision);
 }
 ```
 
-### Compile-Time GTA VI Natives (`<vise_natives.hpp>`) & `vise::NativeCall`
+### Low-Level `<vise_natives.hpp>` & Pointer Out-Parameters
 
-In ABI 1.1 (`VISE_ABI_MINOR == 1`), include [`<vise_natives.hpp>`](../sdk/include/vise_natives.hpp) alongside `<vise.hpp>` to invoke any of the **6,829** binary-verified `1.0.2.1` natives (synced with `ragetools/vi-natives` across 58 namespaces) without string lookups at runtime:
-
-- `vise_natives.hpp` is header-only (`<cstddef>` and `<cstdint>` only) and compiles warning-free under `/W4 /WX /std:c++20` even after `<Windows.h>`.
-- Every constant lives under `vise::natives::<NAMESPACE>::<NAME>` (e.g., `vise::natives::PLAYER::PLAYER_PED_ID`, `vise::natives::ENTITY::GET_ENTITY_COORDS`, `vise::natives::WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE`).
-- Native calls are strictly restricted to the active script tick — calling `invoke_native` or `invoke_interface` during init, overlay UI dispatch, or shutdown returns `VISE_ERR_UNAVAILABLE`.
+Include [`<vise_natives.hpp>`](../sdk/include/vise_natives.hpp) alongside `<vise.hpp>` for direct compile-time constants across all **6,829** synced `1.0.2.1` natives (`vise::natives::<NAMESPACE>::<NAME>`). Native C++20 plugins can pass `alignas(16)` stack out-pointers as `uint64_t` argument slots:
 
 ```cpp
 #include <vise.hpp>
 #include <vise_natives.hpp>
 
-namespace {
-
-vise::Host g_host(nullptr);
-vise_handle_t g_tick{};
-
-void VISE_CALL on_tick(void* /*user*/, double /*dt_seconds*/)
-{
-    if (!g_host.has_natives())
-        return;
-
-    vise::NativeCall ped_call{};
-    if (g_host.invoke_native(vise::natives::PLAYER::PLAYER_PED_ID, ped_call) != VISE_OK)
-        return;
-
-    const vise::NativeHandle ped = ped_call.return_handle();
-    if (!ped.valid())
-        return;
-
-    vise::NativeCall coords_call{};
-    coords_call.push_handle(ped);
-    coords_call.push_bool(true);
-    if (g_host.invoke_native(vise::natives::ENTITY::GET_ENTITY_COORDS, coords_call) == VISE_OK) {
-        const vise::Vec3 pos = coords_call.return_vec3();
-        if (pos.z > 0.0f)
-            g_host.log(VISE_LOG_INFO, "player above z=0");
-    }
-}
-
-} // namespace
-
-VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
-{
-    const vise::Host api(host);
-    if (const auto status = api.check(); status != VISE_OK)
-        return status;
-    if (g_host)
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (!api.has_capability("script_tick"))
-        return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "native-probe", "0.2.0", "YourName");
-        status != VISE_OK)
-        return status;
-    if (const auto status = api.register_tick(&on_tick, nullptr, &g_tick); status != VISE_OK)
-        return status;
-
-    g_host = api;
-    g_host.log(VISE_LOG_INFO, "native-probe loaded");
-    return VISE_OK;
-}
-
-VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
-{
-    if (g_host.get() != host)
-        return;
-    g_host.unregister_tick(g_tick);
-    g_host = vise::Host(nullptr);
-    g_tick = {};
-}
-```
-
-#### Passing Pointer Out-Parameters in C++20
-
-Unlike sandboxed Luau scripts, native C++20 plugins can pass aligned stack out-pointers as `uint64_t` argument slots for natives such as `WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD`:
-
-```cpp
 alignas(16) vise::Vec3 impact{};
 vise::NativeCall call{};
 call.push_handle(ped);
@@ -384,13 +314,13 @@ if (g_host.invoke_native(vise::natives::WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD
 }
 ```
 
-You can also resolve names dynamically at init with `api.resolve_native_name("PLAYER::PLAYER_PED_ID", &hash)` when you prefer runtime name lookup over compile-time hashes.
+You can also resolve names dynamically at init with `api.resolve_native_name("PLAYER::PLAYER_PED_ID", &hash)`.
 
-### Pure C11 Plugin Entry & Shutdown
+<details>
+<summary><strong>Pure C11 Plugin Entry & Shutdown Example</strong></summary>
 
 ```c
 #include <vise.h>
-
 #include <string.h>
 
 static const vise_host_api_v1 *g_host = NULL;
@@ -451,147 +381,120 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host)
 }
 ```
 
+</details>
+
 #### Lifetime & Contract Rules
 
 - Always call `api.check()` (C++) or `vise_host_compatible(host)` (C) before reading any function pointer on `host`.
-- `info->name`, `info->version`, and `info->author` views must remain valid for the lifetime of the loaded module (string literals are safest). Never return a view with `data == NULL` and `len > 0`.
-- If `vise_plugin_init` returns an error, release any resources you already registered before returning; the host does not call `vise_plugin_shutdown` for a failed init.
-- Inside `vise_plugin_shutdown`, dispatch is paused: you may log and unregister handles, but you cannot register new ticks.
+- `info->name`, `info->version`, and `info->author` views must remain valid for the lifetime of the loaded module (string literals are safest).
+- If `vise_plugin_init` returns an error, release any resources already registered before returning; the host does not call `vise_plugin_shutdown` on failed init.
+- Inside `vise_plugin_shutdown`, you may log and unregister handles, but cannot register new ticks.
 
-### Testing Locally with `vise-sdk-host.exe`
+### Testing Locally (`vise-sdk-host.exe` & Linux `.so`)
 
-Build your `.asi` for Windows x64 and pass its **absolute path** to `vise-sdk-host.exe`:
-
-```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=C:\path\to\VISE-SDK"
-cmake --build build --config Release
-$mod = (Resolve-Path -LiteralPath '.\build\modules\Release\my_mod.asi').Path
-& 'C:\path\to\VISE-SDK\bin\vise-sdk-host.exe' $mod
-```
-
-`vise-sdk-host.exe` loads the module, runs `vise_plugin_init`, dispatches two ticks (`0.125` s and `0.25` s), invokes `vise_plugin_shutdown`, and runs a final verification tick (`0.375` s) to confirm callbacks were cleaned up. On failure it exits non-zero and prints a structured diagnostic on `stderr` prefixed with `VISE SDK host:`.
-
-### Targeting Linux x86_64 Runners (`libvise_core.so` + `.so` Plugins)
-
-VISE's native Linux `LD_PRELOAD` runtime (`libvise_core.so`, built from `adapters/linux_preload/`) loads `.so` plugins using the exact same `<vise.h>` / `<vise.hpp>` / `<vise_natives.hpp>` headers and C ABI `1.1` contract — no source changes are required for portable plugins:
-
-```bash
-# Compile a VISE ABI 1.1 plugin as a Linux shared object
-g++ -std=c++20 -O2 -shared -fPIC -I sdk/include my_plugin.cpp -o plugins/my_plugin.so
-
-# Launch a Linux compatibility runner (e.g. xmem / Linux Vesper) with libvise_core.so
-LD_PRELOAD=./libvise_core.so ./xmem --game /path/to/game_scarlett_master.exe
-```
-
-See the [Linux Compatibility Runner Guide (`LD_PRELOAD`)](linux-runner-guide.md) for `libvise_core.so` build steps, `/proc/self/maps` PE64 discovery, `ms_abi` bridging, environment variables (`VISE_ROOT_DIR`, `VISE_LINUX_DISABLE`, `VISE_LINUX_SKIP_TLS_CHECK`), and troubleshooting.
+- **Windows x64**: Build and run `vise-sdk-host.exe` with the absolute `.asi` path:
+  ```powershell
+  cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_PREFIX_PATH=C:\path\to\VISE-SDK"
+  cmake --build build --config Release
+  $mod = (Resolve-Path -LiteralPath '.\build\modules\Release\my_mod.asi').Path
+  & 'C:\path\to\VISE-SDK\bin\vise-sdk-host.exe' $mod
+  ```
+- **Linux x86_64 (`libvise_core.so`)**: Compile portable ABI 1.1 plugins directly to `.so` with no source changes:
+  ```bash
+  g++ -std=c++20 -O2 -shared -fPIC -I sdk/include my_plugin.cpp -o plugins/my_plugin.so
+  LD_PRELOAD=./libvise_core.so ./xmem --game /path/to/game_scarlett_master.exe
+  ```
+  See the [Linux Compatibility Runner Guide](linux-runner-guide.md) for environment variables and troubleshooting.
 
 ---
 
-## 3. Registering an Overlay Tab (`register_ui`)
+## 3. GTA VI `1.0.2.1` Modder Gotchas (Binary-Verified)
 
-Plugins do **not** hook DXGI or DirectX 12 `Present` directly. Instead, VISE exposes a shared, renderer-neutral UI surface gated by the `"overlay"` capability (alternatively, standalone trainers such as [`plugins/vise-menu/`](../plugins/vise-menu/) can render a separate click-through D3D11 overlay window without hooking DX12 at all):
+GTA VI `1.0.2.1` (`game_scarlett_master.exe`) breaks numerous GTA V assumptions. Every item below was verified by direct x64 disassembly in [`docs/re-deep/`](re-deep/) and [`docs/architecture/gta6-scarlett-ecs-reference.md`](architecture/gta6-scarlett-ecs-reference.md):
+
+### 1. Headings & Camera Rotations Are RADIANS (Not Degrees)
+Unlike GTA V (`0..360°` / `-180..+180°`), GTA VI `1.0.2.1` operates directly in **radians**:
+- `ENTITY::GET_ENTITY_HEADING` (`0x91D0AAF83DCF226A`) returns **`[0, 2π)` radians**.
+- `ENTITY::SET_ENTITY_HEADING`, `CAMERA::GET_GAMEPLAY_CAM_ROT` (`0xA7D6A859FDAD2D4A`), `CAMERA::SET_CAM_ROT`, `CAMERA::GET_CAM_ROT`, and `PED::_CREATE_PED_OUTFIT` (`+0x18`) all take/return **radians**.
+- **Trap**: Multiplying a heading or camera Euler angle by `math.pi / 180` (or `math.rad()`) shrinks angles by ~57x and breaks aiming, freecam, and forward vectors. Use `vise::game::Player::heading_rad()` / `heading_deg()` or `math.deg()` explicitly when displaying degrees. `validate-luau-scripts.py` flags accidental degree-to-radian conversions automatically.
+
+### 2. `PLAYER::SET_PLAYER_MODEL` Writes to a Dead Queue (Zero Consumers)
+- `PLAYER::SET_PLAYER_MODEL` (`0x895CEAF912BFC7FF` @ `0x044FCDC0` -> `0x14451BDA0`) writes into a 16-slot ring buffer at `0x146D31698..0x146D31820` that has **zero readers or tick consumers anywhere in `game_scarlett_master.exe`**. Calling it silently drops requests once full and never changes the player model.
+- Also note: GTA V leftover names `player_zero`..`player_three` belong only to legacy `audSpeech` audio checks — do **not** use them for GTA VI spawning (see [`scarlett-1.0.2.1-assets.md`](re-deep/scarlett-1.0.2.1-assets.md)).
+
+### 3. `PLAYER::CHANGE_PLAYER_PED` Is Event-Only — Use Path A `_CHANGE_PLAYER_TO_PED`
+- `PLAYER::CHANGE_PLAYER_PED` (`0xF4F8302A9720DDC6` @ `0x0445C5A0`) only dispatches script event `0x24A` to `g_EventMgr` — it **never** calls the real swap core (`0x01EBA830`) and never transfers `CPedECS_C33` (`CPedPlayerControlComponent`).
+- **Working swaps** (see [`player-swap-and-mods-1.0.2.1.md`](re-deep/player-swap-and-mods-1.0.2.1.md)):
+  - **Path A (safest, synchronous, zero `scrThread` TLS handle risk)**: `PLAYER::_CHANGE_PLAYER_TO_PED` (`0x0AB768C90340657C`, 6 cells: `playerIdx=0`, `Ped (16B)`, `bKeepTasks=false`, `p3=false`, `p4=false`). Note that `p4` **is** read by `CPlayerSwitchMgr::ChangePlayerToPed` (`0x0284A940`); pass `p4 = false` so post-swap cleanup runs on both peds.
+  - **Path B (async `PersChar` swap when target ped is not yet spawned)**: `PLAYER::_CHANGE_PLAYER_PERSCHAR_ASYNC` (`0xA0A1CFBB9A79C349`) with `player_jason = 0x072B3FF4` or `player_lucia = 0xD058819F`. Must run on a live `scrThread`.
+
+### 4. `scriptResourceId = -1` Crash Trap (Out-of-Bounds Read)
+- Passing `scriptResourceId = -1` (`0xFFFFFFFF`, bit 30 set) to `PLAYER::_CHANGE_PLAYER_PERSCHAR_ASYNC` (or other `0x0192D3C0` async handle wrappers) hits `bt ebx, 0x1e` -> `0x014A2270`, which masks `ecx &= 0x3FFFFFFF` and dereferences `[base + 0x098C4858] + 0x1FFFFFFF8` — an **immediate out-of-bounds crash**.
+- **Rule**: Always pass `scriptResourceId = 0` (never `-1`). `vise::game::Protagonist::change_player_perschar_async` and `vise::game::Object::create_object_no_offset` enforce this guard automatically.
+
+### 5. `OBJECT::CREATE_OBJECT` Unread `+0x28` Padding Slot & 16-Byte `DELETE_OBJECT`
+- Both `OBJECT::CREATE_OBJECT` (`0x62D7F2A8EC299D67`, 10 cells) and `OBJECT::CREATE_OBJECT_NO_OFFSET` (`0xB5D931480F975EE7`, 11 cells) **skip cell 5 (`+0x28`) completely** (see [`interiors-props-timecycles-1.0.2.1.md`](re-deep/interiors-props-timecycles-1.0.2.1.md)). Callers MUST insert a dummy `0` at cell 5, or every trailing argument (`bDynamic`, `bForceToBeObject`, `flags`, `ownerHandle`, `scriptResourceId`) shifts by 8 bytes. `vise::game::Object::create_object*` inserts this `0ULL` slot automatically.
+- `OBJECT::DELETE_OBJECT` (`0x78DD3D9C6CE6EBD9`) takes a pointer to a **16-byte entity handle** and zeroes all 16 bytes via `vmovups [rcx], xmm0`. Passing a 4-byte or 8-byte stack variable corrupts adjacent stack memory; always pass a 16-byte `alignas(16)` `vise::NativeHandle` (or use `vise::game::Object::delete_object`).
+
+### 6. Hash Width & Algorithm Rules (`MM3-64` vs `JOAAT32`)
+Passing a 32-bit JOAAT hash where GTA VI expects a 64-bit `MurmurHash3_x64_128` (low 64 bits, lowercase + `\` -> `/`, seed `0`) fails silently:
+
+| Subsystem / Native Family | Algorithm | Width | Helper |
+| :--- | :--- | :---: | :--- |
+| Vehicles, Peds, Props/Objects (`CModelInfo`, `STREAMING::REQUEST_MODEL`, `OBJECT::CREATE_OBJECT`, `PED::_CREATE_PED_OUTFIT`) | **`MurmurHash3_x64_128` low64** | **64-bit (`u64`)** | `vise::game::model_hash64()` / `vise_helpers.model_hash64()` |
+| IPLs (`STREAMING::*_IPL_HASH`) & MLO Names (`INTERIOR::*`) | **`MurmurHash3_x64_128` low64** | **64-bit (`u64`)** | `vise::game::model_hash64()` |
+| Weapons, Ammo, Vehicle Mod Items & Slots (`NITROUS_BOOST_BASIC`, `TRACKER`, `CHASSIS`), Weather, Radio Stations/Genres, Timecycles, AnimPostFX, Interior Entity Sets, PropSets, `persCharHash` (`player_jason` `0x072B3FF4`, `player_lucia` `0xD058819F`) | **`JOAAT32`** (case-insensitive) | **32-bit (`u32`)** | `vise::game::joaat32()` / `vise.joaat()` |
+
+### 7. Packed 16-Byte `Vector3`, `alignas(16)` Out-Pointers, 7-Cell `ADD_EXPLOSION` & Renumbered `eExplosionTag`
+- **Handles & Vectors**: Entity/Ped/Vehicle handles are **16-byte `scrGuid`** (2 cells), and `Vector3` parameters/returns are **packed 16-byte** `{x, y, z, pad}` (2 cells, not 3 separate floats).
+- **Aligned SIMD Out-Pointers**: Natives like `GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD` and `GET_SHAPE_TEST_RESULT` emit aligned **`vmovaps`** stores to out-pointers — always back them with `alignas(16)` (`vise::game::AlignedVec3`).
+- **`FIRE::ADD_EXPLOSION` (`0x6256DACF8290A709`)**: Takes **7 cells** (`0x38` bytes: 2-cell packed `Vec3 pos`, `i32 explosionTag`, `f32 damageScale`, `BOOL audible`, `BOOL invisible`, `f32 camShake` — no 9th `noDamage` arg).
+- **Renumbered `eExplosionTag`**: GTA VI forked `eExplosionTag` from RDR2 and renumbered tags after `0` (`EXP_TAG_ROCKET = 38`, NOT `4`; `EXP_TAG_FLASHBANG = 53`; `EXP_TAG_BREACHING_CHARGE = 58`; `EXP_TAG_CAR_ELECTRIC = 61` — see [`explosions-radio-weapons-1.0.2.1.md`](re-deep/explosions-radio-weapons-1.0.2.1.md)).
+- **Vehicle Mod Kits**: Unlike GTA V, `VEHICLE::SET_VEHICLE_MOD_KIT(veh, 0)` is a no-op (`0x04A9CD1C` rejects `<= 0` unless `-1` to clear). Call `VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE` directly (4 cells: `Vehicle(16B)`, `u32 modItemHash`, `BOOL p2 = false`).
+
+### 8. Script-Thread TLS & Thread Ownership
+- Gameplay and spawner natives require an active `scrThread` with valid TLS (`gs:[0x58]->[0]+0x1454` and `+0x1478`). Never invoke `vise.native.*` or `invoke_native` from `vise.ui.*` / `register_ui` render callbacks, `vise_plugin_init`, or `vise_plugin_shutdown` — cache state in `on_tick` and exchange flags with the UI thread.
+
+---
+
+## 4. Registering an Overlay Tab (`register_ui`)
+
+Plugins do **not** hook DXGI or DirectX 12 `Present` directly. VISE exposes a shared, renderer-neutral UI surface gated by the `"overlay"` capability (standalone trainers like [`plugins/vise-menu/`](../plugins/vise-menu/) can alternatively render a separate click-through D3D11 overlay window without hooking DX12):
 
 1. Check `api.has_capability("overlay")` during `vise_plugin_init`.
 2. Register your tab callback with `api.register_ui(tab_name, callback, user, &ui_handle)`.
 3. Unregister the handle with `api.unregister_ui(ui_handle)` inside `VISE_PLUGIN_SHUTDOWN`.
 
-```cpp
-#include <vise.hpp>
-
-namespace {
-
-const vise_host_api_v1* g_host = nullptr;
-vise_handle_t g_ui{};
-
-void VISE_CALL on_ui(void* user)
-{
-    vise::Host(static_cast<const vise_host_api_v1*>(user))
-        .log(VISE_LOG_INFO, "my-overlay frame");
-}
-
-} // namespace
-
-VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
-{
-    const vise::Host api(host);
-    if (const auto status = api.check(); status != VISE_OK)
-        return status;
-    if (!info)
-        return VISE_ERR_INVALID_ARG;
-    if (!api.has_capability("overlay"))
-        return VISE_ERR_NOT_SUPPORTED;
-    if (g_host != nullptr)
-        return VISE_ERR_ALREADY_REGISTERED;
-    if (const auto status = vise::fill_info(info, "my-overlay", "0.2.0", "YourName");
-        status != VISE_OK)
-        return status;
-
-    vise_handle_t handle{};
-    if (const auto status = api.register_ui(
-            "My Mod", &on_ui, const_cast<vise_host_api_v1*>(host), &handle);
-        status != VISE_OK)
-        return status;
-
-    g_host = host;
-    g_ui = handle;
-    api.log(VISE_LOG_INFO, "my-overlay loaded");
-    return VISE_OK;
-}
-
-VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
-{
-    if (!host || host != g_host)
-        return;
-
-    const vise::Host api(host);
-    api.unregister_ui(g_ui);
-    g_host = nullptr;
-    g_ui = {};
-}
-```
+See [`examples/cpp-telemetry-hud/src/telemetry_hud.cpp`](../examples/cpp-telemetry-hud/src/telemetry_hud.cpp) for a complete, mutex-guarded `on_tick` -> `on_ui` implementation.
 
 ### Testing in `vise_dx12_fixture`
-
-When building VISE on Windows with `-DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON`, CMake produces `vise_dx12_fixture.exe`, a standalone Win32 + DirectX 12 test host backed by `Dx12OverlayHost` with `"overlay"` enabled.
-
-- **Test your own UI `.asi` plugin** in a visible 640x360 DX12 window (hardware adapter with automatic WARP fallback):
 
 ```powershell
 $mod = (Resolve-Path -LiteralPath '.\build\modules\Release\my_overlay.asi').Path
 .\build\hosts\dx12-fixture\Release\vise_dx12_fixture.exe --frames 60 $mod
 ```
 
-  Omit `--frames 60` to keep the window open until you close it. Each rendered frame dispatches your registered `on_ui` callback, and closing the window (or reaching the frame limit) stops the plugin cleanly.
-
-- **Headless WARP smoke check (`--headless`)**: Running `vise_dx12_fixture.exe --headless` with no custom plugin path runs the built-in `ui-fixture.asi` smoke verification (3 active frames + 1 post-shutdown verification frame on DXGI WARP without requiring a GPU or visible window).
+Run `vise_dx12_fixture.exe --headless` with no arguments for a headless DXGI WARP smoke check.
 
 ---
 
-## 4. Configuring `vise.ini`
+## 5. Configuring `vise.ini`
 
-When running VISE's in-process runtime (`xinput1_4.dll` + `vise_core.dll` on Windows, or `libvise_core.so` on Linux), place an optional `vise.ini` in the VISE root directory next to the core binary.
-
-- If `vise.ini` is absent, VISE starts cleanly with defaults.
-- Supports an optional UTF-8 BOM, an optional `[vise]` section header, and `#` or `;` full-line or inline comments. Maximum file size is `256 KiB`.
-- Keys and section names are ASCII case-insensitive. If `vise.ini` contains an unsupported section, unknown key, or out-of-range value, the core logs a warning to `vise.log` and falls back to defaults.
-
-### Configuration Keys
+Place an optional `vise.ini` in the VISE root directory next to `vise_core.dll` (Windows) or `libvise_core.so` (Linux). If absent, VISE uses safe defaults. Maximum file size is `256 KiB`.
 
 | Key | Default | Valid Values | Purpose |
 | :--- | :--- | :--- | :--- |
-| `tick_hz` | `60` | Integer in `[1, 240]` | Steady-clock host tick frequency (Hz) when running on the fallback worker loop. Dispatched `dt_seconds` is clamped to `[0.001, 0.25]`. |
+| `tick_hz` | `60` | Integer in `[1, 240]` | Steady-clock host tick frequency (Hz) on the fallback worker loop (`dt_seconds` clamped to `[0.001, 0.25]`). |
 | `poll_interval_ms` | `25` | Integer in `[5, 1000]` | Milliseconds between address-space scans (`VirtualQuery` / `/proc/self/maps`) while waiting for a target PE matching `profiles/*.json`. |
 | `log_level` | `info` | `trace`, `debug`, `info`, `warn`, `error` | Minimum severity logged for plugin messages in `vise.log` (core lifecycle messages are always logged). |
-| `enable_luau_watch` | `true` | `true`, `false`, `1`, `0` | Automatically attaches `vise-luau.asi` directory watching to `<root_dir>\<scripts_dir>` if the plugin and folder are present. |
-| `enable_overlay` | `false` | `true`, `false`, `1`, `0` | Opt-in switch for VISE's in-process DX12 Dear ImGui overlay hook (disabled by default for maximum GPU/runner stability; `vise-menu.asi` uses its own click-through D3D11 overlay and works with `enable_overlay = false`). |
+| `enable_luau_watch` | `true` | `true`, `false`, `1`, `0` | Automatically attaches `vise-luau.asi` / `libvise-luau.so` directory watching to `<root_dir>/<scripts_dir>`. |
+| `enable_overlay` | `false` | `true`, `false`, `1`, `0` | Opt-in switch for VISE's in-process DX12 Dear ImGui overlay hook (disabled by default for maximum stability; `vise-menu.asi` uses its own click-through D3D11 overlay and works with `enable_overlay = false`). |
 | `profiles_dir` | `profiles` | Safe relative subdirectory | Directory under `<root_dir>` containing `*.json` build profiles and `natives*.json` catalogs. |
-| `plugins_dir` | `plugins` | Safe relative subdirectory | Directory under `<root_dir>` containing `.asi` (or `.so` on Linux) plugins, loaded in deterministic filename order. |
+| `plugins_dir` | `plugins` | Safe relative subdirectory | Directory under `<root_dir>` containing `.asi` / `.so` plugins, loaded in deterministic filename order. |
 | `scripts_dir` | `scripts` | Safe relative subdirectory | Directory under `<root_dir>` watched for `.luau` scripts when `enable_luau_watch = true`. |
 
 > [!IMPORTANT]
 > Directory keys (`profiles_dir`, `plugins_dir`, `scripts_dir`) must be relative subdirectories under the VISE root. Absolute paths, drive prefixes (`C:`), leading slashes, control characters, and `..` path traversal segments are rejected.
-
-### Example `vise.ini`
 
 ```ini
 [vise]
@@ -607,17 +510,37 @@ scripts_dir = scripts
 
 ---
 
-## 5. Troubleshooting Load Errors
+## 6. Diagnostics, Crash Telemetry & Troubleshooting
 
-Offline hosts (`vise-sdk-host.exe`, `vise-offline-demo.exe`, `vise_dx12_fixture.exe`) and `vise_core.dll` share structured plugin load diagnostics (`hosts/offline_plugin.hpp`).
+Start with [`vise-manage doctor`](installer-cli.md) to check binaries, `vise.ini`, profiles, PE64/ELF64 `vise_plugin_init` exports, script caps, and `vise.log` warnings/errors in one pass:
+
+```powershell
+.\scripts\vise-manage.ps1 doctor --target "F:\gta6\ReVIctory"
+```
+
+### Cross-Platform Plugin Fault Isolation & Crash Telemetry
+
+VISE wraps plugin `init`, `tick`, `ui`, `shutdown`, and native trampolines in a cross-platform fault guard (`core/src/fault_guard.cpp`):
+- **Windows x64**: Structured Exception Handling (SEH) using `KERNEL32.dll`-only APIs (`GetModuleHandleExW`/`GetModuleFileNameW`, zero heap allocations in the filter).
+- **Linux x64**: POSIX signal guard (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`) via `sigaction` + `sigsetjmp` + `dladdr`.
+
+When a plugin crashes, VISE quarantines the faulting plugin without crashing GTA VI and writes an actionable line to `vise.log` containing the exception/signal name, access-violation direction and target address, resolved module basename + RVA offset, and instruction pointer:
+
+```text
+EXCEPTION_ACCESS_VIOLATION (0xC0000005) reading 0x0000000000000000 at my_mod.asi+0x12A0 (ip=0x00007FF...)
+```
+
+Match the reported `+0xRVA` directly against your plugin's `.pdb` / `.map` or `objdump` disassembly to pinpoint the exact faulting instruction.
+
+### Common Plugin Load Diagnostics
 
 | Diagnostic Pattern | Cause | Fix |
 | :--- | :--- | :--- |
-| `missing required export 'vise_plugin_init' (export it with VISE_PLUGIN_ENTRY and C linkage)` | The `.asi` does not export an unmangled `vise_plugin_init` symbol. | Define the entry point using `VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)` so it gets `extern "C"` and `__declspec(dllexport)`. |
-| `declared incompatible ABI X.Y (host ABI is 1.1; ABI major version must match 1)` | Plugin filled `info->abi_major` with a different major version than the host (`VISE_ABI_MAJOR == 1`). | Rebuild the plugin against headers matching the host's `VISE_ABI_MAJOR` and use `VISE_ABI_MAJOR` (or `vise::fill_info`). |
-| `declared incompatible ABI 1.Y (host ABI is 1.1; plugin requires host ABI minor >= Y)` | Plugin requires a newer ABI minor than the host implements. | Upgrade the host, or compile against an older ABI minor header and gate optional features behind `query_capability` / `has_capability`. |
-| `rejected host ABI 1.1 (...; vise_plugin_init returned abi_mismatch)` | Your plugin returned `VISE_ERR_ABI_MISMATCH` from `vise_plugin_init` (for example from `api.check()` or `vise_host_compatible()`). | Verify your plugin is built against the right SDK headers and checks `host->abi_major == VISE_ABI_MAJOR`, `host->abi_minor >= VISE_ABI_MINOR`, and `host->size >= sizeof(vise_host_api_v1)`. |
-| `declared incompatible vise_plugin_info_v1 size N ... (host requires at least M bytes for ABI 1.1)` | `info->size` was left as `0` or set smaller than `sizeof(vise_plugin_info_v1)`. | Populate `info` using `vise::fill_info(...)` in C++20, or set `info->size = sizeof(*info)` explicitly in C11. |
-| `returned invalid metadata in vise_plugin_info_v1 (non-empty string view with null pointer)` | One of `info->name`, `info->version`, or `info->author` has `data == NULL` while `len > 0`. | Pass valid static strings (or `{NULL, 0}` for empty fields) with accurate lengths. |
-| `failed to load plugin module '...' (Windows error ...)` | `LoadLibraryExW` failed (architecture mismatch, missing DLL dependency, or bad path). | Confirm you compiled for **x64** (not Win32/x86), ensure runtime dependencies are present (or link `/MT` for standalone distribution), and pass an absolute path to `vise-sdk-host.exe`. |
-| `initialization failed (vise_plugin_init returned <status>)` | `vise_plugin_init` returned a non-`VISE_OK` status (such as `not_supported` when `"overlay"` or `"script_tick"` is unavailable). | Check which capability the host exposes (for example, `vise-sdk-host.exe` does not enable `"overlay"`; use `vise_dx12_fixture.exe` for UI plugins) and verify your init error paths. |
+| `missing required export 'vise_plugin_init' (export it with VISE_PLUGIN_ENTRY and C linkage)` | Module does not export an unmangled `vise_plugin_init`. | Define the entry point with `VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)`. |
+| `declared incompatible ABI X.Y (host ABI is 1.1; ABI major version must match 1)` | `info->abi_major` does not match `VISE_ABI_MAJOR` (`1`). | Rebuild against matching SDK headers and use `vise::fill_info` / `VISE_ABI_MAJOR`. |
+| `declared incompatible ABI 1.Y (host ABI is 1.1; plugin requires host ABI minor >= Y)` | Plugin requires a newer ABI minor than the host implements. | Upgrade the host, or compile against an older ABI minor header and gate optional features with `has_capability`. |
+| `rejected host ABI 1.1 (...; vise_plugin_init returned abi_mismatch)` | Plugin returned `VISE_ERR_ABI_MISMATCH` from init. | Verify `api.check()` / `vise_host_compatible()` against the headers you compiled with. |
+| `declared incompatible vise_plugin_info_v1 size N ...` | `info->size` left `0` or smaller than `sizeof(vise_plugin_info_v1)`. | Use `vise::fill_info(...)` in C++20 or set `info->size = sizeof(*info)` in C11. |
+| `returned invalid metadata in vise_plugin_info_v1` | Non-empty string view with `data == NULL`. | Pass valid static strings (or `{NULL, 0}` for empty fields). |
+| `failed to load plugin module '...' (Windows error ...)` | Architecture mismatch, missing DLL dependency, or bad path. | Compile for **x64** (not x86), link `/MT` for standalone distribution, and pass an absolute path to `vise-sdk-host.exe`. |
+| `initialization failed (vise_plugin_init returned <status>)` | `vise_plugin_init` returned a non-`VISE_OK` status (e.g. `not_supported` when `"overlay"` is unavailable). | Check which capabilities the host exposes (`vise-sdk-host.exe` does not enable `"overlay"`; use `vise_dx12_fixture.exe` for UI plugins). |
