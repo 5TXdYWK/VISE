@@ -1,22 +1,24 @@
 #include "directory_watch.hpp"
 
-#include <vise_luau.h>
-
-#include <array>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <utility>
+#include <vector>
 
 namespace vise::luau {
 
 namespace {
 constexpr double poll_seconds = 0.25;
-constexpr std::size_t directory_limit = 64;
-constexpr std::size_t script_limit = 8;
+constexpr std::size_t min_directory_limit = 64;
 }
 
-DirectoryWatch::DirectoryWatch(std::filesystem::path directory)
-    : directory_(std::move(directory))
+DirectoryWatch::DirectoryWatch(std::filesystem::path directory, std::size_t max_scripts,
+                               std::size_t max_source_bytes)
+    : directory_(std::move(directory)),
+      max_scripts_(std::clamp(max_scripts, min_max_scripts, upper_max_scripts)),
+      max_source_bytes_(
+          std::clamp(max_source_bytes, min_max_source_bytes, upper_max_source_bytes))
 {
 }
 
@@ -29,7 +31,8 @@ std::optional<DirectoryWatch::Sources> DirectoryWatch::read_sources() const
     std::filesystem::directory_iterator it(directory_, error), end;
     Sources sources;
     std::size_t scanned = 0;
-    std::array<char, VISE_LUAU_MAX_SOURCE_BYTES + 1> contents;
+    const std::size_t directory_limit = std::max(min_directory_limit, max_scripts_ * 4u);
+    std::vector<char> contents(max_source_bytes_ + 1u);
     for (; !error && it != end; it.increment(error)) {
         if (++scanned > directory_limit)
             return std::nullopt;
@@ -48,9 +51,9 @@ std::optional<DirectoryWatch::Sources> DirectoryWatch::read_sources() const
         file.read(contents.data(), static_cast<std::streamsize>(contents.size()));
         if (file.bad())
             return std::nullopt;
-        if (!file.eof() || file.gcount() > static_cast<std::streamsize>(VISE_LUAU_MAX_SOURCE_BYTES))
+        if (!file.eof() || file.gcount() > static_cast<std::streamsize>(max_source_bytes_))
             continue;
-        if (sources.size() == script_limit)
+        if (sources.size() == max_scripts_)
             return std::nullopt;
 
         sources.emplace(path.filename().u8string(),

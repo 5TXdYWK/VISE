@@ -38,6 +38,7 @@ endforeach()
 add_library(vise_luau_plugin SHARED
     src/plugin.cpp
     src/directory_watch.cpp
+    src/luau_config.cpp
     src/storage.cpp
     src/input_keys.cpp
 )
@@ -84,6 +85,7 @@ constexpr auto luau_examples_dir = u8R"vise(@PROJECT_SOURCE_DIR@/scripts/example
 
     add_executable(vise_luau_ecosystem_tests
         tests/luau_ecosystem_tests.cpp
+        src/luau_config.cpp
         src/storage.cpp
         src/input_keys.cpp
     )
@@ -106,7 +108,7 @@ constexpr auto luau_examples_dir = u8R"vise(@PROJECT_SOURCE_DIR@/scripts/example
         target_compile_options(vise_luau_ecosystem_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
-    foreach(_eco_scenario IN ITEMS unit events storage input diagnostics showcases timers_hashes)
+    foreach(_eco_scenario IN ITEMS unit events storage input diagnostics showcases timers_hashes require_and_config)
         add_test(
             NAME vise.offline.luau_ecosystem_${_eco_scenario}
             COMMAND vise_luau_ecosystem_tests ${_eco_scenario}

@@ -1066,5 +1066,82 @@ class ViseManageTests(unittest.TestCase):
             self.assertEqual(res_sdis2.returncode, 2)
             self.assertIn("already disabled", res_sdis2.stderr.lower())
 
+    def test_new_mod_with_vscode_installs_modder_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mod_dir = Path(tmp) / "vscode_kit_mod"
+            res = run_cli(
+                "new-mod",
+                "VsCodeKitMod",
+                "--template",
+                "luau",
+                "--out",
+                str(mod_dir),
+                "--author",
+                "Tester",
+                "--with-vscode",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            vscode_dir = mod_dir / ".vscode"
+            self.assertTrue(vscode_dir.is_dir())
+
+            tasks_path = vscode_dir / "tasks.json"
+            schema_path = vscode_dir / "vise.ini.schema.json"
+            luau_snip = vscode_dir / "vise-luau.code-snippets"
+            cpp_snip = vscode_dir / "vise-cpp.code-snippets"
+            settings_path = vscode_dir / "settings.json"
+
+            for path in (tasks_path, schema_path, luau_snip, cpp_snip, settings_path):
+                self.assertTrue(path.is_file(), f"Missing VS Code kit file: {path}")
+
+            tasks_doc = json.loads(tasks_path.read_text(encoding="utf-8"))
+            self.assertEqual(tasks_doc.get("version"), "2.0.0")
+            labels = [t.get("label", "") for t in tasks_doc.get("tasks", [])]
+            self.assertTrue(any("Validate" in lbl for lbl in labels), labels)
+            self.assertTrue(any("Offline Luau Demo" in lbl for lbl in labels), labels)
+
+            schema_doc = json.loads(schema_path.read_text(encoding="utf-8"))
+            vise_props = schema_doc["properties"]["vise"]["properties"]
+            for key in ("tick_hz", "max_scripts", "max_source_bytes", "max_storage_bytes"):
+                self.assertIn(key, vise_props)
+
+    def test_vise_ini_luau_limits_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # Valid configurable Luau limits pass doctor cleanly.
+            (target / "vise.ini").write_text(
+                "[vise]\n"
+                "tick_hz = 60\n"
+                "enable_luau_watch = true\n"
+                "enable_overlay = false\n"
+                "max_scripts = 16\n"
+                "max_source_bytes = 131072\n"
+                "max_storage_bytes = 262144\n",
+                encoding="utf-8",
+            )
+            res_ok = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            doc_ok = json.loads(res_ok.stdout)
+            checks_ok = {c["id"]: c for c in doc_ok["checks"]}
+            self.assertEqual(checks_ok["config.vise_ini"]["status"], "ok")
+
+            # Out-of-range limit fails doctor config check.
+            (target / "vise.ini").write_text(
+                "[vise]\nmax_scripts = 999\n",
+                encoding="utf-8",
+            )
+            res_bad = run_cli("doctor", "--target", str(target), "--json")
+            self.assertNotEqual(res_bad.returncode, 0)
+            doc_bad = json.loads(res_bad.stdout)
+            checks_bad = {c["id"]: c for c in doc_bad["checks"]}
+            self.assertEqual(checks_bad["config.vise_ini"]["status"], "error")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

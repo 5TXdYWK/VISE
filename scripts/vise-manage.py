@@ -47,6 +47,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "profiles_dir": "profiles",
     "plugins_dir": "plugins",
     "scripts_dir": "scripts",
+    "max_scripts": 8,
+    "max_source_bytes": 64 * 1024,
+    "max_storage_bytes": 64 * 1024,
 }
 
 VALID_LOG_LEVELS = frozenset({"trace", "debug", "info", "warn", "error"})
@@ -271,6 +274,20 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
                 result.errors.append(f"line {line_no}: {key} must be a safe relative subdirectory")
             else:
                 result.config[key] = value
+        elif key == "max_scripts":
+            if not value.isdigit() or not (1 <= int(value) <= 64):
+                result.ok = False
+                result.errors.append(f"line {line_no}: max_scripts must be an integer in [1, 64]")
+            else:
+                result.config["max_scripts"] = int(value)
+        elif key in ("max_source_bytes", "max_storage_bytes"):
+            if not value.isdigit() or not (4096 <= int(value) <= 1048576):
+                result.ok = False
+                result.errors.append(
+                    f"line {line_no}: {key} must be an integer in [4096, 1048576]"
+                )
+            else:
+                result.config[key] = int(value)
         else:
             result.ok = False
             result.errors.append(f"line {line_no}: unknown key '{raw_key}'")
@@ -3044,6 +3061,46 @@ def cmd_validate(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _install_vscode_kit(out_dir: Path, vise_root: Optional[str]) -> List[str]:
+    """Copy the VISE VS Code Modder Kit from sdk/vscode/ into <out_dir>/.vscode/."""
+    candidates: List[Path] = []
+    if vise_root:
+        candidates.append(Path(vise_root) / "sdk" / "vscode")
+    candidates.append(Path(__file__).resolve().parent.parent / "sdk" / "vscode")
+
+    kit_src: Optional[Path] = None
+    for cand in candidates:
+        if cand.is_dir():
+            kit_src = cand
+            break
+    if kit_src is None:
+        raise CliError("VS Code Modder Kit directory 'sdk/vscode' not found.")
+
+    vscode_dir = out_dir / ".vscode"
+    vscode_dir.mkdir(parents=True, exist_ok=True)
+
+    copied: List[str] = []
+    for filename in (
+        "tasks.json",
+        "vise.ini.schema.json",
+        "vise-luau.code-snippets",
+        "vise-cpp.code-snippets",
+    ):
+        src_file = kit_src / filename
+        if src_file.is_file():
+            dst_file = vscode_dir / filename
+            shutil.copy2(src_file, dst_file)
+            copied.append(str(dst_file))
+
+    recommended_settings = kit_src / "settings.recommended.json"
+    target_settings = vscode_dir / "settings.json"
+    if recommended_settings.is_file() and not target_settings.exists():
+        shutil.copy2(recommended_settings, target_settings)
+        copied.append(str(target_settings))
+
+    return copied
+
+
 def cmd_new_mod(args: argparse.Namespace) -> int:
     scripts_root = Path(__file__).resolve().parent
     ps1 = scripts_root / "create-vise-mod.ps1"
@@ -3099,7 +3156,11 @@ def cmd_new_mod(args: argparse.Namespace) -> int:
             cmd.append("--force")
 
     proc = subprocess.run(cmd, check=False)
-    return int(proc.returncode)
+    rc = int(proc.returncode)
+    if rc == 0 and getattr(args, "with_vscode", False):
+        copied = _install_vscode_kit(Path(args.out), args.vise_root)
+        print(f"Installed VS Code Modder Kit ({len(copied)} file(s)) into '{Path(args.out) / '.vscode'}'.")
+    return rc
 
 
 # ---------------------------------------------------------------------------
@@ -3201,6 +3262,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_new.add_argument("--out", "--out-dir", dest="out", required=True, help="Output directory.")
     p_new.add_argument("--author", default=None, help="Author name embedded in plugin metadata.")
     p_new.add_argument("--vise-root", default=None, help="Optional path to VISE repository or SDK root.")
+    p_new.add_argument(
+        "--with-vscode",
+        action="store_true",
+        help="Copy the VISE VS Code Modder Kit (tasks, vise.ini schema, snippets, settings) into .vscode/.",
+    )
     p_new.add_argument("--force", action="store_true", help="Allow writing into a non-empty directory.")
     p_new.set_defaults(func=cmd_new_mod)
 

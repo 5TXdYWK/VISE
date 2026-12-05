@@ -70,10 +70,13 @@ bool is_valid_storage_key(std::string_view key) noexcept;
 class ScriptStorage {
 public:
     ScriptStorage() = default;
-    explicit ScriptStorage(std::filesystem::path file_path);
+    explicit ScriptStorage(std::filesystem::path file_path,
+                           std::size_t max_bytes = max_storage_bytes);
 
     const std::filesystem::path& file_path() const noexcept { return file_path_; }
     bool disk_backed() const noexcept { return !file_path_.empty(); }
+    std::size_t max_bytes() const noexcept { return max_bytes_; }
+    void set_max_bytes(std::size_t max_bytes) noexcept;
 
     // Loads entries from file_path_ if present on disk. Returns true if missing or valid JSON;
     // returns false (and leaves store empty) if the existing file is corrupt, symlinked, or oversized.
@@ -90,6 +93,7 @@ private:
     bool persist_locked(const DataObject& candidate) noexcept;
 
     std::filesystem::path file_path_;
+    std::size_t max_bytes_ = max_storage_bytes;
     DataObject entries_;
 };
 

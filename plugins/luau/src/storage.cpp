@@ -639,9 +639,15 @@ std::optional<std::filesystem::path> resolve_storage_path(
     }
 }
 
-ScriptStorage::ScriptStorage(std::filesystem::path file_path)
-    : file_path_(std::move(file_path))
+ScriptStorage::ScriptStorage(std::filesystem::path file_path, std::size_t max_bytes)
+    : file_path_(std::move(file_path)),
+      max_bytes_(std::clamp(max_bytes, std::size_t{4u * 1024u}, std::size_t{1024u * 1024u}))
 {
+}
+
+void ScriptStorage::set_max_bytes(std::size_t max_bytes) noexcept
+{
+    max_bytes_ = std::clamp(max_bytes, std::size_t{4u * 1024u}, std::size_t{1024u * 1024u});
 }
 
 bool ScriptStorage::load() noexcept
@@ -659,7 +665,7 @@ bool ScriptStorage::load() noexcept
             return false;
 
         const auto file_size = std::filesystem::file_size(file_path_, ec);
-        if (ec || file_size > max_storage_bytes)
+        if (ec || file_size > max_bytes_)
             return false;
         if (file_size == 0u)
             return true;
@@ -673,7 +679,7 @@ bool ScriptStorage::load() noexcept
             return false;
 
         DataValue parsed;
-        if (!parse_json(contents, parsed, max_storage_bytes))
+        if (!parse_json(contents, parsed, max_bytes_))
             return false;
         if (!parsed.is_object())
             return false;
@@ -711,7 +717,7 @@ const DataValue* ScriptStorage::get(std::string_view key) const noexcept
 bool ScriptStorage::persist_locked(const DataObject& candidate) noexcept
 {
     std::string serialized;
-    if (!serialize_json(DataValue(candidate), serialized, max_storage_bytes))
+    if (!serialize_json(DataValue(candidate), serialized, max_bytes_))
         return false;
 
     if (file_path_.empty())

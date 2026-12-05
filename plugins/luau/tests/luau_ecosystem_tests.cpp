@@ -3,6 +3,7 @@
 #include <vise_luau.h>
 
 #include "../src/input_keys.hpp"
+#include "../src/luau_config.hpp"
 #include "../src/storage.hpp"
 #include "../../../hosts/offline_plugin.hpp"
 #include "luau_ecosystem_config.hpp"
@@ -2372,6 +2373,214 @@ bool timers_and_hashes()
     return true;
 }
 
+bool require_and_config_limits()
+{
+    // 1. Unit tests: vise.ini limit parsing and safe clamping.
+    {
+        const auto defaults = vise::luau::parse_luau_limits_from_ini("");
+        CHECK(defaults.max_scripts == vise::luau::default_max_scripts);
+        CHECK(defaults.max_source_bytes == vise::luau::default_max_source_bytes);
+        CHECK(defaults.max_storage_bytes == vise::luau::default_max_storage_bytes);
+
+        const auto valid = vise::luau::parse_luau_limits_from_ini(
+            "[vise]\n"
+            "tick_hz = 60\n"
+            "max_scripts = 24\n"
+            "max_source_bytes = 131072\n"
+            "max_storage_bytes = 262144\n");
+        CHECK(valid.max_scripts == 24u);
+        CHECK(valid.max_source_bytes == 131072u);
+        CHECK(valid.max_storage_bytes == 262144u);
+
+        // Below minimum -> clamped up to safe floor.
+        const auto too_small = vise::luau::parse_luau_limits_from_ini(
+            "[luau]\n"
+            "max_scripts = 0\n"
+            "max_source_bytes = 12\n"
+            "max_storage_bytes = 0\n");
+        CHECK(too_small.max_scripts == vise::luau::min_max_scripts);
+        CHECK(too_small.max_source_bytes == vise::luau::min_max_source_bytes);
+        CHECK(too_small.max_storage_bytes == vise::luau::min_max_storage_bytes);
+
+        // Above maximum / integer overflow -> clamped to safe upper bound (cannot OOM).
+        const auto too_large = vise::luau::parse_luau_limits_from_ini(
+            "[vise]\n"
+            "max_scripts = 999999\n"
+            "max_source_bytes = 999999999999999999999999999\n"
+            "max_storage_bytes = 500000000\n");
+        CHECK(too_large.max_scripts == vise::luau::upper_max_scripts);
+        CHECK(too_large.max_source_bytes == vise::luau::upper_max_source_bytes);
+        CHECK(too_large.max_storage_bytes == vise::luau::upper_max_storage_bytes);
+
+        // Malformed / negative values ignored safely (retain defaults).
+        const auto garbage = vise::luau::parse_luau_limits_from_ini(
+            "[vise]\n"
+            "max_scripts = -5\n"
+            "max_source_bytes = abc\n"
+            "max_storage_bytes = 12.5\n");
+        CHECK(garbage == defaults);
+    }
+
+    // 2. Unit tests: resolve_module_path strict sandboxing.
+    {
+        TempDir dir("unit-mod-resolve");
+        CHECK(!dir.path.empty());
+        std::error_code ec;
+        CHECK(std::filesystem::create_directories(dir.path / "lib" / "sub", ec) && !ec);
+        CHECK(dir.write("lib/math_helpers.luau", "return { pi = 3 }\n"));
+        CHECK(dir.write("lib/sub/util.luau", "return { ok = true }\n"));
+        CHECK(dir.write("outside.luau", "return {}\n"));
+
+        const auto ok_flat = vise::luau::resolve_module_path(dir.path, "math_helpers");
+        CHECK(ok_flat.has_value());
+        CHECK(ok_flat->filename() == "math_helpers.luau");
+
+        const auto ok_nested = vise::luau::resolve_module_path(dir.path, "sub/util");
+        CHECK(ok_nested.has_value());
+        CHECK(ok_nested->filename() == "util.luau");
+
+        CHECK(!vise::luau::resolve_module_path(dir.path, "").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "missing").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "..").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "../outside").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "sub/../../outside").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "/etc/passwd").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "sub/").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "sub//util").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "sub\\util").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "C:math_helpers").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, ".hidden").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "sub/.hidden").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "trailing.").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "CON").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "nul").has_value());
+        CHECK(!vise::luau::resolve_module_path(dir.path, "COM1").has_value());
+        const std::string with_nul("math\0helpers", 12);
+        CHECK(!vise::luau::resolve_module_path(dir.path, with_nul).has_value());
+    }
+
+    // 3. Integration tests: require() loading, caching, traversal rejection, circular guard, size cap.
+    {
+        TempDir root("require-integration");
+        CHECK(!root.path.empty());
+        const auto scripts_dir = root.path / "scripts";
+        std::error_code ec;
+        CHECK(std::filesystem::create_directories(scripts_dir / "lib" / "nested", ec) && !ec);
+
+        // Configure small 4 KiB source and storage limits via parent vise.ini.
+        CHECK(root.write("vise.ini",
+                         "[vise]\n"
+                         "max_scripts = 10\n"
+                         "max_source_bytes = 4096\n"
+                         "max_storage_bytes = 4096\n"));
+
+        // Counter module to verify per-VM caching (init runs once).
+        {
+            std::ofstream out(scripts_dir / "lib" / "counter.luau", std::ios::binary | std::ios::trunc);
+            out << "local M = { loads = 1, value = 41 }\n"
+                   "function M.bump() M.value += 1 return M.value end\n"
+                   "return M\n";
+            CHECK(!!out);
+        }
+        // Nested module.
+        {
+            std::ofstream out(scripts_dir / "lib" / "nested" / "calc.luau",
+                              std::ios::binary | std::ios::trunc);
+            out << "local c = require(\"counter\")\n"
+                   "return { doubled = function(x: number): number return x * 2 + c.loads end }\n";
+            CHECK(!!out);
+        }
+        // Circular modules a -> b -> a.
+        {
+            std::ofstream out(scripts_dir / "lib" / "cyc_a.luau", std::ios::binary | std::ios::trunc);
+            out << "local b = require(\"cyc_b\")\nreturn { b = b }\n";
+            CHECK(!!out);
+        }
+        {
+            std::ofstream out(scripts_dir / "lib" / "cyc_b.luau", std::ios::binary | std::ios::trunc);
+            out << "local a = require(\"cyc_a\")\nreturn { a = a }\n";
+            CHECK(!!out);
+        }
+        // Oversized module (> 4096 bytes configured in vise.ini).
+        {
+            std::ofstream out(scripts_dir / "lib" / "huge.luau", std::ios::binary | std::ios::trunc);
+            out << "-- " << std::string(5000, 'x') << "\nreturn {}\n";
+            CHECK(!!out);
+        }
+        // Outside file that path traversal must never reach.
+        CHECK(root.write("secret.luau", "return { leaked = true }\n"));
+
+        // Main script exercising require(), caching, traversal, circular, oversized, and storage cap.
+        {
+            std::ofstream out(scripts_dir / "main.luau", std::ios::binary | std::ios::trunc);
+            out << R"(
+                local c1 = require("counter")
+                local c2 = require("counter")
+                assert(c1 == c2, "cache identity failed")
+                assert(c1.bump() == 42, "first bump failed")
+                assert(c2.value == 42, "shared cached state failed")
+
+                local calc = require("nested/calc")
+                assert(calc.doubled(10) == 21, "nested require failed")
+
+                local bad_names = {
+                    "../secret",
+                    "../../secret",
+                    "/etc/passwd",
+                    "nested\\calc",
+                    "C:counter",
+                    ".hidden",
+                    "nested/.hidden",
+                    "CON",
+                    "counter\0extra",
+                }
+                for _, bad in ipairs(bad_names) do
+                    local ok = pcall(require, bad)
+                    assert(not ok, "expected traversal rejection for " .. bad)
+                end
+
+                local cyc_ok, cyc_err = pcall(require, "cyc_a")
+                assert(not cyc_ok, "expected circular require error")
+                assert(string.find(tostring(cyc_err), "circular require", 1, true) ~= nil,
+                    "unexpected circular error: " .. tostring(cyc_err))
+
+                local huge_ok, huge_err = pcall(require, "huge")
+                assert(not huge_ok, "expected oversized module rejection")
+                assert(string.find(tostring(huge_err), "size limit", 1, true) ~= nil,
+                    "unexpected size error: " .. tostring(huge_err))
+
+                -- Verify configured max_storage_bytes = 4096 is enforced.
+                assert(vise.storage.set("small", "ok") == true, "small write failed")
+                assert(vise.storage.set("too_big", string.rep("A", 5000)) == false,
+                    "expected 4096-byte storage cap rejection")
+
+                vise.log("REQUIRE_AND_LIMITS_OK")
+            )";
+            CHECK(!!out);
+        }
+
+        // Add 9 more trivial scripts so total = 10 scripts (exceeds default 8, allowed by max_scripts = 10).
+        for (int i = 1; i <= 9; ++i) {
+            std::ofstream out(scripts_dir / ("extra_" + std::to_string(i) + ".luau"),
+                              std::ios::binary | std::ios::trunc);
+            out << "local _ = " << i << "\n";
+            CHECK(!!out);
+        }
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(scripts_dir) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0u);
+        CHECK(std::find(host.logs.infos.begin(), host.logs.infos.end(), "REQUIRE_AND_LIMITS_OK") !=
+              host.logs.infos.end());
+        host.plugin.stop();
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2391,7 +2600,10 @@ int main(int argc, char** argv)
         return showcases_smoke() ? 0 : 1;
     if (scenario == "timers_hashes")
         return timers_and_hashes() ? 0 : 1;
-    std::fputs("Expected unit, events, storage, input, diagnostics, showcases, or timers_hashes\n",
-               stderr);
+    if (scenario == "require_and_config")
+        return require_and_config_limits() ? 0 : 1;
+    std::fputs(
+        "Expected unit, events, storage, input, diagnostics, showcases, timers_hashes, or require_and_config\n",
+        stderr);
     return 2;
 }

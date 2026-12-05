@@ -216,7 +216,8 @@ class TestSyncLuauStubs(unittest.TestCase):
         self.assertEqual(report.errors, [], msg=str(report.errors))
         self.assertGreaterEqual(report.runtime_vise_count, 45)
         self.assertEqual(report.runtime_vise_count, report.stub_vise_count)
-        self.assertGreaterEqual(report.stub_native_count, 2273)
+        self.assertGreaterEqual(report.stub_native_count, 6829)
+        self.assertEqual(report.stub_native_count, report.catalog_native_count)
         self.assertGreaterEqual(report.snippets_checked, 13)
 
     def test_extract_plugin_exports_minimal(self) -> None:
