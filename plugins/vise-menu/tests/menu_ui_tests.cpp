@@ -1697,6 +1697,12 @@ void test_1021_native_abi_fixes() {
         int32_t wanted_level = 6;
         bool in_vehicle = true;
         bool waypoint_active = true;
+        bool load_scene_active = false;
+        bool load_scene_loaded = true;
+        bool player_switch_active = false;
+        bool fail_create_camera_with_params = false;
+        int32_t next_cam_handle = 0x1201;
+        int32_t active_cam_handle = -1;
         std::vector<RecordedCall> calls;
 
         static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) {}
@@ -1816,6 +1822,56 @@ void test_1021_native_abi_fixes() {
                 case natives::hash::HAS_COLLISION_LOADED_AT_POS:
                     ret_bool(true);
                     break;
+                case natives::hash::IS_PLAYER_SWITCH_IN_PROGRESS:
+                    ret_bool(st->player_switch_active);
+                    break;
+                case natives::hash::LOAD_SCENE_START_SPHERE:
+                    st->load_scene_active = true;
+                    ret_bool(true);
+                    break;
+                case natives::hash::IS_LOAD_SCENE_ACTIVE:
+                    ret_bool(st->load_scene_active);
+                    break;
+                case natives::hash::IS_LOAD_SCENE_LOADED:
+                    ret_bool(st->load_scene_active && st->load_scene_loaded);
+                    break;
+                case natives::hash::LOAD_SCENE_STOP:
+                    st->load_scene_active = false;
+                    break;
+                case natives::hash::GET_GAMEPLAY_CAM_COORD:
+                    ret_vec3(-10.0f, 20.0f, 30.0f);
+                    break;
+                case natives::hash::GET_GAMEPLAY_CAM_ROT:
+                    // Raw RADIANS (~-0.25 pitch, 0 roll, 1.25 yaw).
+                    ret_vec3(-0.25f, 0.0f, 1.25f);
+                    break;
+                case natives::hash::GET_GAMEPLAY_CAM_FOV:
+                    ret_f32(55.0f);
+                    break;
+                case natives::hash::CREATE_CAMERA_WITH_PARAMS:
+                    if (st->fail_create_camera_with_params) {
+                        ret_i32(-1);
+                    } else {
+                        st->active_cam_handle = st->next_cam_handle++;
+                        ret_i32(st->active_cam_handle);
+                    }
+                    break;
+                case natives::hash::CREATE_CAMERA:
+                    st->active_cam_handle = st->next_cam_handle++;
+                    ret_i32(st->active_cam_handle);
+                    break;
+                case natives::hash::DOES_CAM_EXIST: {
+                    const int32_t cam = static_cast<int32_t>(nc->args[0]);
+                    ret_bool(st->active_cam_handle >= 0 && cam == st->active_cam_handle);
+                    break;
+                }
+                case natives::hash::DESTROY_CAM: {
+                    const int32_t cam = static_cast<int32_t>(nc->args[0]);
+                    if (cam == st->active_cam_handle) {
+                        st->active_cam_handle = -1;
+                    }
+                    break;
+                }
                 case natives::hash::GET_CLOCK_HOURS:
                     ret_i32(14);
                     break;
@@ -2037,12 +2093,77 @@ void test_1021_native_abi_fixes() {
         CHECK(find_last_call(kWrongClearTasksHash) == nullptr);
     }
 
-    // 5. 16-byte aligned Ground-Z probe (MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD) via quick waypoint.
+    // 5. Waypoint teleport (MAP::IS_WAYPOINT_ACTIVE + MAP::_GET_WAYPOINT_COORDS),
+    //    16-byte aligned Ground-Z probe, and STREAMING::LOAD_SCENE_START_SPHERE / IS_LOAD_SCENE_LOADED /
+    //    LOAD_SCENE_STOP (0x63C1863CA574FEE6, NEVER misnamed NEW_LOAD_SCENE_STOP 0x0027EED4D15D9B32).
     {
+        auto unpack_vec3 = [](uint64_t lo, uint64_t hi) noexcept -> vise::Vec3 {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            const uint32_t bx = static_cast<uint32_t>(lo & 0xFFFFFFFFu);
+            const uint32_t by = static_cast<uint32_t>(lo >> 32u);
+            const uint32_t bz = static_cast<uint32_t>(hi & 0xFFFFFFFFu);
+            std::memcpy(&x, &bx, sizeof(x));
+            std::memcpy(&y, &by, sizeof(y));
+            std::memcpy(&z, &bz, sizeof(z));
+            return {x, y, z};
+        };
+
         mock.calls.clear();
         trainer.trigger_quick_waypoint();
-        trainer.on_script_tick(0.016);
-        trainer.on_script_tick(0.05);
+        // Advance through load-scene wait, 3 ground/collision samples (>= 0.2s), and settle (>= 0.15s).
+        for (int i = 0; i < 10; ++i) {
+            trainer.on_script_tick(0.08);
+        }
+
+        constexpr uint64_t kMisnamedNewLoadSceneStop = 0x0027EED4D15D9B32ULL;
+        constexpr uint64_t kRemovedGetFirstBlipInfoId = 0x1BEDE233E6CD2A1FULL;
+        CHECK(find_last_call(kMisnamedNewLoadSceneStop) == nullptr);
+        CHECK(find_last_call(kRemovedGetFirstBlipInfoId) == nullptr);
+
+        const auto* c_wp_active = find_last_call(natives::hash::IS_WAYPOINT_ACTIVE);
+        CHECK(c_wp_active != nullptr && c_wp_active->arg_count == 0u);
+        const auto* c_wp_coords = find_last_call(natives::hash::GET_WAYPOINT_COORDS);
+        CHECK(c_wp_coords != nullptr && c_wp_coords->arg_count == 0u);
+
+        const auto* c_sw = find_last_call(natives::hash::IS_PLAYER_SWITCH_IN_PROGRESS);
+        CHECK(c_sw != nullptr && c_sw->arg_count == 0u);
+
+        const auto* c_focus = find_last_call(natives::hash::SET_FOCUS_POS_AND_VEL);
+        CHECK(c_focus != nullptr && c_focus->arg_count == 4u);
+        if (c_focus) {
+            const vise::Vec3 fp = unpack_vec3(c_focus->args[0], c_focus->args[1]);
+            const vise::Vec3 fv = unpack_vec3(c_focus->args[2], c_focus->args[3]);
+            CHECK(approx_eq(fp.x, 500.0f) && approx_eq(fp.y, -600.0f) && approx_eq(fp.z, 200.0f));
+            CHECK(approx_eq(fv.x, 0.0f) && approx_eq(fv.y, 0.0f) && approx_eq(fv.z, 0.0f));
+        }
+
+        const auto* c_col = find_last_call(natives::hash::REQUEST_COLLISION_AT_COORD);
+        CHECK(c_col != nullptr && c_col->arg_count == 2u);
+
+        const auto* c_ls_start = find_last_call(natives::hash::LOAD_SCENE_START_SPHERE);
+        CHECK(c_ls_start != nullptr && c_ls_start->arg_count == 4u);
+        if (c_ls_start) {
+            const vise::Vec3 lp = unpack_vec3(c_ls_start->args[0], c_ls_start->args[1]);
+            float radius = 0.0f;
+            const uint32_t rbits = static_cast<uint32_t>(c_ls_start->args[2]);
+            std::memcpy(&radius, &rbits, sizeof(radius));
+            CHECK(approx_eq(lp.x, 500.0f) && approx_eq(lp.y, -600.0f));
+            CHECK(approx_eq(radius, 60.0f));
+            CHECK(static_cast<int32_t>(c_ls_start->args[3]) == 0);
+        }
+
+        const auto* c_ls_loaded = find_last_call(natives::hash::IS_LOAD_SCENE_LOADED);
+        CHECK(c_ls_loaded != nullptr && c_ls_loaded->arg_count == 0u);
+
+        const auto* c_ls_stop = find_last_call(natives::hash::LOAD_SCENE_STOP);
+        CHECK(c_ls_stop != nullptr && c_ls_stop->arg_count == 0u);
+        CHECK(!mock.load_scene_active);
+
+        const auto* c_clr_focus = find_last_call(natives::hash::CLEAR_FOCUS);
+        CHECK(c_clr_focus != nullptr && c_clr_focus->arg_count == 0u);
+
+        const auto* c_freeze = find_last_call(natives::hash::FREEZE_ENTITY_POSITION);
+        CHECK(c_freeze != nullptr && c_freeze->arg_count == 3u && c_freeze->args[2] == 0u);
 
         const auto* c_gz = find_last_call(natives::hash::GET_GROUND_Z_AND_NORMAL);
         CHECK(c_gz != nullptr);
@@ -2051,6 +2172,140 @@ void test_1021_native_abi_fixes() {
             CHECK(c_gz->args[2] != 0u); // float* outZ
             CHECK(c_gz->args[3] == 0u || (c_gz->args[3] & 15u) == 0u); // alignas(16) outNormal or nullptr
         }
+    }
+
+    // 5b. Freecam / Script Camera ABI (CAMERA::CREATE_CAMERA_WITH_PARAMS, CREATE_CAMERA fallback
+    //     with DEFAULT_ANIMATED_CAMERA=0x397ED48C, 4-cell SET_CAM_COORD, 5-cell SET_CAM_ROT in RADIANS,
+    //     SET_CAM_FOV in DEGREES, 6-cell RENDER_SCRIPT_CAMS, 2-cell DESTROY_CAM).
+    {
+        auto unpack_vec3 = [](uint64_t lo, uint64_t hi) noexcept -> vise::Vec3 {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            const uint32_t bx = static_cast<uint32_t>(lo & 0xFFFFFFFFu);
+            const uint32_t by = static_cast<uint32_t>(lo >> 32u);
+            const uint32_t bz = static_cast<uint32_t>(hi & 0xFFFFFFFFu);
+            std::memcpy(&x, &bx, sizeof(x));
+            std::memcpy(&y, &by, sizeof(y));
+            std::memcpy(&z, &bz, sizeof(z));
+            return {x, y, z};
+        };
+
+        // Path A: CREATE_CAMERA_WITH_PARAMS succeeds
+        mock.calls.clear();
+        mock.fail_create_camera_with_params = false;
+        MenuPage cam_page = trainer.build_page("camera");
+        const MenuRow* fc_row = find_row(cam_page, "Freecam");
+        const MenuRow* fov_row = find_row(cam_page, "Freecam FOV");
+        CHECK(fc_row != nullptr && fc_row->on_toggle);
+        CHECK(fov_row != nullptr && fov_row->on_float);
+
+        fc_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        const int32_t created_cam = mock.active_cam_handle;
+        CHECK(created_cam >= 0);
+
+        const auto* c_create_p = find_last_call(natives::hash::CREATE_CAMERA_WITH_PARAMS);
+        CHECK(c_create_p != nullptr && c_create_p->arg_count == 8u);
+        if (c_create_p) {
+            CHECK(static_cast<uint32_t>(c_create_p->args[0]) == 0x019286A9u); // DEFAULT_SCRIPTED_CAMERA
+            const vise::Vec3 rot = unpack_vec3(c_create_p->args[3], c_create_p->args[4]);
+            CHECK(approx_eq(rot.x, -0.25f) && approx_eq(rot.y, 0.0f) && approx_eq(rot.z, 1.25f));
+            float fov_deg = 0.0f;
+            const uint32_t fbits = static_cast<uint32_t>(c_create_p->args[5]);
+            std::memcpy(&fov_deg, &fbits, sizeof(fov_deg));
+            CHECK(approx_eq(fov_deg, 60.0f));
+            CHECK(c_create_p->args[6] == 1u);
+            CHECK(static_cast<int32_t>(c_create_p->args[7]) == 2);
+        }
+
+        const auto* c_coord = find_last_call(natives::hash::SET_CAM_COORD);
+        CHECK(c_coord != nullptr && c_coord->arg_count == 4u);
+        if (c_coord) {
+            CHECK(static_cast<int32_t>(c_coord->args[0]) == created_cam);
+            const vise::Vec3 pos = unpack_vec3(c_coord->args[1], c_coord->args[2]);
+            CHECK(approx_eq(pos.x, -10.0f) && approx_eq(pos.y, 20.0f) && approx_eq(pos.z, 30.0f));
+            CHECK(c_coord->args[3] == 0u); // +0x18 BOOL bSetDirtyFlag
+        }
+
+        const auto* c_rot = find_last_call(natives::hash::SET_CAM_ROT);
+        CHECK(c_rot != nullptr && c_rot->arg_count == 5u);
+        if (c_rot) {
+            CHECK(static_cast<int32_t>(c_rot->args[0]) == created_cam);
+            const vise::Vec3 rot = unpack_vec3(c_rot->args[1], c_rot->args[2]);
+            // Must remain in RADIANS (NOT scaled by 180/pi).
+            CHECK(approx_eq(rot.x, -0.25f) && approx_eq(rot.y, 0.0f) && approx_eq(rot.z, 1.25f));
+            CHECK(static_cast<int32_t>(c_rot->args[3]) == 2); // +0x18 i32 rotOrder
+            CHECK(c_rot->args[4] == 0u);                      // +0x20 BOOL bSetDirtyFlag
+        }
+
+        const auto* c_rcam = find_last_call(natives::hash::RENDER_SCRIPT_CAMS);
+        CHECK(c_rcam != nullptr && c_rcam->arg_count == 6u && c_rcam->args[0] == 1u);
+
+        // Adjust FOV -> verifies 2-cell SET_CAM_FOV in DEGREES
+        fov_row->on_float(84.0f);
+        trainer.on_script_tick(0.016);
+        const auto* c_fov = find_last_call(natives::hash::SET_CAM_FOV);
+        CHECK(c_fov != nullptr && c_fov->arg_count == 2u);
+        if (c_fov) {
+            CHECK(static_cast<int32_t>(c_fov->args[0]) == created_cam);
+            float fov_deg = 0.0f;
+            const uint32_t fbits = static_cast<uint32_t>(c_fov->args[1]);
+            std::memcpy(&fov_deg, &fbits, sizeof(fov_deg));
+            CHECK(approx_eq(fov_deg, 84.0f));
+        }
+
+        // Disable Freecam -> verifies RENDER_SCRIPT_CAMS(false) + DESTROY_CAM(cam, false) + CLEAR_FOCUS
+        fc_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        const auto* c_destroy = find_last_call(natives::hash::DESTROY_CAM);
+        CHECK(c_destroy != nullptr && c_destroy->arg_count == 2u &&
+              static_cast<int32_t>(c_destroy->args[0]) == created_cam && c_destroy->args[1] == 0u);
+        CHECK(mock.active_cam_handle == -1);
+
+        // Path B: CREATE_CAMERA_WITH_PARAMS fails -> falls back to CREATE_CAMERA(DEFAULT_ANIMATED_CAMERA=0x397ED48C, true)
+        mock.calls.clear();
+        mock.fail_create_camera_with_params = true;
+        fc_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        const int32_t fallback_cam = mock.active_cam_handle;
+        CHECK(fallback_cam >= 0);
+
+        const auto* c_create_fb = find_last_call(natives::hash::CREATE_CAMERA);
+        CHECK(c_create_fb != nullptr && c_create_fb->arg_count == 2u);
+        if (c_create_fb) {
+            CHECK(static_cast<uint32_t>(c_create_fb->args[0]) == 0x397ED48Cu); // DEFAULT_ANIMATED_CAMERA
+            CHECK(c_create_fb->args[1] == 1u);
+        }
+        const auto* c_fb_coord = find_last_call(natives::hash::SET_CAM_COORD);
+        CHECK(c_fb_coord != nullptr && c_fb_coord->arg_count == 4u &&
+              static_cast<int32_t>(c_fb_coord->args[0]) == fallback_cam);
+        const auto* c_fb_rot = find_last_call(natives::hash::SET_CAM_ROT);
+        CHECK(c_fb_rot != nullptr && c_fb_rot->arg_count == 5u &&
+              static_cast<int32_t>(c_fb_rot->args[0]) == fallback_cam);
+        const auto* c_fb_fov = find_last_call(natives::hash::SET_CAM_FOV);
+        CHECK(c_fb_fov != nullptr && c_fb_fov->arg_count == 2u &&
+              static_cast<int32_t>(c_fb_fov->args[0]) == fallback_cam);
+
+        fc_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        mock.fail_create_camera_with_params = false;
+    }
+
+    // 5c. Hide Radar / Minimap toggle under World & Time (synced with Misc) -> MAP::_SET_SHOW_MINIMAP_OVERRIDE.
+    {
+        mock.calls.clear();
+        MenuPage world_page = trainer.build_page("world");
+        const MenuRow* hide_radar = find_row(world_page, "Hide Radar / Minimap");
+        CHECK(hide_radar != nullptr && hide_radar->kind == RowKind::Toggle && hide_radar->on_toggle);
+        if (hide_radar && hide_radar->on_toggle) {
+            hide_radar->on_toggle(true);
+        }
+        trainer.on_script_tick(0.016);
+        const auto* c_mm = find_last_call(natives::hash::SET_SHOW_MINIMAP_OVERRIDE);
+        CHECK(c_mm != nullptr && c_mm->arg_count == 1u && c_mm->args[0] == 0u);
+
+        MenuPage misc_page = trainer.build_page("misc");
+        const MenuRow* misc_mm = find_row(misc_page, "Hide Minimap");
+        CHECK(misc_mm != nullptr && misc_mm->bool_val == true);
     }
 
     // 6. MISC::SET_TIME_SCALE safety clamp (never passes 0.0f or NaN that locks g_TimeScaleLocked).
@@ -2083,10 +2338,24 @@ void test_1021_native_abi_fixes() {
         CHECK(ts_calls == 4);
     }
 
-    // 7. shutdown_restore restores max wanted level to 6 and clears player/ped flags cleanly.
+    // 7. shutdown_restore restores max wanted level to 6, stops any active load scene via
+    //    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6), restores minimap override, and clears flags.
     {
+        // Start an in-flight teleport so shutdown_restore must stop the active load scene cleanly.
+        mock.load_scene_loaded = false;
+        trainer.trigger_quick_waypoint();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.load_scene_active);
+
         mock.calls.clear();
         trainer.shutdown_restore();
+        const auto* c_ls_stop = find_last_call(natives::hash::LOAD_SCENE_STOP);
+        CHECK(c_ls_stop != nullptr && c_ls_stop->arg_count == 0u);
+        CHECK(!mock.load_scene_active);
+        constexpr uint64_t kMisnamedNewLoadSceneStop = 0x0027EED4D15D9B32ULL;
+        CHECK(find_last_call(kMisnamedNewLoadSceneStop) == nullptr);
+        const auto* c_mm_restore = find_last_call(natives::hash::SET_SHOW_MINIMAP_OVERRIDE);
+        CHECK(c_mm_restore != nullptr && c_mm_restore->arg_count == 1u && c_mm_restore->args[0] == 1u);
         const auto* c_max_w = find_last_call(natives::hash::SET_MAX_WANTED_LEVEL);
         CHECK(c_max_w != nullptr && c_max_w->arg_count == 1u && static_cast<int32_t>(c_max_w->args[0]) == 6);
         const auto* c_pinv = find_last_call(natives::hash::SET_PLAYER_INVINCIBLE);

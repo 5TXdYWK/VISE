@@ -238,7 +238,10 @@ constexpr std::array<TimecyclePreset, 7> kTimecyclePresets = {{
     {"damage",           "Damage Flash"},
 }};
 
-constexpr uint32_t kDefaultScriptedCameraHash = 0x019286A9u;
+constexpr uint32_t kDefaultScriptedCameraHash = 0x019286A9u; // joaat32("DEFAULT_SCRIPTED_CAMERA")
+constexpr uint32_t kDefaultAnimatedCameraHash = 0x397ED48Cu; // joaat32("DEFAULT_ANIMATED_CAMERA"), binary-verified .text:0x04A1DEAF
+constexpr float    kMinCamFovDeg              = 1.0f;        // SET_CAM_FOV binary lower clamp (.rdata:0x05FC6ED8)
+constexpr float    kMaxCamFovDeg              = 130.0f;      // SET_CAM_FOV binary upper clamp (.rdata:0x0616C900)
 
 constexpr std::array<int, 4> kToggleKeyVks = {
     VK_F4,
@@ -1075,7 +1078,7 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         freecam_has_state_ = false;
     }
 
-    const float fov = std::clamp(cst.fov, 20.0f, 120.0f);
+    const float fov = std::clamp(cst.fov, kMinCamFovDeg, kMaxCamFovDeg);
     const float blur = std::clamp(cst.motion_blur, 0.0f, 1.0f);
 
     if (freecam_handle_ < 0 || !freecam_has_state_) {
@@ -1087,9 +1090,14 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         freecam_rot_.x = std::clamp(freecam_rot_.x, -1.52f, 1.52f);
         freecam_rot_.y = 0.0f;
 
-        const int32_t cam = inv_.call<int32_t>(
+        bool used_create_camera_fallback = false;
+        int32_t cam = inv_.call<int32_t>(
             natives::hash::CREATE_CAMERA_WITH_PARAMS,
             kDefaultScriptedCameraHash, freecam_pos_, freecam_rot_, fov, true, static_cast<int32_t>(2));
+        if (cam < 0 || !inv_.call<bool>(natives::hash::DOES_CAM_EXIST, cam)) {
+            cam = inv_.call<int32_t>(natives::hash::CREATE_CAMERA, kDefaultAnimatedCameraHash, true);
+            used_create_camera_fallback = true;
+        }
         if (cam < 0 || !inv_.call<bool>(natives::hash::DOES_CAM_EXIST, cam)) {
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
@@ -1100,6 +1108,11 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         }
 
         freecam_handle_ = cam;
+        if (used_create_camera_fallback) {
+            inv_.call<void>(natives::hash::SET_CAM_COORD, freecam_handle_, freecam_pos_, false);
+            inv_.call<void>(natives::hash::SET_CAM_ROT, freecam_handle_, freecam_rot_, static_cast<int32_t>(2), false);
+            inv_.call<void>(natives::hash::SET_CAM_FOV, freecam_handle_, fov);
+        }
         inv_.call<void>(natives::hash::SET_CAM_ACTIVE, freecam_handle_, true);
         inv_.call<void>(natives::hash::RENDER_SCRIPT_CAMS,
                         true, false, static_cast<int32_t>(0), true, false, static_cast<int32_t>(0));
@@ -1178,7 +1191,7 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         inv_.call<void>(natives::hash::SET_CAM_MOTION_BLUR_STRENGTH, freecam_handle_, blur);
         last_freecam_blur_ = blur;
     }
-    if (!pending_tp_.active) {
+    if (!pending_tp_.active && !inv_.call<bool>(natives::hash::IS_PLAYER_SWITCH_IN_PROGRESS)) {
         inv_.call<void>(natives::hash::SET_FOCUS_POS_AND_VEL, freecam_pos_, vise::Vec3{0.0f, 0.0f, 0.0f});
     }
 }
@@ -1910,7 +1923,7 @@ void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::stri
     pending_spawn_.preset_to_apply = std::move(preset);
 
     inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
-    inv_.call<void>(natives::hash::REQUEST_ADDITIONAL_COLLISION, pending_spawn_.spawn_pos);
+    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, pending_spawn_.spawn_pos);
     notify("Loading " + display_name + "...");
 }
 
@@ -1945,7 +1958,7 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
     }
     pending_spawn_.poll_timer_sec = 0.0;
 
-    inv_.call<void>(natives::hash::REQUEST_ADDITIONAL_COLLISION, pending_spawn_.spawn_pos);
+    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, pending_spawn_.spawn_pos);
 
     if (pending_spawn_.phase == SpawnPhase::WaitingModel) {
         if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_spawn_.model_hash)) {
@@ -2189,7 +2202,7 @@ void Trainer::teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float
         }
     }
 
-    inv_.call<void>(natives::hash::REQUEST_ADDITIONAL_COLLISION, pos);
+    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, pos);
     inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF, target, pos, heading, false, false, 0.0f);
     if (prev_noclip_) {
         noclip_pos_ = pos;
@@ -2203,11 +2216,33 @@ void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float
     if (!inv_.ready() || !ped.valid()) {
         return;
     }
+    uint8_t raw_switch = 0u;
+    if (inv_.call<bool>(natives::hash::IS_PLAYER_SWITCH_IN_PROGRESS) ||
+        (scarlett::read_player_switch_in_progress(raw_switch) && raw_switch != 0u)) {
+        notify("Cannot teleport while player switch is active");
+        return;
+    }
+
     const auto target = get_move_target(ped);
     const auto cur = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
     const float cur_h = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
 
-    if (!pending_tp_.active && finite_vec3(cur)) {
+    if (pending_tp_.active) {
+        if (pending_tp_.load_scene_started || inv_.call<bool>(natives::hash::IS_LOAD_SCENE_ACTIVE)) {
+            inv_.call<void>(natives::hash::LOAD_SCENE_STOP);
+        }
+        bool noclip_active = false;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            noclip_active = self_.noclip;
+        }
+        if (pending_tp_.froze_entity && !noclip_active &&
+            pending_tp_.target_entity.valid() &&
+            !handles_equal(pending_tp_.target_entity, target) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_tp_.target_entity)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_tp_.target_entity, false);
+        }
+    } else if (finite_vec3(cur)) {
         std::lock_guard<std::mutex> lk(state_mutex_);
         teleport_.undo_pos = cur;
         teleport_.undo_heading = std::isfinite(cur_h) ? cur_h : 0.0f;
@@ -2229,9 +2264,25 @@ void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float
     pending_tp_.target_entity = target;
     pending_tp_.label = label;
 
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
+    pending_tp_.froze_entity = true;
+
     const vise::Vec3 focus_pos{x, y, std::max(fallback_z, 50.0f)};
     inv_.call<void>(natives::hash::SET_FOCUS_POS_AND_VEL, focus_pos, vise::Vec3{0.0f, 0.0f, 0.0f});
-    inv_.call<void>(natives::hash::REQUEST_ADDITIONAL_COLLISION, focus_pos);
+    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, focus_pos);
+
+    if (inv_.call<bool>(natives::hash::IS_LOAD_SCENE_ACTIVE)) {
+        inv_.call<void>(natives::hash::LOAD_SCENE_STOP);
+    }
+    bool scene_started = inv_.call<bool>(
+        natives::hash::LOAD_SCENE_START_SPHERE, focus_pos, 60.0f, static_cast<int32_t>(0));
+    if (!scene_started) {
+        inv_.call<void>(natives::hash::LOAD_SCENE_STOP);
+        scene_started = inv_.call<bool>(
+            natives::hash::LOAD_SCENE_START_SPHERE, focus_pos, 60.0f, static_cast<int32_t>(0));
+    }
+    pending_tp_.load_scene_started = scene_started;
+    pending_tp_.load_scene_ready = !scene_started;
     notify("Loading terrain for " + label + "...");
 }
 
@@ -2259,7 +2310,20 @@ void Trainer::advance_teleport(vise::NativeHandle ped, double dt) {
 
     const auto target = get_move_target(ped);
     auto finish_tp = [&](const std::string& msg) {
+        if (pending_tp_.load_scene_started || inv_.call<bool>(natives::hash::IS_LOAD_SCENE_ACTIVE)) {
+            inv_.call<void>(natives::hash::LOAD_SCENE_STOP);
+        }
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
+        bool noclip_active = false;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            noclip_active = self_.noclip;
+        }
+        if (pending_tp_.froze_entity && !noclip_active &&
+            pending_tp_.target_entity.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_tp_.target_entity)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_tp_.target_entity, false);
+        }
         pending_tp_ = {};
         notify(msg);
     };
@@ -2292,7 +2356,17 @@ void Trainer::advance_teleport(vise::NativeHandle ped, double dt) {
     }
 
     const vise::Vec3 probe{pending_tp_.target_x, pending_tp_.target_y, 1000.0f};
-    inv_.call<void>(natives::hash::REQUEST_ADDITIONAL_COLLISION, probe);
+    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, probe);
+
+    if (pending_tp_.load_scene_started && !pending_tp_.load_scene_ready) {
+        if (inv_.call<bool>(natives::hash::IS_LOAD_SCENE_LOADED)) {
+            pending_tp_.load_scene_ready = true;
+        } else if (pending_tp_.elapsed_sec < 2.5) {
+            return;
+        } else {
+            pending_tp_.load_scene_ready = true;
+        }
+    }
 
     float ground_z = pending_tp_.fallback_z;
     if (pending_tp_.need_ground) {
@@ -2520,7 +2594,14 @@ void Trainer::shutdown_restore() {
     }
     pending_weapon_ = {};
     if (pending_tp_.active) {
+        if (pending_tp_.load_scene_started || inv_.call<bool>(natives::hash::IS_LOAD_SCENE_ACTIVE)) {
+            inv_.call<void>(natives::hash::LOAD_SCENE_STOP);
+        }
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
+        if (pending_tp_.froze_entity && pending_tp_.target_entity.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_tp_.target_entity)) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_tp_.target_entity, false);
+        }
         pending_tp_ = {};
     }
 
@@ -2629,6 +2710,11 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_GAME_PAUSED, false);
     inv_.call<void>(natives::hash::SET_HUD_ENABLED, true);
     inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, true);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        misc_.hide_hud = false;
+        misc_.hide_minimap = false;
+    }
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
     inv_.call<void>(natives::hash::SET_NIGHTVISION, false);
     inv_.call<void>(natives::hash::SET_THERMAL_VISION_ACTIVE, false);
@@ -4917,10 +5003,12 @@ MenuPage Trainer::build_camera_page() {
 
 MenuPage Trainer::build_world_page() {
     WorldState wst{};
+    bool hide_minimap = false;
     int exp_tag = kExplosionTagDefault;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         wst = world_;
+        hide_minimap = misc_.hide_minimap;
         exp_tag = std::clamp(weapon_.explosion_type, 0, kExplosionTagMax);
     }
 
@@ -4951,6 +5039,14 @@ MenuPage Trainer::build_world_page() {
             enqueue([this, v]() {
                 inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, v);
             });
+        }));
+
+    p.rows.push_back(make_toggle("Hide Radar / Minimap",
+        "Toggles minimap visibility via MAP::_SET_SHOW_MINIMAP_OVERRIDE (restored on unload).",
+        hide_minimap,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); misc_.hide_minimap = v; }
+            enqueue([this, v]() { inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, !v); });
         }));
 
     auto make_clear_area = [&](const char* label, float radius) {

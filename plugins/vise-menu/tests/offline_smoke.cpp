@@ -68,6 +68,7 @@ bool verify_hashes() {
     if (joaat32("weaponspec_launched_rpg_default") != 0x1FEF3CBDu) return false;
     if (joaat32("weaponspec_melee_machete_default") != 0xED6E6008u) return false;
     if (joaat32("DEFAULT_SCRIPTED_CAMERA") != 0x019286A9u) return false;
+    if (joaat32("DEFAULT_ANIMATED_CAMERA") != 0x397ED48Cu) return false;
     if (joaat32("uw_tc_mod") != 0x15493AEBu) return false;
     if (joaat32("PhotoMode") != 0xE1B6886Fu) return false;
 
@@ -123,10 +124,22 @@ bool verify_hashes() {
     static_assert(SET_NITROUS_LEVEL == 0xF8608BD96BB7A1E7ULL);
     static_assert(SET_VEHICLE_MOD_ADD == 0xF8D9720AB9633C40ULL);
     static_assert(SET_VEHICLE_MOD_REMOVE == 0xBAF45734DD937C4EULL);
+    static_assert(REQUEST_COLLISION_AT_COORD == 0x9D5FCC36F5C8DF0EULL);
     static_assert(REQUEST_ADDITIONAL_COLLISION == 0xAF2E76B07C5728E9ULL);
     static_assert(HAS_COLLISION_LOADED_AT_POS == 0xEC63BA54940423B9ULL);
+    static_assert(LOAD_SCENE_START_SPHERE == 0x40D0E830AEC0755AULL);
+    static_assert(LOAD_SCENE_STOP == 0x63C1863CA574FEE6ULL);
+    static_assert(IS_LOAD_SCENE_ACTIVE == 0x3888A0D530BA20AFULL);
+    static_assert(IS_LOAD_SCENE_LOADED == 0xA3F8F868F6F608E4ULL);
+    static_assert(IS_PLAYER_SWITCH_IN_PROGRESS == 0xAD6886E212DF34E0ULL);
+    static_assert(SET_FOCUS_POS_AND_VEL == 0x99BABF1DDA091077ULL);
+    static_assert(CLEAR_FOCUS == 0x1B6C104179335083ULL);
+    static_assert(IS_WAYPOINT_ACTIVE == 0x3954A11BDFD4E440ULL);
+    static_assert(GET_WAYPOINT_COORDS == 0x3C0878C4D64CF2F8ULL);
+    static_assert(SET_SHOW_MINIMAP_OVERRIDE == 0xA1EA197B49682366ULL);
     static_assert(OVERRIDE_OCEAN_BEAUFORT_SCALE == 0x077EC09603F21411ULL);
     static_assert(SET_GLOBAL_WATER_HEIGHT_OFFSET == 0x0E6AB09603F21411ULL);
+    static_assert(CREATE_CAMERA == 0x15B993B9A8320786ULL);
     static_assert(CREATE_CAMERA_WITH_PARAMS == 0xD81D29F467466460ULL);
     static_assert(SET_CAM_COORD == 0x611B6219061182BEULL);
     static_assert(SET_CAM_ROT == 0xF52878E69C20597EULL);
