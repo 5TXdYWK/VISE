@@ -474,8 +474,10 @@ struct TrainerRuntimeExt {
     vise::NativeHandle no_gravity_veh{};
     vise::NativeHandle god_mode_ped{};
     vise::NativeHandle god_mode_veh{};
+    vise::NativeHandle no_critical_hits_ped{};
     vise::NativeHandle no_ragdoll_ped{};
     vise::NativeHandle inf_stamina_ped{};
+    vise::NativeHandle never_drown_ped{};
     vise::NativeHandle inf_ammo_ped{};
     vise::NativeHandle no_reload_ped{};
     vise::NativeHandle damage_mod_ped{};
@@ -486,6 +488,7 @@ struct TrainerRuntimeExt {
     vise::NativeHandle burnout_veh{};
     vise::NativeHandle inf_fuel_veh{};
     vise::NativeHandle seatbelt_ped{};
+    vise::NativeHandle prevent_auto_shuffle_ped{};
     vise::NativeHandle crimes_no_stars_ped{};
     vise::NativeHandle police_ignore_ped{};
     vise::NativeHandle everyone_ignore_ped{};
@@ -1460,21 +1463,48 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         last_proofs_mask_ = 0u;
     }
 
-    // No ragdoll
+    // No Critical Hits (binary-verified 1.0.2.1 PCF_NoCriticalHits = 209; replaces removed SET_PED_SUFFERS_CRITICAL_HITS)
+    if (st.no_critical_hits) {
+        if (ext.no_critical_hits_ped.valid() && !handles_equal(ext.no_critical_hits_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_critical_hits_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.no_critical_hits_ped,
+                            natives::ped_config_flag::NO_CRITICAL_HITS, false);
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::NO_CRITICAL_HITS, true);
+        ext.no_critical_hits_ped = ped;
+        prev_no_critical_hits_ = true;
+    } else if (prev_no_critical_hits_ || ext.no_critical_hits_ped.valid()) {
+        if (ext.no_critical_hits_ped.valid() && !handles_equal(ext.no_critical_hits_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_critical_hits_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.no_critical_hits_ped,
+                            natives::ped_config_flag::NO_CRITICAL_HITS, false);
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::NO_CRITICAL_HITS, false);
+        ext.no_critical_hits_ped = {};
+        prev_no_critical_hits_ = false;
+    }
+
+    // No ragdoll (SET_PED_CAN_RAGDOLL + SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT; never removed SET_PED_TO_RAGDOLL)
     if (st.no_ragdoll) {
         if (ext.no_ragdoll_ped.valid() && !handles_equal(ext.no_ragdoll_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_ragdoll_ped)) {
             inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ext.no_ragdoll_ped, true);
+            inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ext.no_ragdoll_ped, true);
         }
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, false);
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ped, false);
         ext.no_ragdoll_ped = ped;
         prev_no_ragdoll_ = true;
     } else if (prev_no_ragdoll_ || ext.no_ragdoll_ped.valid()) {
         if (ext.no_ragdoll_ped.valid() && !handles_equal(ext.no_ragdoll_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_ragdoll_ped)) {
             inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ext.no_ragdoll_ped, true);
+            inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ext.no_ragdoll_ped, true);
         }
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, true);
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ped, true);
         ext.no_ragdoll_ped = {};
         prev_no_ragdoll_ = false;
     }
@@ -1515,13 +1545,17 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         last_fast_run_mult_ = 1.0f;
     }
 
-    // Infinite stamina (verified fraction 1.0f + depletion 0.0f + recharge 10.0f)
+    // Infinite stamina (binary-verified 1.0.2.1 PCF_InfiniteStamina = 540 + fraction 1.0f + depletion 0.0f + recharge 10.0f)
     if (st.infinite_stamina) {
         if (ext.inf_stamina_ped.valid() && !handles_equal(ext.inf_stamina_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_stamina_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.inf_stamina_ped,
+                            natives::ped_config_flag::INFINITE_STAMINA, false);
             inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ext.inf_stamina_ped, 1.0f);
             inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ext.inf_stamina_ped, 1.0f);
         }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::INFINITE_STAMINA, true);
         inv_.call<void>(natives::hash::RESTORE_PED_STAMINA, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 0.0f);
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ped, 10.0f);
@@ -1530,13 +1564,40 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     } else if (prev_inf_stamina_ || ext.inf_stamina_ped.valid()) {
         if (ext.inf_stamina_ped.valid() && !handles_equal(ext.inf_stamina_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_stamina_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.inf_stamina_ped,
+                            natives::ped_config_flag::INFINITE_STAMINA, false);
             inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ext.inf_stamina_ped, 1.0f);
             inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ext.inf_stamina_ped, 1.0f);
         }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::INFINITE_STAMINA, false);
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ped, 1.0f);
         ext.inf_stamina_ped = {};
         prev_inf_stamina_ = false;
+    }
+
+    // Never Drown (binary-verified 1.0.2.1 PCF_DrownsInWater = 211: false = never drown, true = restored default)
+    if (st.never_drown) {
+        if (ext.never_drown_ped.valid() && !handles_equal(ext.never_drown_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.never_drown_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.never_drown_ped,
+                            natives::ped_config_flag::DROWNS_IN_WATER, true);
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::DROWNS_IN_WATER, false);
+        ext.never_drown_ped = ped;
+        prev_never_drown_ = true;
+    } else if (prev_never_drown_ || ext.never_drown_ped.valid()) {
+        if (ext.never_drown_ped.valid() && !handles_equal(ext.never_drown_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.never_drown_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.never_drown_ped,
+                            natives::ped_config_flag::DROWNS_IN_WATER, true);
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::DROWNS_IN_WATER, true);
+        ext.never_drown_ped = {};
+        prev_never_drown_ = false;
     }
 
     // Infinite breath underwater
@@ -1725,13 +1786,55 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         prev_veh_burnout_ = false;
     }
 
-    if (!vst.seatbelt && (prev_seatbelt_ || ext.seatbelt_ped.valid())) {
-        if (ext.seatbelt_ped.valid() &&
+    // Seatbelt (binary-verified 1.0.2.1 PCF_DisableExitThroughWindscreen = 6 [true = ON, NOT GTA V 32!]
+    // + SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(ped, 1) for bikes)
+    if (vst.seatbelt) {
+        if (ext.seatbelt_ped.valid() && !handles_equal(ext.seatbelt_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
+                            natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
             inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ext.seatbelt_ped, static_cast<int32_t>(0));
         }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, true);
+        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(1));
+        ext.seatbelt_ped = ped;
+        prev_seatbelt_ = true;
+    } else if (prev_seatbelt_ || ext.seatbelt_ped.valid()) {
+        if (ext.seatbelt_ped.valid() && !handles_equal(ext.seatbelt_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
+                            natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
+            inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ext.seatbelt_ped, static_cast<int32_t>(0));
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
+        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(0));
         ext.seatbelt_ped = {};
         prev_seatbelt_ = false;
+    }
+
+    // Prevent Auto-Shuffle to Driver (binary-verified 1.0.2.1 PCF_PreventAutoShuffleToDriversSeat = 51)
+    if (vst.prevent_auto_shuffle) {
+        if (ext.prevent_auto_shuffle_ped.valid() && !handles_equal(ext.prevent_auto_shuffle_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.prevent_auto_shuffle_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.prevent_auto_shuffle_ped,
+                            natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, true);
+        ext.prevent_auto_shuffle_ped = ped;
+        prev_prevent_auto_shuffle_ = true;
+    } else if (prev_prevent_auto_shuffle_ || ext.prevent_auto_shuffle_ped.valid()) {
+        if (ext.prevent_auto_shuffle_ped.valid() && !handles_equal(ext.prevent_auto_shuffle_ped, ped) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.prevent_auto_shuffle_ped)) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.prevent_auto_shuffle_ped,
+                            natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
+        }
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
+        ext.prevent_auto_shuffle_ped = {};
+        prev_prevent_auto_shuffle_ = false;
     }
 
     // Restore nitrous mod if toggled off or left vehicle
@@ -1755,13 +1858,6 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
     }
 
     last_veh_handle_ = veh;
-
-    // Seatbelt
-    if (vst.seatbelt) {
-        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(1));
-        ext.seatbelt_ped = ped;
-        prev_seatbelt_ = true;
-    }
 
     // Vehicle God Mode (normalized [0..1] part health + GlobalECS_G15/G17/C01 protection flags)
     if (vst.god_mode) {
@@ -2904,12 +3000,23 @@ void Trainer::shutdown_restore() {
     if (ext.proofs_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.proofs_ped)) {
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ext.proofs_ped, static_cast<uint32_t>(0u), false);
     }
+    if (ext.no_critical_hits_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_critical_hits_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.no_critical_hits_ped,
+                        natives::ped_config_flag::NO_CRITICAL_HITS, false);
+    }
     if (ext.no_ragdoll_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.no_ragdoll_ped)) {
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ext.no_ragdoll_ped, true);
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ext.no_ragdoll_ped, true);
     }
     if (ext.inf_stamina_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_stamina_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.inf_stamina_ped,
+                        natives::ped_config_flag::INFINITE_STAMINA, false);
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ext.inf_stamina_ped, 1.0f);
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ext.inf_stamina_ped, 1.0f);
+    }
+    if (ext.never_drown_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.never_drown_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.never_drown_ped,
+                        natives::ped_config_flag::DROWNS_IN_WATER, true);
     }
     if (ext.inf_ammo_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_ammo_ped)) {
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ext.inf_ammo_ped, false);
@@ -2933,7 +3040,13 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, ext.burnout_veh, false);
     }
     if (ext.seatbelt_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
+                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
         inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ext.seatbelt_ped, static_cast<int32_t>(0));
+    }
+    if (ext.prevent_auto_shuffle_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.prevent_auto_shuffle_ped)) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.prevent_auto_shuffle_ped,
+                        natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
     }
 
     if (ped.valid()) {
@@ -2941,9 +3054,16 @@ void Trainer::shutdown_restore() {
         restore_ped_gravity_state(inv_, ped);
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ped, static_cast<uint32_t>(0u), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::NO_CRITICAL_HITS, false);
         inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, true);
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ped, true);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::INFINITE_STAMINA, false);
         inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ped, 1.0f);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::DROWNS_IN_WATER, true);
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, 1.0f);
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
@@ -2951,7 +3071,11 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, false);
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
         apply_outgoing_damage_modifier(inv_, ped, 1.0f);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
         inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(0));
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+                        natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
 
         if (longarm_limit_modified_) {
             const int32_t cur_inv = inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
@@ -3029,8 +3153,10 @@ void Trainer::shutdown_restore() {
     prev_invisible_ = false;
     prev_low_gravity_ = false;
     prev_god_mode_ = false;
+    prev_no_critical_hits_ = false;
     prev_no_ragdoll_ = false;
     prev_inf_stamina_ = false;
+    prev_never_drown_ = false;
     prev_inf_ammo_ = false;
     prev_no_reload_ = false;
     prev_explosive_ammo_ = false;
@@ -3050,6 +3176,7 @@ void Trainer::shutdown_restore() {
     prev_veh_burnout_ = false;
     prev_veh_inf_fuel_ = false;
     prev_seatbelt_ = false;
+    prev_prevent_auto_shuffle_ = false;
     last_proofs_mask_ = 0u;
     last_fast_run_mult_ = 1.0f;
     ext.clear_all();
@@ -3408,7 +3535,10 @@ MenuPage Trainer::build_self_page() {
     p.rows.push_back(make_toggle("Meleeproof", "Immunity to melee attacks via SET_ENTITY_PROOFS.", st.meleeproof,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.meleeproof = v; }));
 
-    p.rows.push_back(make_toggle("No Ragdoll", "Prevents your character from stumbling or ragdolling.", st.no_ragdoll,
+    p.rows.push_back(make_toggle("No Critical Hits", "Immunity to headshots and critical hits (PCF_NoCriticalHits=209).", st.no_critical_hits,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.no_critical_hits = v; }));
+
+    p.rows.push_back(make_toggle("No Ragdoll", "Prevents ragdoll and player-impact knockdown (SET_PED_CAN_RAGDOLL + SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT).", st.no_ragdoll,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.no_ragdoll = v; }));
 
     p.rows.push_back(make_toggle("Invisible", "Hides ped cleanly via Scarlett's visibility native.", st.invisible,
@@ -3430,8 +3560,11 @@ MenuPage Trainer::build_self_page() {
         st.fast_run_mult, 1.0f, 3.0f, 0.25f, "%.2fx",
         [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.fast_run_mult = v; }));
 
-    p.rows.push_back(make_toggle("Infinite Stamina", "Keeps sprint and swim stamina permanently full.", st.infinite_stamina,
+    p.rows.push_back(make_toggle("Infinite Stamina", "Keeps sprint and swim stamina permanently full (PCF_InfiniteStamina=540 + stamina multipliers).", st.infinite_stamina,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.infinite_stamina = v; }));
+
+    p.rows.push_back(make_toggle("Never Drown", "Disables underwater drowning via PCF_DrownsInWater=211 (false).", st.never_drown,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.never_drown = v; }));
 
     p.rows.push_back(make_toggle("Infinite Breath", "Resets underwater drowning timer continuously.", st.infinite_breath,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.infinite_breath = v; }));
@@ -3886,8 +4019,11 @@ MenuPage Trainer::build_vehicle_page() {
             });
         }));
 
-    p.rows.push_back(make_toggle("Seatbelt (No Knock-Off)", "Prevents being ejected or knocked off bikes/vehicles.", vst.seatbelt,
+    p.rows.push_back(make_toggle("Seatbelt (No Fly Thru Windscreen)", "Prevents flying through windscreen (PCF_DisableExitThroughWindscreen=6) and bike knock-off.", vst.seatbelt,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.seatbelt = v; }));
+
+    p.rows.push_back(make_toggle("Prevent Auto-Shuffle to Driver", "Stops passenger from sliding into driver seat (PCF_PreventAutoShuffleToDriversSeat=51).", vst.prevent_auto_shuffle,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.prevent_auto_shuffle = v; }));
 
     p.rows.push_back(make_toggle("Auto-Clean", "Continuously keeps your current vehicle spotless.", vst.auto_clean,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.auto_clean = v; }));

@@ -73,8 +73,14 @@ inline constexpr uint64_t GET_ENTITY_VELOCITY                = 0x27306B56B7FA2D4
 inline constexpr uint64_t GET_ENTITY_MODEL                   = 0x6DEF2C9A2589560CULL; // (Entity) -> u64 (2 -> 1)
 
 // Ped & Tasks
-inline constexpr uint64_t GET_PED_MAX_HEALTH                 = 0x17CDB10CB8FF5BE9ULL; // (Ped) -> i32 (2 -> 1)
-inline constexpr uint64_t SET_PED_CAN_RAGDOLL                = 0xA95AB1D54ED7C88FULL; // (Ped, b) -> void (3 -> 0)
+// NOTE: PED::SET_PED_RESET_FLAG (0xC1E8A365BF3B29F2), PED::GET_PED_RESET_FLAG (0xAF9E59B1B1FBF2A0),
+// PED::SET_PED_SUFFERS_CRITICAL_HITS (0xEBD76F2359F190AC), and PED::SET_PED_TO_RAGDOLL (0xAE99FB955581844A)
+// are REMOVED in GTA VI 1.0.2.1 — never call them. Use SET_PED_CONFIG_FLAG (ePedScriptConfigFlags 0..1115).
+inline constexpr uint64_t GET_PED_MAX_HEALTH                     = 0x17CDB10CB8FF5BE9ULL; // (Ped) -> i32 (2 -> 1)
+inline constexpr uint64_t SET_PED_CONFIG_FLAG                    = 0x40BE3B9CE6EC01B3ULL; // (Ped, i32 flagId 0..1115, b) -> void (4 -> 0, ePedScriptConfigFlags)
+inline constexpr uint64_t GET_PED_CONFIG_FLAG                    = 0x376D4AEC811ACEE7ULL; // (Ped, i32 flagId 0..1115) -> b (3 -> 1, 3rd GTA V arg removed)
+inline constexpr uint64_t SET_PED_CAN_RAGDOLL                    = 0xA95AB1D54ED7C88FULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT = 0x16F545DA2066C11AULL; // (Ped, b) -> void (3 -> 0, inverted CPedECS_C40 flag 194)
 inline constexpr uint64_t SET_PED_GRAVITY                    = 0x495269F5600BB849ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_PED_MOVE_RATE_OVERRIDE         = 0x5AF5C62EF7A407F0ULL; // (Ped, f32) -> void (3 -> 0)
 inline constexpr uint64_t RESTORE_PED_STAMINA                = 0x76405DE098A97F2FULL; // (Ped, f32) -> void (3 -> 0)
@@ -302,6 +308,16 @@ inline constexpr uint64_t REMOVE_FISHING_HOTSPOT             = 0x0DFE70EE03F2141
 inline constexpr uint64_t RESET_FISHING_HOTSPOTS             = 0x0E67C0FE03F21411ULL; // () -> void (0 -> 0)
 
 } // namespace hash
+
+// Binary-verified GTA VI Xbox Series 1.0.2.1 ePedScriptConfigFlags (0..1115, .data:0x06DD5BB0).
+// NEVER pass GTA V ped config flag IDs — flag IDs were renumbered (and some inverted) in 1.0.2.1.
+namespace ped_config_flag {
+inline constexpr int32_t DISABLE_EXIT_THROUGH_WINDSCREEN      = 6;   // PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON (inverted vs GTA V 32)
+inline constexpr int32_t PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT = 51;  // PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V)
+inline constexpr int32_t NO_CRITICAL_HITS                     = 209; // PCF_NoCriticalHits (0xC897B948, replaces removed SET_PED_SUFFERS_CRITICAL_HITS)
+inline constexpr int32_t DROWNS_IN_WATER                      = 211; // PCF_DrownsInWater (0xBFDE5149, false = never drown, true = default)
+inline constexpr int32_t INFINITE_STAMINA                     = 540; // PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina)
+} // namespace ped_config_flag
 
 // Case-insensitive 32-bit Jenkins One-At-A-Time hash (weather & weaponspec_* keys).
 [[nodiscard]] inline uint32_t joaat32(std::string_view text) noexcept {

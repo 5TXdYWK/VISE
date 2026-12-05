@@ -83,12 +83,14 @@ private:
         bool fireproof = false;
         bool explosionproof = false;
         bool meleeproof = false;
+        bool no_critical_hits = false;
         bool no_ragdoll = false;
         bool invisible = false;
         bool low_gravity = false;
         bool super_jump = false;
         float fast_run_mult = 1.0f;
         bool infinite_stamina = false;
+        bool never_drown = false;
         bool infinite_breath = false;
         bool noclip = false;
         float noclip_speed = 35.0f;
@@ -114,6 +116,7 @@ private:
         bool auto_repair = false;
         bool bulletproof_tyres = false;
         bool seatbelt = false;
+        bool prevent_auto_shuffle = false;
         bool auto_clean = false;
         bool auto_flip = false;
         bool no_gravity = false;
@@ -411,8 +414,10 @@ private:
     bool prev_low_gravity_ = false;
     bool prev_noclip_ = false;
     bool prev_god_mode_ = false;
+    bool prev_no_critical_hits_ = false;
     bool prev_no_ragdoll_ = false;
     bool prev_inf_stamina_ = false;
+    bool prev_never_drown_ = false;
     bool prev_inf_ammo_ = false;
     bool prev_no_reload_ = false;
     bool prev_explosive_ammo_ = false;
@@ -428,6 +433,7 @@ private:
     bool prev_veh_burnout_ = false;
     bool prev_veh_inf_fuel_ = false;
     bool prev_seatbelt_ = false;
+    bool prev_prevent_auto_shuffle_ = false;
     bool prev_space_down_ = false;
     uint32_t last_proofs_mask_ = 0u;
     float last_fast_run_mult_ = 1.0f;
