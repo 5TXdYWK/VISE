@@ -39,6 +39,14 @@
  *    19 damage types (0..18 via _SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE; avoiding
  *    incoming-only _SET_TOTAL_PED_DAMAGE_MODIFIER), persistent explosive/fire
  *    ammo player cheats, and INVENTORY:: currency pathsets (MONEY:: removed).
+ *  - Wave 6 verified 1.0.2.1 Weather, Clock/Time & Water/Ocean: 4-cell
+ *    CLOCK::SET_CLOCK_TIME (+0x18 BOOL skipTime) & CLOCK::_IS_NIGHT_TIME (5000
+ *    ms/game-min default = 2h real day), 4-cell MISC::SET_CURR_WEATHER_STATE
+ *    (+0x18 BOOL freeze), unified 7-cell MISC::SET_WEATHER_TYPE (JOAAT32 only),
+ *    7 binary-verified weather hashes, misnamed MISC::SET_WIND_DIRECTION
+ *    (actually surface wetness override @ 0x14AB46410), minimum-floor
+ *    MISC::SET_WIND_SPEED, and vise::game::Water (Beaufort [-1..12], global
+ *    flood offset, calmed wave scaler > 0, packed 16B Vec3 water height probes).
  */
 
 #include "vise.hpp"
@@ -126,6 +134,15 @@ inline constexpr bool kAlwaysFalse = false;
 }
 
 [[nodiscard]] constexpr float clamp_f32(float v, float lo, float hi) noexcept
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+[[nodiscard]] constexpr int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) noexcept
 {
     if (v < lo)
         return lo;
@@ -2032,6 +2049,18 @@ private:
 /* Ergonomic world, clock, weather, streaming, and spatial-probe helpers. */
 class World {
 public:
+    /* Binary-verified 1.0.2.1 JOAAT32 weather hashes directly proven in game_scarlett_master.exe. */
+    static constexpr uint32_t kWeatherThunder = 0xB677829Fu; /* joaat32("THUNDER") */
+    static constexpr uint32_t kWeatherHail    = 0x75A9E268u; /* joaat32("HAIL") */
+    static constexpr uint32_t kWeatherRain    = 0x54A69840u; /* joaat32("RAIN") */
+    static constexpr uint32_t kWeatherSnow    = 0xEFB6EFF6u; /* joaat32("SNOW") */
+    static constexpr uint32_t kWeatherFog     = 0xD61BDE01u; /* joaat32("FOG") */
+    static constexpr uint32_t kWeatherSun     = 0x47AE791Au; /* joaat32("SUN") */
+    static constexpr uint32_t kWeatherWind    = 0x35369828u; /* joaat32("WIND") */
+
+    /* Boot default g_msPerGameMinute (0x147F028E4): 5000 ms = 120 real min / 24h game day. */
+    static constexpr int32_t kDefaultMsPerGameMinute = 5000;
+
     struct ClockTime {
         int32_t hours = 0;
         int32_t minutes = 0;
@@ -2081,13 +2110,20 @@ public:
         return {clock_hours(), clock_minutes(), clock_seconds()};
     }
 
+    /* GTA VI 1.0.2.1 CLOCK::SET_CLOCK_TIME (0x04D21127C5AD3A60, 4 cells):
+     *   +0x00 i32  hours (0..23)
+     *   +0x08 i32  minutes (0..59)
+     *   +0x10 i32  seconds (0..59)
+     *   +0x18 BOOL skip_time_event (dispatches SKIP_TIME 0x9636DA06 event when true). */
     bool set_clock_time(int32_t hours, int32_t minutes, int32_t seconds = 0,
-                        bool force = true) const noexcept
+                        bool skip_time_event = false) const noexcept
     {
         return inv_.invoke_void(vise::natives::CLOCK::SET_CLOCK_TIME,
-                                hours, minutes, seconds, force);
+                                hours, minutes, seconds, skip_time_event);
     }
 
+    /* Note: CLOCK::PAUSE_CLOCK dereferences active scrThread TLS without a null check;
+     * invoke only from a valid script thread context. */
     bool pause_clock(bool paused) const noexcept
     {
         return inv_.invoke_void(vise::natives::CLOCK::PAUSE_CLOCK, paused);
@@ -2096,6 +2132,27 @@ public:
     [[nodiscard]] bool is_clock_paused() const noexcept
     {
         return inv_.call<bool>(vise::natives::CLOCK::_IS_CLOCK_PAUSED);
+    }
+
+    /* Returns true when sky time-of-day is in [18:00..06:00] (tod >= 0.75 || tod <= 0.25). */
+    [[nodiscard]] bool is_night_time() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::CLOCK::_IS_NIGHT_TIME);
+    }
+
+    [[nodiscard]] int32_t ms_per_game_minute() const noexcept
+    {
+        return inv_.call<int32_t>(vise::natives::CLOCK::GET_MILLISECONDS_PER_GAME_MINUTE);
+    }
+
+    bool set_ms_per_game_minute(uint32_t ms) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::_SET_MILLISECONDS_PER_GAME_MINUTE, ms);
+    }
+
+    bool reset_ms_per_game_minute() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::_RESET_MILLISECONDS_PER_GAME_MINUTE);
     }
 
     [[nodiscard]] std::optional<WeatherState> weather_state() const noexcept
@@ -2108,16 +2165,30 @@ public:
         return state;
     }
 
+    /* GTA VI 1.0.2.1 MISC::SET_CURR_WEATHER_STATE (0x5E2192A205C1C357, 4 cells):
+     *   +0x00 u32  prev_hash (JOAAT32)
+     *   +0x08 u32  next_hash (JOAAT32)
+     *   +0x10 f32  blend ([0.0f..1.0f])
+     *   +0x18 BOOL freeze (writes g_weatherFrozen @ 0x14AB461D0). */
+    bool set_curr_weather_state(uint32_t prev_hash, uint32_t next_hash, float blend = 0.0f,
+                                bool freeze = true) const noexcept
+    {
+        if (!std::isfinite(blend))
+            return false;
+        const float clamped = detail::clamp_f32(blend, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::MISC::SET_CURR_WEATHER_STATE,
+                                prev_hash, next_hash, clamped, freeze);
+    }
+
     bool set_weather(uint32_t prev_hash, uint32_t next_hash, float blend = 0.0f,
                      bool freeze = true) const noexcept
     {
-        return inv_.invoke_void(vise::natives::MISC::SET_CURR_WEATHER_STATE,
-                                prev_hash, next_hash, blend, freeze);
+        return set_curr_weather_state(prev_hash, next_hash, blend, freeze);
     }
 
     bool set_weather(uint32_t weather_hash, bool freeze = true) const noexcept
     {
-        return set_weather(weather_hash, weather_hash, 0.0f, freeze);
+        return set_curr_weather_state(weather_hash, weather_hash, 0.0f, freeze);
     }
 
     bool set_weather(std::string_view weather_name, bool freeze = true) const noexcept
@@ -2125,19 +2196,117 @@ public:
         return set_weather(joaat32(weather_name), freeze);
     }
 
+    /* GTA VI 1.0.2.1 MISC::SET_WEATHER_TYPE (0x01F6A4A5A6E8B0E5, 7 cells):
+     * Unified replacement for GTA V's removed SET_WEATHER_TYPE_NOW/_PERSIST/_OVERTIME_PERSIST.
+     *   +0x00 u32  weather_hash (JOAAT32)
+     *   +0x08 BOOL set_now
+     *   +0x10 BOOL persist
+     *   +0x18 BOOL transition
+     *   +0x20 f32  transition_time_seconds (>= 0.0f; multiplied by 1000.0f internally)
+     *   +0x28 BOOL lock_flag
+     *   +0x30 BOOL clear_wetness */
+    bool set_weather_type(uint32_t weather_hash, bool set_now = true, bool persist = true,
+                          bool transition = false, float transition_time_seconds = 0.0f,
+                          bool lock_flag = false, bool clear_wetness = false) const noexcept
+    {
+        if (!std::isfinite(transition_time_seconds) || transition_time_seconds < 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::MISC::SET_WEATHER_TYPE, weather_hash, set_now,
+                                persist, transition, transition_time_seconds, lock_flag,
+                                clear_wetness);
+    }
+
+    bool set_weather_type(std::string_view weather_name, bool set_now = true, bool persist = true,
+                          bool transition = false, float transition_time_seconds = 0.0f,
+                          bool lock_flag = false, bool clear_wetness = false) const noexcept
+    {
+        return set_weather_type(joaat32(weather_name), set_now, persist, transition,
+                                transition_time_seconds, lock_flag, clear_wetness);
+    }
+
+    bool clear_override_weather() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::CLEAR_OVERRIDE_WEATHER);
+    }
+
+    bool clear_weather_persist() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::CLEAR_WEATHER_TYPE_PERSIST);
+    }
+
+    bool set_weather_frozen(bool frozen) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::_SET_WEATHER_TYPE_FROZEN, frozen);
+    }
+
+    [[nodiscard]] bool is_weather_frozen() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::MISC::_GET_WEATHER_TYPE_FROZEN);
+    }
+
     bool force_lightning() const noexcept
     {
         return inv_.invoke_void(vise::natives::MISC::FORCE_LIGHTNING_FLASH);
     }
 
+    /* NOTE: MISC::SET_RAIN (0xD97CF029E6C203FA) writes an ORPHANED global (0x14AB46404)
+     * with zero readers in GTA VI 1.0.2.1. Retained for ABI completeness; prefer
+     * set_weather_type() / set_curr_weather_state() and set_puddle_level_override(). */
     bool set_rain(float intensity) const noexcept
     {
         return inv_.invoke_void(vise::natives::MISC::SET_RAIN, intensity);
     }
 
+    /* GTA VI 1.0.2.1 MISC::SET_WIND_SPEED (0x23FB56602FF3D27D, 1 cell):
+     * Minimum floor wind speed override (CWind::GetGlobalVelocity applies
+     * vmaxss(override, baseWindSpeed)). Pass speed < 0.0f to clear the override. */
     bool set_wind_speed(float speed) const noexcept
     {
+        if (!std::isfinite(speed))
+            return false;
         return inv_.invoke_void(vise::natives::MISC::SET_WIND_SPEED, speed);
+    }
+
+    [[nodiscard]] float wind_speed() const noexcept
+    {
+        return inv_.call<float>(vise::natives::MISC::GET_WIND_SPEED);
+    }
+
+    /* GTA VI 1.0.2.1 surface wetness override (writes g_wetnessOverride @ 0x14AB46410):
+     * Upstream MISC::SET_WIND_DIRECTION (0xA0A82DD5D52BBF6E) is MISNAMED in 1.0.2.1 —
+     * it does NOT touch wind direction at all; 0x03E950E0 writes wetness to 0x14AB46410
+     * (read exclusively by CWeather::UpdateWetness @ 0x00D74BF0). Values >= 0.0f force
+     * surface wetness; negative values restore simulation. */
+    bool set_surface_wetness_override(float wetness) const noexcept
+    {
+        if (!std::isfinite(wetness))
+            return false;
+        return inv_.invoke_void(vise::natives::MISC::SET_WIND_DIRECTION, wetness);
+    }
+
+    /* Clears surface wetness override (writes -0.01f to 0x14AB46410 via misnamed
+     * MISC::_CLEAR_WIND_DIRECTION / 0xA117AF47CF2C2E11). */
+    bool clear_surface_wetness_override() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::_CLEAR_WIND_DIRECTION);
+    }
+
+    /* Overrides puddle wetness accumulation (0x14AB46414) when >= 0.0f; negative clears. */
+    bool set_puddle_level_override(float puddle_level) const noexcept
+    {
+        if (!std::isfinite(puddle_level))
+            return false;
+        return inv_.invoke_void(vise::natives::MISC::_SET_PUDDLE_LEVEL_OVERRIDE, puddle_level);
+    }
+
+    bool clear_puddle_level_override() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE);
+    }
+
+    bool remove_wetness() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::_REMOVE_WETNESS);
     }
 
     static constexpr float kMinSafeTimeScale = 0.01f;
@@ -3227,6 +3396,256 @@ public:
     bool reset_longarm_carry_limit(int32_t inventory_id) const noexcept
     {
         return Weapon(inv_).reset_longarm_carry_limit(inventory_id);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Clock & Time helpers (`CLOCK::`, 46 live natives).
+ *
+ * CRITICAL 1.0.2.1 CLOCK ABI NOTES (game_scarlett_master.exe):
+ *  - CLOCK::SET_CLOCK_TIME (0x04D21127C5AD3A60) takes 4 cells:
+ *      +0x00 i32 hours (0..23), +0x08 i32 minutes (0..59), +0x10 i32 seconds (0..59),
+ *      +0x18 BOOL bTriggerSkipTimeEvent (dispatches SKIP_TIME 0x9636DA06 when true).
+ *  - Default day length is 5000 ms/game-minute (0x1388 = 2 real hours per 24h game day).
+ *  - CLOCK::_IS_NIGHT_TIME (0xB7F7404E9EBEE732) returns true when sky tod >= 0.75 || <= 0.25.
+ *  - CLOCK::PAUSE_CLOCK dereferences active scrThread TLS without a null check; invoke
+ *    only from a valid script thread context.
+ */
+class Clock {
+public:
+    static constexpr int32_t kDefaultMsPerGameMinute = World::kDefaultMsPerGameMinute;
+
+    using Time = World::ClockTime;
+
+    Clock() noexcept = default;
+    explicit Clock(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Clock(vise::Host host) noexcept : inv_(host) {}
+    explicit Clock(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    [[nodiscard]] int32_t hours() const noexcept
+    {
+        return inv_.call<int32_t>(vise::natives::CLOCK::GET_CLOCK_HOURS);
+    }
+
+    [[nodiscard]] int32_t minutes() const noexcept
+    {
+        return inv_.call<int32_t>(vise::natives::CLOCK::GET_CLOCK_MINUTES);
+    }
+
+    [[nodiscard]] int32_t seconds() const noexcept
+    {
+        return inv_.call<int32_t>(vise::natives::CLOCK::GET_CLOCK_SECONDS);
+    }
+
+    [[nodiscard]] Time time() const noexcept
+    {
+        return {hours(), minutes(), seconds()};
+    }
+
+    /* Exact 4-cell CLOCK::SET_CLOCK_TIME(h, m, s, skip_time_bool) (+0x18 BOOL). */
+    bool set_time(int32_t h, int32_t m, int32_t s = 0,
+                  bool skip_time_event = false) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::SET_CLOCK_TIME, h, m, s, skip_time_event);
+    }
+
+    bool set_clock_time(int32_t h, int32_t m, int32_t s = 0,
+                        bool skip_time_event = false) const noexcept
+    {
+        return set_time(h, m, s, skip_time_event);
+    }
+
+    bool advance_to(int32_t h, int32_t m, int32_t s = 0) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::ADVANCE_CLOCK_TIME_TO, h, m, s);
+    }
+
+    bool add_time(int32_t h, int32_t m, int32_t s = 0) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::ADD_TO_CLOCK_TIME, h, m, s);
+    }
+
+    bool pause(bool paused) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::PAUSE_CLOCK, paused);
+    }
+
+    [[nodiscard]] bool is_paused() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::CLOCK::_IS_CLOCK_PAUSED);
+    }
+
+    [[nodiscard]] bool is_night_time() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::CLOCK::_IS_NIGHT_TIME);
+    }
+
+    [[nodiscard]] int32_t ms_per_game_minute() const noexcept
+    {
+        return inv_.call<int32_t>(vise::natives::CLOCK::GET_MILLISECONDS_PER_GAME_MINUTE);
+    }
+
+    bool set_ms_per_game_minute(uint32_t ms) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::_SET_MILLISECONDS_PER_GAME_MINUTE, ms);
+    }
+
+    bool reset_ms_per_game_minute() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CLOCK::_RESET_MILLISECONDS_PER_GAME_MINUTE);
+    }
+
+    [[nodiscard]] float sky_time_of_day() const noexcept
+    {
+        return inv_.call<float>(vise::natives::CLOCK::_GET_SKY_TIME_OF_DAY);
+    }
+
+    [[nodiscard]] float sunrise_time() const noexcept
+    {
+        return inv_.call<float>(vise::natives::CLOCK::_GET_SUNRISE_TIME);
+    }
+
+    [[nodiscard]] float sunset_time() const noexcept
+    {
+        return inv_.call<float>(vise::natives::CLOCK::_GET_SUNSET_TIME);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Water, Ocean Waves & Flooding helpers (`WATER::`, all 13 live).
+ *
+ * CRITICAL 1.0.2.1 WATER ABI NOTES (game_scarlett_master.exe):
+ *  - Classic GTA V water natives (MODIFY_WATER, SET_DEEP_OCEAN_SCALER, TEST_PROBE_AGAINST_WATER)
+ *    are REMOVED in 1.0.2.1.
+ *  - WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE (0x077EC09603F21411, 2 cells) enforces
+ *    (u32)(scale + 1) <= 13: valid range is [-1..12] (-1 clears override, 0 glassy calm,
+ *    12 hurricane-force swell).
+ *  - WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET (0x0E6AB09603F21411, 1 cell) writes unclamped
+ *    f32 meters directly to g_globalWaterHeightOffset (0x14A91D744, default 0.0f).
+ *  - WATER::SET_CALMED_WAVE_HEIGHT_SCALER (0x72311B09CC69CACF, 1 cell) requires scaler > 0.0f
+ *    (default 1.0f; <= 0.0f ignored by engine).
+ *  - WATER::GET_WATER_HEIGHT & WATER::GET_WATER_HEIGHT_NO_WAVES take a PACKED 16-byte Vector3
+ *    (2 script cells at +0x00..+0x0F) + f32* outHeight at +0x10 (3 cells total — NOT 4!).
+ */
+class Water {
+public:
+    static constexpr int32_t kBeaufortAuto      = -1;
+    static constexpr int32_t kBeaufortMin       = -1;
+    static constexpr int32_t kBeaufortCalm      = 0;
+    static constexpr int32_t kBeaufortHurricane = 12;
+    static constexpr int32_t kBeaufortMax       = 12;
+    static constexpr float kDefaultCalmedWaveScaler  = 1.0f;
+    static constexpr float kDefaultWaterHeightOffset = 0.0f;
+
+    Water() noexcept = default;
+    explicit Water(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Water(vise::Host host) noexcept : inv_(host) {}
+    explicit Water(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Clamps scale to [-1..12]: -1 clears override, 0 glassy calm .. 12 hurricane waves. */
+    bool override_ocean_beaufort_scale(int32_t scale, bool immediate = false) const noexcept
+    {
+        const int32_t clamped = detail::clamp_i32(scale, kBeaufortMin, kBeaufortMax);
+        return inv_.invoke_void(vise::natives::WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE,
+                                clamped, immediate);
+    }
+
+    static bool override_ocean_beaufort_scale(NativeInvoker inv, int32_t scale,
+                                              bool immediate = false) noexcept
+    {
+        return Water(inv).override_ocean_beaufort_scale(scale, immediate);
+    }
+
+    bool clear_ocean_beaufort_override(bool immediate = false) const noexcept
+    {
+        return override_ocean_beaufort_scale(kBeaufortAuto, immediate);
+    }
+
+    /* Global world flood/drain offset in meters (unclamped; 0.0f restores normal sea level). */
+    bool set_global_water_height_offset(float offset) const noexcept
+    {
+        if (!std::isfinite(offset))
+            return false;
+        return inv_.invoke_void(vise::natives::WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET, offset);
+    }
+
+    static bool set_global_water_height_offset(NativeInvoker inv, float offset) noexcept
+    {
+        return Water(inv).set_global_water_height_offset(offset);
+    }
+
+    bool reset_global_water_height_offset() const noexcept
+    {
+        return set_global_water_height_offset(kDefaultWaterHeightOffset);
+    }
+
+    /* Calmed wave height scaler (> 0.0f required; default 1.0f; <= 0.0f rejected). */
+    bool set_calmed_wave_height_scaler(float scaler) const noexcept
+    {
+        if (!std::isfinite(scaler) || scaler <= 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::WATER::SET_CALMED_WAVE_HEIGHT_SCALER, scaler);
+    }
+
+    static bool set_calmed_wave_height_scaler(NativeInvoker inv, float scaler) noexcept
+    {
+        return Water(inv).set_calmed_wave_height_scaler(scaler);
+    }
+
+    bool reset_calmed_wave_height_scaler() const noexcept
+    {
+        return set_calmed_wave_height_scaler(kDefaultCalmedWaveScaler);
+    }
+
+    /* Queries water surface Z including waves at pos (packed 16B Vec3 + f32* = 3 cells). */
+    [[nodiscard]] std::optional<float> get_water_height(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos))
+            return std::nullopt;
+        float height = 0.0f;
+        const auto ok = inv_.try_call<bool>(vise::natives::WATER::GET_WATER_HEIGHT, pos, &height);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return height;
+    }
+
+    [[nodiscard]] static std::optional<float> get_water_height(NativeInvoker inv,
+                                                               vise::Vec3 pos) noexcept
+    {
+        return Water(inv).get_water_height(pos);
+    }
+
+    /* Queries calm water surface Z without wave displacement (packed 16B Vec3 + f32* = 3 cells). */
+    [[nodiscard]] std::optional<float> get_water_height_no_waves(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos))
+            return std::nullopt;
+        float height = 0.0f;
+        const auto ok = inv_.try_call<bool>(vise::natives::WATER::GET_WATER_HEIGHT_NO_WAVES,
+                                            pos, &height);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return height;
+    }
+
+    [[nodiscard]] static std::optional<float> get_water_height_no_waves(NativeInvoker inv,
+                                                                        vise::Vec3 pos) noexcept
+    {
+        return Water(inv).get_water_height_no_waves(pos);
+    }
+
+    bool reset_water_grid_centre() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::WATER::_RESET_WATER_GRID_CENTRE);
+    }
+
+    bool clear_water_effect_areas() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::WATER::_CLEAR_WATER_EFFECT_AREAS);
     }
 
 private:

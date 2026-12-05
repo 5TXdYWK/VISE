@@ -195,6 +195,34 @@ static_assert(Inventory::kSlotNone == joaat32("SLOTID_NONE"));
 static_assert(Inventory::kSlotTool == 0xC4DE1C03u);
 static_assert(Inventory::kSlotTool == joaat32("SLOTID_TOOL"));
 
+// --- Wave 6 compile-time Weather, Clock & Water constants ---
+
+static_assert(World::kWeatherThunder == 0xB677829Fu);
+static_assert(World::kWeatherThunder == joaat32("THUNDER"));
+static_assert(World::kWeatherHail == 0x75A9E268u);
+static_assert(World::kWeatherHail == joaat32("HAIL"));
+static_assert(World::kWeatherRain == 0x54A69840u);
+static_assert(World::kWeatherRain == joaat32("RAIN"));
+static_assert(World::kWeatherSnow == 0xEFB6EFF6u);
+static_assert(World::kWeatherSnow == joaat32("SNOW"));
+static_assert(World::kWeatherFog == 0xD61BDE01u);
+static_assert(World::kWeatherFog == joaat32("FOG"));
+static_assert(World::kWeatherSun == 0x47AE791Au);
+static_assert(World::kWeatherSun == joaat32("SUN"));
+static_assert(World::kWeatherWind == 0x35369828u);
+static_assert(World::kWeatherWind == joaat32("WIND"));
+
+static_assert(World::kDefaultMsPerGameMinute == 5000);
+static_assert(Clock::kDefaultMsPerGameMinute == 5000);
+
+static_assert(Water::kBeaufortAuto == -1);
+static_assert(Water::kBeaufortMin == -1);
+static_assert(Water::kBeaufortCalm == 0);
+static_assert(Water::kBeaufortHurricane == 12);
+static_assert(Water::kBeaufortMax == 12);
+static_assert(Water::kDefaultCalmedWaveScaler == 1.0f);
+static_assert(Water::kDefaultWaterHeightOffset == 0.0f);
+
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -253,6 +281,7 @@ struct MockHostState {
     bool return_invalid_get_player_ped = false;
     bool waypoint_active = true;
     bool ground_probe_ok = true;
+    bool water_probe_ok = true;
     int32_t shape_handle = 77;
     int32_t shape_status = 2;
     int32_t shape_did_hit = 1;
@@ -481,6 +510,39 @@ struct MockHostState {
             break;
         case CLOCK::_IS_CLOCK_PAUSED:
             write_return_u64(call_ctx, 1u);
+            break;
+        case CLOCK::_IS_NIGHT_TIME:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case CLOCK::GET_MILLISECONDS_PER_GAME_MINUTE:
+            write_return_u64(call_ctx, 5000u);
+            break;
+        case CLOCK::_GET_SKY_TIME_OF_DAY:
+            write_return_f32(call_ctx, 0.85f);
+            break;
+        case CLOCK::_GET_SUNRISE_TIME:
+            write_return_f32(call_ctx, 6.25f);
+            break;
+        case CLOCK::_GET_SUNSET_TIME:
+            write_return_f32(call_ctx, 19.5f);
+            break;
+        case MISC::_GET_WEATHER_TYPE_FROZEN:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case MISC::GET_WIND_SPEED:
+            write_return_f32(call_ctx, 14.5f);
+            break;
+        case WATER::GET_WATER_HEIGHT:
+            if (call_ctx->arg_count == 3u && call_ctx->args[2] != 0u) {
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[2])) = 2.75f;
+            }
+            write_return_u64(call_ctx, self->water_probe_ok ? 1u : 0u);
+            break;
+        case WATER::GET_WATER_HEIGHT_NO_WAVES:
+            if (call_ctx->arg_count == 3u && call_ctx->args[2] != 0u) {
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[2])) = 1.5f;
+            }
+            write_return_u64(call_ctx, self->water_probe_ok ? 1u : 0u);
             break;
         case MISC::GET_CURR_WEATHER_STATE:
             if (call_ctx->arg_count == 3u) {
@@ -2668,6 +2730,232 @@ bool test_inventory_wrapper()
     return true;
 }
 
+bool test_clock_weather_and_water_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Clock clock(&api);
+    const World world(&api);
+    const Water water(&api);
+
+    // --- Clock wrapper: 4-cell SET_CLOCK_TIME (+0x18 BOOL) & _IS_NIGHT_TIME ---
+    const auto ct = clock.time();
+    CHECK(ct.hours == 18 && ct.minutes == 30 && ct.seconds == 45);
+    CHECK(clock.set_time(21, 45, 10));
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::SET_CLOCK_TIME);
+    CHECK(mock.calls.back().hash == 0x04D21127C5AD3A60ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == 21u);
+    CHECK(mock.calls.back().args[1] == 45u);
+    CHECK(mock.calls.back().args[2] == 10u);
+    CHECK(mock.calls.back().args[3] == 0u); // skip_time_event defaults to false
+
+    CHECK(clock.set_clock_time(6, 0, 0, true));
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::SET_CLOCK_TIME);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(clock.is_night_time());
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::_IS_NIGHT_TIME);
+    CHECK(mock.calls.back().hash == 0xB7F7404E9EBEE732ULL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(world.is_night_time());
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::_IS_NIGHT_TIME);
+
+    CHECK(clock.ms_per_game_minute() == 5000);
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::GET_MILLISECONDS_PER_GAME_MINUTE);
+    CHECK(clock.set_ms_per_game_minute(2000u));
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::_SET_MILLISECONDS_PER_GAME_MINUTE);
+    CHECK(mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 2000u);
+    CHECK(clock.reset_ms_per_game_minute());
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::_RESET_MILLISECONDS_PER_GAME_MINUTE);
+    CHECK(clock.advance_to(8, 15, 0));
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::ADVANCE_CLOCK_TIME_TO);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(clock.add_time(1, 30, 0));
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::ADD_TO_CLOCK_TIME);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(clock.pause(true));
+    CHECK(mock.calls.back().hash == vise::natives::CLOCK::PAUSE_CLOCK);
+    CHECK(clock.is_paused());
+    CHECK(approx(clock.sky_time_of_day(), 0.85f));
+    CHECK(approx(clock.sunrise_time(), 6.25f));
+    CHECK(approx(clock.sunset_time(), 19.5f));
+
+    // --- World weather: 4-cell SET_CURR_WEATHER_STATE, 7-cell SET_WEATHER_TYPE, wetness & wind ---
+    CHECK(world.set_curr_weather_state(World::kWeatherRain, World::kWeatherThunder, 0.75f, true));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_CURR_WEATHER_STATE);
+    CHECK(mock.calls.back().hash == 0x5E2192A205C1C357ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == World::kWeatherRain);
+    CHECK(mock.calls.back().args[1] == World::kWeatherThunder);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.75f));
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    // Blend clamped to [0.0f, 1.0f]; non-finite rejected
+    CHECK(world.set_curr_weather_state(World::kWeatherSun, World::kWeatherFog, 2.5f, false));
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(mock.calls.back().args[3] == 0u);
+    CHECK(world.set_curr_weather_state(World::kWeatherSun, World::kWeatherFog, -0.5f, false));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+
+    CHECK(world.set_weather_type(World::kWeatherHail, false, true, true, 12.5f, false, true));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_WEATHER_TYPE);
+    CHECK(mock.calls.back().hash == 0x01F6A4A5A6E8B0E5ULL);
+    CHECK(mock.calls.back().arg_count == 7u);
+    CHECK(mock.calls.back().args[0] == World::kWeatherHail);
+    CHECK(mock.calls.back().args[1] == 0u);
+    CHECK(mock.calls.back().args[2] == 1u);
+    CHECK(mock.calls.back().args[3] == 1u);
+    CHECK(mock.calls.back().args[4] == pack_f32(12.5f));
+    CHECK(mock.calls.back().args[5] == 0u);
+    CHECK(mock.calls.back().args[6] == 1u);
+
+    CHECK(world.set_weather_type("THUNDER"));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_WEATHER_TYPE);
+    CHECK(mock.calls.back().arg_count == 7u);
+    CHECK(mock.calls.back().args[0] == World::kWeatherThunder);
+
+    CHECK(world.clear_override_weather());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::CLEAR_OVERRIDE_WEATHER);
+    CHECK(world.clear_weather_persist());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::CLEAR_WEATHER_TYPE_PERSIST);
+    CHECK(world.set_weather_frozen(true));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_SET_WEATHER_TYPE_FROZEN);
+    CHECK(world.is_weather_frozen());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_GET_WEATHER_TYPE_FROZEN);
+
+    // Surface wetness override uses misnamed MISC::SET_WIND_DIRECTION (0xA0A82DD5D52BBF6E)
+    CHECK(world.set_surface_wetness_override(0.8f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_WIND_DIRECTION);
+    CHECK(mock.calls.back().hash == 0xA0A82DD5D52BBF6EULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(0.8f));
+
+    CHECK(world.clear_surface_wetness_override());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_CLEAR_WIND_DIRECTION);
+    CHECK(mock.calls.back().hash == 0xA117AF47CF2C2E11ULL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(world.set_puddle_level_override(0.6f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_SET_PUDDLE_LEVEL_OVERRIDE);
+    CHECK(mock.calls.back().args[0] == pack_f32(0.6f));
+    CHECK(world.clear_puddle_level_override());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE);
+    CHECK(world.remove_wetness());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_REMOVE_WETNESS);
+
+    // Wind speed minimum floor (+ negative clears override)
+    CHECK(world.set_wind_speed(18.5f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_WIND_SPEED);
+    CHECK(mock.calls.back().args[0] == pack_f32(18.5f));
+    CHECK(world.set_wind_speed(-1.0f));
+    CHECK(mock.calls.back().args[0] == pack_f32(-1.0f));
+    CHECK(approx(world.wind_speed(), 14.5f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::GET_WIND_SPEED);
+
+    // --- Water wrapper: Beaufort [-1..12], global flood offset, calmed scaler > 0, packed Vec3 probes ---
+    CHECK(water.override_ocean_beaufort_scale(12, true));
+    CHECK(mock.calls.back().hash == vise::natives::WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE);
+    CHECK(mock.calls.back().hash == 0x077EC09603F21411ULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[0])) == 12);
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    // Clamping Beaufort out-of-range values to [-1..12]
+    CHECK(water.override_ocean_beaufort_scale(99, false));
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[0])) == 12);
+    CHECK(mock.calls.back().args[1] == 0u);
+
+    CHECK(water.override_ocean_beaufort_scale(-50, true));
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[0])) == -1);
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    CHECK(water.clear_ocean_beaufort_override());
+    CHECK(mock.calls.back().hash == vise::natives::WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[0])) == -1);
+    CHECK(mock.calls.back().args[1] == 0u);
+
+    CHECK(Water::override_ocean_beaufort_scale(NativeInvoker(&api), 6, true));
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[0])) == 6);
+
+    // Global flood / drain offset
+    CHECK(water.set_global_water_height_offset(25.5f));
+    CHECK(mock.calls.back().hash == vise::natives::WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET);
+    CHECK(mock.calls.back().hash == 0x0E6AB09603F21411ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(25.5f));
+
+    CHECK(water.reset_global_water_height_offset());
+    CHECK(mock.calls.back().args[0] == pack_f32(0.0f));
+
+    // Calmed wave height scaler (> 0.0f strictly required)
+    CHECK(water.set_calmed_wave_height_scaler(2.5f));
+    CHECK(mock.calls.back().hash == vise::natives::WATER::SET_CALMED_WAVE_HEIGHT_SCALER);
+    CHECK(mock.calls.back().hash == 0x72311B09CC69CACFULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(2.5f));
+
+    CHECK(water.reset_calmed_wave_height_scaler());
+    CHECK(mock.calls.back().args[0] == pack_f32(1.0f));
+
+    // Packed 16-byte Vec3 (2 cells) + f32* (1 cell) = 3 cells total for GET_WATER_HEIGHT*
+    const vise::Vec3 probe{12.5f, -34.25f, 5.0f};
+    const uint64_t expected_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(probe.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(probe.y)) << 32u);
+    const uint64_t expected_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(probe.z));
+
+    const auto wh = water.get_water_height(probe);
+    CHECK(wh.has_value() && approx(*wh, 2.75f));
+    CHECK(mock.calls.back().hash == vise::natives::WATER::GET_WATER_HEIGHT);
+    CHECK(mock.calls.back().hash == 0xD77EC09603574DC0ULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == expected_xy);
+    CHECK(mock.calls.back().args[1] == expected_z);
+    CHECK(mock.calls.back().args[2] != 0u);
+
+    const auto wh_calm = water.get_water_height_no_waves(probe);
+    CHECK(wh_calm.has_value() && approx(*wh_calm, 1.5f));
+    CHECK(mock.calls.back().hash == vise::natives::WATER::GET_WATER_HEIGHT_NO_WAVES);
+    CHECK(mock.calls.back().hash == 0x5D9D3FC0230C96F5ULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == expected_xy);
+    CHECK(mock.calls.back().args[1] == expected_z);
+    CHECK(mock.calls.back().args[2] != 0u);
+
+    mock.water_probe_ok = false;
+    CHECK(!water.get_water_height(probe).has_value());
+    CHECK(!water.get_water_height_no_waves(probe).has_value());
+    mock.water_probe_ok = true;
+
+    CHECK(water.reset_water_grid_centre());
+    CHECK(mock.calls.back().hash == vise::natives::WATER::_RESET_WATER_GRID_CENTRE);
+    CHECK(water.clear_water_effect_areas());
+    CHECK(mock.calls.back().hash == vise::natives::WATER::_CLEAR_WATER_EFFECT_AREAS);
+
+    // Safety guards: non-finite / out-of-domain inputs rejected cleanly with zero native calls
+    mock.clear();
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+    CHECK(!world.set_curr_weather_state(World::kWeatherRain, World::kWeatherThunder, nan_f, true));
+    CHECK(!world.set_weather_type(World::kWeatherRain, true, true, true, -1.0f));
+    CHECK(!world.set_weather_type(World::kWeatherRain, true, true, true, nan_f));
+    CHECK(!world.set_surface_wetness_override(nan_f));
+    CHECK(!world.set_puddle_level_override(inf_f));
+    CHECK(!world.set_wind_speed(nan_f));
+    CHECK(!water.set_global_water_height_offset(nan_f));
+    CHECK(!water.set_global_water_height_offset(inf_f));
+    CHECK(!water.set_calmed_wave_height_scaler(0.0f));
+    CHECK(!water.set_calmed_wave_height_scaler(-0.5f));
+    CHECK(!water.set_calmed_wave_height_scaler(nan_f));
+    CHECK(!water.get_water_height({nan_f, 0.0f, 0.0f}).has_value());
+    CHECK(!water.get_water_height_no_waves({0.0f, inf_f, 0.0f}).has_value());
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -2703,6 +2991,8 @@ int main()
     if (!test_map_and_streaming_wrappers())
         return 1;
     if (!test_inventory_wrapper())
+        return 1;
+    if (!test_clock_weather_and_water_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

@@ -368,15 +368,29 @@ function ViseHelpers.set_weather(weather_name: string?, transition_sec: number?)
     return ok
 end
 
--- Sets the world clock safely (hour wraps 0..23, minute/second wrap 0..59).
-function ViseHelpers.set_clock(hour: number, minute: number?, second: number?): boolean
+-- Sets the world clock safely using the exact 4-cell 1.0.2.1 ABI (`i32,i32,i32,b->`).
+-- `skip_time_event` (+0x18 BOOL) dispatches SKIP_TIME (0x9636DA06) when true (default false).
+function ViseHelpers.set_clock(
+    hour: number,
+    minute: number?,
+    second: number?,
+    skip_time_event: boolean?
+): boolean
     if not vise.native.available() then
         return false
     end
     local h = math.floor(hour) % 24
     local m = math.floor(minute or 0) % 60
     local s = math.floor(second or 0) % 60
-    local ok = pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", h, m, s, false)
+    local ok = pcall(
+        vise.native.call,
+        "CLOCK::SET_CLOCK_TIME",
+        "i32,i32,i32,b->",
+        h,
+        m,
+        s,
+        skip_time_event == true
+    )
     return ok
 end
 
@@ -1158,6 +1172,158 @@ end
 function ViseHelpers.get_currency_balance(inv_id: number, pathset_hash: number?): (boolean, number)
     local bucket = pathset_hash or ViseHelpers.CURRENCY_HASHES.PATHSET_PLAYER_CURRENCY
     return ViseHelpers.get_item_quantity_in_pathset(inv_id, ViseHelpers.CURRENCY_HASHES.CURRENCY_CASH, bucket)
+end
+
+-- ============================================================================
+-- Binary-Verified GTA VI 1.0.2.1 Weather, Clock & Ocean/Water Helpers
+-- ============================================================================
+
+-- All 7 binary-verified 32-bit JOAAT32 weather hashes directly proven in game_scarlett_master.exe.
+ViseHelpers.WEATHER_HASHES = {
+    THUNDER = 0xB677829F,
+    HAIL = 0x75A9E268,
+    RAIN = 0x54A69840,
+    SNOW = 0xEFB6EFF6,
+    FOG = 0xD61BDE01,
+    SUN = 0x47AE791A,
+    WIND = 0x35369828,
+}
+
+-- Binary-verified 1.0.2.1 WATER:: bounds & defaults (classic MODIFY_WATER/SET_DEEP_OCEAN_SCALER removed).
+ViseHelpers.WATER_BOUNDS = {
+    BEAUFORT_AUTO = -1,
+    BEAUFORT_MIN = 0,
+    BEAUFORT_MAX = 12,
+    DEFAULT_CALMED_WAVE_SCALER = 1.0,
+    DEFAULT_HEIGHT_OFFSET = 0.0,
+}
+
+-- Returns true during night hours (18:00..06:00; sky tod >= 0.75 || <= 0.25) via CLOCK::_IS_NIGHT_TIME.
+function ViseHelpers.is_night_time(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok, night = pcall(vise.native.call, "CLOCK::_IS_NIGHT_TIME", "->b")
+    return ok and night == true
+end
+
+-- Reads milliseconds per game minute (default 5000 = 2 real hours per 24h game day in 1.0.2.1).
+function ViseHelpers.get_ms_per_game_minute(): (boolean, number)
+    if not vise.native.available() then
+        return false, 5000
+    end
+    local ok, ms = pcall(vise.native.call, "CLOCK::GET_MILLISECONDS_PER_GAME_MINUTE", "->i32")
+    if not ok then
+        return false, 5000
+    end
+    return true, ms
+end
+
+-- Blends between two JOAAT32 weather hashes using the exact 4-cell 1.0.2.1 ABI (`u32,u32,f32,b->`).
+function ViseHelpers.set_curr_weather_state(
+    prev_hash: number,
+    next_hash: number,
+    blend: number?,
+    freeze: boolean?
+): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local t = ViseHelpers.clamp(blend or 0.0, 0.0, 1.0)
+    local frozen = if freeze == nil then true else freeze
+    local ok = pcall(
+        vise.native.call,
+        "MISC::SET_CURR_WEATHER_STATE",
+        "u32,u32,f32,b->",
+        prev_hash,
+        next_hash,
+        t,
+        frozen
+    )
+    return ok
+end
+
+-- Sets minimum floor wind speed in m/s (negative clears override) via MISC::SET_WIND_SPEED.
+function ViseHelpers.set_wind_speed(speed_mps: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", speed_mps)
+    return ok
+end
+
+-- Sets puddle wetness override (>= 0.0) or clears back to simulation (< 0.0).
+function ViseHelpers.set_puddle_level_override(level: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    if level < 0.0 then
+        local ok = pcall(vise.native.call, "MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE", "->")
+        return ok
+    end
+    local ok = pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", level)
+    return ok
+end
+
+-- Immediately clears accumulated surface and puddle wetness via MISC::_REMOVE_WETNESS.
+function ViseHelpers.remove_wetness(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "MISC::_REMOVE_WETNESS", "->")
+    return ok
+end
+
+-- Overrides ocean wave Beaufort scale (clamped [-1..12]: -1 clears override, 0 calm .. 12 hurricane).
+function ViseHelpers.override_ocean_beaufort_scale(scale: number, immediate: boolean?): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local clamped = math.floor(ViseHelpers.clamp(scale, -1, 12))
+    local ok = pcall(
+        vise.native.call,
+        "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE",
+        "i32,b->",
+        clamped,
+        immediate == true
+    )
+    return ok
+end
+
+-- Sets global world water elevation offset in meters (0.0 restores normal sea level; flood/drain control).
+function ViseHelpers.set_global_water_height_offset(offset_meters: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET", "f32->", offset_meters)
+    return ok
+end
+
+-- Scales calmed wave height (> 0.0 required; default 1.0) via WATER::SET_CALMED_WAVE_HEIGHT_SCALER.
+function ViseHelpers.set_calmed_wave_height_scaler(scaler: number): boolean
+    if not vise.native.available() or scaler <= 0.0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "WATER::SET_CALMED_WAVE_HEIGHT_SCALER", "f32->", scaler)
+    return ok
+end
+
+-- Resets the water simulation grid centre back to default camera/player tracking.
+function ViseHelpers.reset_water_grid_centre(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "WATER::_RESET_WATER_GRID_CENTRE", "->")
+    return ok
+end
+
+-- Clears active water effect areas via WATER::_CLEAR_WATER_EFFECT_AREAS.
+function ViseHelpers.clear_water_effect_areas(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "WATER::_CLEAR_WATER_EFFECT_AREAS", "->")
+    return ok
 end
 
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.

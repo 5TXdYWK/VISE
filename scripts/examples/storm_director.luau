@@ -2,7 +2,9 @@
 -- Smoothly cycles Leonida weather across Sunny, Clouds, Rain, Thunder, and Hurricane
 -- using binary-verified GTA VI 1.0.2.1 MISC::SET_CURR_WEATHER_STATE (0x5E2192A205C1C357),
 -- coupling ocean wave height via WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE (0..12),
--- MISC::SET_RAIN, MISC::SET_WIND_SPEED, and periodic MISC::FORCE_LIGHTNING_FLASH.
+-- MISC::_SET_PUDDLE_LEVEL_OVERRIDE, MISC::SET_WIND_SPEED (minimum floor), and
+-- periodic MISC::FORCE_LIGHTNING_FLASH. (Note: MISC::SET_RAIN is orphaned/write-only
+-- in 1.0.2.1; precipitation is driven directly by the weather state & cloud sim.)
 -- Features clean world restore on disable/reset/unload and cross-script vise.events integration.
 --
 -- Controls:
@@ -230,7 +232,9 @@ local function apply_blended_storm_state()
 
     cur_rain = lerp(a.rain, b.rain, t)
     cur_wind = lerp(a.wind, b.wind, t)
-    pcall(vise.native.call, "MISC::SET_RAIN", "f32->", cur_rain)
+    -- Rain in 1.0.2.1 is driven by weather state + volumetric clouds (SET_RAIN is orphaned/write-only);
+    -- couple surface puddle accumulation cleanly via _SET_PUDDLE_LEVEL_OVERRIDE.
+    pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", cur_rain)
     pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", cur_wind)
 end
 
@@ -250,7 +254,7 @@ local function restore_natural_world(reason: string)
         pcall(vise.native.call, "MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
         pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", -1, false)
         pcall(vise.native.call, "WATER::SET_CALMED_WAVE_HEIGHT_SCALER", "f32->", 1.0)
-        pcall(vise.native.call, "MISC::SET_RAIN", "f32->", -1.0)
+        pcall(vise.native.call, "MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE", "->")
         pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", -1.0)
     end
 
