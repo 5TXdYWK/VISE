@@ -826,7 +826,7 @@ void test_telemetry_hud_and_themes() {
     CHECK(render_vtx(ui, hud, 1.0f / 60.0f) == 0);
     CHECK(ui.current_fps() > 55.0f && ui.current_fps() < 65.0f);
 
-    // Enable Telemetry HUD -> draws across all 5 themes even while menu is closed.
+    // Enable Telemetry HUD -> draws across all 5 themes and all 0..6 wanted star levels.
     for (int t = 0; t < static_cast<int>(vise_menu::ThemeId::Count); ++t) {
         auto s = ui.settings();
         s.theme = t;
@@ -835,6 +835,43 @@ void test_telemetry_hud_and_themes() {
         hud.wanted_level = t;
         hud.noclip_active = (t % 2 == 0);
         CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 80);
+    }
+
+    // Verify 6-star HUD rendering (levels 0..6, including 6th star) across full width.
+    {
+        auto s = ui.settings();
+        s.show_telemetry_hud = true;
+        ui.set_settings(s);
+        for (int stars = 0; stars <= 6; ++stars) {
+            hud.wanted_level = stars;
+            CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 80);
+        }
+        // Verify 6-star HUD renders 6 gold stars (exact gold RGB IM_COL32(255, 206, 68, 255))
+        // with 10 triangles (30 vertices) per star -> 180 gold vertices at 6 stars vs 150 at 5 stars.
+        auto count_gold_star_vtx = [&](int stars) -> int {
+            hud.wanted_level = stars;
+            ImGui::NewFrame();
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            const int before = dl->VtxBuffer.Size;
+            ui.render(dl, 1280.0f, 720.0f, font, font, font, hud, 1.0f / 60.0f);
+            int gold = 0;
+            const ImU32 gold_col = IM_COL32(255, 206, 68, 255);
+            for (int i = before; i < dl->VtxBuffer.Size; ++i) {
+                if (dl->VtxBuffer[i].col == gold_col) {
+                    ++gold;
+                }
+            }
+            ImGui::EndFrame();
+            return gold;
+        };
+        const int gold_0 = count_gold_star_vtx(0);
+        const int gold_5 = count_gold_star_vtx(5);
+        const int gold_6 = count_gold_star_vtx(6);
+        const int gold_99 = count_gold_star_vtx(99);
+        CHECK(gold_0 == 0);
+        CHECK(gold_5 == 5 * 30);
+        CHECK(gold_6 == 6 * 30);
+        CHECK(gold_99 == 6 * 30); // Clamped to 6 stars (WANTED_LEVEL6)
     }
 
     // Explicit hud.fps overrides dt-derived FPS, and NaN/Inf coords remain safe.
@@ -1644,6 +1681,428 @@ void test_wave2_trainer_submenu_builders() {
     CHECK(find_row(fx_page, "Clear Timecycle Modifier") != nullptr);
 }
 
+void test_1021_native_abi_fixes() {
+    using namespace vise_menu;
+
+    struct RecordedCall {
+        uint64_t hash = 0u;
+        uint32_t arg_count = 0u;
+        std::array<uint64_t, VISE_NATIVE_MAX_ARGS> args{};
+    };
+
+    struct MockHostState {
+        vise::NativeHandle ped{0x1122334455667788ULL, 0x99AABBCCDDEEFF01ULL};
+        vise::NativeHandle veh{0xCAFEBABE12345678ULL, 0x0FEDBCA987654321ULL};
+        int32_t player_id = 0;
+        int32_t wanted_level = 6;
+        bool in_vehicle = true;
+        bool waypoint_active = true;
+        std::vector<RecordedCall> calls;
+
+        static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+
+        static vise_status_t VISE_CALL query_cap_fn(void*, vise_str_view_t name, int32_t* out_present) {
+            if (!out_present) {
+                return VISE_ERR_INVALID_ARG;
+            }
+            const std::string_view sv(name.data, name.len);
+            *out_present = (sv == "natives") ? 1 : 0;
+            return VISE_OK;
+        }
+
+        static vise_status_t VISE_CALL invoke_fn(void* ctx, uint64_t h, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<MockHostState*>(ctx);
+            if (!st || !nc) {
+                return VISE_ERR_INVALID_ARG;
+            }
+
+            RecordedCall rec{};
+            rec.hash = h;
+            rec.arg_count = nc->arg_count;
+            for (uint32_t i = 0; i < nc->arg_count && i < VISE_NATIVE_MAX_ARGS; ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+
+            nc->return_count = 0u;
+            auto ret_bool = [&](bool v) {
+                nc->returns[0] = v ? 1u : 0u;
+                nc->return_count = 1u;
+            };
+            auto ret_i32 = [&](int32_t v) {
+                nc->returns[0] = static_cast<uint64_t>(static_cast<uint32_t>(v));
+                nc->return_count = 1u;
+            };
+            auto ret_f32 = [&](float v) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &v, sizeof(bits));
+                nc->returns[0] = static_cast<uint64_t>(bits);
+                nc->return_count = 1u;
+            };
+            auto ret_handle = [&](vise::NativeHandle hd) {
+                nc->returns[0] = hd.lo;
+                nc->returns[1] = hd.hi;
+                nc->return_count = 2u;
+            };
+            auto ret_vec3 = [&](float x, float y, float z) {
+                uint32_t bx = 0u, by = 0u, bz = 0u;
+                std::memcpy(&bx, &x, sizeof(bx));
+                std::memcpy(&by, &y, sizeof(by));
+                std::memcpy(&bz, &z, sizeof(bz));
+                nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                nc->returns[1] = static_cast<uint64_t>(bz);
+                nc->return_count = 2u;
+            };
+
+            switch (h) {
+                case natives::hash::GET_PLAYER_PED:
+                case natives::hash::PLAYER_PED_ID:
+                    ret_handle(st->ped);
+                    break;
+                case natives::hash::PLAYER_ID:
+                    ret_i32(st->player_id);
+                    break;
+                case natives::hash::DOES_ENTITY_EXIST:
+                    ret_bool(true);
+                    break;
+                case natives::hash::GET_VEHICLE_PED_IS_USING:
+                    ret_handle(st->in_vehicle ? st->veh : vise::NativeHandle{});
+                    break;
+                case natives::hash::GET_ENTITY_COORDS:
+                    ret_vec3(-100.0f, 200.0f, 25.0f);
+                    break;
+                case natives::hash::GET_ENTITY_HEADING:
+                    ret_f32(1.0f);
+                    break;
+                case natives::hash::GET_ENTITY_FORWARD_VECTOR:
+                    ret_vec3(0.0f, 1.0f, 0.0f);
+                    break;
+                case natives::hash::GET_ENTITY_VELOCITY:
+                    ret_vec3(0.0f, 10.0f, 0.0f);
+                    break;
+                case natives::hash::GET_ENTITY_SPEED:
+                    ret_f32(10.0f);
+                    break;
+                case natives::hash::GET_PED_MAX_HEALTH:
+                    ret_i32(250);
+                    break;
+                case natives::hash::GET_ENTITY_HEALTH:
+                    ret_i32(100);
+                    break;
+                case natives::hash::GET_PED_MAX_ARMOUR_BODY_PART:
+                    ret_f32(50.0f);
+                    break;
+                case natives::hash::GET_PED_TOTAL_ARMOUR:
+                    ret_f32(300.0f);
+                    break;
+                case natives::hash::GET_PLAYER_WANTED_LEVEL:
+                    ret_i32(st->wanted_level);
+                    break;
+                case natives::hash::IS_WAYPOINT_ACTIVE:
+                    ret_bool(st->waypoint_active);
+                    break;
+                case natives::hash::GET_WAYPOINT_COORDS:
+                    ret_vec3(500.0f, -600.0f, 0.0f);
+                    break;
+                case natives::hash::GET_GROUND_Z_AND_NORMAL:
+                    if (nc->arg_count >= 4u) {
+                        auto* out_z = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2]));
+                        auto* out_n = reinterpret_cast<natives::AlignedVec3*>(static_cast<uintptr_t>(nc->args[3]));
+                        if (out_z) *out_z = 12.5f;
+                        if (out_n) *out_n = {0.0f, 0.0f, 1.0f, 0.0f};
+                    }
+                    ret_bool(true);
+                    break;
+                case natives::hash::HAS_COLLISION_LOADED_AT_POS:
+                    ret_bool(true);
+                    break;
+                case natives::hash::GET_CLOCK_HOURS:
+                    ret_i32(14);
+                    break;
+                case natives::hash::GET_CLOCK_MINUTES:
+                    ret_i32(30);
+                    break;
+                default:
+                    break;
+            }
+            return VISE_OK;
+        }
+    };
+
+    MockHostState mock{};
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &MockHostState::log_fn;
+    host.query_capability = &MockHostState::query_cap_fn;
+    host.invoke_native = &MockHostState::invoke_fn;
+
+    Trainer trainer{};
+    trainer.attach_host(&host);
+
+    auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+
+    auto find_last_call = [&](uint64_t h) -> const RecordedCall* {
+        for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+            if (it->hash == h) {
+                return &(*it);
+            }
+        }
+        return nullptr;
+    };
+
+    // 1. Wanted Level UI sliders (0..6) & 16-byte Ped scrGuid ABI verification.
+    {
+        MenuPage wanted_page = trainer.build_page("wanted");
+        const MenuRow* set_lvl = find_row(wanted_page, "Set Wanted Level");
+        const MenuRow* max_lvl = find_row(wanted_page, "Max Wanted Level");
+        const MenuRow* pol_ign = find_row(wanted_page, "Police Ignore Player");
+        const MenuRow* all_ign = find_row(wanted_page, "Everyone Ignore Player");
+        const MenuRow* clr_now = find_row(wanted_page, "Clear Wanted Level Now");
+        CHECK(set_lvl != nullptr && set_lvl->int_min == 0 && set_lvl->int_max == 6);
+        CHECK(max_lvl != nullptr && max_lvl->int_min == 0 && max_lvl->int_max == 6 && max_lvl->int_val == 6);
+        CHECK(pol_ign != nullptr && pol_ign->kind == RowKind::Toggle);
+        CHECK(all_ign != nullptr && all_ign->kind == RowKind::Toggle);
+        CHECK(clr_now != nullptr && clr_now->kind == RowKind::Action);
+
+        // Set 6 stars (and verify out-of-range 9 clamps to 6).
+        set_lvl->on_int(9);
+        pol_ign->on_toggle(true);
+        all_ign->on_toggle(true);
+        clr_now->on_activate();
+        trainer.on_script_tick(0.016);
+
+        const auto* c_set_wanted = find_last_call(natives::hash::SET_PLAYER_WANTED_LEVEL);
+        CHECK(c_set_wanted != nullptr);
+        if (c_set_wanted) {
+            CHECK(c_set_wanted->arg_count == 3u);
+            CHECK(c_set_wanted->args[0] == mock.ped.lo);
+            CHECK(c_set_wanted->args[1] == mock.ped.hi);
+            CHECK(static_cast<int32_t>(c_set_wanted->args[2]) == 6);
+        }
+
+        const auto* c_get_wanted = find_last_call(natives::hash::GET_PLAYER_WANTED_LEVEL);
+        CHECK(c_get_wanted != nullptr);
+        if (c_get_wanted) {
+            CHECK(c_get_wanted->arg_count == 2u);
+            CHECK(c_get_wanted->args[0] == mock.ped.lo);
+            CHECK(c_get_wanted->args[1] == mock.ped.hi);
+        }
+        CHECK(trainer.hud_snapshot().wanted_level == 6);
+
+        const auto* c_clr_wanted = find_last_call(natives::hash::CLEAR_PLAYER_WANTED_LEVEL);
+        CHECK(c_clr_wanted != nullptr);
+        if (c_clr_wanted) {
+            CHECK(c_clr_wanted->arg_count == 2u);
+            CHECK(c_clr_wanted->args[0] == mock.ped.lo);
+            CHECK(c_clr_wanted->args[1] == mock.ped.hi);
+        }
+
+        const auto* c_pol_ign = find_last_call(natives::hash::SET_POLICE_IGNORE_PLAYER);
+        CHECK(c_pol_ign != nullptr);
+        if (c_pol_ign) {
+            CHECK(c_pol_ign->arg_count == 3u);
+            CHECK(c_pol_ign->args[0] == mock.ped.lo);
+            CHECK(c_pol_ign->args[1] == mock.ped.hi);
+            CHECK(c_pol_ign->args[2] == 1u);
+        }
+
+        const auto* c_all_ign = find_last_call(natives::hash::SET_EVERYONE_IGNORE_PLAYER);
+        CHECK(c_all_ign != nullptr);
+        if (c_all_ign) {
+            CHECK(c_all_ign->arg_count == 3u);
+            CHECK(c_all_ign->args[0] == mock.ped.lo);
+            CHECK(c_all_ign->args[1] == mock.ped.hi);
+            CHECK(c_all_ign->args[2] == 1u);
+        }
+
+        // Disable ignore toggles so God Mode test below checks isolation cleanly.
+        pol_ign->on_toggle(false);
+        all_ign->on_toggle(false);
+        trainer.on_script_tick(0.016);
+    }
+
+    // 2. God Mode calls real PLAYER::SET_PLAYER_INVINCIBLE (0x7FB384F8DD8F14DF, 2 cells: i32, bool),
+    //    NOT misnamed SET_POLICE_IGNORE_PLAYER (0x3CDC5451252F7504).
+    {
+        mock.calls.clear();
+        MenuPage self_page = trainer.build_page("self");
+        const MenuRow* god = find_row(self_page, "God Mode");
+        CHECK(god != nullptr && god->on_toggle);
+        god->on_toggle(true);
+        trainer.on_script_tick(0.016);
+
+        const auto* c_pinv = find_last_call(natives::hash::SET_PLAYER_INVINCIBLE);
+        CHECK(c_pinv != nullptr);
+        if (c_pinv) {
+            CHECK(c_pinv->arg_count == 2u);
+            CHECK(static_cast<int32_t>(c_pinv->args[0]) == mock.player_id);
+            CHECK(c_pinv->args[1] == 1u);
+        }
+        const auto* c_einv = find_last_call(natives::hash::SET_ENTITY_INVINCIBLE);
+        CHECK(c_einv != nullptr && c_einv->arg_count == 3u &&
+              c_einv->args[0] == mock.ped.lo && c_einv->args[1] == mock.ped.hi && c_einv->args[2] == 1u);
+        CHECK(find_last_call(natives::hash::SET_POLICE_IGNORE_PLAYER) == nullptr);
+    }
+
+    // 3. Real 6-Zone Body Armour + exact 7-cell ENTITY::SET_ENTITY_HEALTH (never calls misnamed SET_PED_ARMOUR).
+    {
+        mock.calls.clear();
+        MenuPage self_page = trainer.build_page("self");
+        const MenuRow* heal = find_row(self_page, "Heal & Full Armor");
+        CHECK(heal != nullptr && heal->on_activate);
+        heal->on_activate();
+        trainer.on_script_tick(0.016);
+
+        constexpr uint64_t kMisnamedSetPedArmourHash = 0x344739AAF8F29535ULL;
+        CHECK(find_last_call(kMisnamedSetPedArmourHash) == nullptr);
+
+        const auto* c_hp = find_last_call(natives::hash::SET_ENTITY_HEALTH);
+        CHECK(c_hp != nullptr);
+        if (c_hp) {
+            CHECK(c_hp->arg_count == 7u);
+            CHECK(c_hp->args[0] == mock.ped.lo);
+            CHECK(c_hp->args[1] == mock.ped.hi);
+            CHECK(static_cast<int32_t>(c_hp->args[2]) == 250);
+            CHECK(c_hp->args[3] == 0u && c_hp->args[4] == 0u);
+            CHECK(c_hp->args[5] == 0u && c_hp->args[6] == 0u);
+        }
+
+        int armour_zone_calls = 0;
+        uint32_t seen_zones_mask = 0u;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::FORCE_SET_PED_ARMOUR_ON_BODY_PART) {
+                ++armour_zone_calls;
+                CHECK(c.arg_count == 5u);
+                CHECK(c.args[0] == mock.ped.lo && c.args[1] == mock.ped.hi);
+                float val = 0.0f;
+                const uint32_t bits = static_cast<uint32_t>(c.args[2]);
+                std::memcpy(&val, &bits, sizeof(val));
+                CHECK(approx_eq(val, 50.0f));
+                const int32_t zone = static_cast<int32_t>(c.args[3]);
+                CHECK(zone >= 0 && zone < 6);
+                if (zone >= 0 && zone < 6) {
+                    seen_zones_mask |= (1u << static_cast<uint32_t>(zone));
+                }
+                CHECK(c.args[4] == 0u); // dmgMode = false
+            }
+        }
+        CHECK(armour_zone_calls == 6);
+        CHECK(seen_zones_mask == 0x3Fu);
+        const auto* c_tot_armour = find_last_call(natives::hash::GET_PED_TOTAL_ARMOUR);
+        CHECK(c_tot_armour != nullptr && c_tot_armour->arg_count == 2u &&
+              c_tot_armour->args[0] == mock.ped.lo && c_tot_armour->args[1] == mock.ped.hi);
+    }
+
+    // 4. 3-cell ENTITY::GET_ENTITY_VELOCITY (Entity 16B + boneIdx=-1) & 4-cell TASK::CLEAR_PED_TASKS_IMMEDIATELY.
+    {
+        mock.calls.clear();
+        MenuPage veh_page = trainer.build_page("vehicle");
+        const MenuRow* boost = find_row(veh_page, "Speed Boost Now");
+        const MenuRow* del_veh = find_row(veh_page, "Delete Current Vehicle");
+        CHECK(boost != nullptr && boost->on_activate);
+        CHECK(del_veh != nullptr && del_veh->on_activate);
+        boost->on_activate();
+        del_veh->on_activate();
+        trainer.on_script_tick(0.016);
+
+        const auto* c_get_vel = find_last_call(natives::hash::GET_ENTITY_VELOCITY);
+        CHECK(c_get_vel != nullptr);
+        if (c_get_vel) {
+            CHECK(c_get_vel->arg_count == 3u);
+            CHECK(c_get_vel->args[0] == mock.veh.lo);
+            CHECK(c_get_vel->args[1] == mock.veh.hi);
+            CHECK(static_cast<int32_t>(c_get_vel->args[2]) == -1);
+        }
+
+        const auto* c_clr_tasks = find_last_call(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY);
+        CHECK(c_clr_tasks != nullptr);
+        if (c_clr_tasks) {
+            CHECK(c_clr_tasks->arg_count == 4u);
+            CHECK(c_clr_tasks->args[0] == mock.ped.lo);
+            CHECK(c_clr_tasks->args[1] == mock.ped.hi);
+            CHECK(c_clr_tasks->args[2] == 0u);
+            CHECK(c_clr_tasks->args[3] == 1u);
+        }
+        constexpr uint64_t kWrongClearTasksHash = 0x8A0947B3918CD635ULL;
+        CHECK(find_last_call(kWrongClearTasksHash) == nullptr);
+    }
+
+    // 5. 16-byte aligned Ground-Z probe (MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD) via quick waypoint.
+    {
+        mock.calls.clear();
+        trainer.trigger_quick_waypoint();
+        trainer.on_script_tick(0.016);
+        trainer.on_script_tick(0.05);
+
+        const auto* c_gz = find_last_call(natives::hash::GET_GROUND_Z_AND_NORMAL);
+        CHECK(c_gz != nullptr);
+        if (c_gz) {
+            CHECK(c_gz->arg_count == 4u);
+            CHECK(c_gz->args[2] != 0u); // float* outZ
+            CHECK(c_gz->args[3] == 0u || (c_gz->args[3] & 15u) == 0u); // alignas(16) outNormal or nullptr
+        }
+    }
+
+    // 6. MISC::SET_TIME_SCALE safety clamp (never passes 0.0f or NaN that locks g_TimeScaleLocked).
+    {
+        mock.calls.clear();
+        MenuPage world_page = trainer.build_page("world");
+        const MenuRow* ts_row = find_row(world_page, "Time Scale / Slow-Mo");
+        CHECK(ts_row != nullptr && ts_row->on_float);
+        CHECK(approx_eq(ts_row->float_min, 0.05f));
+        CHECK(approx_eq(ts_row->float_max, 1.0f));
+
+        ts_row->on_float(0.0f);
+        ts_row->on_float(-3.0f);
+        ts_row->on_float(std::numeric_limits<float>::quiet_NaN());
+        ts_row->on_float(4.0f);
+        trainer.on_script_tick(0.016);
+
+        int ts_calls = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_TIME_SCALE) {
+                ++ts_calls;
+                CHECK(c.arg_count == 1u);
+                float val = 0.0f;
+                const uint32_t bits = static_cast<uint32_t>(c.args[0]);
+                std::memcpy(&val, &bits, sizeof(val));
+                CHECK(std::isfinite(val));
+                CHECK(val >= 0.05f && val <= 1.0f);
+            }
+        }
+        CHECK(ts_calls == 4);
+    }
+
+    // 7. shutdown_restore restores max wanted level to 6 and clears player/ped flags cleanly.
+    {
+        mock.calls.clear();
+        trainer.shutdown_restore();
+        const auto* c_max_w = find_last_call(natives::hash::SET_MAX_WANTED_LEVEL);
+        CHECK(c_max_w != nullptr && c_max_w->arg_count == 1u && static_cast<int32_t>(c_max_w->args[0]) == 6);
+        const auto* c_pinv = find_last_call(natives::hash::SET_PLAYER_INVINCIBLE);
+        CHECK(c_pinv != nullptr && c_pinv->arg_count == 2u &&
+              static_cast<int32_t>(c_pinv->args[0]) == mock.player_id && c_pinv->args[1] == 0u);
+        const auto* c_pol = find_last_call(natives::hash::SET_POLICE_IGNORE_PLAYER);
+        CHECK(c_pol != nullptr && c_pol->arg_count == 3u &&
+              c_pol->args[0] == mock.ped.lo && c_pol->args[1] == mock.ped.hi && c_pol->args[2] == 0u);
+        const auto* c_all = find_last_call(natives::hash::SET_EVERYONE_IGNORE_PLAYER);
+        CHECK(c_all != nullptr && c_all->arg_count == 3u &&
+              c_all->args[0] == mock.ped.lo && c_all->args[1] == mock.ped.hi && c_all->args[2] == 0u);
+    }
+
+    trainer.detach_host();
+}
+
 } // namespace
 
 int main() {
@@ -1663,6 +2122,7 @@ int main() {
     test_verified_explosion_catalog_59();
     test_protagonist_hashes_and_wave2_constants();
     test_wave2_trainer_submenu_builders();
+    test_1021_native_abi_fixes();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

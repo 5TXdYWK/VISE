@@ -415,7 +415,7 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     char clock_buf[16]{};
     std::snprintf(clock_buf, sizeof(clock_buf), "%02d:%02d", ch, cm);
 
-    const int wanted = std::clamp(hud.wanted_level, 0, 5);
+    const int wanted = std::clamp(hud.wanted_level, 0, 6);
 
     const float safe_fps = std::isfinite(fps_value) ? std::clamp(fps_value, 0.0f, 999.0f) : 0.0f;
     const int fps_int = static_cast<int>(std::round(safe_fps));
@@ -441,7 +441,7 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
 
     const float star_r = std::clamp(5.4f * scale, 4.2f, 7.0f);
     const float star_step = star_r * 2.35f;
-    const float stars_w = star_step * 4.0f + star_r * 2.0f;
+    const float stars_w = star_step * 5.0f + star_r * 2.0f;
     const float pill_h = snap_px(18.0f * scale);
     const float protag_pill_w = has_protag ? snap_px(protag_lbl_sz.x + 12.0f * scale) : 0.0f;
     const float nc_pill_w = snap_px(nc_lbl_sz.x + 12.0f * scale);
@@ -528,8 +528,8 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
 
     draw_divider();
 
-    // 3. Wanted Stars (5 crisp vector stars)
-    for (int i = 0; i < 5; ++i) {
+    // 3. Wanted Stars (6 crisp vector stars matching 1.0.2.1 eWantedLevel 0..6)
+    for (int i = 0; i < 6; ++i) {
         const float sx = cx + star_r + static_cast<float>(i) * star_step;
         const ImU32 scol = (i < wanted)
             ? IM_COL32(255, 206, 68, 255)

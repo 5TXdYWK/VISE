@@ -19,12 +19,14 @@ namespace hash {
 inline constexpr uint64_t PLAYER_PED_ID                      = 0x6471F11FF69D8A77ULL; // () -> Ped (0 -> 2)
 inline constexpr uint64_t GET_PLAYER_PED                     = 0x2DFE46C8D8A0DAA1ULL; // (i32) -> Ped (1 -> 2)
 inline constexpr uint64_t PLAYER_ID                          = 0xBE0F39BFDF49C015ULL; // () -> i32 (0 -> 1)
-inline constexpr uint64_t SET_MAX_WANTED_LEVEL               = 0x11DC91E6D75B42D3ULL; // (i32) -> void (1 -> 0)
-inline constexpr uint64_t GET_MAX_WANTED_LEVEL               = 0x1D4867B52FB3052EULL; // () -> i32 (0 -> 1)
+inline constexpr uint64_t SET_MAX_WANTED_LEVEL               = 0x11DC91E6D75B42D3ULL; // (i32) -> void (1 -> 0, clamped <= 6)
+inline constexpr uint64_t GET_MAX_WANTED_LEVEL               = 0x1D4867B52FB3052EULL; // () -> i32 (0 -> 1, 0..6)
 inline constexpr uint64_t CLEAR_PLAYER_WANTED_LEVEL          = 0x6D738559B1B46693ULL; // (Ped) -> void (2 -> 0)
-inline constexpr uint64_t GET_PLAYER_WANTED_LEVEL            = 0xF6740262543ACD06ULL; // (Ped) -> i32 (2 -> 1)
-inline constexpr uint64_t SET_WANTED_LEVEL_FOR_PED           = 0x88C97E5E37D82C5FULL; // (Ped, i32) -> void (3 -> 0)
-inline constexpr uint64_t SET_PLAYER_INVINCIBLE              = 0x3CDC5451252F7504ULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t GET_PLAYER_WANTED_LEVEL            = 0xF6740262543ACD06ULL; // (Ped) -> i32 (2 -> 1, 0..6)
+inline constexpr uint64_t SET_PLAYER_WANTED_LEVEL            = 0x88C97E5E37D82C5FULL; // (Ped, i32) -> void (3 -> 0, immediate, 0..6)
+inline constexpr uint64_t SET_POLICE_IGNORE_PLAYER           = 0x3CDC5451252F7504ULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t SET_EVERYONE_IGNORE_PLAYER         = 0x76DA47ADCB9CF589ULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t SET_PLAYER_INVINCIBLE              = 0x7FB384F8DD8F14DFULL; // (i32, b) -> void (2 -> 0)
 inline constexpr uint64_t SET_WANTED_ACTION_IGNORED_FOR_PED  = 0xC6E004E4798B2EC7ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_EXPLOSIVE_AMMO_CHEAT           = 0xFC2FB742A0E6A6F3ULL; // (i32, b) -> void (2 -> 0)
 // Binary-verified 1.0.2.1 Protagonist Switcher (Path A safe sync) & PersChar
@@ -80,14 +82,17 @@ inline constexpr uint64_t SET_STAMINA_RECHARGE_MULT          = 0xC5754B5BCBA3606
 inline constexpr uint64_t REFILL_BREATH                      = 0x16CA1E254AE061BDULL; // (b, f32) -> void (2 -> 0)
 inline constexpr uint64_t CLEAR_PED_BLOOD_DAMAGE             = 0x5A5BA7E8701DD98AULL; // (Ped) -> void (2 -> 0)
 inline constexpr uint64_t CLEAR_PED_WETNESS                  = 0x255BC181638DF889ULL; // (Ped) -> void (2 -> 0)
+// 6-zone body armour API (NOTE: PED::SET_PED_ARMOUR 0x344739AAF8F29535 is a misnamed timer on CPedECS_C3E, NOT armour).
 inline constexpr uint64_t GET_PED_MAX_ARMOUR_BODY_PART       = 0x9B2B5774602469A3ULL; // (Ped, i32) -> f32 (3 -> 1)
-inline constexpr uint64_t SET_PED_ARMOUR_ZONE_HEALTH         = 0xC3357AF4A6E5DEC9ULL; // (Ped, f32, i32) -> void (4 -> 0)
+inline constexpr uint64_t GET_PED_TOTAL_ARMOUR               = 0x6FC6758E4241EB7CULL; // (Ped) -> f32 (2 -> 1)
+inline constexpr uint64_t FORCE_SET_PED_ARMOUR_ON_BODY_PART  = 0xD4074D363491668FULL; // (Ped, f32, i32, b) -> void (5 -> 0)
+inline constexpr uint64_t SET_PED_ARMOUR_ZONE_HEALTH         = 0xC3357AF4A6E5DEC9ULL; // (Ped, f32, i32) -> void (4 -> 0, dmgMode=true)
 inline constexpr uint64_t GET_VEHICLE_PED_IS_USING           = 0xE5D157829F6B52FEULL; // (Ped, b) -> Vehicle (3 -> 2)
 inline constexpr uint64_t TASK_WARP_PED_INTO_VEHICLE         = 0xEE3A097B6582F6EBULL; // (Ped, Vehicle, i32) -> void (5 -> 0)
 inline constexpr uint64_t PED_IN_VEHICLE_SEAT                = 0x011502588BA7C4E6ULL; // (Vehicle, i32) -> Ped (3 -> 2)
 inline constexpr uint64_t SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE = 0xE4B883B7859ACA96ULL; // (Ped, i32) -> void (3 -> 0)
 inline constexpr uint64_t REMOVE_PED_ALL_WEAPONS             = 0x85733301156C236FULL; // (Ped, b, b) -> void (4 -> 0)
-inline constexpr uint64_t CLEAR_PED_TASKS_IMMEDIATELY_REAL   = 0x8A0947B3918CD635ULL; // (Ped) -> void (2 -> 0)
+inline constexpr uint64_t CLEAR_PED_TASKS_IMMEDIATELY        = 0x834CDF67555CB075ULL; // (Ped, b, b) -> void (4 -> 0)
 inline constexpr uint64_t IS_PED_SHOOTING                    = 0x32F80E5ECB9E97D7ULL; // (Ped) -> b (2 -> 1)
 inline constexpr uint64_t CREATE_GRAVITY_WELL                = 0xCF8DF71A16CBEA4CULL; // (i32, Entity, 6x f32, b) -> i32 (10 -> 1)
 
@@ -354,6 +359,8 @@ struct alignas(16) AlignedVec3 {
 
     [[nodiscard]] vise::Vec3 to_vec3() const noexcept { return {x, y, z}; }
 };
+static_assert(alignof(AlignedVec3) == 16 && sizeof(AlignedVec3) == 16,
+              "AlignedVec3 must be 16-byte aligned for native vmovaps out-pointers");
 
 class Invoker {
 public:
