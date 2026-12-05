@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="vice-dusk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VISE — VI Script Extender &amp; GTA VI 1.0.2.1 Native DB</title>
+  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework for offline single-player GTA VI 1.0.2.1 with a binary-audited 6,829-native interactive database.">
+  <meta name="theme-color" content="#070911">
+  <meta property="og:title" content="VISE — VI Script Extender &amp; GTA VI 1.0.2.1 Native DB">
+  <meta property="og:description" content="Explore all 6,829 binary-verified GTA VI 1.0.2.1 natives across 58 namespaces, 1,051 x64 ABI diffs, and 1-click C++20 &amp; Luau snippets.">
+  <meta property="og:image" content="assets/banner.jpg">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2e93'/%3E%3Cstop offset='0.55' stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%2300e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0f1c'/%3E%3Cpath d='M14 16h10l8 24 8-24h10L36 50h-8L14 16z' fill='url(%23g)'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="bg-orb bg-orb-pink" aria-hidden="true"></div>
+  <div class="bg-orb bg-orb-cyan" aria-hidden="true"></div>
+
+  <!-- Sticky Navigation -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="VISE Home">
+        <span class="brand-mark" aria-hidden="true">V</span>
+        <span class="brand-text">
+          <strong>VISE</strong>
+          <span class="brand-sub">1.0.2.1</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#overview">Overview</a>
+        <a href="#natives" class="nav-highlight">Native DB</a>
+        <a href="#showcase">Showcase</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#credits">Credits</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Vice Dusk / Midnight palette" aria-label="Toggle color theme">
+          <span class="theme-dot" aria-hidden="true"></span>
+          <span id="theme-label">Vice Dusk</span>
+        </button>
+        <a class="btn btn-ghost btn-sm" href="https://github.com/letilav0/VISE" target="_blank" rel="noopener noreferrer">
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero" id="overview">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span>Live In-Game Verified &middot; Build <code>1.0.2.1</code> &middot; C ABI 1.1</span>
+          </div>
+          <h1>
+            The Open-Source Script Extender for <span class="gradient-text">GTA VI</span>
+          </h1>
+          <p class="hero-lead">
+            <strong>VISE</strong> (<em>VI Script Extender</em>) is a pure, MIT-licensed <strong>C11</strong>, <strong>C++20</strong>, and <strong>Luau</strong> modding runtime engineered for offline single-player GTA VI on <strong>Windows x64</strong> and <strong>Linux x64</strong> — backed by a 100.0% x64 disassembly audit of every <code>1.0.2.1</code> native stub.
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#natives">
+              Browse 6,829 Natives
+              <kbd class="kbd-inline">/</kbd>
+            </a>
+            <a class="btn btn-secondary" href="#quickstart">Quick Start</a>
+            <a class="btn btn-ghost" href="https://github.com/letilav0/VISE/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          </div>
+
+          <div class="hero-badges">
+            <span class="pill-badge">Windows <code>xinput1_4.dll</code></span>
+            <span class="pill-badge">Linux <code>LD_PRELOAD</code></span>
+            <span class="pill-badge">Luau 0.748 Hot-Reload</span>
+            <span class="pill-badge">Clean-Room <code>vise-menu.asi</code></span>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <figure class="banner-card" data-lightbox="assets/banner.jpg" data-caption="VISE — VI Script Extender (Open-Source C11, C++20 &amp; Luau Modding Runtime)">
+            <img src="assets/banner.jpg" alt="VISE — VI Script Extender banner" loading="eager">
+            <figcaption class="banner-caption">
+              <span><code>game_scarlett_master.exe</code> &middot; Script Thread <code>0x03DE2550</code></span>
+              <span class="badge-live">100.0% Audited</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+
+      <!-- Live Stats Strip -->
+      <div class="container">
+        <div class="stats-grid" aria-label="VISE verified metrics">
+          <div class="stat-card">
+            <div class="stat-value" id="stat-total">6,829</div>
+            <div class="stat-label">Verified 1.0.2.1 Natives</div>
+            <div class="stat-meta"><span id="stat-namespaces">58</span> namespaces &middot; 0 RVA mismatches</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value accent-amber" id="stat-patches">1,051</div>
+            <div class="stat-label">Binary x64 ABI Diffs</div>
+            <div class="stat-meta"><span id="stat-hazards">55</span> crash hazards &middot; <span id="stat-noops">109</span> NOOP stubs</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value accent-cyan">Win + Linux</div>
+            <div class="stat-label">Native x64 Runtimes</div>
+            <div class="stat-meta"><code>vise_core.dll</code> &amp; <code>libvise_core.so</code> + <code>xmem</code></div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-value accent-pink">C++20 &amp; Luau</div>
+            <div class="stat-label">Zero-Patch Mod SDK</div>
+            <div class="stat-meta">Hot-reload <code>.luau</code>, <code>luau-lsp</code> &amp; <code>vise-menu.asi</code></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Feature Highlights -->
+      <div class="container">
+        <div class="highlights-grid">
+          <article class="feature-card">
+            <div class="feature-tag">Runtime</div>
+            <h3>Pure Cross-Platform Core</h3>
+            <p>Drop-in Windows <code>xinput1_4.dll</code> proxy and native Linux <code>LD_PRELOAD</code> (<code>xmem</code> / Linux Vesper) runtime with 128-byte AVX2-safe native return buffers and zero static binary patching.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-tag tag-cyan">Disassembly</div>
+            <h3>100% Binary-Audited Catalog</h3>
+            <p>Every single <code>1.0.2.1</code> handler in <code>.pdata</code> disassembled and cross-checked against <code>ragetools/vi-natives</code>, catching 55 crash/overflow hazards, 119 64-bit hash mismatches, and 109 NOOP stubs.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-tag tag-pink">Scripting</div>
+            <h3>Sandboxed Luau Hot-Reload</h3>
+            <p>Isolated Luau <code>0.748</code> VMs on Windows &amp; Linux with <code>WAIT(ms)</code> coroutines, <code>vise.native.call</code>, <code>vise.ui.*</code> HUDs, VS Code <code>luau-lsp</code> types, and a 7-mod starter pack.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-tag tag-amber">Trainer</div>
+            <h3>Clean-Room VISE Menu</h3>
+            <p>First-party <code>vise-menu.asi</code> calling 169 verified hashes over C ABI 1.1: click-through D3D11 overlay, 5 themes, 110 vehicles, 68 weapons, 6-DoF Freecam, and 60s crash-guard config persistence.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Native DB Browser -->
+    <section class="section natives-section" id="natives">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">Interactive Reference &middot; Build 1.0.2.1</span>
+            <h2>GTA VI <code>1.0.2.1</code> Native Database</h2>
+            <p class="section-desc">
+              Instant client-side fuzzy search across all <strong>6,829</strong> binary-verified natives, merged with x64 disassembly ABI diffs, crash-hazard notes, and 1-click <strong>C++20</strong> &amp; <strong>Luau</strong> call snippets.
+            </p>
+          </div>
+          <div class="section-header-actions">
+            <button id="copy-filter-link" class="btn btn-ghost btn-sm" type="button" title="Copy direct URL to current search and filter">
+              Copy Permalink
+            </button>
+            <button id="toggle-ns-drawer" class="btn btn-secondary btn-sm mobile-only" type="button">
+              Namespaces (<span id="mobile-ns-active">ALL</span>)
+            </button>
+          </div>
+        </div>
+
+        <div class="browser-shell" id="browser-shell">
+          <!-- Namespace Sidebar -->
+          <aside class="ns-sidebar" id="ns-sidebar" aria-label="Native namespaces">
+            <div class="ns-sidebar-head">
+              <label class="sr-only" for="ns-search">Filter namespaces</label>
+              <input id="ns-search" class="ns-search-input" type="search" placeholder="Filter 58 namespaces..." autocomplete="off" spellcheck="false">
+            </div>
+            <div class="ns-list" id="ns-list" role="listbox" aria-label="Namespaces">
+              <div class="loading-placeholder">Loading namespaces...</div>
+            </div>
+          </aside>
+
+          <!-- Main Results Pane -->
+          <div class="browser-main">
+            <!-- Search & Controls -->
+            <div class="browser-controls">
+              <div class="search-wrap">
+                <span class="search-icon" aria-hidden="true">&#8981;</span>
+                <label class="sr-only" for="native-search">Search natives by name, 64-bit hash, RVA, namespace, or ABI note</label>
+                <input
+                  id="native-search"
+                  class="search-input"
+                  type="search"
+                  placeholder="Search name, 0x hash, RVA, namespace, or ABI note (e.g. PLAYER_PED_ID, 0x62D7F2, weather, NOOP)..."
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <button id="clear-search" class="clear-btn hidden" type="button" aria-label="Clear search">&times;</button>
+                <kbd class="search-kbd" aria-hidden="true">/</kbd>
+              </div>
+
+              <div class="filter-bar">
+                <div class="filter-pills" id="filter-pills" role="group" aria-label="Filter natives">
+                  <button class="filter-pill active" data-filter="all" type="button">
+                    All <span class="pill-count" data-count="all">6,829</span>
+                  </button>
+                  <button class="filter-pill" data-filter="named" type="button" title="Official non-underscore native names">
+                    Named <span class="pill-count" data-count="named">1,775</span>
+                  </button>
+                  <button class="filter-pill" data-filter="community" type="button" title="Community-prefixed (_) native names">
+                    Community <code>_</code> <span class="pill-count" data-count="community">5,054</span>
+                  </button>
+                  <button class="filter-pill" data-filter="unnamed" type="button" title="Raw unnamed _0x hex symbols (0 remaining in 1.0.2.1)">
+                    Unnamed <code>_0x</code> <span class="pill-count" data-count="unnamed">0</span>
+                  </button>
+                  <button class="filter-pill pill-amber" data-filter="abi" type="button" title="Verified x64 disassembly ABI discrepancies from ragetools-pr-patches.json">
+                    ABI Discrepancies <span class="pill-count" data-count="abi">1,051</span>
+                  </button>
+                  <button class="filter-pill pill-violet" data-filter="noop" type="button" title="Pure NOOP, NOOP+const, or stripped stub handlers in 1.0.2.1">
+                    NOOPs <span class="pill-count" data-count="noop">109</span>
+                  </button>
+                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="Multi-cell return overflows, out-pointer mismatches, and unzeroed partial returns">
+                    Crash Hazards <span class="pill-count" data-count="hazard">55</span>
+                  </button>
+                  <button class="filter-pill pill-cyan" data-filter="alias" type="button" title="Natives sharing an identical underlying implementation VA">
+                    Impl Aliases <span class="pill-count" data-count="alias">23</span>
+                  </button>
+                </div>
+
+                <div class="results-meta-row">
+                  <div class="results-summary" id="results-summary">
+                    Loading GTA VI <code>1.0.2.1</code> catalog...
+                  </div>
+                  <div class="results-tools">
+                    <label class="sort-label" for="sort-select">Sort</label>
+                    <select id="sort-select" class="sort-select">
+                      <option value="relevance">Relevance / Name</option>
+                      <option value="rva">RVA (Low &rarr; High)</option>
+                      <option value="severity">Severity (Critical First)</option>
+                      <option value="hash">Hash (Asc)</option>
+                    </select>
+                    <button id="reset-filters" class="btn btn-ghost btn-xs hidden" type="button">Reset</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Table Header -->
+            <div class="native-table-head" aria-hidden="true">
+              <span>Native Symbol</span>
+              <span>ABI Status</span>
+              <span>64-bit Hash</span>
+              <span>1.0.2.1 RVA</span>
+            </div>
+
+            <!-- Virtualized / Paginated Native Rows -->
+            <div class="native-list" id="native-list" role="list" aria-live="polite">
+              <div class="loading-state">
+                <div class="spinner" aria-hidden="true"></div>
+                <span>Loading 6,829 verified <code>1.0.2.1</code> natives...</span>
+              </div>
+            </div>
+
+            <!-- Pagination Footer -->
+            <div class="pagination-bar" id="pagination-bar">
+              <div class="pagination-info" id="pagination-info">Showing 0&ndash;0 of 0</div>
+              <div class="pagination-controls" id="pagination-controls"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Showcase Gallery -->
+    <section class="section showcase-section" id="showcase">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">Clean-Room First-Party Trainer</span>
+            <h2>VISE Menu &amp; Visual Showcase</h2>
+            <p class="section-desc">
+              Built strictly on public VISE <code>C ABI 1.1</code> and <strong>169 binary-verified <code>1.0.2.1</code> hashes</strong> with a click-through D3D11 overlay, 5 palettes, 110 vehicles, 68 weapons, 6-DoF Cinematic Freecam, and 60s crash-guard persistence. Click any image to inspect full size.
+            </p>
+          </div>
+        </div>
+
+        <div class="gallery-grid">
+          <figure class="gallery-card" data-lightbox="assets/vise-menu-preview.png" data-caption="VISE Menu — Classic Blue Theme (Click-through D3D11 overlay, 169 verified 1.0.2.1 hashes)">
+            <div class="gallery-img-wrap">
+              <img src="assets/vise-menu-preview.png" alt="VISE Menu Classic Blue Theme preview" loading="lazy">
+            </div>
+            <figcaption>
+              <strong>Classic Blue Theme</strong>
+              <span>Default GTA interaction palette &middot; Arrow/Numpad navigation &middot; Zero DX12 swap-chain hook</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox="assets/vise-menu-vicedusk.png" data-caption="VISE Menu — Vice Dusk Theme (Neon sunset palette, 6-DoF Freecam, Timecycles, Ocean Beaufort)">
+            <div class="gallery-img-wrap">
+              <img src="assets/vise-menu-vicedusk.png" alt="VISE Menu Vice Dusk Theme preview" loading="lazy">
+            </div>
+            <figcaption>
+              <strong>Vice Dusk Theme</strong>
+              <span>Neon sunset palette &middot; 110 vehicles, 68 weapons, Visual FX, Bodyguards &amp; Quick TP Presets</span>
+            </figcaption>
+          </figure>
+
+          <figure class="gallery-card" data-lightbox="assets/banner.jpg" data-caption="VISE — Open-Source C11, C++20 &amp; Luau Script Extender for GTA VI 1.0.2.1">
+            <div class="gallery-img-wrap">
+              <img src="assets/banner.jpg" alt="VISE official project banner" loading="lazy">
+            </div>
+            <figcaption>
+              <strong>VISE Architecture</strong>
+              <span>Windows x64 <code>xinput1_4.dll</code> proxy &amp; Linux x64 <code>LD_PRELOAD</code> runtime sharing one C ABI 1.1</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start Tabs -->
+    <section class="section quickstart-section" id="quickstart">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">Get Running in Minutes</span>
+            <h2>Quick Start</h2>
+            <p class="section-desc">
+              Run VISE on Windows or Linux compatibility runners, or scaffold a ready-to-build <strong>C++20</strong>, <strong>C11</strong>, or <strong>Luau</strong> mod with a single command.
+            </p>
+          </div>
+        </div>
+
+        <div class="tabs-shell">
+          <div class="tab-list" role="tablist" aria-label="Quick start guides">
+            <button class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-windows" id="tab-windows" data-tab="windows" type="button">
+              Windows (ReVIctory / Vesper)
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-linux" id="tab-linux" data-tab="linux" type="button">
+              Linux (xmem / LD_PRELOAD)
+            </button>
+            <button class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-mod" id="tab-mod" data-tab="mod" type="button">
+              Create C++20 / Luau Mod
+            </button>
+          </div>
+
+          <!-- Windows Panel -->
+          <div class="tab-panel active" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows">
+            <div class="qs-grid">
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">01</span>
+                  <h3>Configure &amp; Build (MSVC 2022 + CMake 3.24+)</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>PowerShell</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-win-build">Copy</button>
+                  </div>
+                  <pre><code id="code-win-build">cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+  -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON `
+  -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_PLUGIN=ON `
+  -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure --no-tests=error</code></pre>
+                </div>
+              </div>
+
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">02</span>
+                  <h3>Stage Safely into Your Runner Directory</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>PowerShell (Manifest-Tracked &amp; Reversible)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-win-stage">Copy</button>
+                  </div>
+                  <pre><code id="code-win-stage"># Copies xinput1_4.dll, vise_core.dll, profiles/, vise-menu.asi, vise-luau.asi &amp; scripts/
+powershell -ExecutionPolicy Bypass -File .\scripts\stage-victory-test.ps1 `
+  -StageDir "F:\path\to\runner" -BuildDir build -Config Release -IncludeLuau -IncludeMenu
+
+# Cleanly remove only VISE-staged files at any time:
+powershell -ExecutionPolicy Bypass -File .\scripts\stage-victory-test.ps1 `
+  -StageDir "F:\path\to\runner" -Clean</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Linux Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux">
+            <div class="qs-grid">
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">01</span>
+                  <h3>Build Native <code>libvise_core.so</code> &amp; <code>libvise-luau.so</code></h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>Bash (GCC 11+ or Clang 14+)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-linux-build">Copy</button>
+                  </div>
+                  <pre><code id="code-linux-build">cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release \
+  -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON \
+  -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_PLUGIN=ON \
+  -DVISE_BUILD_LUAU_TESTS=ON -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+
+cmake --build build-linux --parallel 4
+ctest --test-dir build-linux --output-on-failure --no-tests=error</code></pre>
+                </div>
+              </div>
+
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">02</span>
+                  <h3>Package &amp; Launch with <code>LD_PRELOAD</code></h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>Bash (xmem / Linux Vesper)</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-linux-run">Copy</button>
+                  </div>
+                  <pre><code id="code-linux-run"># Create a verified self-contained runner tarball with SHA256SUMS.txt
+./scripts/package-linux-bundle.sh --build-dir build-linux --out-dir build-linux/dist
+
+# Attach VISE cleanly via LD_PRELOAD (hot-reloads scripts/*.luau &amp; plugins/*.so)
+VISE_ROOT_DIR="$PWD/vise-runtime" \
+  LD_PRELOAD="$PWD/vise-runtime/libvise_core.so" \
+  ./xmem /path/to/title</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Create Mod Panel -->
+          <div class="tab-panel" role="tabpanel" id="panel-mod" aria-labelledby="tab-mod">
+            <div class="qs-grid">
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">01</span>
+                  <h3>1-Command Mod Scaffolder (C++20 / C11 / Luau)</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>PowerShell / Bash</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-mod-scaffold">Copy</button>
+                  </div>
+                  <pre><code id="code-mod-scaffold"># Windows PowerShell (-Language cpp | c | luau)
+.\scripts\create-vise-mod.ps1 -Name MyMod -Language cpp -OutDir .\my-mod -Author "YourName"
+.\scripts\create-vise-mod.ps1 -Name MyLuauMod -Language luau -OutDir .\my-luau -Author "YourName"
+
+# Linux / macOS / Git Bash (--lang cpp | c | luau)
+./scripts/create-vise-mod.sh --name MyMod --lang cpp --out ./my-mod --author "YourName"
+./scripts/create-vise-mod.sh --name MyLuauMod --lang luau --out ./my-luau --author "YourName"</code></pre>
+                </div>
+              </div>
+
+              <div class="qs-step">
+                <div class="qs-step-head">
+                  <span class="step-num">02</span>
+                  <h3>Minimal Hot-Reloadable Luau Script</h3>
+                </div>
+                <div class="code-block">
+                  <div class="code-head">
+                    <span>scripts/hello_clock.luau</span>
+                    <button class="copy-code-btn" type="button" data-copy-target="code-mod-luau">Copy</button>
+                  </div>
+                  <pre><code id="code-mod-luau">local VK_F8 = 0x77
+local was_down = false
+
+if not vise.native.available() then return end
+
+vise.on_tick(function()
+    local down = vise.input.is_key_down(VK_F8)
+    if down and not was_down then
+        local ok, h = pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "-&gt;i32")
+        if ok then
+            pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b-&gt;", (h + 2) % 24, 0, 0, false)
+        end
+    end
+    was_down = down
+end)</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Open-Source Credits -->
+    <section class="section credits-section" id="credits">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <span class="section-kicker">Community &amp; Open-Source Ecosystem</span>
+            <h2>Credits &amp; Acknowledgements</h2>
+            <p class="section-desc">
+              VISE stands on the shoulders of the open-source RAGE reverse-engineering and game modding community.
+            </p>
+          </div>
+        </div>
+
+        <div class="credits-grid">
+          <a class="credit-card" href="https://github.com/reditec/SparkIV" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>reditec</strong>
+              <span class="credit-tag">SparkIV &amp; OpenRage &middot; MIT</span>
+            </div>
+            <p>Foundational open-source GTA VI <code>1.0.2.1</code> native handler research and RVA tables combined with VISE x64 disassembly verification.</p>
+          </a>
+
+          <a class="credit-card" href="https://github.com/ragetools/vi-natives" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>ragetools / vi-natives</strong>
+              <span class="credit-tag">rage.tools</span>
+            </div>
+            <p>Canonical GTA VI native naming alignment, 58 namespaces, and confidence metadata synced across all 6,829 binary-verified <code>1.0.2.1</code> handlers.</p>
+          </a>
+
+          <a class="credit-card" href="https://github.com/ikt32/GTAVMenuBase" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>ikt32</strong>
+              <span class="credit-tag">GTAVMenuBase &middot; MIT</span>
+            </div>
+            <p>Classic GTA interaction menu layout proportions and keyboard navigation inspiration for VISE's clean-room <code>vise-menu.asi</code> renderer.</p>
+          </a>
+
+          <a class="credit-card" href="https://github.com/ocornut/imgui" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>Dear ImGui</strong>
+              <span class="credit-tag">ocornut/imgui &middot; MIT</span>
+            </div>
+            <p>Immediate-mode UI rendering powering VISE's click-through D3D11 overlay and opt-in DX12 overlay host.</p>
+          </a>
+
+          <a class="credit-card" href="https://github.com/luau-lang/luau" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>Luau</strong>
+              <span class="credit-tag">luau-lang/luau &middot; MIT</span>
+            </div>
+            <p>Fast, sandboxed, gradually-typed scripting runtime powering hot-reloadable <code>.luau</code> mods across Windows and Linux.</p>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>VISE — VI Script Extender</strong>
+        <p class="footer-legal">
+          Released under the <a href="https://github.com/letilav0/VISE/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a> strictly for <strong>offline, single-player use</strong>. Contains no game binaries, assets, dumps, keys, or compatibility layers.
+        </p>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/letilav0/VISE" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/modding-guide.md" target="_blank" rel="noopener noreferrer">Modding Guide</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/ragetools-diff-report.md" target="_blank" rel="noopener noreferrer">ABI Diff Report</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/linux-runner-guide.md" target="_blank" rel="noopener noreferrer">Linux Guide</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close preview">&times;</button>
+    <figure class="lightbox-figure">
+      <img id="lightbox-img" src="" alt="">
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
