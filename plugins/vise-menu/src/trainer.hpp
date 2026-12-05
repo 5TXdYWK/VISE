@@ -118,6 +118,7 @@ private:
         bool no_gravity = false;
         bool horn_boost = false;
         bool infinite_nitrous = false;
+        bool infinite_fuel = false;
         bool handbrake = false;
         bool burnout = false;
         bool hazards = false;
@@ -129,10 +130,10 @@ private:
         bool indicator_left = false;
         bool indicator_right = false;
         float interior_light_intensity = 1.0f;
-        float dirt_level = 0.0f;
-        float interior_dirt_level = 0.0f;
-        float engine_health = 1000.0f;
-        int lights_mode = 0; // 0=Auto, 1=Off, 2=On, 3=Force On
+        float dirt_level = 0.0f;          // Normalized [0.0f..1.0f]
+        float interior_dirt_level = 0.0f; // Normalized [0.0f..1.0f]
+        float engine_health = 1.0f;       // Normalized [0.0f..1.0f] (GlobalECS_G15: damage = 1.0f - health)
+        int lights_mode = 2;              // Verified 1.0.2.1 SET_VEHICLE_LIGHTS: 1=Off, 2=On
         float boost_speed = 70.0f;
         float top_speed_mult = 1.0f;
         bool engine_on = true;
@@ -414,6 +415,7 @@ private:
     bool prev_veh_god_ = false;
     bool prev_veh_no_grav_ = false;
     bool prev_veh_burnout_ = false;
+    bool prev_veh_inf_fuel_ = false;
     bool prev_seatbelt_ = false;
     bool prev_space_down_ = false;
     uint32_t last_proofs_mask_ = 0u;
