@@ -539,6 +539,88 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         good_diags, _, _ = self._validate(good_src)
         self.assertEqual(good_diags, [])
 
+    def test_set_rain_orphaned_write_only_flagged_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "MISC::SET_RAIN", "f32->", 0.75)
+            pcall(vise.native.call, "0xD97CF029E6C203FA", "f32->", -1.0)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["dead-native-set-rain", "dead-native-set-rain"])
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("0x14AB46404", d.message)
+
+    def test_set_wind_direction_misnamed_wetness_flagged_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "MISC::SET_WIND_DIRECTION", "f32->", 1.5)
+            pcall(vise.native.call, "0xA0A82DD5D52BBF6E", "f32->", 0.5)
+            pcall(vise.native.call, "MISC::_CLEAR_WIND_DIRECTION", "->")
+            pcall(vise.native.call, "0xA117AF47CF2C2E11", "->")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["misnamed-native-set-wind-direction"] * 4)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("surface wetness", d.message)
+            self.assertIn("0x14AB46410", d.message)
+
+    def test_stubbed_noop_weather_natives_flagged_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "MISC::_EXCLUDE_WEATHER_TYPE", "u32->", 0x54A69840)
+            pcall(vise.native.call, "0x393BEE86D6E94CF2", "->")
+            pcall(vise.native.call, "MISC::_RESET_WEATHER_OVERRIDES", "->")
+            pcall(vise.native.call, "0x06E9466BDBC31217", "->")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["noop-stub"] * 4)
+        self.assertIn("MISC::_EXCLUDE_WEATHER_TYPE", diags[0].message)
+        self.assertIn("MISC::_EXCLUDE_WEATHER_TYPE", diags[1].message)
+        self.assertIn("MISC::_RESET_WEATHER_OVERRIDES", diags[2].message)
+        self.assertIn("MISC::_RESET_WEATHER_OVERRIDES", diags[3].message)
+
+    def test_clock_and_weather_state_require_fourth_bool_cell(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32->", 12, 0, 0)
+            pcall(vise.native.call, "0x04D21127C5AD3A60", "i32,i32,i32,i32->", 12, 0, 0, 0)
+            pcall(vise.native.call, "MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32->", 0x54A69840, 0xB677829F, 0.5)
+            pcall(vise.native.call, "0x5E2192A205C1C357", "u32,u32,f32,i32->", 0x54A69840, 0xB677829F, 0.5, 1)
+            pcall(vise.native.call, "WATER::GET_WATER_HEIGHT", "f32,f32,f32,ptr->b", 1.0, 2.0, 3.0, out_ptr)
+            pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32->", 8)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["abi-cell-count-mismatch"] * 6)
+        self.assertIn("i32,i32,i32,b->", diags[0].message)
+        self.assertIn("i32,i32,i32,b->", diags[1].message)
+        self.assertIn("u32,u32,f32,b->", diags[2].message)
+        self.assertIn("u32,u32,f32,b->", diags[3].message)
+        self.assertIn("v3,ptr->b", diags[4].message)
+        self.assertIn("i32,b->", diags[5].message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 12, 0, 0, false)
+            pcall(vise.native.call, "0x04D21127C5AD3A60", "i32,i32,i32,bool->", 18, 30, 0, true)
+            pcall(vise.native.call, "MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->", 0x54A69840, 0xB677829F, 0.5, true)
+            pcall(vise.native.call, "0x5E2192A205C1C357", "u32,u32,f32,bool->", 0x54A69840, 0xB677829F, 0.5, false)
+            pcall(vise.native.call, "WATER::GET_WATER_HEIGHT", "v3,ptr->b", 1.0, 2.0, 3.0, out_ptr)
+            pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 8, true)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)

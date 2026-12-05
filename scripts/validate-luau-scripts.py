@@ -48,8 +48,29 @@ SET_VEHICLE_OUT_OF_CONTROL_HASH = "0X6F3C6EA75E7D4D13"
 APPLY_INVENTORY_UPDATES_HASH = "0X1CBAF3CD83359F0E"
 SET_AMMO_IN_CLIP_HASH = "0X29A34B68232D56CB"
 SET_TOTAL_PED_DAMAGE_MODIFIER_HASH = "0XF14EF1058EFF53D6"
+SET_RAIN_HASH = "0XD97CF029E6C203FA"
+SET_WIND_DIRECTION_HASH = "0XA0A82DD5D52BBF6E"
+CLEAR_WIND_DIRECTION_HASH = "0XA117AF47CF2C2E11"
+SET_CLOCK_TIME_HASH = "0X04D21127C5AD3A60"
+SET_CURR_WEATHER_STATE_HASH = "0X5E2192A205C1C357"
+SET_WEATHER_TYPE_HASH = "0X01F6A4A5A6E8B0E5"
+OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH = "0X077EC09603F21411"
+GET_WATER_HEIGHT_HASH = "0XD77EC09603574DC0"
+GET_WATER_HEIGHT_NO_WAVES_HASH = "0X5D9D3FC0230C96F5"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
+
+# Complete set of 2 binary-verified stubbed no-op weather MISC:: natives in GTA VI 1.0.2.1.
+STUBBED_NOOP_WEATHER_NATIVES: dict[str, tuple[str, str]] = {
+    "0X393BEE86D6E94CF2": (
+        "MISC::_EXCLUDE_WEATHER_TYPE",
+        "MISC::SET_WEATHER_TYPE (0x01F6A4A5A6E8B0E5) / MISC::_SET_WEATHER_TYPE_FROZEN",
+    ),
+    "0X06E9466BDBC31217": (
+        "MISC::_RESET_WEATHER_OVERRIDES",
+        "MISC::CLEAR_OVERRIDE_WEATHER (0x9001C33C7F5C670E) and MISC::CLEAR_WEATHER_TYPE_PERSIST (0xECE1B51627A201A3)",
+    ),
+}
 
 # Complete set of 5 binary-verified stubbed no-op VEHICLE:: natives in GTA VI 1.0.2.1.
 # Maps HASH -> (canonical_name, replacement_hint).
@@ -101,6 +122,12 @@ EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
     SET_VEHICLE_FORWARD_SPEED_HASH: (4, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->"),
     SET_VEHICLE_ON_GROUND_PROPERLY_HASH: (5, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b"),
     SET_VEHICLE_OUT_OF_CONTROL_HASH: (6, "VEHICLE::SET_VEHICLE_OUT_OF_CONTROL", "h,b,b,h->"),
+    SET_CLOCK_TIME_HASH: (4, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->"),
+    SET_CURR_WEATHER_STATE_HASH: (4, "MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->"),
+    SET_WEATHER_TYPE_HASH: (7, "MISC::SET_WEATHER_TYPE", "u32,b,b,b,f32,b,b->"),
+    OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH: (2, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->"),
+    GET_WATER_HEIGHT_HASH: (3, "WATER::GET_WATER_HEIGHT", "v3,ptr->b"),
+    GET_WATER_HEIGHT_NO_WAVES_HASH: (3, "WATER::GET_WATER_HEIGHT_NO_WAVES", "v3,ptr->b"),
 }
 
 # Verified 1.0.2.1 setters that gained a mandatory trailing BOOL cell.
@@ -108,6 +135,9 @@ TRAILING_BOOL_NATIVES: dict[str, tuple[str, str]] = {
     SET_CAM_COORD_HASH: ("CAMERA::SET_CAM_COORD", "i32,v3,b->"),
     SET_CAM_ROT_HASH: ("CAMERA::SET_CAM_ROT", "i32,v3,i32,b->"),
     SET_VEHICLE_FORWARD_SPEED_HASH: ("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->"),
+    SET_CLOCK_TIME_HASH: ("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->"),
+    SET_CURR_WEATHER_STATE_HASH: ("MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->"),
+    OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH: ("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->"),
 }
 
 RADIAN_NATIVES: dict[str, str] = {
@@ -756,6 +786,77 @@ def emit_patch_diagnostics(
                         f"INVENTORY::_APPLY_INVENTORY_UPDATES ({norm_hash} @ 0x03E82AB0) is a "
                         "stubbed no-op in GTA VI 1.0.2.1 (empty lock/unlock with no implementation "
                         "call); inventory updates execute asynchronously without calling this native."
+                    ),
+                )
+            )
+        return
+
+    # 3b4b. Built-in warning for orphaned write-only MISC::SET_RAIN (0xD97CF029E6C203FA).
+    if hash_key == SET_RAIN_HASH:
+        key = (line, "dead-native-set-rain", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="dead-native-set-rain",
+                    native="MISC::SET_RAIN",
+                    hash=norm_hash,
+                    message=(
+                        f"MISC::SET_RAIN ({norm_hash}) writes to an orphaned write-only global "
+                        "(0x14AB46404, 0 readers in .text) in GTA VI 1.0.2.1; rain is driven by "
+                        "volumetric cloud/weather state — use MISC::SET_WEATHER_TYPE / "
+                        "MISC::SET_CURR_WEATHER_STATE or MISC::_SET_PUDDLE_LEVEL_OVERRIDE instead."
+                    ),
+                )
+            )
+        return
+
+    # 3b4c. Built-in warning for misnamed MISC::SET_WIND_DIRECTION / _CLEAR_WIND_DIRECTION.
+    if hash_key in (SET_WIND_DIRECTION_HASH, CLEAR_WIND_DIRECTION_HASH):
+        key = (line, "misnamed-native-set-wind-direction", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="misnamed-native-set-wind-direction",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) is MISNAMED upstream in GTA VI 1.0.2.1: "
+                        "it does NOT touch wind direction — it sets/clears the surface wetness "
+                        "override global (0x14AB46410, read by CWeather::UpdateWetness @ 0x00D74BF0). "
+                        "Use MISC::SET_WIND_SPEED (minimum floor) for wind or document wetness intent."
+                    ),
+                )
+            )
+        return
+
+    # 3b4d. Built-in warnings for complete no-op stub weather MISC:: natives in 1.0.2.1.
+    if hash_key in STUBBED_NOOP_WEATHER_NATIVES:
+        w_name, replacement = STUBBED_NOOP_WEATHER_NATIVES[hash_key]
+        key = (line, "noop-stub", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="noop-stub",
+                    native=w_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{w_name} ({norm_hash}) is a complete no-op stub in GTA VI 1.0.2.1 "
+                        f"(locks/unlocks 0x14AAD44E0 with zero side effects); use {replacement} instead."
                     ),
                 )
             )

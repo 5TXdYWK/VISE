@@ -35,7 +35,7 @@ local TIME_SCALES = { 1.0, 0.5, 0.25, 0.1 }
 local weather_index = 1
 local weather_frozen = false
 local transition_sec = 2.0
-local rain_override = -1.0
+local puddle_override = -1.0
 local wind_override = -1.0
 
 local time_scale_index = 1
@@ -58,7 +58,7 @@ local pending_clock_hour: number? = nil
 local pending_clock_pause_sync = false
 local pending_time_scale: number? = nil
 local pending_blackout_sync = false
-local pending_rain_sync = false
+local pending_puddle_sync = false
 local pending_wind_sync = false
 local pending_lightning = false
 
@@ -217,9 +217,13 @@ vise.on_tick(function()
         apply_blackout(blackout)
     end
 
-    if pending_rain_sync then
-        pending_rain_sync = false
-        pcall(vise.native.call, "MISC::SET_RAIN", "f32->", rain_override)
+    if pending_puddle_sync then
+        pending_puddle_sync = false
+        if puddle_override < 0.0 then
+            pcall(vise.native.call, "MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE", "->")
+        else
+            pcall(vise.native.call, "MISC::_SET_PUDDLE_LEVEL_OVERRIDE", "f32->", puddle_override)
+        end
     end
 
     if pending_wind_sync then
@@ -309,13 +313,13 @@ vise.ui.on_menu(function()
             pending_time_scale = next_scale
         end
 
-        local next_rain, rain_changed = vise.ui.slider_float("Rain Override (-1 auto)", rain_override, -1.0, 1.0)
-        if rain_changed then
-            rain_override = next_rain
-            pending_rain_sync = true
+        local next_puddle, puddle_changed = vise.ui.slider_float("Puddle Override (-1 auto)", puddle_override, -1.0, 1.0)
+        if puddle_changed then
+            puddle_override = next_puddle
+            pending_puddle_sync = true
         end
 
-        local next_wind, wind_changed = vise.ui.slider_float("Wind Speed (-1 auto)", wind_override, -1.0, 20.0)
+        local next_wind, wind_changed = vise.ui.slider_float("Wind Floor m/s (-1 auto)", wind_override, -1.0, 20.0)
         if wind_changed then
             wind_override = next_wind
             pending_wind_sync = true
