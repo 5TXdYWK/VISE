@@ -1193,6 +1193,239 @@ void test_inline_hook_atomic_trampoline_publication()
 #endif // VISE_TEST_LINUX_X64
 }
 
+
+#if defined(__linux__) && defined(__x86_64__)
+
+using LiveTargetFn = int (*)(int);
+
+LiveTargetFn g_live_trampoline = nullptr;
+int g_live_detour_calls = 0;
+
+int live_detour_add100(int value)
+{
+    ++g_live_detour_calls;
+    if (g_live_trampoline != nullptr)
+        return g_live_trampoline(value) + 100;
+    return -1;
+}
+
+template <typename Dst, typename Src>
+Dst bit_cast_ptr(Src src) noexcept
+{
+    static_assert(sizeof(Dst) == sizeof(Src));
+    Dst dst{};
+    std::memcpy(&dst, &src, sizeof(dst));
+    return dst;
+}
+
+std::optional<vise::linux_preload::ProcMapEntry> find_live_map_entry(uint64_t addr)
+{
+    std::string maps_text;
+    if (!vise::linux_preload::read_proc_self_maps(maps_text))
+        return std::nullopt;
+    for (const auto& entry : vise::linux_preload::parse_proc_maps(maps_text)) {
+        if (entry.contains(addr, 1u))
+            return entry;
+    }
+    return std::nullopt;
+}
+
+void test_live_x64_inline_hook_lifecycle()
+{
+    const long raw_page = sysconf(_SC_PAGESIZE);
+    const std::size_t page_size = (raw_page > 0) ? static_cast<std::size_t>(raw_page) : 4096u;
+
+    // Synthetic SysV x86_64 function: int fn(int x) { return x + 7; }
+    // Bytes [0..4]:   add edi, 3; nop; nop        (5-byte boundary)
+    // Bytes [5..15]:  add edi, 4; nop * 8         (16-byte boundary)
+    // Bytes [16..18]: mov eax, edi; ret
+    constexpr std::array<uint8_t, 19> stub_code{
+        0x83u, 0xC7u, 0x03u, 0x90u, 0x90u,
+        0x83u, 0xC7u, 0x04u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u,
+        0x89u, 0xF8u, 0xC3u,
+    };
+
+    void* detour_ptr = bit_cast_ptr<void*>(&live_detour_add100);
+
+    // 1. Single-page lifecycle: mismatch rejection, patch_len = 5 near-RIP relay,
+    //    trampoline call, move ctor/assign on active hook, RAII restore, patch_len = 16.
+    void* code_page = mmap(nullptr,
+                           page_size,
+                           PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS,
+                           -1,
+                           0);
+    EXPECT(code_page != MAP_FAILED);
+    if (code_page != MAP_FAILED) {
+        std::memcpy(code_page, stub_code.data(), stub_code.size());
+        EXPECT(mprotect(code_page, page_size, PROT_READ | PROT_EXEC) == 0);
+        __builtin___clear_cache(static_cast<char*>(code_page),
+                                static_cast<char*>(code_page) + stub_code.size());
+
+        auto target_fn = bit_cast_ptr<LiveTargetFn>(code_page);
+        EXPECT(target_fn(10) == 17);
+
+        // Prologue mismatch must be rejected without modifying target bytes.
+        {
+            std::array<uint8_t, 5> bad_prologue{};
+            std::memcpy(bad_prologue.data(), stub_code.data(), bad_prologue.size());
+            bad_prologue[0] ^= 0xFFu;
+
+            vise::linux_preload::LinuxInlineHook hook;
+            std::string err;
+            EXPECT(!hook.install(code_page, detour_ptr, bad_prologue, 5u, &err));
+            EXPECT(!err.empty());
+            EXPECT(!hook.installed());
+            EXPECT(hook.trampoline() == nullptr);
+            EXPECT(std::memcmp(code_page, stub_code.data(), stub_code.size()) == 0);
+            EXPECT(target_fn(10) == 17);
+        }
+
+        // Active hook with patch_len = 5 (5-byte near-RIP relay), move ctor/assign, RAII restore.
+        g_live_detour_calls = 0;
+        g_live_trampoline = nullptr;
+        {
+            vise::linux_preload::LinuxInlineHook hook;
+            std::string err;
+            const std::span<const uint8_t> expected5(stub_code.data(), 5u);
+            EXPECT(hook.install(code_page, detour_ptr, expected5, 5u, &err));
+            EXPECT(err.empty());
+            EXPECT(hook.installed());
+            EXPECT(hook.used_near_relay());
+            EXPECT(hook.trampoline() != nullptr);
+            EXPECT(static_cast<const uint8_t*>(code_page)[0] == 0xE9u);
+
+            g_live_trampoline = bit_cast_ptr<LiveTargetFn>(hook.trampoline());
+            EXPECT(g_live_trampoline(10) == 17);
+            EXPECT(g_live_detour_calls == 0);
+            EXPECT(target_fn(10) == 117);
+            EXPECT(g_live_detour_calls == 1);
+
+            // Move construction transfers ownership cleanly while hook remains live.
+            vise::linux_preload::LinuxInlineHook moved_ctor(std::move(hook));
+            EXPECT(!hook.installed() && hook.trampoline() == nullptr && !hook.used_near_relay());
+            EXPECT(moved_ctor.installed() && moved_ctor.used_near_relay());
+            EXPECT(target_fn(20) == 127);
+            EXPECT(g_live_detour_calls == 2);
+
+            // Move assignment transfers ownership cleanly while hook remains live.
+            vise::linux_preload::LinuxInlineHook moved_assign;
+            moved_assign = std::move(moved_ctor);
+            EXPECT(!moved_ctor.installed() && moved_ctor.trampoline() == nullptr);
+            EXPECT(moved_assign.installed() && moved_assign.used_near_relay());
+            EXPECT(target_fn(30) == 137);
+            EXPECT(g_live_detour_calls == 3);
+        }
+        // Scope exit triggers RAII uninstall and restores exact original bytes.
+        g_live_trampoline = nullptr;
+        EXPECT(std::memcmp(code_page, stub_code.data(), stub_code.size()) == 0);
+        EXPECT(target_fn(10) == 17);
+        EXPECT(g_live_detour_calls == 3);
+
+        // Active hook with patch_len = 16 (5-byte near-RIP relay + 11 NOPs).
+        g_live_detour_calls = 0;
+        {
+            vise::linux_preload::LinuxInlineHook hook16;
+            std::string err;
+            const std::span<const uint8_t> expected16(stub_code.data(), 16u);
+            EXPECT(hook16.install(code_page, detour_ptr, expected16, 16u, &err));
+            EXPECT(err.empty());
+            EXPECT(hook16.installed());
+            EXPECT(hook16.used_near_relay());
+            EXPECT(hook16.trampoline() != nullptr);
+
+            const auto* patched = static_cast<const uint8_t*>(code_page);
+            EXPECT(patched[0] == 0xE9u);
+            for (std::size_t i = 5u; i < 16u; ++i)
+                EXPECT(patched[i] == 0x90u);
+
+            g_live_trampoline = bit_cast_ptr<LiveTargetFn>(hook16.trampoline());
+            EXPECT(g_live_trampoline(10) == 17);
+            EXPECT(target_fn(10) == 117);
+            EXPECT(g_live_detour_calls == 1);
+
+            EXPECT(hook16.uninstall());
+            EXPECT(!hook16.installed());
+            EXPECT(hook16.trampoline() == nullptr);
+        }
+        g_live_trampoline = nullptr;
+        EXPECT(std::memcmp(code_page, stub_code.data(), stub_code.size()) == 0);
+        EXPECT(target_fn(10) == 17);
+
+        (void)munmap(code_page, page_size);
+    }
+
+    // 2. Two-page straddling patch across distinct r-xp (page 0) and rwxp (page 1) pages.
+    void* two_pages = mmap(nullptr,
+                           page_size * 2u,
+                           PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS,
+                           -1,
+                           0);
+    EXPECT(two_pages != MAP_FAILED);
+    if (two_pages != MAP_FAILED) {
+        auto* base_bytes = static_cast<uint8_t*>(two_pages);
+        uint8_t* straddle_ptr = base_bytes + page_size - 4u;
+        std::memcpy(straddle_ptr, stub_code.data(), stub_code.size());
+
+        EXPECT(mprotect(base_bytes, page_size, PROT_READ | PROT_EXEC) == 0);
+        EXPECT(mprotect(base_bytes + page_size, page_size, PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
+        __builtin___clear_cache(reinterpret_cast<char*>(straddle_ptr),
+                                reinterpret_cast<char*>(straddle_ptr + stub_code.size()));
+
+        const auto page0_addr = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(base_bytes));
+        const auto page1_addr = page0_addr + page_size;
+
+        auto verify_distinct_prots = [&]() {
+            const auto p0 = find_live_map_entry(page0_addr);
+            const auto p1 = find_live_map_entry(page1_addr);
+            EXPECT(p0.has_value() && p1.has_value());
+            if (p0.has_value())
+                EXPECT(p0->readable && !p0->writable && p0->executable);
+            if (p1.has_value())
+                EXPECT(p1->readable && p1->writable && p1->executable);
+        };
+
+        verify_distinct_prots();
+
+        auto straddle_fn = bit_cast_ptr<LiveTargetFn>(static_cast<void*>(straddle_ptr));
+        EXPECT(straddle_fn(10) == 17);
+
+        g_live_detour_calls = 0;
+        g_live_trampoline = nullptr;
+        {
+            vise::linux_preload::LinuxInlineHook hook;
+            std::string err;
+            const std::span<const uint8_t> expected16(stub_code.data(), 16u);
+            EXPECT(hook.install(straddle_ptr, detour_ptr, expected16, 16u, &err));
+            EXPECT(err.empty());
+            EXPECT(hook.installed());
+            EXPECT(hook.trampoline() != nullptr);
+
+            // Both pages must preserve their distinct original protections after install().
+            verify_distinct_prots();
+
+            g_live_trampoline = bit_cast_ptr<LiveTargetFn>(hook.trampoline());
+            EXPECT(g_live_trampoline(10) == 17);
+            EXPECT(straddle_fn(10) == 117);
+            EXPECT(g_live_detour_calls == 1);
+
+            EXPECT(hook.uninstall());
+            EXPECT(!hook.installed());
+        }
+        g_live_trampoline = nullptr;
+
+        // Both pages must preserve their distinct original protections after uninstall().
+        verify_distinct_prots();
+        EXPECT(std::memcmp(straddle_ptr, stub_code.data(), stub_code.size()) == 0);
+        EXPECT(straddle_fn(10) == 17);
+
+        (void)munmap(two_pages, page_size * 2u);
+    }
+}
+
+#endif // defined(__linux__) && defined(__x86_64__)
+
 } // namespace
 
 int main()
@@ -1205,6 +1438,9 @@ int main()
     test_pdata_scanner_edge_cases();
     test_inline_hook_edge_cases();
     test_inline_hook_atomic_trampoline_publication();
+#if defined(__linux__) && defined(__x86_64__)
+    test_live_x64_inline_hook_lifecycle();
+#endif
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_linux_portability_tests: %d failure(s)\n", g_failures);

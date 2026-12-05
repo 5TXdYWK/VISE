@@ -69,7 +69,8 @@ private:
     std::size_t trampoline_map_size_ = 0u;
     std::array<uint8_t, max_patch_len> original_bytes_{};
     std::size_t patch_len_ = 0u;
-    int original_prot_ = 0;
+    std::array<int, 2> original_page_prots_{};
+    std::size_t protected_page_count_ = 0u;
     bool used_near_relay_ = false;
     bool installed_ = false;
 };
