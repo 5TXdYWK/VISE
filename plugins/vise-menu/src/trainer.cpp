@@ -566,113 +566,42 @@ void restore_veh_gravity_state(const natives::Invoker& inv, vise::NativeHandle v
     inv.call<void>(natives::hash::SET_VEHICLE_GRAVITY, veh, true);
 }
 
-bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_text) {
-    constexpr std::uintmax_t kMaxConfigBytes = 1024u * 1024u;
-    std::error_code ec;
-    const auto sz = std::filesystem::file_size(path, ec);
-    if (ec || sz > kMaxConfigBytes) {
-        return false;
-    }
-    std::ifstream ifs(path);
-    if (!ifs) {
-        return false;
-    }
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    out_text = ss.str();
-    return true;
-}
+constexpr const char* kViseMenuBuildInfo = "vise-menu 1.0.0 (GTA VI 1.0.2.1)";
 
-[[nodiscard]] std::string json_escape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        switch (c) {
-            case '\"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) >= 0x20u) {
-                    out.push_back(c);
-                }
-                break;
+[[nodiscard]] std::string lookup_vehicle_display_name(uint64_t model_hash) {
+    if (model_hash == 0u) {
+        return {};
+    }
+    for (const auto& entry : kVehicleCatalog) {
+        if (entry.expected_mm3_lo64 == model_hash) {
+            return entry.display;
         }
     }
-    return out;
+    return {};
 }
 
-[[nodiscard]] bool json_find_number(const std::string& json, std::string_view key, double& out) {
-    std::string needle;
-    needle.reserve(key.size() + 2);
-    needle.push_back('"');
-    needle.append(key);
-    needle.push_back('"');
-
-    size_t pos = json.find(needle);
-    if (pos == std::string::npos) {
-        return false;
+[[nodiscard]] float normalize_heading_deg(float heading_rad) noexcept {
+    if (!std::isfinite(heading_rad)) {
+        return 0.0f;
     }
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) {
-        return false;
+    const float deg = heading_rad * (180.0f / kPi);
+    float norm = std::fmod(deg, 360.0f);
+    if (norm < 0.0f) {
+        norm += 360.0f;
     }
-    ++pos;
-    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
-        ++pos;
+    if (norm >= 360.0f || !std::isfinite(norm)) {
+        norm = 0.0f;
     }
-    if (pos >= json.size()) {
-        return false;
-    }
-    char* end_ptr = nullptr;
-    const double v = std::strtod(json.c_str() + pos, &end_ptr);
-    if (end_ptr == json.c_str() + pos || !std::isfinite(v)) {
-        return false;
-    }
-    out = v;
-    return true;
+    return norm;
 }
 
-[[nodiscard]] bool json_find_string(const std::string& json, std::string_view key, std::string& out) {
-    std::string needle;
-    needle.reserve(key.size() + 2);
-    needle.push_back('"');
-    needle.append(key);
-    needle.push_back('"');
-
-    size_t pos = json.find(needle);
-    if (pos == std::string::npos) {
-        return false;
+[[nodiscard]] std::string format_radio_hash(uint32_t hash) {
+    if (hash == 0u || hash == scarlett::kRadioStationOffHash) {
+        return "OFF";
     }
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    ++pos;
-    std::string result;
-    while (pos < json.size()) {
-        char c = json[pos++];
-        if (c == '\\' && pos < json.size()) {
-            char next = json[pos++];
-            switch (next) {
-                case 'n': result.push_back('\n'); break;
-                case 'r': result.push_back('\r'); break;
-                case 't': result.push_back('\t'); break;
-                default:  result.push_back(next); break;
-            }
-        } else if (c == '"') {
-            out = std::move(result);
-            return true;
-        } else {
-            result.push_back(c);
-        }
-    }
-    return false;
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "0x%08X", hash);
+    return buf;
 }
 
 [[nodiscard]] std::vector<VehiclePreset> built_in_vehicle_presets() {
@@ -705,24 +634,6 @@ bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_
     if (first)                add_tag("Stock");
     out += "]";
     return out;
-}
-
-[[nodiscard]] bool json_find_bool(const std::string& json, std::string_view key, bool& out) {
-    return detail::find_json_bool(json, key, out);
-}
-
-[[nodiscard]] MenuSettings sanitize_settings(MenuSettings s) noexcept {
-    const MenuSettings defaults{};
-    s.theme = std::clamp(s.theme, 0, static_cast<int>(ThemeId::Count) - 1);
-    s.width = std::isfinite(s.width) ? std::clamp(s.width, 0.18f, 0.30f) : defaults.width;
-    s.pos_x = std::isfinite(s.pos_x) ? std::clamp(s.pos_x, 0.01f, 0.75f) : defaults.pos_x;
-    s.pos_y = std::isfinite(s.pos_y) ? std::clamp(s.pos_y, 0.01f, 0.40f) : defaults.pos_y;
-    const bool valid_vk = std::find(kToggleKeyVks.begin(), kToggleKeyVks.end(), s.toggle_vk) != kToggleKeyVks.end();
-    if (!valid_vk) {
-        s.toggle_vk = VK_F4;
-    }
-    s.gamepad_combo = std::clamp(s.gamepad_combo, 0, static_cast<int>(GamepadCombo::Count) - 1);
-    return s;
 }
 
 [[nodiscard]] int toggle_vk_to_index(int vk) noexcept {
@@ -835,8 +746,9 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     prev_fire_ammo_ = false;
     prev_damage_mod_ = false;
     longarm_limit_modified_ = false;
+    hud_clock_timer_ = 15.0;
+    diag_last_veh_ = {};
     reset_runtime_ext(this);
-    load_saved_locations();
     load_favorites();
 }
 
@@ -860,6 +772,7 @@ void Trainer::detach_host() {
     freecam_frozen_ent_ = {};
     last_veh_handle_ = {};
     last_spawned_veh_ = {};
+    diag_last_veh_ = {};
     orig_ms_per_game_minute_.reset();
     orig_weather_.reset();
     prev_inf_ammo_ = false;
@@ -971,6 +884,8 @@ void Trainer::on_script_tick(double dt_seconds) {
         hud_.natives_ready = false;
         hud_.in_vehicle = false;
         hud_.noclip_active = false;
+        diag_.natives_ready = false;
+        diag_.in_vehicle = false;
         return;
     }
 
@@ -994,6 +909,8 @@ void Trainer::on_script_tick(double dt_seconds) {
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         hud_.natives_ready = true;
         hud_.in_vehicle = false;
+        diag_.natives_ready = true;
+        diag_.in_vehicle = false;
         return;
     }
 
@@ -2560,7 +2477,8 @@ void Trainer::teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float
 
 void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
                                           const std::string& label, float fallback_z,
-                                          bool need_ground) {
+                                          bool need_ground,
+                                          std::optional<float> target_heading) {
     if (!inv_.ready() || !ped.valid()) {
         return;
     }
@@ -2597,12 +2515,17 @@ void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float
         teleport_.has_undo = true;
     }
 
+    const float resolved_heading =
+        (target_heading.has_value() && std::isfinite(*target_heading))
+            ? *target_heading
+            : (std::isfinite(cur_h) ? cur_h : 0.0f);
+
     pending_tp_ = {};
     pending_tp_.active = true;
     pending_tp_.target_x = x;
     pending_tp_.target_y = y;
     pending_tp_.fallback_z = fallback_z;
-    pending_tp_.target_heading = std::isfinite(cur_h) ? cur_h : 0.0f;
+    pending_tp_.target_heading = resolved_heading;
     pending_tp_.need_ground = need_ground;
     pending_tp_.moved = false;
     pending_tp_.ready_samples = 0;
@@ -2746,18 +2669,112 @@ void Trainer::advance_teleport(vise::NativeHandle ped, double dt) {
     pending_tp_.settle_sec = 0.0;
 }
 
+void Trainer::save_current_position_bookmark(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        notify("Player or natives unavailable");
+        return;
+    }
+    const auto target = get_move_target(ped);
+    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+    if (!finite_vec3(pos)) {
+        notify("Current coordinates unavailable");
+        return;
+    }
+    const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
+
+    std::optional<CustomBookmark> added;
+    bool full = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (settings_store_.bookmarks().size() >= MenuSettingsStore::kMaxBookmarks) {
+            full = true;
+        } else {
+            added = settings_store_.add_bookmark(pos.x, pos.y, pos.z, safe_hdg);
+        }
+    }
+    if (full) {
+        notify("Bookmark limit reached (64/64) - delete one first");
+        return;
+    }
+    if (!added.has_value()) {
+        notify("Failed to add bookmark");
+        return;
+    }
+
+    if (save_profile()) {
+        notify("Saved bookmark: " + added->name);
+    } else {
+        notify("Added " + added->name + " (disk save failed)");
+    }
+}
+
+std::string Trainer::format_telemetry_snapshot_line() const {
+    const LiveDiagnosticsSnapshot d = diagnostics_snapshot();
+    const char* region = classify_leonida_region(d.player_x, d.player_y);
+    const float deg = normalize_heading_deg(d.heading_rad);
+    const float mph = d.speed_kmh * 0.621371f;
+    const std::string protag = d.protagonist_name.empty() ? std::string("Unknown") : d.protagonist_name;
+    const std::string radio = format_radio_hash(d.radio_station_hash);
+
+    char veh_buf[192]{};
+    if (d.in_vehicle) {
+        char fuel_buf[24]{};
+        if (d.fuel_pct >= 0.0f) {
+            std::snprintf(fuel_buf, sizeof(fuel_buf), "%.0f%%", static_cast<double>(d.fuel_pct));
+        } else {
+            std::snprintf(fuel_buf, sizeof(fuel_buf), "N/A");
+        }
+        std::snprintf(veh_buf, sizeof(veh_buf),
+                      "veh=%s(0x%016llX) speed=%.1fkmh/%.1fmph eng=%.0f%% fuel=%s",
+                      d.vehicle_display_name.empty() ? "Unknown" : d.vehicle_display_name.c_str(),
+                      static_cast<unsigned long long>(d.vehicle_model_hash),
+                      static_cast<double>(d.speed_kmh),
+                      static_cast<double>(mph),
+                      static_cast<double>(d.engine_health_pct),
+                      fuel_buf);
+    } else {
+        std::snprintf(veh_buf, sizeof(veh_buf), "veh=OnFoot");
+    }
+
+    char line[512]{};
+    std::snprintf(line, sizeof(line),
+                  "[vise-menu] telemetry: build=\"%s\" protag=%s(0x%08X) xyz=(%.2f,%.2f,%.2f) "
+                  "hdg=%.1fdeg/%.3frad region=\"%s\" %s wanted=%d/6 radio=%s luau=%zu/%zu",
+                  kViseMenuBuildInfo,
+                  protag.c_str(),
+                  d.protagonist_hash,
+                  static_cast<double>(d.player_x),
+                  static_cast<double>(d.player_y),
+                  static_cast<double>(d.player_z),
+                  static_cast<double>(deg),
+                  static_cast<double>(d.heading_rad),
+                  region,
+                  veh_buf,
+                  std::clamp(d.wanted_level, 0, kMaxWantedStars),
+                  radio.c_str(),
+                  d.active_luau_scripts,
+                  kLuauActiveScriptLimit);
+    return line;
+}
+
 void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     int speedo_mode = 0;
     bool noclip_active = false;
+    std::size_t active_luau = 0u;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         speedo_mode = vehicle_.speedometer_mode;
         noclip_active = self_.noclip;
+        active_luau = luau_snapshot_loaded_ ? luau_snapshot_.active_count : 0u;
     }
 
     const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
     const auto veh = get_player_vehicle(ped);
     const bool in_veh = veh.valid();
+    const float raw_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, in_veh ? veh : ped);
+    const float hdg_rad = std::isfinite(raw_hdg) ? raw_hdg : 0.0f;
+
     float speed_kmh = 0.0f;
     if (in_veh) {
         speed_kmh = inv_.call<float>(natives::hash::GET_ENTITY_SPEED, veh) * 3.6f;
@@ -2769,30 +2786,66 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     int clock_h = 12;
     int clock_m = 0;
     int wanted_lvl = 0;
+    uint32_t char_hash = 0u;
+    uint32_t radio_hash = 0u;
     std::string protag_name;
+    uint64_t veh_model_hash = 0u;
+    std::string veh_display;
+    float engine_pct = 0.0f;
+    float fuel_pct = -1.0f;
     {
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         clock_h = hud_.clock_hour;
         clock_m = hud_.clock_min;
         wanted_lvl = hud_.wanted_level;
         protag_name = hud_.protagonist_name;
+        char_hash = diag_.protagonist_hash;
+        radio_hash = diag_.radio_station_hash;
+        veh_model_hash = diag_.vehicle_model_hash;
+        veh_display = diag_.vehicle_display_name;
+        engine_pct = diag_.engine_health_pct;
+        fuel_pct = diag_.fuel_pct;
     }
 
+    const bool veh_changed = !handles_equal(veh, diag_last_veh_);
+    diag_last_veh_ = veh;
+
     hud_clock_timer_ += 1.0;
-    if (hud_clock_timer_ >= 15.0) {
+    const bool slow_refresh = (hud_clock_timer_ >= 15.0);
+    if (slow_refresh) {
         hud_clock_timer_ = 0.0;
         clock_h = inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS);
         clock_m = inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES);
         wanted_lvl = std::clamp(
             inv_.call<int32_t>(natives::hash::GET_PLAYER_WANTED_LEVEL, ped), 0, kMaxWantedStars);
-        const uint32_t char_hash = inv_.call<uint32_t>(
+        char_hash = inv_.call<uint32_t>(
             natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
-        const uint32_t radio_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_RADIO_STATION_HASH);
+        radio_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_RADIO_STATION_HASH);
         protag_name = scarlett::protagonist_name_from_hash(char_hash);
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_protagonist_hash_ = char_hash;
             cached_radio_station_hash_ = radio_hash;
+        }
+    }
+
+    if (!in_veh) {
+        veh_model_hash = 0u;
+        veh_display.clear();
+        engine_pct = 0.0f;
+        fuel_pct = -1.0f;
+    } else if (slow_refresh || veh_changed) {
+        veh_model_hash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
+        veh_display = lookup_vehicle_display_name(veh_model_hash);
+        const float raw_eng = inv_.call<float>(natives::hash::GET_VEHICLE_ENGINE_HEALTH, veh);
+        engine_pct = std::isfinite(raw_eng) ? (std::clamp(raw_eng, 0.0f, 1.0f) * 100.0f) : 0.0f;
+        float fuel_cap = 0.0f;
+        float fuel_lvl = 0.0f;
+        inv_.call<void>(natives::hash::GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, veh, &fuel_cap, &fuel_lvl);
+        if (std::isfinite(fuel_cap) && fuel_cap > 0.001f && std::isfinite(fuel_lvl)) {
+            fuel_pct = std::clamp(fuel_lvl / fuel_cap, 0.0f, 1.0f) * 100.0f;
+        } else {
+            fuel_pct = -1.0f;
         }
     }
 
@@ -2809,7 +2862,24 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     hud_.wanted_level = wanted_lvl;
     hud_.noclip_active = noclip_active;
     hud_.natives_ready = true;
-    hud_.protagonist_name = std::move(protag_name);
+    hud_.protagonist_name = protag_name;
+
+    diag_.natives_ready = true;
+    diag_.protagonist_hash = char_hash;
+    diag_.protagonist_name = std::move(protag_name);
+    diag_.player_x = pos.x;
+    diag_.player_y = pos.y;
+    diag_.player_z = pos.z;
+    diag_.heading_rad = hdg_rad;
+    diag_.in_vehicle = in_veh;
+    diag_.vehicle_model_hash = veh_model_hash;
+    diag_.vehicle_display_name = std::move(veh_display);
+    diag_.speed_kmh = speed_kmh;
+    diag_.engine_health_pct = engine_pct;
+    diag_.fuel_pct = fuel_pct;
+    diag_.wanted_level = wanted_lvl;
+    diag_.radio_station_hash = radio_hash;
+    diag_.active_luau_scripts = active_luau;
 }
 
 void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
@@ -2904,6 +2974,11 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
 HudState Trainer::hud_snapshot() const {
     std::lock_guard<std::mutex> lk(hud_mutex_);
     return hud_;
+}
+
+LiveDiagnosticsSnapshot Trainer::diagnostics_snapshot() const {
+    std::lock_guard<std::mutex> lk(hud_mutex_);
+    return diag_;
 }
 
 void Trainer::trigger_quick_waypoint() {
@@ -3183,7 +3258,7 @@ void Trainer::shutdown_restore() {
 }
 
 // ---------------------------------------------------------------------------
-// Settings & Locations Persistence (%LOCALAPPDATA%\VISE\)
+// Settings, Tuning & Custom Teleport Bookmarks Persistence
 // ---------------------------------------------------------------------------
 
 std::filesystem::path Trainer::config_dir() {
@@ -3200,11 +3275,11 @@ std::filesystem::path Trainer::config_dir() {
 }
 
 std::filesystem::path Trainer::settings_path() {
-    return config_dir() / L"vise-menu.json";
+    return resolve_default_settings_path();
 }
 
 std::filesystem::path Trainer::locations_path() {
-    return config_dir() / L"locations.json";
+    return resolve_default_settings_path();
 }
 
 std::filesystem::path Trainer::favorites_path() {
@@ -3224,93 +3299,129 @@ void Trainer::clear_crash_guard() {
     std::filesystem::remove(crash_guard_path(), ec);
 }
 
-MenuSettings Trainer::load_settings() {
-    const auto dir = config_dir();
-    const auto guard = crash_guard_path();
-    const auto path = settings_path();
+void Trainer::set_settings_file_path(std::filesystem::path path) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    settings_store_.set_path(std::move(path));
+}
 
-    std::error_code ec;
-    if (std::filesystem::exists(guard, ec)) {
-        std::filesystem::remove(guard, ec);
-        log(VISE_LOG_WARN, "vise-menu: detected config.applying crash-guard marker, using default settings");
-        const MenuSettings defaults{};
-        set_menu_settings(defaults);
-        return defaults;
-    }
+std::filesystem::path Trainer::settings_file_path() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return settings_store_.path();
+}
 
-    MenuSettings loaded{};
-    if (!std::filesystem::exists(path, ec)) {
-        set_menu_settings(loaded);
-        return loaded;
-    }
+MenuProfileData Trainer::capture_profile_locked() const {
+    MenuProfileData prof{};
+    prof.ui = sanitize_menu_settings(settings_);
+    prof.prefs.set_speedometer_mode(vehicle_.speedometer_mode);
+    prof.prefs.fast_run_mult = self_.fast_run_mult;
+    prof.prefs.super_jump = self_.super_jump;
+    prof.prefs.boost_speed = vehicle_.boost_speed;
+    prof.prefs.longarm_carry_limit = weapon_.longarm_carry_limit;
+    prof.prefs.noclip_speed = self_.noclip_speed;
+    prof.prefs.freecam_speed = camera_.speed;
+    prof.prefs = sanitize_trainer_prefs(prof.prefs);
+    prof.bookmarks = settings_store_.bookmarks();
+    return prof;
+}
 
-    std::filesystem::create_directories(dir, ec);
+void Trainer::maybe_auto_save_profile() {
+    bool should_save = false;
     {
-        std::ofstream gf(guard, std::ios::trunc);
-        if (gf) {
-            gf << "applying\n";
-            crash_guard_active_ = true;
-            uptime_seconds_ = 0.0;
-        }
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        should_save = auto_save_enabled_;
+    }
+    if (should_save) {
+        (void)save_profile();
+    }
+}
+
+MenuSettings Trainer::load_settings() {
+    MenuSettingsStore loader;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        loader.set_path(settings_store_.path());
     }
 
-    std::string text;
-    if (read_bounded_text_file(path, text)) {
-        double val = 0.0;
-        bool bval = false;
-        if (json_find_number(text, "theme", val))            loaded.theme = static_cast<int>(val);
-        if (json_find_number(text, "pos_x", val))            loaded.pos_x = static_cast<float>(val);
-        if (json_find_number(text, "pos_y", val))            loaded.pos_y = static_cast<float>(val);
-        if (json_find_number(text, "width", val))            loaded.width = static_cast<float>(val);
-        if (json_find_number(text, "toggle_vk", val))        loaded.toggle_vk = static_cast<int>(val);
-        if (json_find_bool(text, "show_telemetry_hud", bval)) loaded.show_telemetry_hud = bval;
-        if (json_find_bool(text, "gamepad_enabled", bval))   loaded.gamepad_enabled = bval;
-        if (json_find_number(text, "gamepad_combo", val))    loaded.gamepad_combo = static_cast<int>(val);
-        if (json_find_bool(text, "sound_haptics", bval))     loaded.sound_haptics = bval;
+    const bool loaded_ok = loader.load();
+    const MenuProfileData profile = loader.data();
+    const MenuSettings clean_ui = sanitize_menu_settings(profile.ui);
+    const TrainerPreferences clean_prefs = sanitize_trainer_prefs(profile.prefs);
+
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        settings_store_.set_data(profile);
+        settings_ = clean_ui;
+        vehicle_.speedometer_mode = clean_prefs.speedometer_mode();
+        self_.fast_run_mult = clean_prefs.fast_run_mult;
+        self_.super_jump = clean_prefs.super_jump;
+        vehicle_.boost_speed = clean_prefs.boost_speed;
+        weapon_.longarm_carry_limit = clean_prefs.longarm_carry_limit;
+        self_.noclip_speed = clean_prefs.noclip_speed;
+        camera_.speed = clean_prefs.freecam_speed;
+        auto_save_enabled_ = true;
     }
 
-    loaded = sanitize_settings(loaded);
-    set_menu_settings(loaded);
-    return loaded;
+    if (loaded_ok) {
+        log(VISE_LOG_INFO, "vise-menu: loaded profile settings & " +
+            std::to_string(profile.bookmarks.size()) + " bookmark(s)");
+    }
+
+    std::function<void(const MenuSettings&)> sink;
+    {
+        std::lock_guard<std::mutex> lk(sink_mutex_);
+        sink = settings_sink_;
+    }
+    if (sink) {
+        sink(clean_ui);
+    }
+    return clean_ui;
+}
+
+bool Trainer::save_profile() {
+    MenuSettingsStore copy;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        MenuProfileData prof = capture_profile_locked();
+        settings_store_.set_data(std::move(prof));
+        copy = settings_store_;
+    }
+    return copy.save();
 }
 
 bool Trainer::save_settings(const MenuSettings& settings) {
-    const MenuSettings clean = sanitize_settings(settings);
-    set_menu_settings(clean);
+    set_menu_settings(settings);
+    return save_profile();
+}
 
-    std::error_code ec;
-    const auto dir = config_dir();
-    std::filesystem::create_directories(dir, ec);
-
-    std::ofstream ofs(settings_path(), std::ios::trunc);
-    if (!ofs) {
-        return false;
+void Trainer::reset_settings_to_defaults() {
+    const MenuSettings defaults{};
+    const TrainerPreferences default_prefs{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        settings_ = defaults;
+        vehicle_.speedometer_mode = default_prefs.speedometer_mode();
+        self_.fast_run_mult = default_prefs.fast_run_mult;
+        self_.super_jump = default_prefs.super_jump;
+        vehicle_.boost_speed = default_prefs.boost_speed;
+        weapon_.longarm_carry_limit = default_prefs.longarm_carry_limit;
+        self_.noclip_speed = default_prefs.noclip_speed;
+        camera_.speed = default_prefs.freecam_speed;
+        settings_store_.reset_settings_to_defaults(true);
     }
 
-    char buf[512];
-    std::snprintf(buf, sizeof(buf),
-                  "{\n"
-                  "  \"theme\": %d,\n"
-                  "  \"pos_x\": %.4f,\n"
-                  "  \"pos_y\": %.4f,\n"
-                  "  \"width\": %.4f,\n"
-                  "  \"toggle_vk\": %d,\n"
-                  "  \"show_telemetry_hud\": %s,\n"
-                  "  \"gamepad_enabled\": %s,\n"
-                  "  \"gamepad_combo\": %d,\n"
-                  "  \"sound_haptics\": %s\n"
-                  "}\n",
-                  clean.theme, clean.pos_x, clean.pos_y, clean.width, clean.toggle_vk,
-                  clean.show_telemetry_hud ? "true" : "false",
-                  clean.gamepad_enabled ? "true" : "false",
-                  clean.gamepad_combo,
-                  clean.sound_haptics ? "true" : "false");
-    ofs << buf;
-    return ofs.good();
+    std::function<void(const MenuSettings&)> sink;
+    {
+        std::lock_guard<std::mutex> lk(sink_mutex_);
+        sink = settings_sink_;
+    }
+    if (sink) {
+        sink(defaults);
+    }
+    maybe_auto_save_profile();
 }
 
 void Trainer::set_menu_settings(const MenuSettings& settings) {
-    const MenuSettings clean = sanitize_settings(settings);
+    const MenuSettings clean = sanitize_menu_settings(settings);
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         settings_ = clean;
@@ -3330,79 +3441,35 @@ MenuSettings Trainer::menu_settings() const {
     return settings_;
 }
 
-bool Trainer::load_saved_locations() {
-    std::error_code ec;
-    const auto path = locations_path();
-    if (!std::filesystem::exists(path, ec)) {
-        return false;
-    }
-
-    std::string text;
-    if (!read_bounded_text_file(path, text)) {
-        return false;
-    }
-
-    std::vector<SavedLocation> parsed;
-    size_t pos = 0;
-    while ((pos = text.find('{', pos)) != std::string::npos) {
-        const size_t end = text.find('}', pos);
-        if (end == std::string::npos) {
-            break;
-        }
-        const std::string obj = text.substr(pos, end - pos + 1);
-        pos = end + 1;
-
-        SavedLocation loc{};
-        double x = 0.0, y = 0.0, z = 0.0, h = 0.0;
-        if (json_find_string(obj, "name", loc.name) &&
-            json_find_number(obj, "x", x) &&
-            json_find_number(obj, "y", y) &&
-            json_find_number(obj, "z", z)) {
-            loc.x = static_cast<float>(x);
-            loc.y = static_cast<float>(y);
-            loc.z = static_cast<float>(z);
-            if (json_find_number(obj, "heading", h)) {
-                loc.heading = static_cast<float>(h);
-            }
-            parsed.push_back(std::move(loc));
-        }
-    }
-
+std::vector<CustomBookmark> Trainer::custom_bookmarks() const {
     std::lock_guard<std::mutex> lk(state_mutex_);
-    saved_locations_ = std::move(parsed);
+    return settings_store_.bookmarks();
+}
+
+bool Trainer::load_saved_locations() {
+    MenuSettingsStore loader;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        loader.set_path(settings_store_.path());
+    }
+    if (!loader.load()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    MenuProfileData prof = capture_profile_locked();
+    prof.bookmarks = loader.bookmarks();
+    settings_store_.set_data(std::move(prof));
     return true;
 }
 
 bool Trainer::save_saved_locations() const {
-    std::vector<SavedLocation> copy;
+    MenuSettingsStore copy;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
-        copy = saved_locations_;
+        copy.set_path(settings_store_.path());
+        copy.set_data(capture_profile_locked());
     }
-
-    std::error_code ec;
-    std::filesystem::create_directories(config_dir(), ec);
-
-    std::ofstream ofs(locations_path(), std::ios::trunc);
-    if (!ofs) {
-        return false;
-    }
-
-    ofs << "[\n";
-    for (size_t i = 0; i < copy.size(); ++i) {
-        const auto& loc = copy[i];
-        char numbuf[160];
-        std::snprintf(numbuf, sizeof(numbuf),
-                      "%.3f, \"y\": %.3f, \"z\": %.3f, \"heading\": %.2f",
-                      loc.x, loc.y, loc.z, loc.heading);
-        ofs << "  {\"name\": \"" << json_escape(loc.name) << "\", \"x\": " << numbuf << "}";
-        if (i + 1 < copy.size()) {
-            ofs << ",";
-        }
-        ofs << "\n";
-    }
-    ofs << "]\n";
-    return ofs.good();
+    return copy.save();
 }
 
 bool Trainer::load_favorites() {
@@ -3447,7 +3514,8 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
     if (menu_id == "teleport")        return build_teleport_page();
     if (menu_id == "tp_presets")      return build_teleport_presets_page();
-    if (menu_id == "tp_saved")        return build_saved_positions_page();
+    if (menu_id == "tp_saved" || menu_id == "tp_bookmarks") return build_saved_positions_page();
+    if (menu_id == "tp_saved_delete") return build_saved_bookmarks_delete_page();
     if (menu_id == "camera")          return build_camera_page();
     if (menu_id == "world")           return build_world_page();
     if (menu_id == "world_audio")     return build_world_audio_page();
@@ -3459,6 +3527,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "luau_scripts")    return build_luau_scripts_page();
     if (menu_id == "luau_examples")   return build_luau_examples_page();
     if (menu_id == "misc")            return build_misc_page();
+    if (menu_id == "misc_diagnostics") return build_live_diagnostics_page();
     if (menu_id == "settings")        return build_settings_page();
     return build_main_page();
 }
@@ -3554,11 +3623,17 @@ MenuPage Trainer::build_self_page() {
         }));
 
     p.rows.push_back(make_toggle("Super Jump", "Press Space on foot for a high upward jump impulse.", st.super_jump,
-        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.super_jump = v; }));
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); self_.super_jump = v; }
+            maybe_auto_save_profile();
+        }));
 
     p.rows.push_back(make_float_slider("Fast Run Speed", "Overrides ped movement rate (1.0x to 3.0x).",
         st.fast_run_mult, 1.0f, 3.0f, 0.25f, "%.2fx",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.fast_run_mult = v; }));
+        [this](float v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); self_.fast_run_mult = std::clamp(v, 1.0f, 3.0f); }
+            maybe_auto_save_profile();
+        }));
 
     p.rows.push_back(make_toggle("Infinite Stamina", "Keeps sprint and swim stamina permanently full (PCF_InfiniteStamina=540 + stamina multipliers).", st.infinite_stamina,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.infinite_stamina = v; }));
@@ -3577,7 +3652,10 @@ MenuPage Trainer::build_self_page() {
 
     p.rows.push_back(make_float_slider("Noclip Speed", "Base flight speed in meters per second.",
         st.noclip_speed, 5.0f, 150.0f, 5.0f, "%.0f m/s",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.noclip_speed = v; }));
+        [this](float v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); self_.noclip_speed = std::clamp(v, 5.0f, 150.0f); }
+            maybe_auto_save_profile();
+        }));
 
     p.rows.push_back(make_section("RECOVERY & CURRENCY (WALLET / BANK / STASH)"));
 
@@ -4096,7 +4174,10 @@ MenuPage Trainer::build_vehicle_page() {
 
     p.rows.push_back(make_float_slider("Boost Speed Cap", "Maximum velocity for Speed Boost and Horn Boost (30-150 m/s).",
         vst.boost_speed, 30.0f, 150.0f, 10.0f, "%.0f m/s",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.boost_speed = v; }));
+        [this](float v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.boost_speed = std::clamp(v, 30.0f, 150.0f); }
+            maybe_auto_save_profile();
+        }));
 
     p.rows.push_back(make_toggle("Horn Boost (Hold E)", "Hold E while driving for smooth forward boost.", vst.horn_boost,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.horn_boost = v; }));
@@ -4234,7 +4315,10 @@ MenuPage Trainer::build_vehicle_page() {
 
     p.rows.push_back(make_choice("Speedometer HUD", "Shows compact digital speedometer when inside a vehicle.",
         {"Off", "KM/H", "MPH"}, vst.speedometer_mode,
-        [this](int idx) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.speedometer_mode = idx; }));
+        [this](int idx) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.speedometer_mode = std::clamp(idx, 0, 2); }
+            maybe_auto_save_profile();
+        }));
 
     p.rows.push_back(make_action("Delete Current Vehicle", "Removes your current vehicle from the world.",
         [this]() {
@@ -5075,6 +5159,7 @@ MenuPage Trainer::build_weapon_page() {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 weapon_.longarm_carry_limit = next;
             }
+            maybe_auto_save_profile();
             enqueue([this, next]() {
                 auto& ext = runtime_ext(this);
                 const auto ped = get_player_ped();
@@ -5388,7 +5473,19 @@ MenuPage Trainer::build_teleport_page() {
             });
         }));
 
-    p.rows.push_back(make_submenu("Saved Positions", "Save and teleport to custom locations (locations.json).", "tp_saved"));
+    {
+        std::size_t bm_count = 0u;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            bm_count = settings_store_.bookmarks().size();
+        }
+        MenuRow bm_row = make_submenu(
+            "Saved Bookmarks",
+            "Save up to 64 custom Leonida teleport spots (vise-menu-settings.json) with 1.0.2.1 async streaming.",
+            "tp_saved");
+        bm_row.right_text = std::to_string(bm_count) + "/" + std::to_string(MenuSettingsStore::kMaxBookmarks);
+        p.rows.push_back(std::move(bm_row));
+    }
 
     return p;
 }
@@ -5468,72 +5565,144 @@ MenuPage Trainer::build_teleport_presets_page() {
 }
 
 MenuPage Trainer::build_saved_positions_page() {
-    std::vector<SavedLocation> locs;
+    std::vector<CustomBookmark> bookmarks;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
-        locs = saved_locations_;
+        bookmarks = settings_store_.bookmarks();
     }
 
     MenuPage p{};
     p.id = "tp_saved";
-    p.subtitle = "SAVED POSITIONS";
+    p.subtitle = "SAVED BOOKMARKS (" + std::to_string(bookmarks.size()) + "/" +
+                 std::to_string(MenuSettingsStore::kMaxBookmarks) + ")";
 
-    p.rows.push_back(make_action("Save Current Position", "Stores your current coordinates into locations.json.",
+    p.rows.push_back(make_action(
+        "Save Current Position",
+        "Saves current XYZ & heading into vise-menu-settings.json (auto-named with Leonida region + index).",
         [this]() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
-                if (!ped.valid()) return;
-                const auto target = get_move_target(ped);
-                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
-                const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
-
-                SavedLocation loc{};
-                {
-                    std::lock_guard<std::mutex> lk(state_mutex_);
-                    const size_t idx = saved_locations_.size() + 1;
-                    char namebuf[96];
-                    std::snprintf(namebuf, sizeof(namebuf), "Spot #%zu (%.0f, %.0f)", idx, pos.x, pos.y);
-                    loc.name = namebuf;
-                    loc.x = pos.x;
-                    loc.y = pos.y;
-                    loc.z = pos.z;
-                    loc.heading = hdg;
-                    saved_locations_.push_back(loc);
+                if (!ped.valid()) {
+                    notify("Player unavailable");
+                    return;
                 }
-                save_saved_locations();
-                notify("Saved " + loc.name);
+                save_current_position_bookmark(ped);
             });
-        }));
+        },
+        std::to_string(bookmarks.size()) + "/" + std::to_string(MenuSettingsStore::kMaxBookmarks)));
 
-    if (!locs.empty()) {
-        p.rows.push_back(make_section("LOCATIONS"));
-        for (const auto& loc : locs) {
-            p.rows.push_back(make_action(loc.name, "Teleport to this saved position.",
-                [this, loc]() {
-                    enqueue([this, loc]() {
+    if (!bookmarks.empty()) {
+        p.rows.push_back(make_section("BOOKMARKS (" + std::to_string(bookmarks.size()) + ")"));
+        for (std::size_t i = 0u; i < bookmarks.size(); ++i) {
+            const CustomBookmark bm = bookmarks[i];
+            const char* region = classify_leonida_region(bm.x, bm.y);
+            char desc_buf[192]{};
+            std::snprintf(desc_buf, sizeof(desc_buf),
+                          "%s (%.1f, %.1f, %.1f) | Enter/A: Async Warp | X/F7/Right: Delete bookmark.",
+                          region,
+                          static_cast<double>(bm.x),
+                          static_cast<double>(bm.y),
+                          static_cast<double>(bm.z));
+            char coord_tag[48]{};
+            std::snprintf(coord_tag, sizeof(coord_tag), "%.0f, %.0f",
+                          static_cast<double>(bm.x), static_cast<double>(bm.y));
+
+            MenuRow row = make_action(
+                bm.name,
+                desc_buf,
+                [this, bm]() {
+                    enqueue([this, bm]() {
                         const auto ped = get_player_ped();
                         if (!ped.valid()) return;
-                        teleport_entity_safe(ped, {loc.x, loc.y, loc.z}, loc.heading, true);
-                        notify("Warped to " + loc.name);
+                        begin_ground_sweep_teleport(
+                            ped, bm.x, bm.y, bm.name, bm.z, true, bm.heading_rad);
                     });
-                }));
-        }
+                },
+                coord_tag);
 
-        p.rows.push_back(make_action("Delete Last Saved", "Removes the most recently saved position.",
-            [this]() {
+            row.on_secondary = [this, i]() {
                 std::string removed;
+                bool ok = false;
                 {
                     std::lock_guard<std::mutex> lk(state_mutex_);
-                    if (!saved_locations_.empty()) {
-                        removed = saved_locations_.back().name;
-                        saved_locations_.pop_back();
-                    }
+                    ok = settings_store_.delete_bookmark(i, &removed);
                 }
-                if (!removed.empty()) {
-                    save_saved_locations();
-                    notify("Deleted " + removed);
+                if (ok) {
+                    (void)save_profile();
+                    notify("Deleted bookmark: " + removed);
+                }
+            };
+            p.rows.push_back(std::move(row));
+        }
+
+        p.rows.push_back(make_section("MANAGE BOOKMARKS"));
+
+        p.rows.push_back(make_action(
+            "Delete Last Bookmark",
+            "Removes the most recently saved custom teleport bookmark.",
+            [this]() {
+                std::string removed;
+                bool ok = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    ok = settings_store_.delete_last_bookmark(&removed);
+                }
+                if (ok) {
+                    (void)save_profile();
+                    notify("Deleted bookmark: " + removed);
+                } else {
+                    notify("No bookmarks to delete");
                 }
             }));
+
+        p.rows.push_back(make_submenu(
+            "Delete Individual Bookmark",
+            "Select any saved bookmark to remove it permanently.",
+            "tp_saved_delete"));
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_saved_bookmarks_delete_page() {
+    std::vector<CustomBookmark> bookmarks;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        bookmarks = settings_store_.bookmarks();
+    }
+
+    MenuPage p{};
+    p.id = "tp_saved_delete";
+    p.subtitle = "DELETE BOOKMARK (" + std::to_string(bookmarks.size()) + ")";
+
+    if (bookmarks.empty()) {
+        p.rows.push_back(make_action(
+            "No Saved Bookmarks",
+            "All custom teleport bookmarks have been removed.",
+            []() {},
+            "EMPTY"));
+        return p;
+    }
+
+    p.rows.push_back(make_section("SELECT BOOKMARK TO DELETE"));
+    for (std::size_t i = 0u; i < bookmarks.size(); ++i) {
+        const CustomBookmark bm = bookmarks[i];
+        p.rows.push_back(make_action(
+            "Delete " + bm.name,
+            "Permanently removes '" + bm.name + "' from vise-menu-settings.json.",
+            [this, i]() {
+                std::string removed;
+                bool ok = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    ok = settings_store_.delete_bookmark(i, &removed);
+                }
+                if (ok) {
+                    (void)save_profile();
+                    notify("Deleted bookmark: " + removed);
+                }
+            },
+            "DEL"));
     }
 
     return p;
@@ -5566,7 +5735,10 @@ MenuPage Trainer::build_camera_page() {
         "Freecam Speed",
         "Flight speed in meters per second (5-150 m/s).",
         cst.speed, 5.0f, 150.0f, 5.0f, "%.0f m/s",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); camera_.speed = std::clamp(v, 5.0f, 150.0f); }));
+        [this](float v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); camera_.speed = std::clamp(v, 5.0f, 150.0f); }
+            maybe_auto_save_profile();
+        }));
 
     p.rows.push_back(make_float_slider(
         "Freecam FOV",
@@ -6708,6 +6880,11 @@ MenuPage Trainer::build_misc_page() {
     p.id = "misc";
     p.subtitle = "MISC & RADIO";
 
+    p.rows.push_back(make_submenu(
+        "Live Diagnostics",
+        "Inspect live protagonist, XYZ/heading, Leonida region, vehicle health/fuel, wanted, radio, and Luau status.",
+        "misc_diagnostics"));
+
     p.rows.push_back(make_action("Next Radio Track", "Skips forward to the next track on the active radio station.",
         [this]() {
             enqueue([this]() {
@@ -6745,8 +6922,172 @@ MenuPage Trainer::build_misc_page() {
     return p;
 }
 
+MenuPage Trainer::build_live_diagnostics_page() {
+    const LiveDiagnosticsSnapshot d = diagnostics_snapshot();
+    const LuauScriptSnapshot luau_snap = luau_snapshot(false);
+    const std::size_t active_luau = luau_snap.scripts_dir_exists
+        ? luau_snap.active_count
+        : d.active_luau_scripts;
+
+    const char* region = classify_leonida_region(d.player_x, d.player_y);
+    const float deg = normalize_heading_deg(d.heading_rad);
+    const float mph = d.speed_kmh * 0.621371f;
+
+    char protag_buf[64]{};
+    const char* protag_label = d.protagonist_name.empty() ? "Unknown" : d.protagonist_name.c_str();
+    std::snprintf(protag_buf, sizeof(protag_buf), "%s (0x%08X)", protag_label, d.protagonist_hash);
+
+    char xyz_buf[64]{};
+    std::snprintf(xyz_buf, sizeof(xyz_buf), "%.1f, %.1f, %.1f",
+                  static_cast<double>(d.player_x),
+                  static_cast<double>(d.player_y),
+                  static_cast<double>(d.player_z));
+
+    char hdg_buf[64]{};
+    std::snprintf(hdg_buf, sizeof(hdg_buf), "%.1f deg / %.2f rad",
+                  static_cast<double>(deg),
+                  static_cast<double>(d.heading_rad));
+
+    std::string veh_model_right = "On Foot";
+    std::string veh_model_desc = "Currently on foot (not inside a vehicle).";
+    std::string veh_speed_right = "0 KM/H | 0 MPH";
+    std::string veh_eng_right = "N/A";
+    std::string veh_fuel_right = "N/A";
+
+    if (d.in_vehicle) {
+        char mhash_buf[32]{};
+        std::snprintf(mhash_buf, sizeof(mhash_buf), "0x%016llX",
+                      static_cast<unsigned long long>(d.vehicle_model_hash));
+        veh_model_right = mhash_buf;
+        if (!d.vehicle_display_name.empty()) {
+            veh_model_desc = "Active vehicle: " + d.vehicle_display_name + " (" + mhash_buf + ").";
+        } else {
+            veh_model_desc = std::string("Active vehicle 64-bit MurmurHash3 model key: ") + mhash_buf + ".";
+        }
+
+        char spd_buf[64]{};
+        std::snprintf(spd_buf, sizeof(spd_buf), "%.0f KM/H | %.0f MPH",
+                      static_cast<double>(d.speed_kmh),
+                      static_cast<double>(mph));
+        veh_speed_right = spd_buf;
+
+        char eng_buf[32]{};
+        std::snprintf(eng_buf, sizeof(eng_buf), "%.0f%%", static_cast<double>(d.engine_health_pct));
+        veh_eng_right = eng_buf;
+
+        if (d.fuel_pct >= 0.0f) {
+            char fuel_buf[32]{};
+            std::snprintf(fuel_buf, sizeof(fuel_buf), "%.0f%%", static_cast<double>(d.fuel_pct));
+            veh_fuel_right = fuel_buf;
+        }
+    }
+
+    const int wanted = std::clamp(d.wanted_level, 0, kMaxWantedStars);
+    const std::string wanted_right = std::to_string(wanted) + " / 6 Stars";
+    const std::string radio_right = format_radio_hash(d.radio_station_hash);
+    const std::string luau_right = std::to_string(active_luau) + " / " + std::to_string(kLuauActiveScriptLimit);
+
+    MenuPage p{};
+    p.id = "misc_diagnostics";
+    p.subtitle = "LIVE DIAGNOSTICS";
+
+    p.rows.push_back(make_section("PLAYER & REGION"));
+    p.rows.push_back(make_action(
+        "Protagonist",
+        "Active protagonist identity and 32-bit persCharHash (Jason 0x072B3FF4 / Lucia 0xD058819F).",
+        {},
+        protag_buf));
+    p.rows.push_back(make_action(
+        "Player XYZ",
+        "Live world coordinates (X, Y, Z) updated on the game script tick.",
+        {},
+        xyz_buf));
+    p.rows.push_back(make_action(
+        "Heading",
+        "Live entity heading in degrees [0..360) and native Scarlett radians.",
+        {},
+        hdg_buf));
+    p.rows.push_back(make_action(
+        "Leonida Region",
+        "Map sector derived from verified 1.0.2.1 Leonida coordinate bounds.",
+        {},
+        region));
+
+    p.rows.push_back(make_section("CURRENT VEHICLE"));
+    p.rows.push_back(make_action("Vehicle Model Hash", veh_model_desc, {}, veh_model_right));
+    p.rows.push_back(make_action(
+        "Vehicle Speed",
+        "Live entity velocity in both KM/H and MPH.",
+        {},
+        veh_speed_right));
+    p.rows.push_back(make_action(
+        "Engine Health",
+        "Normalized 1.0.2.1 engine health [0..100%] via GET_VEHICLE_ENGINE_HEALTH.",
+        {},
+        veh_eng_right));
+    p.rows.push_back(make_action(
+        "Fuel Level",
+        "Current multi-tank petrol fraction [0..100%] via GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL.",
+        {},
+        veh_fuel_right));
+
+    p.rows.push_back(make_section("WORLD & RUNTIME"));
+    p.rows.push_back(make_action(
+        "Wanted Level",
+        "Current 1.0.2.1 eWantedLevel star rating (0..6).",
+        {},
+        wanted_right));
+    p.rows.push_back(make_action(
+        "Active Radio Station",
+        "Live AUDIO::_GET_PLAYER_RADIO_STATION_HASH readout.",
+        {},
+        radio_right));
+    p.rows.push_back(make_action(
+        "Active Luau Scripts",
+        "Active scripts in scripts/ out of vise-luau's 8-script limit.",
+        {},
+        luau_right));
+    p.rows.push_back(make_action(
+        "VISE Menu Build",
+        "Loaded plugin version and target GTA VI build.",
+        {},
+        kViseMenuBuildInfo));
+
+    p.rows.push_back(make_section("QUICK ACTIONS"));
+    p.rows.push_back(make_action(
+        "Log Full Telemetry Snapshot",
+        "Writes a crisp one-line telemetry summary (protagonist, XYZ, region, vehicle, wanted, radio, Luau) to vise.log.",
+        [this]() {
+            const std::string line = format_telemetry_snapshot_line();
+            log(VISE_LOG_INFO, line);
+            notify("Telemetry snapshot logged to vise.log");
+        },
+        "LOG"));
+    p.rows.push_back(make_action(
+        "Save Current Spot to Bookmarks",
+        "Saves your current coordinates & heading as a custom teleport bookmark in vise-menu-settings.json.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) {
+                    notify("Player unavailable");
+                    return;
+                }
+                save_current_position_bookmark(ped);
+            });
+        },
+        "SAVE"));
+
+    return p;
+}
+
 MenuPage Trainer::build_settings_page() {
     const MenuSettings cfg = menu_settings();
+    int speedo_mode = 0;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        speedo_mode = std::clamp(vehicle_.speedometer_mode, 0, 2);
+    }
 
     MenuPage p{};
     p.id = "settings";
@@ -6758,6 +7099,7 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.theme = idx;
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_float_slider("Menu Width", "Normalized menu width (0.18 to 0.30 of screen width).",
@@ -6766,6 +7108,7 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.width = v;
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_float_slider("Position X", "Horizontal menu anchor (0.01 to 0.75).",
@@ -6774,6 +7117,7 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.pos_x = v;
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_float_slider("Position Y", "Vertical menu anchor (0.01 to 0.40).",
@@ -6782,6 +7126,7 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.pos_y = v;
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_choice("Toggle Key", "Primary hotkey to open or hide the menu.",
@@ -6791,6 +7136,7 @@ MenuPage Trainer::build_settings_page() {
             const size_t clamped = static_cast<size_t>(std::clamp(idx, 0, static_cast<int>(kToggleKeyVks.size()) - 1));
             s.toggle_vk = kToggleKeyVks[clamped];
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_section("HUD, GAMEPAD & FEEDBACK"));
@@ -6802,7 +7148,16 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.show_telemetry_hud = v;
             set_menu_settings(s);
+            maybe_auto_save_profile();
             notify(v ? "Telemetry HUD ON" : "Telemetry HUD OFF");
+        }));
+
+    p.rows.push_back(make_choice("Speedometer HUD",
+        "Enables the digital vehicle speedometer and selects KM/H or MPH units (persisted).",
+        {"Off", "KM/H", "MPH"}, speedo_mode,
+        [this](int idx) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.speedometer_mode = std::clamp(idx, 0, 2); }
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_toggle("Xbox Gamepad Navigation",
@@ -6812,6 +7167,7 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.gamepad_enabled = v;
             set_menu_settings(s);
+            maybe_auto_save_profile();
             notify(v ? "Xbox Gamepad Nav ON" : "Xbox Gamepad Nav OFF");
         }));
 
@@ -6822,6 +7178,7 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.gamepad_combo = std::clamp(idx, 0, static_cast<int>(GamepadCombo::Count) - 1);
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_toggle("Menu Sound & Haptics",
@@ -6831,25 +7188,29 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             s.sound_haptics = v;
             set_menu_settings(s);
+            maybe_auto_save_profile();
         }));
 
     p.rows.push_back(make_section("PERSISTENCE"));
 
-    p.rows.push_back(make_action("Save Settings Now", "Writes settings to %LOCALAPPDATA%\\VISE\\vise-menu.json.",
+    p.rows.push_back(make_action("Save Settings Now",
+        "Atomically writes theme, HUD, tuning sliders, and bookmarks to vise-menu-settings.json.",
         [this]() {
-            if (save_settings(menu_settings())) notify("Settings saved");
+            if (save_profile()) notify("Settings & bookmarks saved");
             else notify("Failed to save settings");
         }));
 
-    p.rows.push_back(make_action("Load Saved Settings", "Reloads persisted settings from vise-menu.json.",
+    p.rows.push_back(make_action("Load Saved Settings",
+        "Reloads persisted settings, tuning sliders, and bookmarks from vise-menu-settings.json.",
         [this]() {
             load_settings();
-            notify("Settings reloaded");
+            notify("Settings & bookmarks reloaded");
         }));
 
-    p.rows.push_back(make_action("Reset Defaults", "Restores default theme, position, width, and F4 hotkey.",
+    p.rows.push_back(make_action("Reset Settings to Defaults",
+        "Restores default theme, HUD, layout, audio, and tuning sliders (preserves saved bookmarks).",
         [this]() {
-            set_menu_settings(MenuSettings{});
+            reset_settings_to_defaults();
             notify("Settings reset to defaults");
         }));
 

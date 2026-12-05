@@ -2,6 +2,7 @@
 #include "../src/input_nav.hpp"
 #include "../src/leonida_landmarks.hpp"
 #include "../src/luau_script_manager.hpp"
+#include "../src/menu_settings.hpp"
 #include "../src/menu_ui.hpp"
 #include "../src/natives.hpp"
 #include "../src/scarlett_runtime.hpp"
@@ -3430,6 +3431,479 @@ void test_1021_native_abi_fixes() {
     trainer.detach_host();
 }
 
+void test_menu_settings_and_bookmarks() {
+    using namespace vise_menu;
+
+    // 1. Leonida region classification across all 6 verified sectors + out-of-bounds / NaN.
+    {
+        CHECK(std::string(classify_leonida_region(-1102.21f, 789.84f)) == "Vice City");
+        CHECK(std::string(classify_leonida_region(-488.0f, 1252.0f)) == "Vice City");
+        CHECK(std::string(classify_leonida_region(-2275.58f, -5708.98f)) == "Vice Beach / Keys");
+        CHECK(std::string(classify_leonida_region(123.02f, -1631.72f)) == "Vice Beach / Keys");
+        CHECK(std::string(classify_leonida_region(-3066.57f, -3686.25f)) == "South Coast");
+        CHECK(std::string(classify_leonida_region(-4495.0f, -3739.0f)) == "South Coast");
+        CHECK(std::string(classify_leonida_region(-6373.7f, 3844.0f)) == "Port Gellhorn");
+        CHECK(std::string(classify_leonida_region(-5366.2f, 3482.3f)) == "Leonida Highlands");
+        CHECK(std::string(classify_leonida_region(-2868.0f, 6081.0f)) == "Leonida Highlands");
+        CHECK(std::string(classify_leonida_region(25000.0f, 0.0f)) == "Out of Bounds");
+        CHECK(std::string(classify_leonida_region(std::numeric_limits<float>::quiet_NaN(), 0.0f)) == "Out of Bounds");
+        CHECK(std::string(classify_leonida_region(0.0f, std::numeric_limits<float>::infinity())) == "Out of Bounds");
+    }
+
+    // Create an isolated temp folder for persistence / atomic write tests.
+    std::error_code ec;
+    const auto stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path(ec) /
+        ("vise_menu_settings_test_" + std::to_string(stamp));
+    std::filesystem::create_directories(temp_root, ec);
+    CHECK(!ec && std::filesystem::exists(temp_root));
+
+    // 2. Path resolution next to vise-menu.asi & path-safety checks.
+    {
+        const auto next_to_asi = resolve_settings_path_from_paths(
+            temp_root / L"plugins" / L"vise-menu.asi",
+            temp_root / L"fallback");
+        CHECK(next_to_asi == (temp_root / L"plugins" / L"vise-menu-settings.json"));
+
+        const auto fallback_only = resolve_settings_path_from_paths({}, temp_root / L"fallback");
+        CHECK(fallback_only == (temp_root / L"fallback" / L"vise-menu-settings.json"));
+
+        // Reject traversal paths, empty paths, and directory targets.
+        MenuSettingsStore unsafe_traversal(temp_root / L".." / L"escape.json");
+        CHECK(!unsafe_traversal.save());
+        CHECK(!unsafe_traversal.load());
+
+        MenuSettingsStore empty_path_store(std::filesystem::path{});
+        CHECK(!empty_path_store.save());
+        CHECK(!empty_path_store.load());
+
+        MenuSettingsStore dir_target_store(temp_root);
+        CHECK(!dir_target_store.save());
+        CHECK(!dir_target_store.load());
+    }
+
+    // 3. Round-trip save/load of settings, favorite tuning sliders, and bookmarks + atomic write check.
+    const std::filesystem::path settings_file = temp_root / L"vise-menu-settings.json";
+    {
+        MenuSettingsStore store(settings_file);
+        MenuProfileData prof{};
+        prof.ui.theme = static_cast<int>(ThemeId::ViceDusk);
+        prof.ui.pos_x = 0.04f;
+        prof.ui.pos_y = 0.06f;
+        prof.ui.width = 0.25f;
+        prof.ui.toggle_vk = 0x2D; // VK_INSERT
+        prof.ui.show_telemetry_hud = true;
+        prof.ui.gamepad_enabled = false;
+        prof.ui.gamepad_combo = 2;
+        prof.ui.sound_haptics = false;
+
+        prof.prefs.speedometer_enabled = true;
+        prof.prefs.speed_use_mph = true;
+        prof.prefs.fast_run_mult = 2.25f;
+        prof.prefs.super_jump = true;
+        prof.prefs.boost_speed = 120.0f;
+        prof.prefs.longarm_carry_limit = 14;
+        prof.prefs.noclip_speed = 85.0f;
+        prof.prefs.freecam_speed = 65.0f;
+        store.set_data(prof);
+
+        const auto bm1 = store.add_bookmark(-1102.21f, 789.84f, 5.5f, 1.25f);
+        CHECK(bm1.has_value() && bm1->name == "Vice City #1");
+        const auto bm2 = store.add_bookmark(-6373.7f, 3844.0f, 17.5f, -0.5f);
+        CHECK(bm2.has_value() && bm2->name == "Port Gellhorn #2");
+        const auto bm3 = store.add_bookmark(-2275.58f, -5708.98f, 4.33f, 2.0f, "Custom } ] \"Keys\" Spot");
+        CHECK(bm3.has_value() && bm3->name == "Custom } ] \"Keys\" Spot");
+
+        CHECK(store.save());
+        // Atomic write must leave no lingering .tmp file.
+        std::filesystem::path tmp_file = settings_file;
+        tmp_file += L".tmp";
+        CHECK(std::filesystem::exists(settings_file));
+        CHECK(!std::filesystem::exists(tmp_file));
+
+        // Second atomic overwrite replaces cleanly.
+        CHECK(store.save());
+        CHECK(!std::filesystem::exists(tmp_file));
+
+        MenuSettingsStore reloaded(settings_file);
+        CHECK(reloaded.load());
+        const auto& got = reloaded.data();
+        CHECK(got.ui.theme == static_cast<int>(ThemeId::ViceDusk));
+        CHECK(approx_eq(got.ui.pos_x, 0.04f));
+        CHECK(approx_eq(got.ui.pos_y, 0.06f));
+        CHECK(approx_eq(got.ui.width, 0.25f));
+        CHECK(got.ui.toggle_vk == 0x2D);
+        CHECK(got.ui.show_telemetry_hud == true);
+        CHECK(got.ui.gamepad_enabled == false);
+        CHECK(got.ui.gamepad_combo == 2);
+        CHECK(got.ui.sound_haptics == false);
+
+        CHECK(got.prefs.speedometer_enabled == true);
+        CHECK(got.prefs.speed_use_mph == true);
+        CHECK(got.prefs.speedometer_mode() == 2);
+        CHECK(approx_eq(got.prefs.fast_run_mult, 2.25f));
+        CHECK(got.prefs.super_jump == true);
+        CHECK(approx_eq(got.prefs.boost_speed, 120.0f));
+        CHECK(got.prefs.longarm_carry_limit == 14);
+        CHECK(approx_eq(got.prefs.noclip_speed, 85.0f));
+        CHECK(approx_eq(got.prefs.freecam_speed, 65.0f));
+
+        CHECK(got.bookmarks.size() == 3u);
+        if (got.bookmarks.size() == 3u) {
+            CHECK(got.bookmarks[0].name == "Vice City #1");
+            CHECK(approx_eq(got.bookmarks[0].x, -1102.21f, 0.01f));
+            CHECK(approx_eq(got.bookmarks[0].heading_rad, 1.25f, 0.001f));
+            CHECK(got.bookmarks[1].name == "Port Gellhorn #2");
+            CHECK(got.bookmarks[2].name == "Custom } ] \"Keys\" Spot");
+        }
+    }
+
+    // 4. Corrupt / truncated / empty file graceful fallback.
+    {
+        const std::filesystem::path corrupt_file = temp_root / L"corrupt-settings.json";
+        auto write_raw = [&](std::string_view text) {
+            std::ofstream ofs(corrupt_file, std::ios::binary | std::ios::trunc);
+            ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+        };
+
+        // Truncated JSON mid-object
+        write_raw("{\"version\": 1, \"ui\": {\"theme\": 2, \"pos_x\": 0.05");
+        MenuSettingsStore s_trunc(corrupt_file);
+        CHECK(!s_trunc.load());
+        CHECK(s_trunc.data().ui.theme == static_cast<int>(ThemeId::ClassicBlue));
+        CHECK(s_trunc.bookmarks().empty());
+
+        // Garbage bytes
+        write_raw("not valid json {{{ !!!");
+        MenuSettingsStore s_garb(corrupt_file);
+        CHECK(!s_garb.load());
+        CHECK(s_garb.data().prefs.longarm_carry_limit == 2);
+
+        // Empty file
+        write_raw("");
+        MenuSettingsStore s_empty(corrupt_file);
+        CHECK(!s_empty.load());
+
+        // Missing file
+        MenuSettingsStore s_missing(temp_root / L"does-not-exist.json");
+        CHECK(!s_missing.load());
+        CHECK(s_missing.data().ui.theme == static_cast<int>(ThemeId::ClassicBlue));
+    }
+
+    // 5. Max bookmark cap (64), non-finite rejection, and delete operations.
+    {
+        MenuSettingsStore cap_store(temp_root / L"cap-settings.json");
+        CHECK(!cap_store.add_bookmark(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f).has_value());
+        CHECK(!cap_store.add_bookmark(0.0f, std::numeric_limits<float>::infinity(), 0.0f, 0.0f).has_value());
+
+        for (std::size_t i = 0u; i < MenuSettingsStore::kMaxBookmarks; ++i) {
+            const auto added = cap_store.add_bookmark(-1100.0f + static_cast<float>(i), 780.0f, 5.0f, 0.25f);
+            CHECK(added.has_value());
+        }
+        CHECK(cap_store.bookmarks().size() == MenuSettingsStore::kMaxBookmarks);
+        // 65th bookmark must be rejected cleanly at cap.
+        CHECK(!cap_store.add_bookmark(-1100.0f, 780.0f, 5.0f, 0.0f).has_value());
+        CHECK(cap_store.bookmarks().size() == MenuSettingsStore::kMaxBookmarks);
+
+        // Delete middle bookmark & last bookmark.
+        std::string removed;
+        CHECK(cap_store.delete_bookmark(10u, &removed));
+        CHECK(removed == "Vice City #11");
+        CHECK(cap_store.bookmarks().size() == 63u);
+
+        CHECK(cap_store.delete_last_bookmark(&removed));
+        CHECK(removed == "Vice City #64");
+        CHECK(cap_store.bookmarks().size() == 62u);
+
+        // Out-of-bounds delete returns false safely.
+        CHECK(!cap_store.delete_bookmark(999u));
+
+        // Adding another bookmark after deletion succeeds with a unique name.
+        const auto after_del = cap_store.add_bookmark(-6373.7f, 3844.0f, 17.5f, 0.0f);
+        CHECK(after_del.has_value());
+        CHECK(after_del->name.rfind("Port Gellhorn #", 0) == 0);
+        CHECK(cap_store.bookmarks().size() == 63u);
+    }
+
+    // 6. Live Diagnostics page builder + Trainer Saved Bookmarks & Settings wiring.
+    {
+        struct DiagMockHost {
+            vise::NativeHandle ped{0xA101u, 0xB202u};
+            vise::NativeHandle veh{0xC303u, 0xD404u};
+            bool in_vehicle = true;
+            float px = -6373.7f;
+            float py = 3844.0f;
+            float pz = 17.5f;
+            float heading_rad = 1.5707963f; // 90.0 deg
+            float speed_mps = 30.0f;        // 108.0 KM/H | 67.1 MPH
+            uint64_t veh_model = natives::model_hash64("banshee");
+            float engine_health = 0.82f;    // 82%
+            float fuel_cap = 65.0f;
+            float fuel_lvl = 42.25f;        // 65%
+            int32_t wanted = 3;
+            uint32_t protag_hash = scarlett::kPersCharJason;
+            uint32_t radio_hash = 0x12345678u;
+            bool load_scene_started = false;
+            std::vector<std::string> logs;
+
+            static void VISE_CALL log_fn(void* user, vise_log_level_t, vise_str_view_t msg) noexcept {
+                auto* st = static_cast<DiagMockHost*>(user);
+                if (st && msg.data && msg.len > 0u) {
+                    st->logs.emplace_back(msg.data, msg.len);
+                }
+            }
+            static vise_status_t VISE_CALL query_cap_fn(void*, vise_str_view_t name, int32_t* out_present) noexcept {
+                if (!out_present) {
+                    return VISE_ERR_INVALID_ARG;
+                }
+                const std::string_view sv(name.data, name.len);
+                *out_present = (sv == "natives") ? 1 : 0;
+                return VISE_OK;
+            }
+            static vise_status_t VISE_CALL invoke_fn(void* user, uint64_t hash, vise_native_ctx_v1* nc) noexcept {
+                auto* st = static_cast<DiagMockHost*>(user);
+                if (!st || !nc) return VISE_ERR_INVALID_ARG;
+                nc->return_count = 0u;
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_i32 = [&](int32_t v) { ret_u64(static_cast<uint64_t>(static_cast<uint32_t>(v))); };
+                auto ret_bool = [&](bool v) { ret_u64(v ? 1u : 0u); };
+                auto ret_f32 = [&](float v) {
+                    uint32_t bits = 0u;
+                    std::memcpy(&bits, &v, sizeof(bits));
+                    ret_u64(static_cast<uint64_t>(bits));
+                };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](float x, float y, float z) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &x, sizeof(bx));
+                    std::memcpy(&by, &y, sizeof(by));
+                    std::memcpy(&bz, &z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+
+                switch (hash) {
+                    case natives::hash::GET_PLAYER_PED:
+                    case natives::hash::PLAYER_PED_ID:
+                        ret_handle(st->ped);
+                        break;
+                    case natives::hash::DOES_ENTITY_EXIST:
+                        ret_bool(true);
+                        break;
+                    case natives::hash::GET_VEHICLE_PED_IS_USING:
+                        ret_handle(st->in_vehicle ? st->veh : vise::NativeHandle{});
+                        break;
+                    case natives::hash::GET_ENTITY_COORDS:
+                        ret_vec3(st->px, st->py, st->pz);
+                        break;
+                    case natives::hash::GET_ENTITY_HEADING:
+                        ret_f32(st->heading_rad);
+                        break;
+                    case natives::hash::GET_ENTITY_SPEED:
+                        ret_f32(st->speed_mps);
+                        break;
+                    case natives::hash::GET_ENTITY_MODEL:
+                        ret_u64(st->veh_model);
+                        break;
+                    case natives::hash::GET_VEHICLE_ENGINE_HEALTH:
+                        ret_f32(st->engine_health);
+                        break;
+                    case natives::hash::GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL:
+                        if (nc->arg_count >= 4u) {
+                            auto* out_cap = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2]));
+                            auto* out_lvl = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[3]));
+                            if (out_cap) *out_cap = st->fuel_cap;
+                            if (out_lvl) *out_lvl = st->fuel_lvl;
+                        }
+                        break;
+                    case natives::hash::GET_PLAYER_WANTED_LEVEL:
+                        ret_i32(st->wanted);
+                        break;
+                    case natives::hash::GET_PLAYER_CHARACTER_HASH:
+                        ret_u64(st->protag_hash);
+                        break;
+                    case natives::hash::GET_PLAYER_RADIO_STATION_HASH:
+                        ret_u64(st->radio_hash);
+                        break;
+                    case natives::hash::GET_CLOCK_HOURS:
+                        ret_i32(14);
+                        break;
+                    case natives::hash::GET_CLOCK_MINUTES:
+                        ret_i32(30);
+                        break;
+                    case natives::hash::IS_PLAYER_SWITCH_IN_PROGRESS:
+                    case natives::hash::IS_LOAD_SCENE_ACTIVE:
+                        ret_bool(false);
+                        break;
+                    case natives::hash::LOAD_SCENE_START_SPHERE:
+                        st->load_scene_started = true;
+                        ret_bool(true);
+                        break;
+                    default:
+                        break;
+                }
+                return VISE_OK;
+            }
+        };
+
+        auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+            for (const auto& r : page.rows) {
+                if (r.label == label) return &r;
+            }
+            return nullptr;
+        };
+
+        DiagMockHost mock{};
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &DiagMockHost::log_fn;
+        host.query_capability = &DiagMockHost::query_cap_fn;
+        host.invoke_native = &DiagMockHost::invoke_fn;
+
+        const std::filesystem::path trainer_cfg = temp_root / L"trainer-profile.json";
+        std::vector<std::string> toasts;
+
+        Trainer trainer;
+        trainer.set_settings_file_path(trainer_cfg);
+        trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+        trainer.attach_host(&host);
+        (void)trainer.load_settings();
+
+        // Single live tick refreshes all diagnostics immediately.
+        trainer.on_script_tick(0.016);
+
+        // Misc page links to Live Diagnostics.
+        const MenuPage misc_page = trainer.build_page("misc");
+        const MenuRow* diag_sub = find_row(misc_page, "Live Diagnostics");
+        CHECK(diag_sub != nullptr && diag_sub->kind == RowKind::Submenu &&
+              diag_sub->target_menu == "misc_diagnostics");
+
+        // Verify all Live Diagnostics rows.
+        const MenuPage diag_page = trainer.build_page("misc_diagnostics");
+        CHECK(diag_page.id == "misc_diagnostics");
+        const MenuRow* r_protag = find_row(diag_page, "Protagonist");
+        const MenuRow* r_xyz    = find_row(diag_page, "Player XYZ");
+        const MenuRow* r_hdg    = find_row(diag_page, "Heading");
+        const MenuRow* r_region = find_row(diag_page, "Leonida Region");
+        const MenuRow* r_vmodel = find_row(diag_page, "Vehicle Model Hash");
+        const MenuRow* r_vspeed = find_row(diag_page, "Vehicle Speed");
+        const MenuRow* r_veng   = find_row(diag_page, "Engine Health");
+        const MenuRow* r_vfuel  = find_row(diag_page, "Fuel Level");
+        const MenuRow* r_wanted = find_row(diag_page, "Wanted Level");
+        const MenuRow* r_radio  = find_row(diag_page, "Active Radio Station");
+        const MenuRow* r_luau   = find_row(diag_page, "Active Luau Scripts");
+        const MenuRow* r_build  = find_row(diag_page, "VISE Menu Build");
+        const MenuRow* r_log    = find_row(diag_page, "Log Full Telemetry Snapshot");
+        const MenuRow* r_savebm = find_row(diag_page, "Save Current Spot to Bookmarks");
+
+        CHECK(r_protag != nullptr && r_protag->right_text == "Jason (0x072B3FF4)");
+        CHECK(r_xyz != nullptr && r_xyz->right_text == "-6373.7, 3844.0, 17.5");
+        CHECK(r_hdg != nullptr && r_hdg->right_text.find("90.0 deg") != std::string::npos &&
+              r_hdg->right_text.find("1.57 rad") != std::string::npos);
+        CHECK(r_region != nullptr && r_region->right_text == "Port Gellhorn");
+        CHECK(r_vmodel != nullptr && r_vmodel->right_text == "0x4892BE1F9E76DE37" &&
+              r_vmodel->description.find("Banshee") != std::string::npos);
+        CHECK(r_vspeed != nullptr && r_vspeed->right_text == "108 KM/H | 67 MPH");
+        CHECK(r_veng != nullptr && r_veng->right_text == "82%");
+        CHECK(r_vfuel != nullptr && r_vfuel->right_text == "65%");
+        CHECK(r_wanted != nullptr && r_wanted->right_text == "3 / 6 Stars");
+        CHECK(r_radio != nullptr && r_radio->right_text == "0x12345678");
+        CHECK(r_luau != nullptr && r_luau->right_text.find("/ 8") != std::string::npos);
+        CHECK(r_build != nullptr && r_build->right_text.find("1.0.2.1") != std::string::npos);
+        CHECK(r_log != nullptr && r_log->on_activate);
+        CHECK(r_savebm != nullptr && r_savebm->on_activate);
+
+        // Quick action: Log Full Telemetry Snapshot -> logs to vise.log + toast.
+        mock.logs.clear();
+        toasts.clear();
+        r_log->on_activate();
+        bool found_telemetry_log = false;
+        for (const auto& l : mock.logs) {
+            if (l.find("telemetry:") != std::string::npos &&
+                l.find("Jason(0x072B3FF4)") != std::string::npos &&
+                l.find("Port Gellhorn") != std::string::npos) {
+                found_telemetry_log = true;
+            }
+        }
+        CHECK(found_telemetry_log);
+        CHECK(!toasts.empty() && toasts.back().find("vise.log") != std::string::npos);
+
+        // Quick action: Save Current Spot to Bookmarks -> persists auto-named Port Gellhorn #1.
+        r_savebm->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.custom_bookmarks().size() == 1u);
+        if (!trainer.custom_bookmarks().empty()) {
+            CHECK(trainer.custom_bookmarks()[0].name == "Port Gellhorn #1");
+        }
+
+        // Teleport -> Saved Bookmarks lists the bookmark and triggers 1.0.2.1 async streaming warp.
+        const MenuPage tp_page = trainer.build_page("teleport");
+        const MenuRow* tp_bm_sub = find_row(tp_page, "Saved Bookmarks");
+        CHECK(tp_bm_sub != nullptr && tp_bm_sub->target_menu == "tp_saved" &&
+              tp_bm_sub->right_text == "1/64");
+
+        const MenuPage bm_page = trainer.build_page("tp_saved");
+        const MenuRow* bm_row = find_row(bm_page, "Port Gellhorn #1");
+        CHECK(bm_row != nullptr && bm_row->on_activate && bm_row->on_secondary);
+        mock.load_scene_started = false;
+        bm_row->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.load_scene_started);
+
+        // Settings changes + Save Settings Now persist across fresh Trainer instance.
+        const MenuPage settings_page = trainer.build_page("settings");
+        const MenuRow* theme_row = find_row(settings_page, "Theme");
+        const MenuRow* speedo_row = find_row(settings_page, "Speedometer HUD");
+        const MenuRow* save_now_row = find_row(settings_page, "Save Settings Now");
+        const MenuRow* reset_row = find_row(settings_page, "Reset Settings to Defaults");
+        CHECK(theme_row != nullptr && theme_row->on_choice);
+        CHECK(speedo_row != nullptr && speedo_row->on_choice);
+        CHECK(save_now_row != nullptr && save_now_row->on_activate);
+        CHECK(reset_row != nullptr && reset_row->on_activate);
+
+        theme_row->on_choice(static_cast<int>(ThemeId::Emerald));
+        speedo_row->on_choice(2); // MPH
+        save_now_row->on_activate();
+
+        Trainer trainer2;
+        trainer2.set_settings_file_path(trainer_cfg);
+        const MenuSettings loaded2 = trainer2.load_settings();
+        CHECK(loaded2.theme == static_cast<int>(ThemeId::Emerald));
+        CHECK(trainer2.custom_bookmarks().size() == 1u);
+        const MenuPage s2 = trainer2.build_page("settings");
+        const MenuRow* s2_speedo = find_row(s2, "Speedometer HUD");
+        CHECK(s2_speedo != nullptr && s2_speedo->choice_index == 2);
+
+        // Per-bookmark secondary delete removes bookmark and persists cleanly.
+        const MenuPage bm_page2 = trainer2.build_page("tp_saved");
+        const MenuRow* bm_row2 = find_row(bm_page2, "Port Gellhorn #1");
+        CHECK(bm_row2 != nullptr && bm_row2->on_secondary);
+        bm_row2->on_secondary();
+        CHECK(trainer2.custom_bookmarks().empty());
+
+        // Reset Settings to Defaults restores ClassicBlue & Speedometer Off.
+        const MenuPage s2_reset_page = trainer2.build_page("settings");
+        const MenuRow* s2_reset = find_row(s2_reset_page, "Reset Settings to Defaults");
+        CHECK(s2_reset != nullptr && s2_reset->on_activate);
+        s2_reset->on_activate();
+        CHECK(trainer2.menu_settings().theme == static_cast<int>(ThemeId::ClassicBlue));
+
+        trainer.detach_host();
+    }
+
+    std::filesystem::remove_all(temp_root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -3450,6 +3924,7 @@ int main() {
     test_protagonist_hashes_and_wave2_constants();
     test_wave2_trainer_submenu_builders();
     test_1021_native_abi_fixes();
+    test_menu_settings_and_bookmarks();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);
