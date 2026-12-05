@@ -95,6 +95,8 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
     add_executable(vise_menu_ui_tests
         tests/menu_ui_tests.cpp
         src/menu_ui.cpp
+        src/scarlett_runtime.cpp
+        src/trainer.cpp
     )
     target_compile_definitions(vise_menu_ui_tests PRIVATE
         UNICODE

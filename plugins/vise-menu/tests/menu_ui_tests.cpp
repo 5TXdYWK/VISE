@@ -1,8 +1,11 @@
+#include "../src/explosion_catalog.hpp"
 #include "../src/input_nav.hpp"
 #include "../src/leonida_landmarks.hpp"
 #include "../src/luau_script_manager.hpp"
 #include "../src/menu_ui.hpp"
 #include "../src/natives.hpp"
+#include "../src/scarlett_runtime.hpp"
+#include "../src/trainer.hpp"
 #include "../src/vehicle_catalog.hpp"
 #include "../src/vehicle_favorites.hpp"
 
@@ -840,8 +843,17 @@ void test_telemetry_hud_and_themes() {
     hud.player_y = std::numeric_limits<float>::infinity();
     hud.wanted_level = 99;
     hud.clock_hour = -5;
-    CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 80);
+    const int vtx_without_protag = render_vtx(ui, hud, 1.0f / 60.0f);
+    CHECK(vtx_without_protag > 80);
     CHECK(approx_eq(ui.current_fps(), 120.0f));
+
+    // Telemetry HUD Protagonist Badge (Jason / Lucia) renders cleanly and adds badge geometry.
+    hud.protagonist_name = "Jason";
+    const int vtx_jason = render_vtx(ui, hud, 1.0f / 60.0f);
+    CHECK(vtx_jason > vtx_without_protag);
+    hud.protagonist_name = "Lucia";
+    const int vtx_lucia = render_vtx(ui, hud, 1.0f / 60.0f);
+    CHECK(vtx_lucia > vtx_without_protag);
 
     // Menu open + docked on top-right still renders both cleanly without crash.
     auto s = ui.settings();
@@ -1431,6 +1443,207 @@ void test_luau_script_manager() {
     }
 }
 
+void test_verified_explosion_catalog_59() {
+    using namespace vise_menu;
+
+    CHECK(kVerifiedExplosionTags.size() == 59u);
+
+    std::unordered_set<int32_t> seen_ids;
+    std::unordered_set<std::string> seen_names;
+    seen_ids.reserve(kVerifiedExplosionTags.size());
+    seen_names.reserve(kVerifiedExplosionTags.size());
+
+    for (const auto& entry : kVerifiedExplosionTags) {
+        CHECK(entry.id >= kExplosionTagMin && entry.id <= kExplosionTagMax);
+        CHECK(entry.enum_name != nullptr && entry.enum_name[0] != '\0');
+        CHECK(entry.friendly_name != nullptr && entry.friendly_name[0] != '\0');
+        CHECK(entry.joaat32_lower != 0u);
+        CHECK(entry.joaat32_cs != 0u);
+        CHECK(seen_ids.insert(entry.id).second);
+        CHECK(seen_names.insert(entry.enum_name).second);
+        CHECK(natives::joaat32(entry.enum_name) == entry.joaat32_lower);
+        CHECK(find_explosion_tag(entry.id) == &entry);
+        CHECK(find_explosion_tag_by_name(entry.enum_name) == &entry);
+    }
+
+    // Spot-check critical 1.0.2.1 renumbered eExplosionTag IDs (different from GTA V!).
+    const auto* dontcare = find_explosion_tag(-1);
+    CHECK(dontcare != nullptr && std::string_view(dontcare->enum_name) == "EXP_TAG_DONTCARE");
+
+    const auto* grenade = find_explosion_tag(0);
+    CHECK(grenade != nullptr && std::string_view(grenade->enum_name) == "EXP_TAG_GRENADE");
+    CHECK(format_explosion_tag_label(0) == "0: Grenade");
+
+    const auto* sticky = find_explosion_tag_by_name("EXP_TAG_STICKYBOMB");
+    CHECK(sticky != nullptr && sticky->id == 1);
+    CHECK(format_explosion_tag_label(1) == "1: Sticky Bomb");
+
+    const auto* molotov = find_explosion_tag_by_name("EXP_TAG_MOLOTOV");
+    CHECK(molotov != nullptr && molotov->id == 2);
+    CHECK(format_explosion_tag_label(2) == "2: Molotov");
+
+    const auto* smoke = find_explosion_tag_by_name("EXP_TAG_SMOKEGRENADE");
+    CHECK(smoke != nullptr && smoke->id == 13);
+    CHECK(format_explosion_tag_label(13) == "13: Smoke Grenade");
+
+    const auto* rocket = find_explosion_tag_by_name("EXP_TAG_ROCKET");
+    CHECK(rocket != nullptr && rocket->id == 38);
+    CHECK(format_explosion_tag_label(38) == "38: Rocket");
+
+    const auto* tank_shell = find_explosion_tag_by_name("EXP_TAG_TANK_SHELL");
+    CHECK(tank_shell != nullptr && tank_shell->id == 40);
+    CHECK(format_explosion_tag_label(40) == "40: Tank Shell");
+
+    const auto* flashbang = find_explosion_tag_by_name("EXP_TAG_FLASHBANG");
+    CHECK(flashbang != nullptr && flashbang->id == 53);
+    CHECK(format_explosion_tag_label(53) == "53: Flashbang");
+
+    const auto* prox_mine = find_explosion_tag_by_name("EXP_TAG_PROXIMITY_MINE");
+    CHECK(prox_mine != nullptr && prox_mine->id == 54);
+    CHECK(format_explosion_tag_label(54) == "54: Proximity Mine");
+
+    const auto* breaching = find_explosion_tag_by_name("EXP_TAG_BREACHING_CHARGE");
+    CHECK(breaching != nullptr && breaching->id == 58);
+    CHECK(format_explosion_tag_label(58) == "58: Breaching Charge");
+
+    const auto* electric_car = find_explosion_tag_by_name("EXP_TAG_CAR_ELECTRIC");
+    CHECK(electric_car != nullptr && electric_car->id == 61);
+    CHECK(format_explosion_tag_label(61) == "61: Electric Car");
+
+    const auto* hydrant_low = find_explosion_tag_by_name("EXP_TAG_DIR_WATER_HYDRANT_LOW");
+    CHECK(hydrant_low != nullptr && hydrant_low->id == 63);
+
+    // Uncracked valid engine IDs (e.g. 49) return nullptr + graceful fallback label.
+    CHECK(find_explosion_tag(49) == nullptr);
+    CHECK(format_explosion_tag_label(49) == "49: Uncracked Tag");
+}
+
+void test_protagonist_hashes_and_wave2_constants() {
+    using namespace vise_menu;
+
+    // Protagonist persCharHash JOAAT32 verification (Jason <-> Lucia).
+    CHECK(scarlett::kPersCharJason == 0x072B3FF4u);
+    CHECK(scarlett::kPersCharLucia == 0xD058819Fu);
+    CHECK(natives::joaat32("player_jason") == scarlett::kPersCharJason);
+    CHECK(natives::joaat32("player_lucia") == scarlett::kPersCharLucia);
+    CHECK(std::string_view(scarlett::protagonist_name_from_hash(scarlett::kPersCharJason)) == "Jason");
+    CHECK(std::string_view(scarlett::protagonist_name_from_hash(scarlett::kPersCharLucia)) == "Lucia");
+    CHECK(std::string_view(scarlett::protagonist_name_from_hash(0u)).empty());
+    CHECK(std::string_view(scarlett::protagonist_name_from_hash(0x12345678u)).empty());
+
+    // Verified 1.0.2.1 vehicle mod part & slot hashes.
+    CHECK(natives::joaat32("BOOST") == scarlett::kNitrousCategoryHash);
+    CHECK(natives::joaat32("NITROUS_BOOST_BASIC") == scarlett::kNitrousPartHash);
+    CHECK(natives::joaat32("TRACKER") == scarlett::kTrackerSlotHash);
+    CHECK(natives::joaat32("BASIC_TRACKER") == scarlett::kBasicTrackerHash);
+    CHECK(natives::joaat32("ADVANCED_TRACKER") == scarlett::kAdvancedTrackerHash);
+    CHECK(natives::joaat32("MILITARY_TRACKER") == scarlett::kMilitaryTrackerHash);
+    CHECK(scarlett::kVerifiedModParts.size() == 6u);
+    CHECK(std::string_view(scarlett::mod_part_name_from_hash(scarlett::kNitrousPartHash)) == "Nitrous Boost (Basic)");
+    CHECK(std::string_view(scarlett::mod_part_name_from_hash(scarlett::kMilitaryTrackerHash)) == "Military Tracker (Tier 5)");
+
+    // Verified 1.0.2.1 radio OFF & AnimPostFX stack hashes.
+    CHECK(natives::joaat32("OFF") == scarlett::kRadioStationOffHash);
+    CHECK(scarlett::kPostFxNightVision == 0xBA6F5E18u);
+    CHECK(scarlett::kPostFxThermalVision == 0x26B87DACu);
+    CHECK(natives::joaat32("CamPushInNeutral") == scarlett::kPostFxCamPushInNeutral);
+    CHECK(natives::joaat32("PlayerImpactFall") == scarlett::kPostFxPlayerImpactFall);
+    CHECK(natives::joaat32("SwitchHUDIn") == scarlett::kPostFxSwitchHudIn);
+    CHECK(scarlett::kVerifiedPostFxPresets.size() == 5u);
+}
+
+void test_wave2_trainer_submenu_builders() {
+    using namespace vise_menu;
+
+    Trainer trainer{};
+
+    auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+
+    // 1. Self -> Protagonist (Jason <-> Lucia)
+    const MenuPage self_page = trainer.build_page("self");
+    const MenuRow* protag_sub = find_row(self_page, "Protagonist (Jason <-> Lucia)");
+    CHECK(protag_sub != nullptr && protag_sub->kind == RowKind::Submenu &&
+          protag_sub->target_menu == "self_protagonist");
+
+    const MenuPage protag_page = trainer.build_page("self_protagonist");
+    CHECK(protag_page.id == "self_protagonist");
+    CHECK(find_row(protag_page, "Swap to Partner") != nullptr);
+    CHECK(find_row(protag_page, "Switch to Jason") != nullptr);
+    CHECK(find_row(protag_page, "Switch to Lucia") != nullptr);
+    CHECK(find_row(protag_page, "Check Protagonist & Partner Status") != nullptr);
+
+    // 2. Vehicle -> Mod Parts (1.0.2.1)
+    const MenuPage veh_page = trainer.build_page("vehicle");
+    const MenuRow* mods_sub = find_row(veh_page, "Mod Parts (1.0.2.1)");
+    CHECK(mods_sub != nullptr && mods_sub->kind == RowKind::Submenu &&
+          mods_sub->target_menu == "veh_mods");
+
+    const MenuPage mods_page = trainer.build_page("veh_mods");
+    CHECK(mods_page.id == "veh_mods");
+    CHECK(find_row(mods_page, "Install Nitrous Boost (Basic)") != nullptr);
+    CHECK(find_row(mods_page, "Remove Nitrous Boost (Basic)") != nullptr);
+    CHECK(find_row(mods_page, "Install Basic Tracker (Tier 1)") != nullptr);
+    CHECK(find_row(mods_page, "Install Advanced Tracker (Tier 3)") != nullptr);
+    CHECK(find_row(mods_page, "Install Military Tracker (Tier 5)") != nullptr);
+    CHECK(find_row(mods_page, "Remove Active Tracker (Any Tier)") != nullptr);
+    CHECK(find_row(mods_page, "Inspect Boost & Tracker Slots") != nullptr);
+
+    // 3. Weapon -> Friendly eExplosionTag display + slider update
+    MenuPage weapon_page = trainer.build_page("weapon");
+    const MenuRow* exp_row = find_row(weapon_page, "Explosion Type");
+    CHECK(exp_row != nullptr && exp_row->kind == RowKind::IntSlider);
+    CHECK(exp_row->right_text == "38: Rocket");
+    CHECK(find_row(weapon_page, "Detonate Explosion Ahead") != nullptr);
+    if (exp_row && exp_row->on_int) {
+        exp_row->on_int(1);
+    }
+    weapon_page = trainer.build_page("weapon");
+    exp_row = find_row(weapon_page, "Explosion Type");
+    CHECK(exp_row != nullptr && exp_row->right_text == "1: Sticky Bomb");
+    if (exp_row && exp_row->on_int) {
+        exp_row->on_int(53);
+    }
+    weapon_page = trainer.build_page("weapon");
+    exp_row = find_row(weapon_page, "Explosion Type");
+    CHECK(exp_row != nullptr && exp_row->right_text == "53: Flashbang");
+
+    // 4. World -> Audio & Radio + Visual FX / PostFX + Trigger Explosion Ahead
+    const MenuPage world_page = trainer.build_page("world");
+    const MenuRow* audio_sub = find_row(world_page, "Audio & Radio");
+    CHECK(audio_sub != nullptr && audio_sub->kind == RowKind::Submenu &&
+          audio_sub->target_menu == "world_audio");
+    const MenuRow* fx_sub = find_row(world_page, "Visual FX / PostFX");
+    CHECK(fx_sub != nullptr && fx_sub->kind == RowKind::Submenu &&
+          fx_sub->target_menu == "world_fx");
+    const MenuRow* world_exp = find_row(world_page, "Trigger Explosion Ahead");
+    CHECK(world_exp != nullptr && world_exp->right_text == "53: Flashbang");
+
+    const MenuPage audio_page = trainer.build_page("world_audio");
+    CHECK(audio_page.id == "world_audio");
+    const MenuRow* station_row = find_row(audio_page, "Current Radio Station Hash");
+    CHECK(station_row != nullptr && station_row->right_text == "OFF");
+    CHECK(find_row(audio_page, "Skip Radio Forward (+5 min)") != nullptr);
+    CHECK(find_row(audio_page, "Turn Vehicle Radio Off") != nullptr);
+    CHECK(find_row(audio_page, "Next Unlocked Vehicle Station") != nullptr);
+
+    const MenuPage fx_page = trainer.build_page("world_fx");
+    CHECK(fx_page.id == "world_fx");
+    CHECK(find_row(fx_page, "NightVision") != nullptr);
+    CHECK(find_row(fx_page, "ThermalVision") != nullptr);
+    CHECK(find_row(fx_page, "CamPushInNeutral") != nullptr);
+    CHECK(find_row(fx_page, "PlayerImpactFall") != nullptr);
+    CHECK(find_row(fx_page, "SwitchHUDIn") != nullptr);
+    CHECK(find_row(fx_page, "Stop All PostFX") != nullptr);
+    CHECK(find_row(fx_page, "Clear Timecycle Modifier") != nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1447,6 +1660,9 @@ int main() {
     test_verified_vehicle_catalog_329();
     test_verified_leonida_landmarks();
     test_luau_script_manager();
+    test_verified_explosion_catalog_59();
+    test_protagonist_hashes_and_wave2_constants();
+    test_wave2_trainer_submenu_builders();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);
