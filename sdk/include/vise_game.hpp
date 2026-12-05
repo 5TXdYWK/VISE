@@ -33,6 +33,12 @@
  *    SET_VEHICLE_FORWARD_SPEED (+0x18 BOOL), 5-cell SET_VEHICLE_ON_GROUND_PROPERLY
  *    (Vehicle, BOOL, i32, BOOL), real CVehicleECS_C12 nitrous & multi-tank fuel
  *    APIs, and expanded 0..20 door lock states + _SET_VEHICLE_DOORS_LOCKED_FOR_PED.
+ *  - Wave 5 verified 1.0.2.1 Inventory, Weapons & Combat: default carry limits
+ *    (2 longarms / 2 shortarms / 1 class-1; _SET_LONGARM_CARRY_LIMIT clamped
+ *    [1..50]), infinite ammo all & clip, outgoing damage multiplier across all
+ *    19 damage types (0..18 via _SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE; avoiding
+ *    incoming-only _SET_TOTAL_PED_DAMAGE_MODIFIER), persistent explosive/fire
+ *    ammo player cheats, and INVENTORY:: currency pathsets (MONEY:: removed).
  */
 
 #include "vise.hpp"
@@ -1348,9 +1354,34 @@ private:
     NativeInvoker inv_{};
 };
 
-/* Ergonomic weapon operations for GTA VI 1.0.2.1 (32-bit JOAAT weapon keys). */
+/* Ergonomic weapon & combat operations for GTA VI 1.0.2.1 (32-bit JOAAT weapon keys).
+ *
+ * CRITICAL 1.0.2.1 WEAPON & COMBAT ABI NOTES (game_scarlett_master.exe):
+ *  - Protagonist/mission inventories enforce default weapon carry limits of:
+ *      2 Longarms (carry class 3), 2 Shortarms/Sidearms (carry class 2),
+ *      and 1 non-exempt Class-1 weapon (carry class 1).
+ *    INVENTORY::_SET_LONGARM_CARRY_LIMIT hard-clamps at 50 (0x32 at CWeaponInv+0x24C).
+ *  - WEAPON::SET_AMMO_IN_CLIP (0x29A34B68232D56CB) takes (Ped[16B], Guid* weaponGuid, i32 ammo)
+ *    — passing a u32 weapon hash dereferences it as a pointer and crashes!
+ *  - PED::_SET_TOTAL_PED_DAMAGE_MODIFIER (0xF14EF1058EFF53D6, CPedDamageModifier+0x20)
+ *    scales INCOMING damage taken by the ped (setting >1.0 on player causes instant
+ *    self-death!). For OUTGOING damage / One-Hit Kill, loop damageType 0..18 via
+ *    PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE (0x382010F8E2E729CB).
+ */
 class Weapon {
 public:
+    /* Binary-verified 1.0.2.1 CWeaponInventory (+0x234..+0x250) default carry caps & clamp. */
+    static constexpr uint32_t kDefaultLongarmCarryLimit  = 2u;  /* carry class 3 */
+    static constexpr uint32_t kDefaultShortarmCarryLimit = 2u;  /* carry class 2 */
+    static constexpr uint32_t kDefaultClass1CarryLimit   = 1u;  /* carry class 1 */
+    static constexpr uint32_t kMinLongarmCarryLimit      = 1u;
+    static constexpr uint32_t kMaxLongarmCarryLimit      = 50u; /* hard clamp 0x32 at CWeaponInv+0x24C */
+
+    /* Binary-verified 1.0.2.1 CPedDamageModifier (+0xE0) damage-type table range (0..18). */
+    static constexpr int32_t kMinDamageType   = 0;
+    static constexpr int32_t kMaxDamageType   = 18;
+    static constexpr int32_t kDamageTypeCount = 19;
+
     Weapon() noexcept = default;
     explicit Weapon(NativeInvoker inv) noexcept : inv_(inv) {}
     explicit Weapon(vise::Host host) noexcept : inv_(host) {}
@@ -1419,11 +1450,141 @@ public:
         return inv_.call<bool>(vise::natives::WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON, ped);
     }
 
+    /* GTA VI 1.0.2.1 WEAPON::_SET_PED_INFINITE_AMMO_ALL (0xB97496400434A90C, 3 cells):
+     * Writes obfuscated bool at CWeaponInventory+0x2BC/+0x2BD (all weapons). */
+    bool set_infinite_ammo_all(vise::NativeHandle ped, bool enabled) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::WEAPON::_SET_PED_INFINITE_AMMO_ALL, ped, enabled);
+    }
+
+    static bool set_infinite_ammo_all(NativeInvoker inv, vise::NativeHandle ped,
+                                      bool enabled) noexcept
+    {
+        return Weapon(inv).set_infinite_ammo_all(ped, enabled);
+    }
+
+    [[nodiscard]] bool is_infinite_ammo_all(vise::NativeHandle ped) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        return inv_.call<bool>(vise::natives::WEAPON::_GET_PED_UNLIMITED_AMMO_ALL_WEAPONS, ped);
+    }
+
+    /* GTA VI 1.0.2.1 WEAPON::_SET_PED_INFINITE_AMMO_CLIP (0x494358BE0455E1F9, 3 cells):
+     * Sets CWeaponInventory+0x2BE bit 0 AND CPedCombatComponent+0x15D4 bit 11 (0x800,
+     * CombatAttribute 0x6B) for true no-reload firing. */
     bool set_infinite_ammo_clip(vise::NativeHandle ped, bool enabled) const noexcept
     {
         if (!ped.valid())
             return false;
         return inv_.invoke_void(vise::natives::WEAPON::_SET_PED_INFINITE_AMMO_CLIP, ped, enabled);
+    }
+
+    static bool set_infinite_ammo_clip(NativeInvoker inv, vise::NativeHandle ped,
+                                       bool enabled) noexcept
+    {
+        return Weapon(inv).set_infinite_ammo_clip(ped, enabled);
+    }
+
+    [[nodiscard]] bool is_infinite_ammo_clip(vise::NativeHandle ped) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        return inv_.call<bool>(vise::natives::WEAPON::_GET_PED_UNLIMITED_AMMO_CLIP, ped);
+    }
+
+    /* GTA VI 1.0.2.1 INVENTORY::_SET_LONGARM_CARRY_LIMIT (0x8534B36C6846E0EF, 2 cells):
+     *   +0x00 i32 inventory_id (e.g. 0xC0000002 Lucia / 0xC0000003 Jason; -1 and 0 rejected)
+     *   +0x08 u32 new_limit    (clamped to [1..50]; engine hard-clamps at 50 / 0x32).
+     * Default protagonist/mission carry limits are 2 longarms (class 3), 2 shortarms
+     * (class 2), and 1 non-exempt class-1 weapon (class 1). */
+    bool set_longarm_carry_limit(int32_t inventory_id, int32_t limit) const noexcept
+    {
+        if (inventory_id == 0 || inventory_id == -1)
+            return false;
+        const uint32_t clamped = limit < static_cast<int32_t>(kMinLongarmCarryLimit)
+            ? kMinLongarmCarryLimit
+            : (limit > static_cast<int32_t>(kMaxLongarmCarryLimit)
+                   ? kMaxLongarmCarryLimit
+                   : static_cast<uint32_t>(limit));
+        return inv_.call<bool>(vise::natives::INVENTORY::_SET_LONGARM_CARRY_LIMIT,
+                               inventory_id, clamped);
+    }
+
+    /* Resolves inventory_id via INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED and sets
+     * the longarm carry limit (clamped to [1..50]). */
+    bool set_longarm_carry_limit(vise::NativeHandle ped, int32_t limit) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        const auto inv_id = inv_.try_call<int32_t>(
+            vise::natives::INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+        if (!inv_id.has_value() || *inv_id == 0 || *inv_id == -1)
+            return false;
+        return set_longarm_carry_limit(*inv_id, limit);
+    }
+
+    static bool set_longarm_carry_limit(NativeInvoker inv, int32_t inventory_id,
+                                        int32_t limit) noexcept
+    {
+        return Weapon(inv).set_longarm_carry_limit(inventory_id, limit);
+    }
+
+    static bool set_longarm_carry_limit(NativeInvoker inv, vise::NativeHandle ped,
+                                        int32_t limit) noexcept
+    {
+        return Weapon(inv).set_longarm_carry_limit(ped, limit);
+    }
+
+    /* Restores the active longarm carry limit (+0x234) back to default (2) via
+     * INVENTORY::_RESET_LONGARM_CARRY_LIMIT (0xE099B0504524EC04, 1 cell). */
+    bool reset_longarm_carry_limit(int32_t inventory_id) const noexcept
+    {
+        if (inventory_id == 0 || inventory_id == -1)
+            return false;
+        return inv_.call<bool>(vise::natives::INVENTORY::_RESET_LONGARM_CARRY_LIMIT, inventory_id);
+    }
+
+    /* Sets OUTGOING damage multiplier for a single damage type [0..18] via
+     * PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE (0x382010F8E2E729CB, 4 cells). */
+    bool set_outgoing_damage_multiplier_for_type(vise::NativeHandle ped, int32_t damage_type,
+                                                 float multiplier) const noexcept
+    {
+        if (!ped.valid() || damage_type < kMinDamageType || damage_type > kMaxDamageType ||
+            !std::isfinite(multiplier))
+            return false;
+        const float clamped = multiplier < 0.0f ? 0.0f : multiplier;
+        return inv_.invoke_void(vise::natives::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE,
+                                ped, damage_type, clamped);
+    }
+
+    /* Scales ALL outgoing damage dealt by `ped` across all 19 engine damage types (0..18:
+     * bullets, melee, explosives, fire, etc.) via PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE
+     * (0x382010F8E2E729CB, 4 cells per call: Ped[16B], i32 damageType, f32 mult).
+     *
+     * WARNING (1.0.2.1 DIRECTION TRAP): NEVER use PED::_SET_TOTAL_PED_DAMAGE_MODIFIER
+     * (0xF14EF1058EFF53D6) for outgoing damage — CPedDamageModifier+0x20 scales INCOMING
+     * damage taken by the target ped, so setting 100.0f on the player causes instant self-death! */
+    bool set_outgoing_damage_multiplier(vise::NativeHandle ped, float multiplier) const noexcept
+    {
+        if (!ped.valid() || !std::isfinite(multiplier))
+            return false;
+        const float clamped = multiplier < 0.0f ? 0.0f : multiplier;
+        bool all_ok = true;
+        for (int32_t dmg_type = kMinDamageType; dmg_type <= kMaxDamageType; ++dmg_type) {
+            if (!inv_.invoke_void(vise::natives::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE,
+                                  ped, dmg_type, clamped))
+                all_ok = false;
+        }
+        return all_ok;
+    }
+
+    static bool set_outgoing_damage_multiplier(NativeInvoker inv, vise::NativeHandle ped,
+                                               float multiplier) noexcept
+    {
+        return Weapon(inv).set_outgoing_damage_multiplier(ped, multiplier);
     }
 
 private:
@@ -1616,6 +1777,40 @@ public:
         if (!h.valid())
             return false;
         return inv_.invoke_void(vise::natives::PED::_RESTORE_PED_STAMINA, h, amount);
+    }
+
+    /* GTA VI 1.0.2.1 PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT (0xFC2FB742A0E6A6F3, 2 cells):
+     * Persistently toggles Bit 0 (0x01 = CHEAT_EXPLOSIVE_AMMO) in CPlayerInfo+0x10A.
+     * Replaces removed legacy MISC::SET_EXPLOSIVE_AMMO_THIS_FRAME (no per-frame call needed). */
+    bool set_explosive_ammo_cheat(bool enabled) const noexcept
+    {
+        if (player_index_ < 0 || player_index_ > 255)
+            return false;
+        return inv_.invoke_void(vise::natives::PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT,
+                                static_cast<uint8_t>(player_index_), enabled);
+    }
+
+    static bool set_explosive_ammo_cheat(NativeInvoker inv, uint8_t player_index,
+                                         bool enabled) noexcept
+    {
+        return Player(inv, static_cast<int32_t>(player_index)).set_explosive_ammo_cheat(enabled);
+    }
+
+    /* GTA VI 1.0.2.1 PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG (0x080FFE81EDA3499E, 2 cells):
+     * Binary-proven to persistently toggle Bit 1 (0x02 = CHEAT_FIRE_AMMO) in CPlayerInfo+0x10A.
+     * Replaces removed legacy MISC::SET_FIRE_AMMO_THIS_FRAME (no per-frame call needed). */
+    bool set_fire_ammo_cheat(bool enabled) const noexcept
+    {
+        if (player_index_ < 0 || player_index_ > 255)
+            return false;
+        return inv_.invoke_void(vise::natives::PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG,
+                                static_cast<uint8_t>(player_index_), enabled);
+    }
+
+    static bool set_fire_ammo_cheat(NativeInvoker inv, uint8_t player_index,
+                                    bool enabled) noexcept
+    {
+        return Player(inv, static_cast<int32_t>(player_index)).set_fire_ammo_cheat(enabled);
     }
 
     [[nodiscard]] bool is_shooting() const noexcept
@@ -2923,6 +3118,115 @@ public:
     bool release_model(std::string_view model_name) const noexcept
     {
         return release_model(model_hash64(model_name));
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 INVENTORY:: & Currency Pathset helpers.
+ *
+ * CRITICAL 1.0.2.1 INVENTORY & CURRENCY NOTES (game_scarlett_master.exe):
+ *  - The legacy MONEY:: namespace has 0 natives in 1.0.2.1. All player cash balances
+ *    are stored as InventoryItem records with itemHash = kCurrencyCash (0x7C407083,
+ *    int64_t quantity at InventoryItem+0x18) segmented by PATHSET_* container hashes:
+ *      kPathsetWallet (0x96F2DE61 = PATHSET_PLAYER_CURRENCY)
+ *      kPathsetBank   (0x545AA73A = PATHSET_PLAYER_CURRENCY_BANK)
+ *      kPathsetStash  (0xA1768710 = PATHSET_PLAYER_CURRENCY_STASH)
+ *  - INVENTORY::_APPLY_INVENTORY_UPDATES (0x1CBAF3CD83359F0E @ 0x03E82AB0) is a
+ *    stubbed no-op (empty lock/unlock); do not rely on it.
+ *  - PED::GET_PED_MONEY / SET_PED_MONEY touch ONLY NPC drop-cash (uint16_t at
+ *    CPedECS_C20+0x54), NOT the player wallet.
+ */
+class Inventory {
+public:
+    /* Binary-verified 1.0.2.1 JOAAT32 currency item & pathset bucket hashes. */
+    static constexpr uint32_t kCurrencyCash  = 0x7C407083u; /* joaat32("CURRENCY_CASH") */
+    static constexpr uint32_t kPathsetWallet = 0x96F2DE61u; /* joaat32("PATHSET_PLAYER_CURRENCY") */
+    static constexpr uint32_t kPathsetBank   = 0x545AA73Au; /* joaat32("PATHSET_PLAYER_CURRENCY_BANK") */
+    static constexpr uint32_t kPathsetStash  = 0xA1768710u; /* joaat32("PATHSET_PLAYER_CURRENCY_STASH") */
+
+    /* Binary-verified 1.0.2.1 JOAAT32 slot sentinel & container hashes. */
+    static constexpr uint32_t kSlotNone = 0xA1212100u; /* joaat32("SLOTID_NONE") */
+    static constexpr uint32_t kSlotTool = 0xC4DE1C03u; /* joaat32("SLOTID_TOOL") */
+
+    /* Protagonist/mission inventory ID prefixes (id & 0xFF000000u). */
+    static constexpr uint32_t kPrefixProtagonist = 0xC0000000u; /* 0xC0000002 Lucia, 0xC0000003 Jason */
+    static constexpr uint32_t kPrefixMission     = 0xD0000000u;
+
+    static constexpr uint32_t kMinLongarmCarryLimit = Weapon::kMinLongarmCarryLimit;
+    static constexpr uint32_t kMaxLongarmCarryLimit = Weapon::kMaxLongarmCarryLimit;
+
+    Inventory() noexcept = default;
+    explicit Inventory(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Inventory(vise::Host host) noexcept : inv_(host) {}
+    explicit Inventory(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Resolves a ped handle to its CInventory.inventory_id (returns -1 on failure). */
+    [[nodiscard]] int32_t get_inventory_id_from_ped(vise::NativeHandle ped) const noexcept
+    {
+        if (!ped.valid())
+            return -1;
+        const auto id = inv_.try_call<int32_t>(
+            vise::natives::INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+        return id.has_value() ? *id : -1;
+    }
+
+    /* Resolves protagonist character index directly to its CInventory.inventory_id (-1 on failure). */
+    [[nodiscard]] int32_t get_character_inventory_id(int32_t char_index) const noexcept
+    {
+        const auto id = inv_.try_call<int32_t>(
+            vise::natives::INVENTORY::_INVENTORY_GET_CHARACTER_INVENTORY_ID, char_index);
+        return id.has_value() ? *id : -1;
+    }
+
+    /* Exact 3-cell layout (0x18B) for INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET
+     * (0xF130826A5222E183 -> int64_t):
+     *   +0x00 i32 inventory_id (e.g. 0xC0000002 Lucia / 0xC0000003 Jason; -1 and 0 rejected)
+     *   +0x08 u32 item_hash    (e.g. kCurrencyCash = 0x7C407083u)
+     *   +0x10 u32 pathset_hash (e.g. kPathsetWallet / kPathsetBank / kPathsetStash). */
+    [[nodiscard]] int64_t get_item_quantity_in_pathset(int32_t inventory_id,
+                                                       uint32_t item_hash,
+                                                       uint32_t pathset_hash) const noexcept
+    {
+        if (inventory_id == 0 || inventory_id == -1 || item_hash == 0u || pathset_hash == 0u)
+            return 0;
+        return inv_.call<int64_t>(
+            vise::natives::INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET,
+            inventory_id, item_hash, pathset_hash);
+    }
+
+    [[nodiscard]] static int64_t get_item_quantity_in_pathset(NativeInvoker inv,
+                                                              int32_t inventory_id,
+                                                              uint32_t item_hash,
+                                                              uint32_t pathset_hash) noexcept
+    {
+        return Inventory(inv).get_item_quantity_in_pathset(inventory_id, item_hash, pathset_hash);
+    }
+
+    [[nodiscard]] int64_t get_wallet_cash(int32_t inventory_id) const noexcept
+    {
+        return get_item_quantity_in_pathset(inventory_id, kCurrencyCash, kPathsetWallet);
+    }
+
+    [[nodiscard]] int64_t get_bank_cash(int32_t inventory_id) const noexcept
+    {
+        return get_item_quantity_in_pathset(inventory_id, kCurrencyCash, kPathsetBank);
+    }
+
+    [[nodiscard]] int64_t get_stash_cash(int32_t inventory_id) const noexcept
+    {
+        return get_item_quantity_in_pathset(inventory_id, kCurrencyCash, kPathsetStash);
+    }
+
+    bool set_longarm_carry_limit(int32_t inventory_id, int32_t limit) const noexcept
+    {
+        return Weapon(inv_).set_longarm_carry_limit(inventory_id, limit);
+    }
+
+    bool reset_longarm_carry_limit(int32_t inventory_id) const noexcept
+    {
+        return Weapon(inv_).reset_longarm_carry_limit(inventory_id);
     }
 
 private:

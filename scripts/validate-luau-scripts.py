@@ -45,6 +45,9 @@ IS_VEHICLE_EXTRA_TURNED_ON_HASH = "0XDAE82BAE3137EEBD"
 SET_VEHICLE_FORWARD_SPEED_HASH = "0X60ED09180606D50B"
 SET_VEHICLE_ON_GROUND_PROPERLY_HASH = "0XFE1F80AD8D9CCCDA"
 SET_VEHICLE_OUT_OF_CONTROL_HASH = "0X6F3C6EA75E7D4D13"
+APPLY_INVENTORY_UPDATES_HASH = "0X1CBAF3CD83359F0E"
+SET_AMMO_IN_CLIP_HASH = "0X29A34B68232D56CB"
+SET_TOTAL_PED_DAMAGE_MODIFIER_HASH = "0XF14EF1058EFF53D6"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
 
@@ -379,6 +382,133 @@ def find_model_hash_table_lines(code_lines: list[str]) -> set[int]:
     return model_lines
 
 
+def _find_matching_paren(code: str, open_paren: int) -> int:
+    """Return the index of the ')' matching code[open_paren] == '(', or -1."""
+    depth = 0
+    i = open_paren
+    n = len(code)
+    while i < n:
+        c = code[i]
+        if c in ('"', "'", "`"):
+            q = c
+            i += 1
+            while i < n:
+                if code[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if code[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _extract_call_args(code: str, m: re.Match[str]) -> Optional[list[str]]:
+    """Extract top-level runtime argument expressions after target/sig in vise.native.call(...)."""
+    fn = m.group("fn") or m.group("pfn")
+    if fn != "call":
+        return None
+    open_paren = code.find("(", m.start())
+    if open_paren == -1:
+        return None
+    end_paren = _find_matching_paren(code, open_paren)
+    if end_paren == -1:
+        return None
+    payload_start = m.end("sig") if m.group("sig") else m.end("target")
+    if payload_start >= end_paren:
+        return []
+    payload = code[payload_start:end_paren].strip()
+    if payload.startswith(","):
+        payload = payload[1:].strip()
+    if not payload:
+        return []
+
+    args: list[str] = []
+    buf: list[str] = []
+    depth_paren = 0
+    depth_brace = 0
+    depth_brack = 0
+    i = 0
+    n = len(payload)
+    while i < n:
+        c = payload[i]
+        if c in ('"', "'", "`"):
+            q = c
+            buf.append(c)
+            i += 1
+            while i < n:
+                ch = payload[i]
+                buf.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    i += 1
+                    buf.append(payload[i])
+                    i += 1
+                    continue
+                i += 1
+                if ch == q:
+                    break
+            continue
+        if c == "(":
+            depth_paren += 1
+        elif c == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif c == "{":
+            depth_brace += 1
+        elif c == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif c == "[":
+            depth_brack += 1
+        elif c == "]":
+            depth_brack = max(0, depth_brack - 1)
+        elif c == "," and depth_paren == 0 and depth_brace == 0 and depth_brack == 0:
+            args.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+_FLOAT_LITERAL_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_EMBEDDED_NUM_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])(?<!0[xX])(\d+(?:\.\d+)?|\.\d+)(?![A-Za-z0-9_])"
+)
+
+
+def _expr_exceeds_one(expr: str) -> Optional[float]:
+    """Return a float > 1.0 if a Luau argument expression sets a multiplier > 1.0."""
+    cleaned = expr.strip()
+    while cleaned.startswith("(") and cleaned.endswith(")"):
+        inner = cleaned[1:-1].strip()
+        if inner.count("(") == inner.count(")"):
+            cleaned = inner
+        else:
+            break
+    if _FLOAT_LITERAL_RE.fullmatch(cleaned):
+        val = float(cleaned)
+        return val if val > 1.0 else None
+    # Strip hex literals before scanning embedded numeric literals (e.g. `if ohk then 100.0 else 1.0`).
+    no_hex = re.sub(r"\b0[xX][0-9A-Fa-f]+\b", " ", cleaned)
+    best: Optional[float] = None
+    for m in _EMBEDDED_NUM_RE.finditer(no_hex):
+        val = float(m.group(1))
+        if val > 1.0 and (best is None or val > best):
+            best = val
+    return best
+
+
 def find_native_call_arg_hex_spans(code: str) -> list[tuple[int, int]]:
     """Return character spans of non-target arguments inside vise.native.call(...).
 
@@ -391,37 +521,10 @@ def find_native_call_arg_hex_spans(code: str) -> list[tuple[int, int]]:
         fn = m.group("fn") or m.group("pfn")
         if fn != "call":
             continue
-        # Find the opening '(' of the outer pcall(...) or vise.native.call(...)
         open_paren = code.find("(", m.start())
         if open_paren == -1:
             continue
-        # Walk forward tracking parens and strings to locate matching ')'
-        depth = 0
-        i = open_paren
-        n = len(code)
-        end_paren = -1
-        while i < n:
-            c = code[i]
-            if c in ('"', "'", "`"):
-                q = c
-                i += 1
-                while i < n:
-                    if code[i] == "\\" and i + 1 < n:
-                        i += 2
-                        continue
-                    if code[i] == q:
-                        i += 1
-                        break
-                    i += 1
-                continue
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    end_paren = i
-                    break
-            i += 1
+        end_paren = _find_matching_paren(code, open_paren)
         if end_paren == -1:
             continue
         # Everything after the signature argument (or after target) inside the call is arg payload.
@@ -492,6 +595,7 @@ def emit_patch_diagnostics(
     catalog: Catalog,
     seen_warnings: set[tuple[int, str, str]],
     diagnostics: list[Diagnostic],
+    call_args: Optional[list[str]] = None,
 ) -> None:
     norm_hash = normalize_hex64(hash_key)
 
@@ -633,6 +737,82 @@ def emit_patch_diagnostics(
                 )
             )
         return
+
+    # 3b4. Built-in warning for stubbed no-op INVENTORY::_APPLY_INVENTORY_UPDATES (0x03E82AB0).
+    if hash_key == APPLY_INVENTORY_UPDATES_HASH:
+        key = (line, "noop-stub", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="noop-stub",
+                    native="INVENTORY::_APPLY_INVENTORY_UPDATES",
+                    hash=norm_hash,
+                    message=(
+                        f"INVENTORY::_APPLY_INVENTORY_UPDATES ({norm_hash} @ 0x03E82AB0) is a "
+                        "stubbed no-op in GTA VI 1.0.2.1 (empty lock/unlock with no implementation "
+                        "call); inventory updates execute asynchronously without calling this native."
+                    ),
+                )
+            )
+        return
+
+    # 3b5. CRITICAL ABI BREAK: WEAPON::SET_AMMO_IN_CLIP takes Guid* (ptr/u64) as arg2, NOT u32/i32!
+    if luau_sig is not None and hash_key == SET_AMMO_IN_CLIP_HASH:
+        luau_args = _parse_luau_sig_args(luau_sig)
+        if luau_args is not None and len(luau_args) >= 2 and luau_args[1] not in ("ptr", "u64"):
+            key = (line, "set-ammo-in-clip-guid-ptr-abi", hash_key)
+            if key not in seen_warnings:
+                seen_warnings.add(key)
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="warning",
+                        rule="set-ammo-in-clip-guid-ptr-abi",
+                        native="WEAPON::SET_AMMO_IN_CLIP",
+                        hash=norm_hash,
+                        message=(
+                            f"WEAPON::SET_AMMO_IN_CLIP ({norm_hash}) takes a 64-bit Guid* pointer "
+                            "as arg2 in GTA VI 1.0.2.1 (NOT a u32/i32 weaponHash — passing a 32-bit "
+                            f"hash dereferences it as a pointer and crashes!), but script signature "
+                            f"`{luau_sig}` passes `{luau_args[1]}`. Use "
+                            "WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON (0x543FAA0BF5D54848) or "
+                            "pass a Guid* (`ptr`/`u64`)."
+                        ),
+                    )
+                )
+
+    # 3b6. CRITICAL DIRECTION TRAP: PED::_SET_TOTAL_PED_DAMAGE_MODIFIER scales INCOMING damage!
+    if hash_key == SET_TOTAL_PED_DAMAGE_MODIFIER_HASH and call_args is not None and len(call_args) >= 2:
+        bad_mult = _expr_exceeds_one(call_args[-1])
+        if bad_mult is not None:
+            key = (line, "damage-modifier-direction-trap", hash_key)
+            if key not in seen_warnings:
+                seen_warnings.add(key)
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="warning",
+                        rule="damage-modifier-direction-trap",
+                        native="PED::_SET_TOTAL_PED_DAMAGE_MODIFIER",
+                        hash=norm_hash,
+                        message=(
+                            f"PED::_SET_TOTAL_PED_DAMAGE_MODIFIER ({norm_hash}) scales INCOMING "
+                            "damage taken by the ped (CPedDamageModifier+0x20), NOT outgoing damage "
+                            f"— passing {bad_mult:g} (> 1.0) on the player causes instant self-death! "
+                            "For outgoing damage / One-Hit Kill, loop damage types 0..18 with "
+                            "PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE (0x382010F8E2E729CB)."
+                        ),
+                    )
+                )
 
     # 3c. CRITICAL ABI TRAP: HUD::_SET_NEW_WAYPOINT_AT_COORD takes 3 UNPACKED f32 cells + i32 (NEVER v3!).
     if luau_sig is not None and hash_key == SET_NEW_WAYPOINT_AT_COORD_HASH:
@@ -1021,6 +1201,7 @@ def validate_source(
 
         sig_raw = m.group("sig")
         luau_sig = sig_raw[1:-1] if sig_raw and len(sig_raw) >= 2 else None
+        call_args = _extract_call_args(code, m)
 
         unquoted = (
             target_raw[1:-1]
@@ -1059,6 +1240,7 @@ def validate_source(
                     catalog=catalog,
                     seen_warnings=seen_warnings,
                     diagnostics=diagnostics,
+                    call_args=call_args,
                 )
         elif "::" in unquoted and target_raw[0] in ('"', "'"):
             names_checked += 1
@@ -1094,6 +1276,7 @@ def validate_source(
                     catalog=catalog,
                     seen_warnings=seen_warnings,
                     diagnostics=diagnostics,
+                    call_args=call_args,
                 )
 
     # Pass 2: Any remaining 64-bit hex literals in code (e.g. `local H = "0x..."` or `0x...`).

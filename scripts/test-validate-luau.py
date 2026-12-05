@@ -471,6 +471,74 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         good_diags, _, _ = self._validate(good_src)
         self.assertEqual(good_diags, [])
 
+    def test_apply_inventory_updates_stubbed_noop_flagged_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "INVENTORY::_APPLY_INVENTORY_UPDATES", "->")
+            pcall(vise.native.call, "0x1CBAF3CD83359F0E", "->")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["noop-stub", "noop-stub"])
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("0x03E82AB0", d.message)
+            self.assertIn("INVENTORY::_APPLY_INVENTORY_UPDATES", d.message)
+
+    def test_set_ammo_in_clip_flags_u32_i32_and_allows_guid_ptr(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,u32,i32->b", ped, 0x63701876, 30)
+            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,i32,i32->b", ped, 12345, 30)
+            pcall(vise.native.call, "0x29A34B68232D56CB", "handle,u32,i32->", ped, 0x63701876, 30)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["set-ammo-in-clip-guid-ptr-abi"] * 3)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("Guid*", d.message)
+            self.assertIn("_REFILL_AMMO_IN_CURRENT_PED_WEAPON", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,ptr,i32->b", ped, guid_ptr, 30)
+            pcall(vise.native.call, "0x29A34B68232D56CB", "h,u64,i32->b", ped, guid_ptr, 30)
+            pcall(vise.native.call, "WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "h->b", ped)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_set_total_ped_damage_modifier_direction_trap_when_gt_one(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER", "h,f32->", ped, 100.0)
+            pcall(vise.native.call, "0xF14EF1058EFF53D6", "h,f32->", ped, 2.5)
+            pcall(vise.native.call, "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER", "h,f32->", ped, if ohk then 50.0 else 1.0)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["damage-modifier-direction-trap"] * 3)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("INCOMING", d.message)
+            self.assertIn("PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER", "h,f32->", ped, 0.0)
+            pcall(vise.native.call, "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER", "h,f32->", ped, 0.5)
+            pcall(vise.native.call, "PED::_SET_TOTAL_PED_DAMAGE_MODIFIER", "h,f32->", ped, 1.0)
+            pcall(vise.native.call, "PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE", "h,i32,f32->", ped, 0, 100.0)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
