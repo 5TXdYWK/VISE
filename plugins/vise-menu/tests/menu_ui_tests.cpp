@@ -6,6 +6,7 @@
 #include "../src/menu_settings.hpp"
 #include "../src/menu_ui.hpp"
 #include "../src/natives.hpp"
+#include "../src/plugin_menu_registry.hpp"
 #include "../src/scarlett_runtime.hpp"
 #include "../src/trainer.hpp"
 #include "../src/vehicle_catalog.hpp"
@@ -13,6 +14,7 @@
 
 #include <imgui.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -20,6 +22,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -5245,6 +5248,334 @@ void test_round2_zones_vehicle_bodyguards_and_luau() {
     CHECK(find_row(luau_page, "Create Starter Script") != nullptr);
 }
 
+void test_plugin_menu_registry_and_json_bridge() {
+    using namespace vise_menu;
+
+    // 1. C11 extension vtable compatibility check.
+    const vise_menu_ext_v1* ext = global_plugin_menu_ext_v1();
+    CHECK(ext != nullptr);
+    CHECK(vise_menu_ext_compatible(ext) == 1);
+    CHECK(ext->size == sizeof(vise_menu_ext_v1));
+    CHECK(ext->abi_major == VISE_MENU_EXT_ABI_MAJOR);
+    CHECK(ext->abi_minor == VISE_MENU_EXT_ABI_MINOR);
+    CHECK(ext->register_submenu != nullptr && ext->unregister_submenu != nullptr);
+    CHECK(ext->register_action != nullptr && ext->register_toggle != nullptr);
+    CHECK(ext->unregister_item != nullptr && ext->set_toggle_state != nullptr);
+
+    // 2. Register, duplicate rejection, invoke action/toggle, re-entrant callback, unregister.
+    PluginMenuRegistry reg{};
+    vise_menu_ext_handle_t sub_h = 0u;
+    CHECK(reg.register_submenu("", "Invalid", "desc", &sub_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_submenu("drift_mod", "", "desc", &sub_h) == VISE_ERR_INVALID_ARG);
+    CHECK(reg.register_submenu("drift_mod", "Drift Physics", "Custom drift tuning", &sub_h) == VISE_OK);
+    CHECK(sub_h != 0u);
+
+    vise_menu_ext_handle_t dup_h = 0u;
+    CHECK(reg.register_submenu("drift_mod", "Duplicate", "", &dup_h) == VISE_ERR_ALREADY_REGISTERED);
+    CHECK(dup_h == 0u);
+
+    int action_count = 0;
+    bool toggle_seen = false;
+    vise_menu_ext_handle_t act_h = 0u;
+    vise_menu_ext_handle_t tog_h = 0u;
+    vise_menu_ext_handle_t root_act_h = 0u;
+
+    // Registering against an unknown submenu fails cleanly.
+    CHECK(reg.register_action("missing_page", "Noop", "", []() {}, &act_h) == VISE_ERR_NOT_FOUND);
+
+    // Register action + toggle inside drift_mod, and a quick root item.
+    CHECK(reg.register_action("drift_mod", "Kick Tail", "Applies lateral drift impulse.",
+        [&]() {
+            ++action_count;
+            // Verify re-entrant call into registry does not deadlock.
+            CHECK(reg.submenu_count() >= 1u);
+        }, &act_h) == VISE_OK);
+    CHECK(reg.register_toggle("drift_mod", "Drift Smoke", "Thick tire smoke toggle.", false,
+        [&](bool v) { toggle_seen = v; }, &tog_h) == VISE_OK);
+    CHECK(reg.register_action("", "Quick Drift Reset", "Root extension action.",
+        [&]() { action_count += 10; }, &root_act_h) == VISE_OK);
+
+    CHECK(reg.invoke_action(act_h));
+    CHECK(action_count == 1);
+    CHECK(reg.invoke_action(root_act_h));
+    CHECK(action_count == 11);
+    CHECK(reg.invoke_toggle(tog_h, true));
+    CHECK(toggle_seen == true);
+
+    auto items = reg.snapshot_items("drift_mod");
+    CHECK(items.size() == 2u);
+    if (items.size() == 2u) {
+        CHECK(items[1].kind == ExtItemKind::Toggle && items[1].toggle_state == true);
+    }
+
+    CHECK(reg.set_toggle_state(tog_h, false) == VISE_OK);
+    items = reg.snapshot_items("drift_mod");
+    CHECK(items.size() == 2u && items[1].toggle_state == false);
+
+    // 3. Trainer integration ("Extensions & Custom Menus" + empty state + dynamic submenu).
+    Trainer trainer{};
+    PluginMenuRegistry empty_reg{};
+    trainer.set_extension_registry(&empty_reg);
+
+    auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+
+    const MenuPage main_page = trainer.build_page("main");
+    const MenuRow* ext_main_row = find_row(main_page, "Extensions & Custom Menus");
+    CHECK(ext_main_row != nullptr && ext_main_row->kind == RowKind::Submenu &&
+          ext_main_row->target_menu == "extensions");
+
+    const MenuPage empty_ext_page = trainer.build_page("extensions");
+    CHECK(find_row(empty_ext_page, "No custom plugin or script menus yet") != nullptr);
+    CHECK(find_row(empty_ext_page, "Refresh Script Menus (custom_menu.json)") != nullptr);
+
+    trainer.set_extension_registry(&reg);
+    const MenuPage populated_ext_page = trainer.build_page("extensions");
+    const MenuRow* drift_sub_row = find_row(populated_ext_page, "Drift Physics");
+    CHECK(drift_sub_row != nullptr && drift_sub_row->kind == RowKind::Submenu &&
+          drift_sub_row->target_menu == "ext_drift_mod");
+    CHECK(find_row(populated_ext_page, "Quick Drift Reset") != nullptr);
+
+    const MenuPage drift_page = trainer.build_page("ext_drift_mod");
+    const MenuRow* kick_row = find_row(drift_page, "Kick Tail");
+    const MenuRow* smoke_row = find_row(drift_page, "Drift Smoke");
+    CHECK(kick_row != nullptr && kick_row->kind == RowKind::Action && kick_row->on_activate);
+    CHECK(smoke_row != nullptr && smoke_row->kind == RowKind::Toggle && smoke_row->on_toggle);
+    if (kick_row && kick_row->on_activate) {
+        kick_row->on_activate();
+    }
+    if (smoke_row && smoke_row->on_toggle) {
+        smoke_row->on_toggle(true);
+    }
+    CHECK(action_count == 12);
+    CHECK(toggle_seen == true);
+
+    // 4. Luau JSON bridge (custom_menu.json -> sync_json_bridge -> custom_menu_cmd.json).
+    const auto temp_dir = std::filesystem::temp_directory_path() / "vise_menu_ext_bridge_test";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir, ec);
+    std::filesystem::create_directories(temp_dir, ec);
+    const auto menu_json = temp_dir / "custom_menu.json";
+    const auto cmd_json = temp_dir / "custom_menu_cmd.json";
+    reg.set_json_bridge_paths(menu_json, cmd_json);
+
+    {
+        std::ofstream ofs(menu_json, std::ios::binary | std::ios::trunc);
+        ofs << "{\n"
+            << "  \"menus\": [\n"
+            << "    {\n"
+            << "      \"id\": \"luau_chaos\",\n"
+            << "      \"title\": \"Luau Chaos Mod\",\n"
+            << "      \"description\": \"Scripted chaos events\",\n"
+            << "      \"items\": [\n"
+            << "        {\"type\": \"action\", \"id\": \"meteor_rain\", \"label\": \"Meteor Rain\", \"description\": \"Drops meteors\"},\n"
+            << "        {\"type\": \"toggle\", \"id\": \"rainbow_sky\", \"label\": \"Rainbow Sky\", \"value\": true}\n"
+            << "      ]\n"
+            << "    }\n"
+            << "  ]\n"
+            << "}\n";
+    }
+
+    CHECK(reg.sync_json_bridge(true));
+    CHECK(reg.submenu_count() == 2u); // Native drift_mod preserved + Luau luau_chaos added
+    const auto luau_items = reg.snapshot_items("luau_chaos");
+    CHECK(luau_items.size() == 2u);
+    if (luau_items.size() == 2u) {
+        CHECK(luau_items[0].kind == ExtItemKind::Action && luau_items[0].command_id == "meteor_rain");
+        CHECK(luau_items[1].kind == ExtItemKind::Toggle && luau_items[1].toggle_state == true);
+        CHECK(reg.invoke_toggle(luau_items[1].handle, false));
+        CHECK(std::filesystem::exists(cmd_json, ec));
+        std::ifstream ifs(cmd_json, std::ios::binary);
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        const std::string cmd_text = ss.str();
+        CHECK(cmd_text.find("\"menu_id\": \"luau_chaos\"") != std::string::npos);
+        CHECK(cmd_text.find("\"item_id\": \"rainbow_sky\"") != std::string::npos);
+        CHECK(cmd_text.find("\"type\": \"toggle\"") != std::string::npos);
+        CHECK(cmd_text.find("\"value\": false") != std::string::npos);
+    }
+
+    // Re-sync preserves Luau toggle state and never removes NativePlugin submenus.
+    CHECK(reg.sync_json_bridge(true));
+    const auto luau_items_after = reg.snapshot_items("luau_chaos");
+    CHECK(luau_items_after.size() == 2u && luau_items_after[1].toggle_state == false);
+    CHECK(reg.find_submenu("drift_mod").has_value());
+
+    // Unregistering submenu removes its items cleanly.
+    CHECK(reg.unregister_item(root_act_h) == VISE_OK);
+    CHECK(reg.unregister_item(root_act_h) == VISE_ERR_NOT_FOUND);
+    CHECK(reg.unregister_submenu(sub_h) == VISE_OK);
+    CHECK(!reg.find_submenu("drift_mod").has_value());
+    CHECK(reg.snapshot_items("drift_mod").empty());
+
+    std::filesystem::remove_all(temp_dir, ec);
+
+    // 5. Thread-safety stress test across 4 concurrent worker threads.
+    PluginMenuRegistry stress_reg{};
+    std::atomic<int> total_invocations{0};
+    std::vector<std::thread> workers;
+    workers.reserve(4u);
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([&, t]() {
+            const std::string pid = "thread_sub_" + std::to_string(t);
+            vise_menu_ext_handle_t sh = 0u;
+            if (stress_reg.register_submenu(pid, "Sub " + std::to_string(t), "stress", &sh) == VISE_OK) {
+                for (int i = 0; i < 20; ++i) {
+                    vise_menu_ext_handle_t ih = 0u;
+                    if (stress_reg.register_action(pid, "Act " + std::to_string(i), "",
+                            [&]() { total_invocations.fetch_add(1, std::memory_order_relaxed); }, &ih) == VISE_OK) {
+                        (void)stress_reg.invoke_action(ih);
+                        (void)stress_reg.snapshot_submenus();
+                        (void)stress_reg.snapshot_items(pid);
+                        (void)stress_reg.unregister_item(ih);
+                    }
+                }
+                (void)stress_reg.unregister_submenu(sh);
+            }
+        });
+    }
+    for (auto& w : workers) {
+        w.join();
+    }
+    CHECK(total_invocations.load(std::memory_order_relaxed) == 80);
+    CHECK(stress_reg.submenu_count() == 0u);
+    CHECK(stress_reg.item_count() == 0u);
+}
+
+void test_ui_scale_persistence_clamping_and_rendering() {
+    using namespace vise_menu;
+
+    // 1. Sanitization & preset index mapping.
+    CHECK(approx_eq(sanitize_ui_scale(std::numeric_limits<float>::quiet_NaN()), 1.0f));
+    CHECK(approx_eq(sanitize_ui_scale(std::numeric_limits<float>::infinity()), 1.0f));
+    CHECK(approx_eq(sanitize_ui_scale(0.10f), kUiScaleMin));
+    CHECK(approx_eq(sanitize_ui_scale(4.00f), kUiScaleMax));
+    CHECK(approx_eq(sanitize_ui_scale(1.15f), 1.15f));
+
+    CHECK(ui_scale_to_preset_index(0.85f) == 0);
+    CHECK(ui_scale_to_preset_index(1.00f) == 1);
+    CHECK(ui_scale_to_preset_index(1.15f) == 2);
+    CHECK(ui_scale_to_preset_index(1.30f) == 3);
+    CHECK(ui_scale_to_preset_index(1.50f) == 4);
+
+    // 2. MenuSettingsStore JSON round-trip and out-of-range clamping.
+    MenuSettingsStore store{};
+    MenuProfileData prof{};
+    prof.ui.ui_scale = 1.30f;
+    store.set_data(prof);
+    const std::string json = store.serialize_json();
+    CHECK(json.find("\"ui_scale\": 1.30") != std::string::npos);
+
+    MenuProfileData parsed{};
+    CHECK(MenuSettingsStore::parse_json(json, parsed));
+    CHECK(approx_eq(parsed.ui.ui_scale, 1.30f));
+
+    // Out-of-range JSON values clamp cleanly to [0.85, 1.50].
+    MenuProfileData clamped_lo{};
+    CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"ui_scale\":0.25}}", clamped_lo));
+    CHECK(approx_eq(clamped_lo.ui.ui_scale, 0.85f));
+
+    MenuProfileData clamped_hi{};
+    CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"ui_scale\":3.75}}", clamped_hi));
+    CHECK(approx_eq(clamped_hi.ui.ui_scale, 1.50f));
+
+    // 3. Settings -> Appearance exposes UI Scale choice and updates MenuSettings.
+    Trainer trainer{};
+    const MenuPage settings_page = trainer.build_page("settings");
+    const MenuRow* appearance_hdr = nullptr;
+    const MenuRow* ui_scale_row = nullptr;
+    for (const auto& r : settings_page.rows) {
+        if (r.kind == RowKind::SectionHeader && r.label == "APPEARANCE") {
+            appearance_hdr = &r;
+        } else if (r.label == "UI Scale") {
+            ui_scale_row = &r;
+        }
+    }
+    CHECK(appearance_hdr != nullptr);
+    CHECK(ui_scale_row != nullptr && ui_scale_row->kind == RowKind::Choice);
+    if (ui_scale_row) {
+        CHECK(ui_scale_row->choices.size() == 5u);
+        CHECK(ui_scale_row->choice_index == 1); // 1.0x default
+        if (ui_scale_row->on_choice) {
+            ui_scale_row->on_choice(4); // 1.5x
+        }
+        CHECK(approx_eq(trainer.menu_settings().ui_scale, 1.50f));
+        if (ui_scale_row->on_choice) {
+            ui_scale_row->on_choice(0); // 0.85x
+        }
+        CHECK(approx_eq(trainer.menu_settings().ui_scale, 0.85f));
+    }
+
+    // 4. MenuUi bounds and headless rendering across 0.85x, 1.0x, 1.5x (including 1280x800 Steam Deck).
+    MenuUi ui{};
+    ui.set_open(true);
+    ui.set_page_builder([](const std::string& id) {
+        MenuPage p{};
+        p.id = id;
+        p.subtitle = "Main";
+        for (int i = 0; i < 6; ++i) {
+            MenuRow r{};
+            r.kind = RowKind::Action;
+            r.label = "Option " + std::to_string(i);
+            r.description = "Scaling verification row.";
+            p.rows.push_back(std::move(r));
+        }
+        return p;
+    });
+
+    auto s = ui.settings();
+    s.ui_scale = 0.85f;
+    ui.set_settings(s);
+    const auto b_small = ui.menu_panel_bounds(2560.0f, 1440.0f);
+
+    s.ui_scale = 1.00f;
+    ui.set_settings(s);
+    const auto b_default = ui.menu_panel_bounds(2560.0f, 1440.0f);
+
+    s.ui_scale = 1.50f;
+    ui.set_settings(s);
+    const auto b_large = ui.menu_panel_bounds(2560.0f, 1440.0f);
+
+    CHECK(b_small.width < b_default.width && b_default.width < b_large.width);
+    CHECK(b_small.height < b_default.height && b_default.height < b_large.height);
+
+    // Steam Deck 1280x800 at 1.5x stays safely within viewport bounds.
+    const auto b_deck = ui.menu_panel_bounds(1280.0f, 800.0f);
+    CHECK(b_deck.x >= 8.0f && b_deck.y >= 8.0f);
+    CHECK(b_deck.x + b_deck.width <= 1280.0f);
+    CHECK(b_deck.y + b_deck.height <= 800.0f);
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 800.0f);
+    unsigned char* tex_px = nullptr;
+    int tex_w = 0, tex_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&tex_px, &tex_w, &tex_h);
+    HudState hud{};
+    hud.show_speedometer = true;
+    hud.in_vehicle = true;
+    hud.speed_kmh = 142.0f;
+    hud.engine_rpm = 5400.0f;
+    s.show_telemetry_hud = true;
+    ui.set_settings(s);
+    ui.push_toast("UI Scale 1.5x", 1.5);
+    ImGui::NewFrame();
+    ui.render(ImGui::GetBackgroundDrawList(), 1280.0f, 800.0f, nullptr, nullptr, nullptr, hud, 0.016f);
+    ImGui::Render();
+    const auto b_deck_exact = ui.menu_panel_bounds(1280.0f, 800.0f);
+    CHECK(b_deck_exact.x + b_deck_exact.width <= 1280.0f);
+    CHECK(b_deck_exact.y + b_deck_exact.height <= 800.0f);
+    ImGui::DestroyContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -5272,6 +5603,8 @@ int main() {
     test_loadout_presets_json_and_edge_cases();
     test_verified_paints_cosmetics_and_pre_swap_ux();
     test_round2_zones_vehicle_bodyguards_and_luau();
+    test_plugin_menu_registry_and_json_bridge();
+    test_ui_scale_persistence_clamping_and_rendering();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

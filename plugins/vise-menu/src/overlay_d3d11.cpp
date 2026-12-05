@@ -626,21 +626,93 @@ HWND find_game_window(HWND overlay_hwnd) noexcept {
     return ctx.best_unowned ? ctx.best_unowned : ctx.best_any;
 }
 
+bool is_running_under_wine() noexcept {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    return ntdll != nullptr && GetProcAddress(ntdll, "wine_get_version") != nullptr;
+}
+
+// Enables Per-Monitor DPI Awareness strictly on the overlay thread (never mutates
+// the game process's global DPI mode) so GetClientRect/ClientToScreen/SetWindowPos
+// operate in physical pixels on high-DPI and mixed-DPI multi-monitor setups.
+void enable_thread_per_monitor_dpi_awareness() noexcept {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) {
+        return;
+    }
+    using SetThreadDpiAwarenessContextFn = DPI_AWARENESS_CONTEXT(WINAPI*)(DPI_AWARENESS_CONTEXT);
+    auto set_ctx = reinterpret_cast<SetThreadDpiAwarenessContextFn>(
+        GetProcAddress(user32, "SetThreadDpiAwarenessContext"));
+    if (!set_ctx) {
+        return;
+    }
+    if (set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == nullptr) {
+        (void)set_ctx(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+    }
+}
+
 bool get_client_screen_rect(HWND hwnd, RECT& out_rect) noexcept {
     RECT client{};
-    if (!GetClientRect(hwnd, &client)) {
-        return false;
+    if (GetClientRect(hwnd, &client)) {
+        POINT tl{client.left, client.top};
+        POINT br{client.right, client.bottom};
+        if (ClientToScreen(hwnd, &tl) && ClientToScreen(hwnd, &br) &&
+            br.x > tl.x && br.y > tl.y) {
+            out_rect.left = tl.x;
+            out_rect.top = tl.y;
+            out_rect.right = br.x;
+            out_rect.bottom = br.y;
+            return true;
+        }
     }
-    POINT tl{client.left, client.top};
-    POINT br{client.right, client.bottom};
-    if (!ClientToScreen(hwnd, &tl) || !ClientToScreen(hwnd, &br)) {
-        return false;
+    // Fallback for borderless Wine/Proton or Gamescope surfaces where ClientToScreen
+    // may return degenerate extents.
+    RECT win_rc{};
+    if (GetWindowRect(hwnd, &win_rc) &&
+        win_rc.right > win_rc.left && win_rc.bottom > win_rc.top) {
+        out_rect = win_rc;
+        return true;
     }
-    out_rect.left = tl.x;
-    out_rect.top = tl.y;
-    out_rect.right = br.x;
-    out_rect.bottom = br.y;
-    return (out_rect.right > out_rect.left) && (out_rect.bottom > out_rect.top);
+    return false;
+}
+
+void clamp_rect_to_target_monitor(HWND target_hwnd, const RECT& target_rect, RECT& io_rect) noexcept {
+    RECT bounds = target_rect;
+    if (HMONITOR mon = MonitorFromWindow(target_hwnd, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(mon, &mi)) {
+            bounds.left = std::max(bounds.left, mi.rcMonitor.left);
+            bounds.top = std::max(bounds.top, mi.rcMonitor.top);
+            bounds.right = std::min(bounds.right, mi.rcMonitor.right);
+            bounds.bottom = std::min(bounds.bottom, mi.rcMonitor.bottom);
+        }
+    }
+    if (bounds.right <= bounds.left + 16 || bounds.bottom <= bounds.top + 16) {
+        bounds = target_rect;
+    }
+    const LONG w = std::max<LONG>(16, std::min<LONG>(io_rect.right - io_rect.left, bounds.right - bounds.left));
+    const LONG h = std::max<LONG>(16, std::min<LONG>(io_rect.bottom - io_rect.top, bounds.bottom - bounds.top));
+    io_rect.left = std::clamp(io_rect.left, bounds.left, std::max(bounds.left, bounds.right - w));
+    io_rect.top = std::clamp(io_rect.top, bounds.top, std::max(bounds.top, bounds.bottom - h));
+    io_rect.right = io_rect.left + w;
+    io_rect.bottom = io_rect.top + h;
+}
+
+// Verifies and enforces mandatory click-through extended window styles so mouse
+// input to the game window is NEVER intercepted.
+void ensure_click_through_styles(HWND hwnd, bool use_noredirection_bitmap) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) {
+        return;
+    }
+    constexpr LONG_PTR kRequiredExStyles =
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    const LONG_PTR cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if ((cur & kRequiredExStyles) != kRequiredExStyles) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, cur | kRequiredExStyles);
+        const BYTE alpha = use_noredirection_bitmap ? 255u : 244u;
+        (void)SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
 }
 
 bool file_exists_ansi(const char* path) noexcept {
@@ -675,6 +747,9 @@ LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             return MA_NOACTIVATE;
         case WM_ERASEBKGND:
             return 1;
+        case WM_DPICHANGED:
+            // Overlay geometry tracks the game window's physical client rect directly.
+            return 0;
         case WM_CLOSE:
             // Defer DestroyWindow until after D3D11/ImGui shutdown in thread_main().
             PostQuitMessage(0);
@@ -843,8 +918,11 @@ struct D3D11State {
         };
 
         // Path 1: Native Windows DirectComposition (per-pixel premultiplied alpha).
+        // Skipped under Wine/Proton where dcomp.dll stubs can yield opaque frames;
+        // Wine/DXVK goes directly to the compact click-through HwndFallback path.
         bool created_swapchain = false;
-        if (SUCCEEDED(hr) && dxgi_factory && dxgi_device) {
+        const bool wine_runtime = is_running_under_wine();
+        if (!wine_runtime && SUCCEEDED(hr) && dxgi_factory && dxgi_device) {
             dcomp_mod = LoadLibraryW(L"dcomp.dll");
             auto dcomp_create = dcomp_mod
                 ? reinterpret_cast<DCompositionCreateDeviceFn>(
@@ -1138,6 +1216,7 @@ void OverlayD3D11::thread_main() {
         return;
     }
 
+    enable_thread_per_monitor_dpi_awareness();
     HINSTANCE hinst = GetModuleHandleW(nullptr);
 
     WNDCLASSEXW wc{};
@@ -1416,6 +1495,7 @@ void OverlayD3D11::thread_main() {
             desired_rect.top = target_y + py;
             desired_rect.right = desired_rect.left + pw;
             desired_rect.bottom = desired_rect.top + ph;
+            clamp_rect_to_target_monitor(target_hwnd, target_rect, desired_rect);
         }
 
         const UINT desired_w = static_cast<UINT>(std::max<LONG>(16, desired_rect.right - desired_rect.left));
@@ -1427,6 +1507,7 @@ void OverlayD3D11::thread_main() {
                                   (desired_rect.bottom != last_overlay_rect.bottom);
 
         if (rect_changed || !overlay_visible) {
+            ensure_click_through_styles(hwnd, d3d.mode == RenderMode::DirectComposition);
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
@@ -1434,7 +1515,7 @@ void OverlayD3D11::thread_main() {
                 desired_rect.top,
                 static_cast<int>(desired_w),
                 static_cast<int>(desired_h),
-                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
             if (!overlay_visible) {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 overlay_visible = true;
