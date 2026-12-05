@@ -1420,6 +1420,11 @@ mark.hl {
   color: var(--text-1);
 }
 
+.ecs-xref-bar {
+  background: rgba(255, 46, 147, 0.07);
+  border-color: rgba(255, 46, 147, 0.28);
+}
+
 .alias-peer-btn {
   font-family: var(--font-mono);
   font-size: 12px;

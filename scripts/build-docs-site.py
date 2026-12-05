@@ -50,6 +50,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 NATIVES_PATH = REPO_ROOT / "profiles" / "natives.1.0.2.1.json"
 PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
 DISCOVERIES_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives.json"
+DISCOVERIES_PASS2_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives-pass2.json"
 ASSETS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "scarlett-1.0.2.1-assets.json"
 ECS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ecs-components-1.0.2.1.json"
 PLAYER_MODS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "player-swap-and-mods-1.0.2.1.json"
@@ -91,8 +92,9 @@ FLAG_NOOP_STUB = 1 << 3        # noop_or_const_stub category
 FLAG_CRASH_HAZARD = 1 << 4     # critical_crash_hazard or overflow/partial/alignment hazard
 FLAG_IMPL_ALIAS = 1 << 5       # Member of an impl_aliases shared-implementation group
 FLAG_BASELINE_CONF = 1 << 6    # Present in baseline_signature_differs_confirmations[]
-FLAG_NEWLY_DISCOVERED = 1 << 7 # Present in docs/re-deep/discovered-unnamed-natives.json
+FLAG_NEWLY_DISCOVERED = 1 << 7 # Present in discovered-unnamed-natives.json (Pass 1 or Pass 2)
 FLAG_DEEP_RE_NOTE = 1 << 8     # Enriched with Wave-3/4 deep disassembly ABI notes/hazards
+FLAG_ECS_TOUCH = 1 << 9        # Touches one or more fixed-domain or global polymorphic ECS components
 
 CRASH_HAZARD_CATEGORIES = {
     "multi_cell_struct_return",
@@ -551,11 +553,39 @@ def build_deep_re_notes_map(
     return out
 
 
+def build_ecs_native_map(ecs_re_doc: dict[str, Any] | None) -> dict[str, list[str]]:
+    if not ecs_re_doc:
+        return {}
+    by_hash: dict[str, set[str]] = {}
+    for domain_obj in ecs_re_doc.get("domains", {}).values():
+        if not isinstance(domain_obj, dict):
+            continue
+        for tag, comp in domain_obj.get("components", {}).items():
+            if not isinstance(comp, dict):
+                continue
+            comp_tag = str(comp.get("tag") or tag)
+            for nat in comp.get("natives", []):
+                h_raw = nat.get("hash") if isinstance(nat, dict) else None
+                if h_raw:
+                    by_hash.setdefault(normalize_hex(str(h_raw)), set()).add(comp_tag)
+    for tag, comp in ecs_re_doc.get("polymorphic_components", {}).items():
+        if not isinstance(comp, dict):
+            continue
+        comp_tag = str(comp.get("tag") or tag)
+        for nat in comp.get("natives", []):
+            h_raw = nat.get("hash") if isinstance(nat, dict) else None
+            if h_raw:
+                by_hash.setdefault(normalize_hex(str(h_raw)), set()).add(comp_tag)
+    return {h: sorted(tags) for h, tags in by_hash.items()}
+
+
 def build_index_payload(
     natives_doc: dict[str, Any],
     patches_doc: dict[str, Any],
     discoveries_doc: dict[str, Any],
     deep_re_notes: dict[str, dict[str, Any]] | None = None,
+    discoveries_pass2_doc: dict[str, Any] | None = None,
+    ecs_re_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_natives = natives_doc.get("natives", [])
     if not isinstance(raw_natives, list) or not raw_natives:
@@ -570,16 +600,33 @@ def build_index_payload(
     for entry in patches_doc.get("baseline_signature_differs_confirmations", []):
         baseline_by_hash[normalize_hex(entry["hash"])] = entry
 
-    # Index binary-proven unnamed native discoveries by normalized 64-bit hash
+    # Index binary-proven unnamed native discoveries (Pass 1 + Pass 2) by normalized 64-bit hash
     proof_channels: list[str] = list(PROOF_CHANNEL_ORDER)
-    discoveries_by_hash: dict[str, dict[str, Any]] = {}
+    discoveries_by_hash: dict[str, tuple[int, dict[str, Any]]] = {}
     for entry in discoveries_doc.get("discoveries", []):
         h = normalize_hex(entry["hash"])
-        discoveries_by_hash[h] = entry
+        discoveries_by_hash[h] = (1, entry)
         for ch in entry.get("proof_channels", []):
             if ch not in proof_channels:
                 proof_channels.append(ch)
+    if discoveries_pass2_doc:
+        for entry in discoveries_pass2_doc.get("discoveries", []):
+            h = normalize_hex(entry["hash"])
+            if h in discoveries_by_hash:
+                raise ValueError(f"Duplicate discovery hash across Pass 1 and Pass 2: {h}")
+            discoveries_by_hash[h] = (2, entry)
+            for ch in entry.get("proof_channels", []):
+                if ch not in proof_channels:
+                    proof_channels.append(ch)
     proof_channel_idx = {ch: idx for idx, ch in enumerate(proof_channels)}
+
+    # Index ECS component cross-references for all touching natives
+    ecs_by_hash = build_ecs_native_map(ecs_re_doc)
+    ecs_tag_set: set[str] = set()
+    for tags in ecs_by_hash.values():
+        ecs_tag_set.update(tags)
+    ecs_tag_list = sorted(ecs_tag_set)
+    ecs_tag_idx = {tag: idx for idx, tag in enumerate(ecs_tag_list)}
 
     # Index shared implementation alias groups by hash
     alias_by_hash: dict[str, dict[str, Any]] = {}
@@ -627,12 +674,16 @@ def build_index_payload(
     any_upgrades = 0
     crash_hazards = 0
     critical_crash = 0
+    high_abi_mismatch = 0
     noops = 0
     discovered_total = 0
+    discovered_pass1 = 0
+    discovered_pass2 = 0
     discovered_high = 0
     discovered_medium = 0
     discovered_contradictions = 0
     deep_re_audited = 0
+    ecs_linked_natives = 0
     deep_re_map = deep_re_notes or {}
 
     compact_natives: list[dict[str, Any]] = []
@@ -663,7 +714,8 @@ def build_index_payload(
         patch = patches_by_hash.get(h_norm)
         baseline = baseline_by_hash.get(h_norm)
         alias = alias_by_hash.get(h_norm)
-        disc = discoveries_by_hash.get(h_norm)
+        disc_pair = discoveries_by_hash.get(h_norm)
+        ecs_tags_for_native = ecs_by_hash.get(h_norm)
 
         entry_obj: dict[str, Any] = {
             "i": ni,
@@ -692,6 +744,8 @@ def build_index_payload(
 
             if sev == "critical_crash_hazard":
                 critical_crash += 1
+            elif sev == "high_abi_mismatch":
+                high_abi_mismatch += 1
 
             if sev == "critical_crash_hazard" or (set(cats) & CRASH_HAZARD_CATEGORIES):
                 flags |= FLAG_CRASH_HAZARD
@@ -735,9 +789,14 @@ def build_index_payload(
             flags |= FLAG_IMPL_ALIAS
             entry_obj["a"] = alias
 
-        if disc is not None:
+        if disc_pair is not None:
+            disc_pass, disc = disc_pair
             flags |= FLAG_NEWLY_DISCOVERED
             discovered_total += 1
+            if disc_pass == 2:
+                discovered_pass2 += 1
+            else:
+                discovered_pass1 += 1
             ns_stat["d"] += 1
             conf = str(disc.get("confidence", "MEDIUM")).upper()
             if conf == "HIGH":
@@ -755,6 +814,7 @@ def build_index_payload(
                 "p": proposed,
                 "c": conf,
                 "v": "contradicts" if is_contradict else "confirmed",
+                "ps": disc_pass,
                 "ch": [proof_channel_idx[ch] for ch in disc.get("proof_channels", [])],
             }
             if disc.get("original_handlers_name"):
@@ -814,6 +874,11 @@ def build_index_payload(
                 w_compact["ir"] = deep_note["ir"]
             entry_obj["w"] = w_compact
 
+        if ecs_tags_for_native:
+            flags |= FLAG_ECS_TOUCH
+            ecs_linked_natives += 1
+            entry_obj["ec"] = [ecs_tag_idx[t] for t in ecs_tags_for_native]
+
         entry_obj["f"] = flags
         compact_natives.append(entry_obj)
 
@@ -841,20 +906,25 @@ def build_index_payload(
             "any_upgrades": any_upgrades,
             "crash_hazards": crash_hazards,
             "critical_crash": critical_crash,
+            "high_abi_mismatch": high_abi_mismatch,
             "noops": noops,
             "impl_alias_groups": summary.get("impl_alias_groups", 0),
             "impl_alias_natives": summary.get("impl_alias_natives", 0),
             "signature_differs_resolved": summary.get("upstream_signature_differs_resolved", 0),
             "baseline_confirmations": summary.get("baseline_signature_differs_confirmations", 0),
             "discovered_total": discovered_total,
+            "discovered_pass1": discovered_pass1,
+            "discovered_pass2": discovered_pass2,
             "discovered_high": discovered_high,
             "discovered_medium": discovered_medium,
             "discovered_contradictions": discovered_contradictions,
             "deep_re_audited": deep_re_audited,
+            "ecs_linked_natives": ecs_linked_natives,
         },
         "severities": SEVERITY_ORDER,
         "categories": category_list,
         "proof_channels": proof_channels,
+        "ecs_tags": ecs_tag_list,
         "namespaces": ns_stats,
         "natives": compact_natives,
     }
@@ -3169,7 +3239,8 @@ def run_build(check_only: bool) -> int:
     required_inputs = [
         ("native catalog", NATIVES_PATH),
         ("ABI patches catalog", PATCHES_PATH),
-        ("unnamed native discoveries", DISCOVERIES_PATH),
+        ("unnamed native discoveries (Pass 1)", DISCOVERIES_PATH),
+        ("unnamed native discoveries (Pass 2)", DISCOVERIES_PASS2_PATH),
         ("Scarlett RE assets catalog", ASSETS_RE_PATH),
         ("ECS components catalog", ECS_RE_PATH),
         ("player swap & vehicle mods catalog", PLAYER_MODS_RE_PATH),
@@ -3194,6 +3265,7 @@ def run_build(check_only: bool) -> int:
     natives_doc = json.loads(NATIVES_PATH.read_text(encoding="utf-8"))
     patches_doc = json.loads(PATCHES_PATH.read_text(encoding="utf-8"))
     discoveries_doc = json.loads(DISCOVERIES_PATH.read_text(encoding="utf-8"))
+    discoveries_pass2_doc = json.loads(DISCOVERIES_PASS2_PATH.read_text(encoding="utf-8"))
     assets_re_doc = json.loads(ASSETS_RE_PATH.read_text(encoding="utf-8"))
     ecs_re_doc = json.loads(ECS_RE_PATH.read_text(encoding="utf-8"))
     player_mods_doc = json.loads(PLAYER_MODS_RE_PATH.read_text(encoding="utf-8"))
@@ -3222,7 +3294,12 @@ def run_build(check_only: bool) -> int:
         ped_spawning_doc,
     )
     natives_payload = build_index_payload(
-        natives_doc, patches_doc, discoveries_doc, deep_re_notes
+        natives_doc,
+        patches_doc,
+        discoveries_doc,
+        deep_re_notes,
+        discoveries_pass2_doc=discoveries_pass2_doc,
+        ecs_re_doc=ecs_re_doc,
     )
     assets_payload = build_assets_payload(assets_re_doc, trainer_cpp_text, landmarks_hpp_text)
     ecs_payload = build_ecs_payload(ecs_re_doc)
