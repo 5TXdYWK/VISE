@@ -1428,6 +1428,280 @@ bool showcases_smoke()
         host.core.set_native_registry(nullptr);
     }
 
+    // Part E: chaos_sandbox.luau offline + mock 1.0.2.1 runtime tests (Ghost Town 0x,
+    //         Leonida Rush Hour 3x cap + density, 4-cell Clear Area, vise.timer.every waves).
+    {
+        std::string chaos_src;
+        CHECK(read_file_text(examples_dir / "chaos_sandbox.luau", chaos_src));
+
+        TempDir chaos_dir("showcases-chaos");
+        CHECK(!chaos_dir.path.empty());
+        CHECK(chaos_dir.write("chaos_sandbox.luau", chaos_src));
+
+        // E.1: Offline mode (no natives) — loads cleanly and showcases vise.joaat + vise.mm3_64.
+        {
+            Host host;
+            CHECK(host.start());
+            CHECK(host.watch(chaos_dir.path) == VISE_OK);
+            CHECK(host.core.dispatch(0.0) == VISE_OK);
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+            CHECK(host.core.dispatch(0.016) == VISE_OK);
+            CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+                  host.logs.timer_failures == 0 && host.logs.event_failures == 0);
+            bool saw_offline = false;
+            for (const auto& line : host.logs.infos) {
+                if (line.find("chaos_sandbox: offline mode") != std::string::npos &&
+                    line.find("0xB677829F") != std::string::npos &&
+                    line.find("0x4892BE1F9E76DE37") != std::string::npos) {
+                    saw_offline = true;
+                }
+            }
+            CHECK(saw_offline);
+            host.plugin.stop();
+        }
+
+        // E.2: Mock 1.0.2.1 runtime with observer script for events & fast timer interval.
+        CHECK(chaos_dir.write("z_chaos_observer.luau", R"(
+            local want_fast_interval = false
+            vise.events.on("chaos_sandbox:wave", function(p)
+                assert(type(p) == "table")
+                vise.log(string.format(
+                    "chaos_obs_wave:%d:%s:0x%08X:%d:%s:%s:%s",
+                    math.floor(p.wave_count),
+                    tostring(p.name),
+                    math.floor(p.weather_hash),
+                    math.floor(p.beaufort),
+                    tostring(p.model_name),
+                    tostring(p.model_hash64),
+                    tostring(p.model_valid)
+                ))
+            end)
+            vise.events.on("chaos_sandbox:cleared", function(p)
+                assert(type(p) == "table")
+                vise.log(string.format("chaos_obs_clear:%d:%.0f", math.floor(p.clear_count), p.radius))
+            end)
+            vise.on_tick(function()
+                if want_fast_interval then
+                    want_fast_interval = false
+                    vise.events.emit("chaos_sandbox:set_interval", 50)
+                end
+            end)
+            vise.ui.on_menu(function()
+                vise.ui.window("ChaosObserver", function()
+                    if vise.ui.button("Set Fast Wave Interval") then
+                        want_fast_interval = true
+                    end
+                end)
+            end)
+        )"));
+
+        struct MockChaosState {
+            float last_veh_cap = -1.0f;
+            float last_veh_mult = -1.0f;
+            float last_road_mult = -1.0f;
+            float last_ped_mult = -1.0f;
+            float last_scen_mult = -1.0f;
+            float last_wander_mult = -1.0f;
+            bool clear_veh_pop_called = false;
+            bool clear_ped_pop_called = false;
+            bool fill_veh_pop_called = false;
+            bool fill_ped_pop_called = false;
+            bool clear_area_called = false;
+            uint32_t clear_area_args = 0u;
+            float clear_area_radius = 0.0f;
+            uint64_t clear_area_mask = 999u;
+            uint32_t last_weather_hash = 0u;
+            int32_t last_beaufort = -99;
+            int lightning_count = 0;
+            uint64_t last_model_probe = 0u;
+        };
+
+        auto mock_veh_cap = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_veh_cap = ctx.arg_f32(0u);
+            return VISE_OK;
+        };
+        auto mock_veh_mult = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_veh_mult = ctx.arg_f32(0u);
+            return VISE_OK;
+        };
+        auto mock_road_mult = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_road_mult = ctx.arg_f32(0u);
+            return VISE_OK;
+        };
+        auto mock_ped_mult = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_ped_mult = ctx.arg_f32(0u);
+            return VISE_OK;
+        };
+        auto mock_scen_mult = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_scen_mult = ctx.arg_f32(0u);
+            return VISE_OK;
+        };
+        auto mock_wander_mult = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_wander_mult = ctx.arg_f32(0u);
+            return VISE_OK;
+        };
+        auto mock_clear_veh_pop = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->clear_veh_pop_called = true;
+            return VISE_OK;
+        };
+        auto mock_clear_ped_pop = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->clear_ped_pop_called = true;
+            return VISE_OK;
+        };
+        auto mock_fill_veh_pop = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->fill_veh_pop_called = true;
+            return VISE_OK;
+        };
+        auto mock_fill_ped_pop = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->fill_ped_pop_called = true;
+            return VISE_OK;
+        };
+        auto mock_clear_area = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& cs = *static_cast<MockChaosState*>(u);
+            cs.clear_area_called = true;
+            cs.clear_area_args = ctx.arg_count;
+            cs.clear_area_radius = ctx.arg_f32(2u);
+            cs.clear_area_mask = ctx.arg_u64(3u);
+            return VISE_OK;
+        };
+        auto mock_weather_type = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_weather_hash = static_cast<uint32_t>(ctx.arg_u64(0u));
+            return VISE_OK;
+        };
+        auto mock_chaos_beaufort = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_beaufort = ctx.arg_i32(0u);
+            return VISE_OK;
+        };
+        auto mock_lightning = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            ++static_cast<MockChaosState*>(u)->lightning_count;
+            return VISE_OK;
+        };
+        auto mock_is_model_valid = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            static_cast<MockChaosState*>(u)->last_model_probe = ctx.arg_u64(0u);
+            ctx.set_return_u64(1u, 0u);
+            return VISE_OK;
+        };
+
+        MockChaosState cs{};
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x6471F11FF69D8A77ULL, mock_ped_id, &cs, "PLAYER::PLAYER_PED_ID") == VISE_OK);
+        CHECK(reg.register_native(0x6C660BB25792A0F9ULL, mock_coords, &cs, "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
+        CHECK(reg.register_native(0x5500241FDEFFE663ULL, mock_veh_cap, &cs, "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP") == VISE_OK);
+        CHECK(reg.register_native(0x03D84ECC9F9C8B14ULL, mock_veh_mult, &cs, "VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME") == VISE_OK);
+        CHECK(reg.register_native(0x48E24B3273B0167DULL, mock_road_mult, &cs, "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME") == VISE_OK);
+        CHECK(reg.register_native(0xDDC1721536129101ULL, mock_clear_veh_pop, &cs, "VEHICLE::_CLEAR_AMBIENT_VEHICLE_POPULATION") == VISE_OK);
+        CHECK(reg.register_native(0xCFD94ED0E00FF24BULL, mock_fill_veh_pop, &cs, "VEHICLE::INSTANTLY_FILL_VEHICLE_POPULATION") == VISE_OK);
+        CHECK(reg.register_native(0x20E10293D13ADD21ULL, mock_ped_mult, &cs, "PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME") == VISE_OK);
+        CHECK(reg.register_native(0x5E3FC76785AA9EBCULL, mock_scen_mult, &cs, "PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME") == VISE_OK);
+        CHECK(reg.register_native(0x1DF591DA54F2AAC0ULL, mock_wander_mult, &cs, "PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME") == VISE_OK);
+        CHECK(reg.register_native(0x61911F28A157AEF7ULL, mock_clear_ped_pop, &cs, "PED::_CLEAR_ALL_PED_POPULATION") == VISE_OK);
+        CHECK(reg.register_native(0xF06B837EB8A6338CULL, mock_fill_ped_pop, &cs, "PED::INSTANTLY_FILL_PED_POPULATION") == VISE_OK);
+        CHECK(reg.register_native(0x15882A4EC477D569ULL, mock_clear_area, &cs, "MISC::CLEAR_AREA") == VISE_OK);
+        CHECK(reg.register_native(0x01F6A4A5A6E8B0E5ULL, mock_weather_type, &cs, "MISC::SET_WEATHER_TYPE") == VISE_OK);
+        CHECK(reg.register_native(0x9001C33C7F5C670EULL, mock_noop, &cs, "MISC::CLEAR_OVERRIDE_WEATHER") == VISE_OK);
+        CHECK(reg.register_native(0xECE1B51627A201A3ULL, mock_noop, &cs, "MISC::CLEAR_WEATHER_TYPE_PERSIST") == VISE_OK);
+        CHECK(reg.register_native(0x247EEB5028B53208ULL, mock_noop, &cs, "MISC::_SET_WEATHER_TYPE_FROZEN") == VISE_OK);
+        CHECK(reg.register_native(0x23FB56602FF3D27DULL, mock_noop, &cs, "MISC::SET_WIND_SPEED") == VISE_OK);
+        CHECK(reg.register_native(0xAEF05F7FC9624A4DULL, mock_lightning, &cs, "MISC::FORCE_LIGHTNING_FLASH") == VISE_OK);
+        CHECK(reg.register_native(0x077EC09603F21411ULL, mock_chaos_beaufort, &cs, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE") == VISE_OK);
+        CHECK(reg.register_native(0xF848F103C6D37271ULL, mock_is_model_valid, &cs, "STREAMING::IS_MODEL_VALID") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        SimpleUiBridge ui;
+        const auto bridge = ui.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+        CHECK(host.watch(chaos_dir.path) == VISE_OK);
+
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+
+        auto has_chaos_log = [&](std::string_view needle) {
+            for (const auto& line : host.logs.infos) {
+                if (line.find(needle) != std::string::npos)
+                    return true;
+            }
+            return false;
+        };
+
+        // 1. Toggle Ghost Town Mode (0x) -> zeroes cap & all 5 per-frame density setters!
+        ui.click_label = "Ghost Town Mode (0x) [NUM4]";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(cs.clear_veh_pop_called && cs.clear_ped_pop_called);
+        CHECK(std::fabs(cs.last_veh_cap - 0.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_veh_mult - 0.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_road_mult - 0.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_ped_mult - 0.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_scen_mult - 0.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_wander_mult - 0.0f) < 0.001f);
+
+        // 2. Toggle Leonida Rush Hour (3x Chaos) -> raises persistent cap to 3.0f & sets 3.0f!
+        ui.click_label = "Leonida Rush Hour (3x Chaos) [NUM7]";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(cs.fill_veh_pop_called && cs.fill_ped_pop_called);
+        CHECK(std::fabs(cs.last_veh_cap - 3.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_veh_mult - 3.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_road_mult - 3.0f) < 0.001f);
+        CHECK(std::fabs(cs.last_ped_mult - 3.0f) < 0.001f);
+
+        // 3. Clear Area (100m) -> exact 4-cell MISC::CLEAR_AREA!
+        ui.click_label = "Clear Area (100m) [DEL]";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(cs.clear_area_called);
+        CHECK(cs.clear_area_args == 4u);
+        CHECK(std::fabs(cs.clear_area_radius - 100.0f) < 0.01f);
+        CHECK(cs.clear_area_mask == 0u);
+        CHECK(has_chaos_log("chaos_obs_clear:1:100"));
+
+        // 4. Timed Chaos Events via vise.timer.every -> fires hurricane & rain waves with joaat + mm3_64!
+        ui.click_label = "Set Fast Wave Interval";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+
+        ui.click_label = "Start Timed Chaos Events [*]";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK); // Starts 50ms vise.timer.every
+        CHECK(host.core.dispatch(0.060) == VISE_OK); // Wave #1: Hurricane Surge (THUNDER, B12, rhino)
+        CHECK(cs.last_weather_hash == 0xB677829Fu);
+        CHECK(cs.last_beaufort == 12);
+        CHECK(cs.lightning_count == 1);
+        CHECK(cs.last_model_probe == 0x833F7939ECB6A4E3ULL);
+        CHECK(has_chaos_log("chaos_obs_wave:1:Hurricane Surge:0xB677829F:12:rhino:0x833F7939ECB6A4E3:true"));
+
+        CHECK(host.core.dispatch(0.060) == VISE_OK); // Wave #2: Tropical Downpour (RAIN, B8, alligator)
+        CHECK(cs.last_weather_hash == 0x54A69840u);
+        CHECK(cs.last_beaufort == 8);
+        CHECK(cs.last_model_probe == 0xE16499EB1B7A6734ULL);
+        CHECK(has_chaos_log("chaos_obs_wave:2:Tropical Downpour:0x54A69840:8:a_c_alligator_01:0xE16499EB1B7A6734:true"));
+
+        // 5. Restore Normal -> resets cap to 1.0f, Beaufort to -1, cancels timer, persists JSON!
+        ui.click_label = "Restore Normal [/]";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(std::fabs(cs.last_veh_cap - 1.0f) < 0.001f);
+        CHECK(cs.last_beaufort == -1);
+
+        // Verify cancelled timer never fires a 3rd wave.
+        CHECK(host.core.dispatch(0.200) == VISE_OK);
+        CHECK(!has_chaos_log("chaos_obs_wave:3:"));
+        CHECK(std::filesystem::is_regular_file(chaos_dir.path / ".data" / "chaos_sandbox.json"));
+
+        ui.click_label.clear();
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.ui_failures == 0 && host.logs.event_failures == 0 &&
+              host.logs.timer_failures == 0);
+
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
     return true;
 }
 

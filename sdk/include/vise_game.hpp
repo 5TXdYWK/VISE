@@ -55,6 +55,15 @@
  *    GET_PED_CONFIG_FLAG (3rd GTA V arg removed), 163-entry eCombatAttributes
  *    (0..162, kUseInfiniteClips = 107 / 0x6B), and SET_PED_CAN_RAGDOLL +
  *    SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT (inverted CPedECS_C40 flag 194).
+ *  - Wave 8 verified 1.0.2.1 Ped Spawning, Groups, Relationships & Population:
+ *    PCF_NeverLeavesGroup = 222 (replaces removed SET_PED_NEVER_LEAVES_GROUP),
+ *    re-indexed eAcquaintanceType (0=NONE, 1=RESPECT, 2=LIKE, 3=IGNORE,
+ *    4=DISLIKE, 5=HATE), 16B CPedGroup handles via PED::GET_PED_GROUP_INDEX
+ *    (avoiding PLAYER::GET_PLAYER_GROUP i32 trap), 5-cell SET_PED_AS_GROUP_LEADER
+ *    (+0x20 BOOL bForceReplaceLeader), u32 JOAAT32 ADD_RELATIONSHIP_GROUP,
+ *    16B-aligned DELETE_PED, vise::game::Population with persistent vehicle
+ *    density cap (_SET_VEHICLE_DENSITY_MULTIPLIER_CAP for >1x Chaos Traffic),
+ *    vminss-clamped [0..1] scenario ped density, and 4-cell MISC::CLEAR_AREA.
  */
 
 #include "vise.hpp"
@@ -1204,18 +1213,36 @@ struct PedConfigFlag {
     static constexpr int32_t kMaxFlag = 1115; /* 0x45B (cmp edx, 0x45B; ja ret) */
     static constexpr int32_t kCount   = 1116;
 
-    static constexpr int32_t kDisableExitThroughWindscreen    = 6;   /* 0x006 PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON */
-    static constexpr int32_t kPreventAutoShuffleToDriversSeat = 51;  /* 0x033 PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V) */
-    static constexpr int32_t kDisableExplosionReactions       = 59;  /* 0x03B PCF_DisableExplosionReactions (0x88B9AC1C, was 208 in GTA V) */
-    static constexpr int32_t kNoCriticalHits                  = 209; /* 0x0D1 PCF_NoCriticalHits (0xC897B948, replaces SET_PED_SUFFERS_CRITICAL_HITS) */
-    static constexpr int32_t kDrownsInWater                   = 211; /* 0x0D3 PCF_DrownsInWater (0xBFDE5149, false = never drown) */
-    static constexpr int32_t kInfiniteStamina                 = 540; /* 0x21C PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina) */
-    static constexpr int32_t kDisablePlayerLockon             = 724; /* 0x2D4 PCF_DisablePlayerLockon (0x36556A69) */
+    static constexpr int32_t kDisableExitThroughWindscreen       = 6;   /* 0x006 PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON */
+    static constexpr int32_t kKeepRelationshipGroupAfterCleanUp  = 31;  /* 0x01F PCF_KeepRelationshipGroupAfterCleanUp (0x96C9C30F) */
+    static constexpr int32_t kPreventAutoShuffleToDriversSeat    = 51;  /* 0x033 PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V) */
+    static constexpr int32_t kDisableExplosionReactions          = 59;  /* 0x03B PCF_DisableExplosionReactions (0x88B9AC1C, was 208 in GTA V) */
+    static constexpr int32_t kNoCriticalHits                     = 209; /* 0x0D1 PCF_NoCriticalHits (0xC897B948, replaces SET_PED_SUFFERS_CRITICAL_HITS) */
+    static constexpr int32_t kDrownsInWater                      = 211; /* 0x0D3 PCF_DrownsInWater (0xBFDE5149, false = never drown) */
+    static constexpr int32_t kNeverLeavesGroup                   = 222; /* 0x0DE PCF_NeverLeavesGroup (0xB0EEFEF6, replaces removed SET_PED_NEVER_LEAVES_GROUP) */
+    static constexpr int32_t kInfiniteStamina                    = 540; /* 0x21C PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina) */
+    static constexpr int32_t kDisablePlayerLockon                = 724; /* 0x2D4 PCF_DisablePlayerLockon (0x36556A69) */
 
     [[nodiscard]] static constexpr bool is_valid(int32_t flag_id) noexcept
     {
         return flag_id >= kMinFlag && flag_id <= kMaxFlag;
     }
+};
+
+/* Binary-verified GTA VI 1.0.2.1 eAcquaintanceType (0x8F0F2387 @ .data:0x06D2FAC8,
+ * 6 entries 0..5).
+ *
+ * CRITICAL 1.0.2.1 RE-INDEXING NOTE:
+ *  - 0 is ACQUAINTANCE_TYPE_PED_NONE (NOT Companion as in GTA V!). Passing 0 resets
+ *    the relationship (replaces removed PED::CLEAR_RELATIONSHIP_BETWEEN_GROUPS).
+ *  - Use AcquaintanceType::Respect (1) for allied bodyguards / companions. */
+enum class AcquaintanceType : int32_t {
+    None    = 0, /* 0x074830EB ACQUAINTANCE_TYPE_PED_NONE */
+    Respect = 1, /* 0xAE622812 ACQUAINTANCE_TYPE_PED_RESPECT */
+    Like    = 2, /* 0x25A5CDF1 ACQUAINTANCE_TYPE_PED_LIKE */
+    Ignore  = 3, /* 0x99A22764 ACQUAINTANCE_TYPE_PED_IGNORE */
+    Dislike = 4, /* 0xABB21696 ACQUAINTANCE_TYPE_PED_DISLIKE */
+    Hate    = 5, /* 0x3DA3EF61 ACQUAINTANCE_TYPE_PED_HATE */
 };
 
 /* Binary-verified GTA VI 1.0.2.1 eCombatAttributes (0x11286914 @ .data:0x06DF58F0,
@@ -1255,6 +1282,14 @@ public:
     using Entity::Entity;
 
     static constexpr int32_t kArmourZoneCount = 6;
+
+    /* Binary-verified 1.0.2.1 JOAAT32 relationship group hashes (game_scarlett_master.exe). */
+    static constexpr uint32_t kRelNoRelationship = 0x252FF97Du; /* Immutable sentinel rejected by SET_RELATIONSHIP_BETWEEN_GROUPS */
+    static constexpr uint32_t kRelPlayer         = 0x6F0783F5u; /* joaat32("PLAYER") */
+    static constexpr uint32_t kRelCop            = 0xA49E591Cu; /* joaat32("COP") */
+    static constexpr uint32_t kRelMilitary       = 0xAD7B8C13u; /* joaat32("MILITARY") */
+    static constexpr uint32_t kRelLaw            = 0x11CA4541u; /* joaat32("LAW") */
+    static constexpr uint32_t kRelCompanion      = 0x880E50D5u; /* joaat32("COMPANION") */
 
     /* Sets armour on one of the 6 body-part zones (0..5) via
      * PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (0xD4074D363491668F, 5 cells). */
@@ -1465,6 +1500,166 @@ public:
     static bool set_never_drown(NativeInvoker inv, vise::NativeHandle ped, bool enabled) noexcept
     {
         return Ped(inv, ped).set_never_drown(enabled);
+    }
+
+    /* Never-leaves-group toggle via PCF_NeverLeavesGroup (flag 222; replaces removed
+     * PED::SET_PED_NEVER_LEAVES_GROUP). */
+    bool set_never_leaves_group(bool enabled) const noexcept
+    {
+        return set_config_flag(PedConfigFlag::kNeverLeavesGroup, enabled);
+    }
+
+    static bool set_never_leaves_group(NativeInvoker inv, vise::NativeHandle ped,
+                                       bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_never_leaves_group(enabled);
+    }
+
+    /* Queries the ped's 16-byte CPedGroup scrGuid via PED::GET_PED_GROUP_INDEX
+     * (0x4B18598A0E9D1ECC). NEVER use PLAYER::GET_PLAYER_GROUP (returns an i32
+     * interaction-option group, NOT a CPedGroup!). */
+    [[nodiscard]] vise::NativeHandle get_ped_group_index() const noexcept
+    {
+        if (!valid())
+            return {};
+        return inv_.call<vise::NativeHandle>(vise::natives::PED::GET_PED_GROUP_INDEX, handle_);
+    }
+
+    [[nodiscard]] vise::NativeHandle get_ped_group_index(vise::NativeHandle ped) const noexcept
+    {
+        if (!ped.valid())
+            return {};
+        return inv_.call<vise::NativeHandle>(vise::natives::PED::GET_PED_GROUP_INDEX, ped);
+    }
+
+    [[nodiscard]] static vise::NativeHandle get_ped_group_index(NativeInvoker inv,
+                                                                vise::NativeHandle ped) noexcept
+    {
+        return Ped(inv, ped).get_ped_group_index();
+    }
+
+    /* Exact 5-cell ABI for PED::SET_PED_AS_GROUP_LEADER (0xAB9A0431D587E69F):
+     *   +0x00..+0x0F Ped (16B)
+     *   +0x10..+0x1F PedGroup (16B)
+     *   +0x20        BOOL bForceReplaceLeader (new mandatory 3rd arg in 1.0.2.1!). */
+    bool set_as_group_leader(vise::NativeHandle group) const noexcept
+    {
+        return set_as_group_leader(handle_, group, true);
+    }
+
+    bool set_as_group_leader(vise::NativeHandle ped, vise::NativeHandle group,
+                             bool force_replace = true) const noexcept
+    {
+        if (!ped.valid() || !group.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_AS_GROUP_LEADER,
+                                ped, group, force_replace);
+    }
+
+    static bool set_as_group_leader(NativeInvoker inv, vise::NativeHandle ped,
+                                    vise::NativeHandle group,
+                                    bool force_replace = true) noexcept
+    {
+        return Ped(inv, ped).set_as_group_leader(ped, group, force_replace);
+    }
+
+    /* Exact 4-cell ABI for PED::SET_PED_AS_GROUP_MEMBER (0x9A24CE4A60CB7F01):
+     *   +0x00..+0x0F Ped (16B), +0x10..+0x1F PedGroup (16B; up to 19 members in 1.0.2.1). */
+    bool set_as_group_member(vise::NativeHandle group) const noexcept
+    {
+        return set_as_group_member(handle_, group);
+    }
+
+    bool set_as_group_member(vise::NativeHandle ped, vise::NativeHandle group) const noexcept
+    {
+        if (!ped.valid() || !group.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_AS_GROUP_MEMBER, ped, group);
+    }
+
+    static bool set_as_group_member(NativeInvoker inv, vise::NativeHandle ped,
+                                    vise::NativeHandle group) noexcept
+    {
+        return Ped(inv, ped).set_as_group_member(ped, group);
+    }
+
+    /* Registers a script-owned relationship group via PED::ADD_RELATIONSHIP_GROUP
+     * (0xD6A6DBC9C781CF9A, 2 cells: +0x00 u32 groupHash32 [JOAAT32, NOT const char*!],
+     * +0x08 u32* outGroupHash32 -> BOOL). */
+    bool add_relationship_group(uint32_t group_hash, uint32_t* out_hash = nullptr) const noexcept
+    {
+        if (group_hash == 0u)
+            return false;
+        uint32_t local_out = 0u;
+        uint32_t* target = out_hash ? out_hash : &local_out;
+        return inv_.call<bool>(vise::natives::PED::ADD_RELATIONSHIP_GROUP, group_hash, target);
+    }
+
+    bool add_relationship_group(std::string_view group_name,
+                                uint32_t* out_hash = nullptr) const noexcept
+    {
+        return add_relationship_group(joaat32(group_name), out_hash);
+    }
+
+    static bool add_relationship_group(NativeInvoker inv, uint32_t group_hash,
+                                       uint32_t* out_hash = nullptr) noexcept
+    {
+        return Ped(inv, {}).add_relationship_group(group_hash, out_hash);
+    }
+
+    /* Exact 3-cell ABI for PED::SET_RELATIONSHIP_BETWEEN_GROUPS (0xC8A5C85240DA1476):
+     *   +0x00 i32 eAcquaintanceType (0..5; 0=NONE, 1=RESPECT, 2=LIKE, 3=IGNORE, 4=DISLIKE, 5=HATE)
+     *   +0x08 u32 group1_hash (JOAAT32)
+     *   +0x10 u32 group2_hash (JOAAT32).
+     * Rejects invalid acquaintance values (> 5 or < 0), 0 hashes, and kRelNoRelationship. */
+    bool set_relationship_between_groups(AcquaintanceType type, uint32_t group1_hash,
+                                         uint32_t group2_hash) const noexcept
+    {
+        const auto rel = static_cast<int32_t>(type);
+        if (rel < static_cast<int32_t>(AcquaintanceType::None) ||
+            rel > static_cast<int32_t>(AcquaintanceType::Hate)) {
+            return false;
+        }
+        if (group1_hash == 0u || group2_hash == 0u ||
+            group1_hash == kRelNoRelationship || group2_hash == kRelNoRelationship) {
+            return false;
+        }
+        return inv_.invoke_void(vise::natives::PED::SET_RELATIONSHIP_BETWEEN_GROUPS,
+                                rel, group1_hash, group2_hash);
+    }
+
+    static bool set_relationship_between_groups(NativeInvoker inv, AcquaintanceType type,
+                                                uint32_t group1_hash,
+                                                uint32_t group2_hash) noexcept
+    {
+        return Ped(inv, {}).set_relationship_between_groups(type, group1_hash, group2_hash);
+    }
+
+    /* Safely invokes PED::DELETE_PED (0x066C9A3A33F10EBF) with a 16-byte aligned 16B
+     * NativeHandle buffer (matching `vmovups xmmword ptr [rsi], xmm0` @ 0x01A23369 which
+     * zeroes all 16 bytes) and writes the zeroed handle back to ped. Set
+     * claim_mission_entity = true to first claim script ownership via
+     * ENTITY::SET_ENTITY_AS_MISSION_ENTITY for ambient/foreign-script peds. */
+    bool delete_ped(vise::NativeHandle& ped, bool claim_mission_entity = false) const noexcept
+    {
+        static_assert(sizeof(vise::NativeHandle) == 16u,
+                      "PED::DELETE_PED requires a 16-byte handle buffer");
+        if (!ped.valid())
+            return false;
+        alignas(16) vise::NativeHandle aligned_handle = ped;
+        if (claim_mission_entity) {
+            (void)inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_AS_MISSION_ENTITY,
+                                   aligned_handle, true, true);
+        }
+        const bool ok = inv_.invoke_void(vise::natives::PED::DELETE_PED, &aligned_handle);
+        ped = aligned_handle;
+        return ok;
+    }
+
+    static bool delete_ped(NativeInvoker inv, vise::NativeHandle& ped,
+                           bool claim_mission_entity = false) noexcept
+    {
+        return Ped(inv, {}).delete_ped(ped, claim_mission_entity);
     }
 
     bool set_gravity(bool enabled) const noexcept
@@ -3823,6 +4018,228 @@ public:
     bool clear_water_effect_areas() const noexcept
     {
         return inv_.invoke_void(vise::natives::WATER::_CLEAR_WATER_EFFECT_AREAS);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 World Traffic, Ped Population Density & Area-Clear helpers.
+ *
+ * CRITICAL 1.0.2.1 POPULATION & DENSITY ABI NOTES (game_scarlett_master.exe):
+ *  - Per-frame vehicle density multipliers (0x0A4A7D14 random, 0x0A4A7D20 parked) are
+ *    clamped at consumption via `vminss` against TWO PERSISTENT cap globals (0x0A4A7D1C &
+ *    0x0A4A7D24)! Calling SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(3.0f) alone is silently
+ *    capped at 1.0f unless you also raise the persistent caps via
+ *    VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP(3.0f) (0x5500241FDEFFE663).
+ *  - PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x20E10293D13ADD21) writes 0x06DD5880
+ *    unclamped (works for both 0.0f Ghost Town and 3.0f Chaos), whereas
+ *    PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x5E3FC76785AA9EBC) and
+ *    PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x1DF591DA54F2AAC0) execute
+ *    `vminss(cur, val)` against per-frame-reset 1.0f -> strictly reduction-only [0.0f..1.0f]!
+ *  - MISC::CLEAR_AREA (0x15882A4EC477D569) consolidated to 4 cells (0x20B):
+ *      +0x00..+0x0F packed Vec3 pos, +0x10 f32 radius, +0x18 u64 clearFlagsBitmask.
+ */
+class Population {
+public:
+    static constexpr float kDefaultDensityMultiplier = 1.0f;
+    static constexpr float kDefaultChaosMultiplier   = 3.0f;
+    static constexpr float kMaxScenarioPedDensity    = 1.0f;
+
+    Population() noexcept = default;
+    explicit Population(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Population(vise::Host host) noexcept : inv_(host) {}
+    explicit Population(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Sets BOTH persistent vehicle density caps (0x0A4A7D1C random & 0x0A4A7D24 parked) via
+     * VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP (0x5500241FDEFFE663, 1 cell).
+     * Mandatory for > 1.0x vehicle density; restore to 1.0f when turning Chaos/Ghost Town off. */
+    bool set_vehicle_density_cap(float cap) const noexcept
+    {
+        if (!std::isfinite(cap) || cap < 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP, cap);
+    }
+
+    static bool set_vehicle_density_cap(NativeInvoker inv, float cap) noexcept
+    {
+        return Population(inv).set_vehicle_density_cap(cap);
+    }
+
+    /* Sets per-frame random + parked vehicle density (0x0A4A7D14 & 0x0A4A7D20) via
+     * VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME (0x03D84ECC9F9C8B14). */
+    bool set_vehicle_density_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult) || mult < 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME,
+                                mult);
+    }
+
+    static bool set_vehicle_density_this_frame(NativeInvoker inv, float mult) noexcept
+    {
+        return Population(inv).set_vehicle_density_this_frame(mult);
+    }
+
+    /* Sets per-frame random vehicle density (0x0A4A7D14) via
+     * VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME (0x6F1E15F3E06E2BBB). */
+    bool set_random_vehicle_density_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult) || mult < 0.0f)
+            return false;
+        return inv_.invoke_void(
+            vise::natives::VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, mult);
+    }
+
+    static bool set_random_vehicle_density_this_frame(NativeInvoker inv, float mult) noexcept
+    {
+        return Population(inv).set_random_vehicle_density_this_frame(mult);
+    }
+
+    /* Sets per-frame parked vehicle density (0x0A4A7D20) via
+     * VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME (0xC729E2B501205689). */
+    bool set_parked_vehicle_density_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult) || mult < 0.0f)
+            return false;
+        return inv_.invoke_void(
+            vise::natives::VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, mult);
+    }
+
+    static bool set_parked_vehicle_density_this_frame(NativeInvoker inv, float mult) noexcept
+    {
+        return Population(inv).set_parked_vehicle_density_this_frame(mult);
+    }
+
+    /* Sets per-frame on-roads vehicle density (0x0A4A7D18, unclamped) via
+     * VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME (0x48E24B3273B0167D). */
+    bool set_vehicle_density_on_roads_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult) || mult < 0.0f)
+            return false;
+        return inv_.invoke_void(
+            vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME, mult);
+    }
+
+    /* Sets per-frame ped density (0x06DD5880, unclamped -> works for 0.0f AND 3.0f!) via
+     * PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x20E10293D13ADD21). */
+    bool set_ped_density_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult) || mult < 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME, mult);
+    }
+
+    static bool set_ped_density_this_frame(NativeInvoker inv, float mult) noexcept
+    {
+        return Population(inv).set_ped_density_this_frame(mult);
+    }
+
+    /* Sets per-frame scenario ped density (0x06DD588C) via
+     * PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x5E3FC76785AA9EBC).
+     * Clamped to [0.0f..1.0f] because 0x03B6D528 executes vminss(1.0f, mult). */
+    bool set_scenario_ped_density_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult))
+            return false;
+        const float clamped = detail::clamp_f32(mult, 0.0f, kMaxScenarioPedDensity);
+        return inv_.invoke_void(
+            vise::natives::PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, clamped);
+    }
+
+    static bool set_scenario_ped_density_this_frame(NativeInvoker inv, float mult) noexcept
+    {
+        return Population(inv).set_scenario_ped_density_this_frame(mult);
+    }
+
+    /* Sets per-frame wandering ped density (0x06DD5888), clamped [0.0f..1.0f] (vminss). */
+    bool set_wandering_ped_density_this_frame(float mult) const noexcept
+    {
+        if (!std::isfinite(mult))
+            return false;
+        const float clamped = detail::clamp_f32(mult, 0.0f, kMaxScenarioPedDensity);
+        return inv_.invoke_void(
+            vise::natives::PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME, clamped);
+    }
+
+    /* One-shot ambient vehicle sweep via VEHICLE::_CLEAR_AMBIENT_VEHICLE_POPULATION. */
+    bool clear_ambient_vehicle_population() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::VEHICLE::_CLEAR_AMBIENT_VEHICLE_POPULATION);
+    }
+
+    /* One-shot ambient ped sweep via PED::_CLEAR_ALL_PED_POPULATION (3 BOOL cells). */
+    bool clear_all_ped_population(bool clear_scenarios = true, bool p1 = true,
+                                  bool p2 = true) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::PED::_CLEAR_ALL_PED_POPULATION,
+                                clear_scenarios, p1, p2);
+    }
+
+    /* Immediately repopulates ambient vehicles via VEHICLE::INSTANTLY_FILL_VEHICLE_POPULATION. */
+    bool instantly_fill_vehicle_population() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::VEHICLE::INSTANTLY_FILL_VEHICLE_POPULATION);
+    }
+
+    /* Immediately repopulates ambient peds via PED::INSTANTLY_FILL_PED_POPULATION. */
+    bool instantly_fill_ped_population() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::PED::INSTANTLY_FILL_PED_POPULATION);
+    }
+
+    /* Per-frame Ghost Town Mode: 0x vehicles (random, parked, roads) + 0x peds (ambient,
+     * scenario, wandering). */
+    bool apply_ghost_town_this_frame() const noexcept
+    {
+        bool ok = set_vehicle_density_this_frame(0.0f);
+        ok = set_vehicle_density_on_roads_this_frame(0.0f) && ok;
+        ok = set_ped_density_this_frame(0.0f) && ok;
+        ok = set_scenario_ped_density_this_frame(0.0f) && ok;
+        ok = set_wandering_ped_density_this_frame(0.0f) && ok;
+        return ok;
+    }
+
+    static bool apply_ghost_town_this_frame(NativeInvoker inv) noexcept
+    {
+        return Population(inv).apply_ghost_town_this_frame();
+    }
+
+    /* Per-frame Chaos Traffic & Crowds (default 3.0x): raises persistent vehicle density caps
+     * via _SET_VEHICLE_DENSITY_MULTIPLIER_CAP so consumers do not clamp at 1.0f, then sets
+     * vehicle, road, and unclamped ped density multipliers. */
+    bool apply_chaos_traffic_this_frame(float mult = kDefaultChaosMultiplier) const noexcept
+    {
+        if (!std::isfinite(mult) || mult < 0.0f)
+            return false;
+        bool ok = set_vehicle_density_cap(mult);
+        ok = set_vehicle_density_this_frame(mult) && ok;
+        ok = set_vehicle_density_on_roads_this_frame(mult) && ok;
+        ok = set_ped_density_this_frame(mult) && ok;
+        return ok;
+    }
+
+    static bool apply_chaos_traffic_this_frame(NativeInvoker inv,
+                                               float mult = kDefaultChaosMultiplier) noexcept
+    {
+        return Population(inv).apply_chaos_traffic_this_frame(mult);
+    }
+
+    /* Exact 4-cell ABI (0x20B) for MISC::CLEAR_AREA (0x15882A4EC477D569):
+     *   +0x00..+0x0F packed Vec3 pos (2 cells)
+     *   +0x10        f32 radius (1 cell, > 0.0f)
+     *   +0x18        u64 clear_flags_mask (1 cell; replaces GTA V's 4 bool flags). */
+    bool clear_area(vise::Vec3 pos, float radius, uint64_t clear_flags_mask = 0u) const noexcept
+    {
+        if (!is_finite(pos) || !std::isfinite(radius) || radius <= 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::MISC::CLEAR_AREA, pos, radius, clear_flags_mask);
+    }
+
+    static bool clear_area(NativeInvoker inv, vise::Vec3 pos, float radius,
+                           uint64_t clear_flags_mask = 0u) noexcept
+    {
+        return Population(inv).clear_area(pos, radius, clear_flags_mask);
     }
 
 private:

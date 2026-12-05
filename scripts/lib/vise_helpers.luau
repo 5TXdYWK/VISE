@@ -1332,13 +1332,15 @@ end
 
 -- Exact 1.0.2.1 ePedScriptConfigFlags IDs (0..1115; NEVER use GTA V flag numbers!).
 ViseHelpers.PedConfigFlag = {
-    DisableExitThroughWindscreen = 6,     -- true = seatbelt ON (inverted vs GTA V 32)
-    PreventAutoShuffleToDriversSeat = 51, -- was 184 in GTA V
-    DisableExplosionReactions = 59,       -- was 208 in GTA V
-    NoCriticalHits = 209,                 -- replaces removed PED::SET_PED_SUFFERS_CRITICAL_HITS
-    DrownsInWater = 211,                  -- false = never drown (was 3 in GTA V)
-    InfiniteStamina = 540,                -- single-flag infinite stamina
-    DisablePlayerLockon = 724,            -- blocks player auto-aim lockon
+    DisableExitThroughWindscreen = 6,      -- true = seatbelt ON (inverted vs GTA V 32)
+    KeepRelationshipGroupAfterCleanUp = 31, -- PCF_KeepRelationshipGroupAfterCleanUp
+    PreventAutoShuffleToDriversSeat = 51,  -- was 184 in GTA V
+    DisableExplosionReactions = 59,        -- was 208 in GTA V
+    NoCriticalHits = 209,                  -- replaces removed PED::SET_PED_SUFFERS_CRITICAL_HITS
+    DrownsInWater = 211,                   -- false = never drown (was 3 in GTA V)
+    NeverLeavesGroup = 222,                -- replaces removed PED::SET_PED_NEVER_LEAVES_GROUP
+    InfiniteStamina = 540,                 -- single-flag infinite stamina
+    DisablePlayerLockon = 724,             -- blocks player auto-aim lockon
 }
 
 -- Sets an ePedScriptConfigFlags bit (0..1115) via PED::SET_PED_CONFIG_FLAG (`h,i32,b->`).
@@ -1403,6 +1405,258 @@ function ViseHelpers.set_no_ragdoll(ped: string, enabled: boolean): boolean
         can_ragdoll
     )
     return ok1 and ok2
+end
+
+-- ============================================================================
+-- Binary-Verified GTA VI 1.0.2.1 Population, Ped Groups & Relationship Helpers
+-- ============================================================================
+
+-- Re-indexed 1.0.2.1 eAcquaintanceType (0 = NONE, NOT Companion! Use 1 = Respect for allies).
+ViseHelpers.AcquaintanceType = {
+    None = 0,
+    Respect = 1,
+    Like = 2,
+    Ignore = 3,
+    Dislike = 4,
+    Hate = 5,
+}
+
+-- Binary-verified 32-bit JOAAT32 relationship group hashes (game_scarlett_master.exe 1.0.2.1).
+ViseHelpers.RELATIONSHIP_GROUPS = {
+    REL_NO_RELATIONSHIP = 0x252FF97D,
+    PLAYER = 0x6F0783F5,
+    COP = 0xA49E591C,
+    MILITARY = 0xAD7B8C13,
+    LAW = 0x11CA4541,
+    COMPANION = 0x880E50D5,
+}
+
+-- Sets BOTH persistent vehicle density caps (0x0A4A7D1C & 0x0A4A7D24) via
+-- VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP. Mandatory for > 1.0x Chaos Traffic!
+function ViseHelpers.set_vehicle_density_cap(cap: number): boolean
+    if not vise.native.available() or cap < 0.0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", cap)
+    return ok
+end
+
+-- Sets per-frame random & parked vehicle density via VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME.
+function ViseHelpers.set_vehicle_density_this_frame(mult: number): boolean
+    if not vise.native.available() or mult < 0.0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", mult)
+    return ok
+end
+
+-- Sets per-frame random vehicle density via VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME.
+function ViseHelpers.set_random_vehicle_density_this_frame(mult: number): boolean
+    if not vise.native.available() or mult < 0.0 then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+        "f32->",
+        mult
+    )
+    return ok
+end
+
+-- Sets per-frame parked vehicle density via VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME.
+function ViseHelpers.set_parked_vehicle_density_this_frame(mult: number): boolean
+    if not vise.native.available() or mult < 0.0 then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME",
+        "f32->",
+        mult
+    )
+    return ok
+end
+
+-- Sets per-frame ped density (unclamped 0x06DD5880 -> works for both 0.0 Ghost Town & 3.0 Chaos).
+function ViseHelpers.set_ped_density_this_frame(mult: number): boolean
+    if not vise.native.available() or mult < 0.0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", "f32->", mult)
+    return ok
+end
+
+-- Sets per-frame scenario ped density (clamped [0.0..1.0] because native executes vminss reduction-only).
+function ViseHelpers.set_scenario_ped_density_this_frame(mult: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(mult, 0.0, 1.0)
+    local ok = pcall(
+        vise.native.call,
+        "PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+        "f32->",
+        clamped
+    )
+    return ok
+end
+
+-- Per-frame Ghost Town Mode (0x traffic + 0x peds).
+function ViseHelpers.apply_ghost_town_this_frame(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok1 = ViseHelpers.set_vehicle_density_this_frame(0.0)
+    local ok2 = pcall(
+        vise.native.call,
+        "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME",
+        "f32->",
+        0.0
+    )
+    local ok3 = ViseHelpers.set_ped_density_this_frame(0.0)
+    local ok4 = ViseHelpers.set_scenario_ped_density_this_frame(0.0)
+    local ok5 = pcall(
+        vise.native.call,
+        "PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME",
+        "f32->",
+        0.0
+    )
+    return ok1 and ok2 and ok3 and ok4 and ok5
+end
+
+-- Per-frame Chaos Traffic & Crowds (default 3.0x): raises persistent vehicle density caps first!
+function ViseHelpers.apply_chaos_traffic_this_frame(mult: number?): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local m = mult or 3.0
+    if m < 0.0 then
+        return false
+    end
+    local ok1 = ViseHelpers.set_vehicle_density_cap(m)
+    local ok2 = ViseHelpers.set_vehicle_density_this_frame(m)
+    local ok3 = pcall(
+        vise.native.call,
+        "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME",
+        "f32->",
+        m
+    )
+    local ok4 = ViseHelpers.set_ped_density_this_frame(m)
+    return ok1 and ok2 and ok3 and ok4
+end
+
+-- Clears a spherical area using the exact 4-cell 1.0.2.1 MISC::CLEAR_AREA ABI (`v3,f32,u64->`).
+function ViseHelpers.clear_area(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    clear_flags_hex: string?
+): boolean
+    if not vise.native.available() or radius <= 0.0 then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "MISC::CLEAR_AREA",
+        "v3,f32,u64->",
+        x,
+        y,
+        z,
+        radius,
+        clear_flags_hex or "0x0000000000000000"
+    )
+    return ok
+end
+
+-- Fetches a ped's 16-byte CPedGroup handle via PED::GET_PED_GROUP_INDEX (NEVER PLAYER::GET_PLAYER_GROUP!).
+function ViseHelpers.get_ped_group_index(ped: string): string?
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return nil
+    end
+    local ok, group = pcall(vise.native.call, "PED::GET_PED_GROUP_INDEX", "h->h", ped)
+    if not ok or not vise.native.handle_valid(group) then
+        return nil
+    end
+    return group
+end
+
+-- Sets a ped as leader of a 16-byte CPedGroup using the exact 5-cell 1.0.2.1 ABI (`h,h,b->`).
+function ViseHelpers.set_ped_as_group_leader(
+    ped: string,
+    group: string,
+    force_replace: boolean?
+): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) or not vise.native.handle_valid(group) then
+        return false
+    end
+    local force = if force_replace == nil then true else force_replace
+    local ok = pcall(vise.native.call, "PED::SET_PED_AS_GROUP_LEADER", "h,h,b->", ped, group, force)
+    return ok
+end
+
+-- Adds a ped as a member of a 16-byte CPedGroup (up to 19 members in 1.0.2.1).
+function ViseHelpers.set_ped_as_group_member(ped: string, group: string): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) or not vise.native.handle_valid(group) then
+        return false
+    end
+    local ok = pcall(vise.native.call, "PED::SET_PED_AS_GROUP_MEMBER", "h,h->", ped, group)
+    return ok
+end
+
+-- Keeps a ped in its group via PCF_NeverLeavesGroup (flag 222; replaces removed SET_PED_NEVER_LEAVES_GROUP).
+function ViseHelpers.set_ped_never_leaves_group(ped: string, enabled: boolean): boolean
+    return ViseHelpers.set_ped_config_flag(ped, ViseHelpers.PedConfigFlag.NeverLeavesGroup, enabled)
+end
+
+-- Sets relationship (AcquaintanceType 0..5) between two 32-bit JOAAT32 relationship groups.
+function ViseHelpers.set_relationship_between_groups(
+    rel_type: number,
+    group1_hash: number,
+    group2_hash: number
+): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local rel = math.floor(rel_type)
+    if rel < 0 or rel > 5 or group1_hash == 0 or group2_hash == 0 then
+        return false
+    end
+    if group1_hash == ViseHelpers.RELATIONSHIP_GROUPS.REL_NO_RELATIONSHIP
+        or group2_hash == ViseHelpers.RELATIONSHIP_GROUPS.REL_NO_RELATIONSHIP then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "PED::SET_RELATIONSHIP_BETWEEN_GROUPS",
+        "i32,u32,u32->",
+        rel,
+        group1_hash,
+        group2_hash
+    )
+    return ok
+end
+
+-- Assigns a ped's active 32-bit JOAAT32 relationship group hash.
+function ViseHelpers.set_ped_relationship_group_hash(ped: string, group_hash: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) or group_hash == 0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "PED::SET_PED_RELATIONSHIP_GROUP_HASH", "h,u32->", ped, group_hash)
+    return ok
+end
+
+-- Queries a ped's live 32-bit JOAAT32 relationship group hash -> (ok, group_hash).
+function ViseHelpers.get_ped_relationship_group_hash(ped: string): (boolean, number)
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false, 0
+    end
+    local ok, group_hash = pcall(vise.native.call, "PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", ped)
+    if not ok then
+        return false, 0
+    end
+    return true, group_hash
 end
 
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.
