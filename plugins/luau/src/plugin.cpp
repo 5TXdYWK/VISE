@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -52,6 +53,19 @@ constexpr std::size_t max_event_name_bytes = 128;
 constexpr std::size_t max_event_subs_per_script = 64;
 constexpr std::size_t max_event_emit_depth = 8;
 constexpr std::size_t max_init_queued_events = 32;
+constexpr std::string_view runtime_version = "0.2.0";
+constexpr std::string_view runtime_engine = "luau";
+
+constexpr std::string_view runtime_platform() noexcept
+{
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__linux__)
+    return "linux";
+#else
+    return "unknown";
+#endif
+}
 
 // Lightweight mutex using SRWLOCK on Windows so vise-luau.asi keeps strictly
 // KERNEL32.dll-only static imports and avoids DLL unload destructor ordering issues.
@@ -695,6 +709,7 @@ struct LuaStateDeleter {
 };
 
 class Script;
+struct Runtime;
 
 class EventBus {
 public:
@@ -707,6 +722,16 @@ public:
     };
 
     std::size_t emit_depth() const noexcept { return emit_depth_; }
+
+    std::size_t active_listener_count() const noexcept
+    {
+        std::size_t count = 0;
+        for (const auto& sub : subs_) {
+            if (sub.active)
+                ++count;
+        }
+        return count;
+    }
 
     uint64_t subscribe(Script* owner, std::string name, int fn_ref, bool active)
     {
@@ -760,12 +785,13 @@ private:
 
 class Script {
 public:
-    Script(vise::Host host, const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot,
+    Script(vise::Host host, const Runtime* runtime_owner,
+           const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot,
            EventBus* event_bus, vise::luau::ScriptStorage* shared_storage,
            std::optional<std::filesystem::path> owned_storage_path,
            bool storage_path_rejected = false)
-        : host_(host), ui_bridge_slot_(ui_bridge_slot), event_bus_(event_bus),
-          storage_path_rejected_(storage_path_rejected),
+        : host_(host), runtime_(runtime_owner), ui_bridge_slot_(ui_bridge_slot),
+          event_bus_(event_bus), storage_path_rejected_(storage_path_rejected),
           vm_(lua_newstate(allocate, this))
     {
         menu_handlers_.fill(LUA_NOREF);
@@ -797,6 +823,12 @@ public:
     void invoke_event_listener(int fn_ref, const vise::luau::DataValue& payload,
                                bool allow_natives, bool same_script);
     void publish_init_logs() const noexcept;
+    bool is_loading() const noexcept { return loading_; }
+    std::size_t storage_key_count() const noexcept { return storage_ ? storage_->size() : 0u; }
+    const std::filesystem::path* storage_path() const noexcept
+    {
+        return storage_ ? &storage_->file_path() : nullptr;
+    }
 
 private:
     struct Handler {
@@ -834,6 +866,9 @@ private:
     static int register_tick(lua_State*);
     static int wait(lua_State*);
     static int joaat(lua_State*);
+    static int version(lua_State*);
+    static int platform(lua_State*);
+    static int stats(lua_State*);
     static int native_available(lua_State*);
     static int native_resolve(lua_State*);
     static int native_handle_valid(lua_State*);
@@ -876,6 +911,7 @@ private:
     void reset_execution() noexcept;
 
     vise::Host host_;
+    const Runtime* runtime_ = nullptr;
     const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot_ = nullptr;
     const vise_luau_ui_bridge_v1* ui_bridge_active_ = nullptr;
     EventBus* event_bus_ = nullptr;
@@ -1047,7 +1083,7 @@ int Script::install_api(lua_State* vm)
     open_library(vm, LUA_TABLIBNAME, luaopen_table);
     open_library(vm, LUA_BITLIBNAME, luaopen_bit32);
 
-    lua_createtable(vm, 0, 9);
+    lua_createtable(vm, 0, 12);
     lua_pushcfunction(vm, log, "vise.log");
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
@@ -1058,6 +1094,12 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "wait");
     lua_pushcfunction(vm, joaat, "vise.joaat");
     lua_setfield(vm, -2, "joaat");
+    lua_pushcfunction(vm, version, "vise.version");
+    lua_setfield(vm, -2, "version");
+    lua_pushcfunction(vm, platform, "vise.platform");
+    lua_setfield(vm, -2, "platform");
+    lua_pushcfunction(vm, stats, "vise.stats");
+    lua_setfield(vm, -2, "stats");
 
     lua_createtable(vm, 0, 5);
     lua_pushcfunction(vm, native_available, "vise.native.available");
@@ -1207,6 +1249,27 @@ int Script::joaat(lua_State* vm)
     const char* text = luaL_checklstring(vm, 1, &length);
     const uint32_t hash = compute_joaat(std::string_view(text, length));
     lua_pushnumber(vm, static_cast<double>(hash));
+    return 1;
+}
+
+int Script::version(lua_State* vm)
+{
+    lua_createtable(vm, 0, 4);
+    lua_pushlstring(vm, runtime_version.data(), runtime_version.size());
+    lua_setfield(vm, -2, "version");
+    lua_pushnumber(vm, static_cast<double>(VISE_ABI_MAJOR));
+    lua_setfield(vm, -2, "abi_major");
+    lua_pushnumber(vm, static_cast<double>(VISE_ABI_MINOR));
+    lua_setfield(vm, -2, "abi_minor");
+    lua_pushlstring(vm, runtime_engine.data(), runtime_engine.size());
+    lua_setfield(vm, -2, "engine");
+    return 1;
+}
+
+int Script::platform(lua_State* vm)
+{
+    constexpr std::string_view name = runtime_platform();
+    lua_pushlstring(vm, name.data(), name.size());
     return 1;
 }
 
@@ -2165,12 +2228,69 @@ void Script::dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge
 }
 
 struct Runtime {
+    struct StatsSnapshot {
+        double uptime_ms = 0.0;
+        uint64_t ticks = 0;
+        std::size_t scripts_loaded = 0;
+        std::size_t active_listeners = 0;
+        std::size_t storage_keys = 0;
+        double last_tick_us = 0.0;
+        double max_tick_us = 0.0;
+    };
+
     explicit Runtime(const vise_host_api_v1* api) : host(api) {}
 
     static void VISE_CALL tick(void* userdata, double dt) noexcept;
 
+    StatsSnapshot snapshot_stats(const Script* caller) const noexcept
+    {
+        StatsSnapshot out{};
+        const auto now = std::chrono::steady_clock::now();
+        const double elapsed_ms =
+            std::chrono::duration<double, std::milli>(now - start_time).count();
+        out.uptime_ms = (std::isfinite(elapsed_ms) && elapsed_ms > 0.0) ? elapsed_ms : 0.0;
+        out.ticks = ticks;
+
+        if (active)
+            ++out.scripts_loaded;
+        for (const auto& entry : watched) {
+            if (entry.second.active)
+                ++out.scripts_loaded;
+        }
+
+        out.active_listeners = event_bus.active_listener_count();
+
+        if (!directory) {
+            out.storage_keys = queued_storage.size();
+        } else {
+            const std::filesystem::path* caller_path =
+                (caller && caller->is_loading()) ? caller->storage_path() : nullptr;
+            bool caller_accounted = false;
+            for (const auto& entry : watched) {
+                if (!entry.second.active)
+                    continue;
+                const std::filesystem::path* entry_path = entry.second.active->storage_path();
+                if (caller_path && !caller_path->empty() && entry_path &&
+                    *caller_path == *entry_path) {
+                    out.storage_keys += caller->storage_key_count();
+                    caller_accounted = true;
+                } else {
+                    out.storage_keys += entry.second.active->storage_key_count();
+                }
+            }
+            if (caller && caller->is_loading() && !caller_accounted)
+                out.storage_keys += caller->storage_key_count();
+        }
+
+        out.last_tick_us = last_tick_us;
+        out.max_tick_us = max_tick_us;
+        return out;
+    }
+
     void tick_locked(double dt) noexcept
     {
+        const auto tick_start = std::chrono::steady_clock::now();
+        ++ticks;
         try {
             if (directory) {
                 poll_directory(dt);
@@ -2189,6 +2309,14 @@ struct Runtime {
         for (auto& entry : watched) {
             if (entry.second.active)
                 entry.second.active->tick(dt);
+        }
+        const auto tick_end = std::chrono::steady_clock::now();
+        const double elapsed_us =
+            std::chrono::duration<double, std::micro>(tick_end - tick_start).count();
+        if (std::isfinite(elapsed_us) && elapsed_us >= 0.0) {
+            last_tick_us = elapsed_us;
+            if (elapsed_us > max_tick_us)
+                max_tick_us = elapsed_us;
         }
     }
 
@@ -2211,7 +2339,7 @@ struct Runtime {
                  bool storage_path_rejected)
     {
         auto candidate = std::make_unique<Script>(
-            host, &ui_bridge, &event_bus, shared_storage, std::move(owned_storage_path),
+            host, this, &ui_bridge, &event_bus, shared_storage, std::move(owned_storage_path),
             storage_path_rejected);
         if (!candidate->load(source, chunk))
             return false;
@@ -2272,6 +2400,10 @@ struct Runtime {
     vise::Host host;
     vise_handle_t tick_handle{};
     bool shutting_down = false;
+    std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
+    uint64_t ticks = 0;
+    double last_tick_us = 0.0;
+    double max_tick_us = 0.0;
     std::optional<vise_luau_ui_bridge_v1> ui_bridge;
     EventBus event_bus;
     vise::luau::ScriptStorage queued_storage;
@@ -2280,6 +2412,31 @@ struct Runtime {
     std::optional<vise::luau::DirectoryWatch> directory;
     std::map<std::u8string, WatchedScript> watched;
 };
+
+int Script::stats(lua_State* vm)
+{
+    const auto& self = script(vm);
+    Runtime::StatsSnapshot snap{};
+    if (self.runtime_)
+        snap = self.runtime_->snapshot_stats(&self);
+
+    lua_createtable(vm, 0, 7);
+    lua_pushnumber(vm, snap.uptime_ms);
+    lua_setfield(vm, -2, "uptime_ms");
+    lua_pushnumber(vm, static_cast<double>(snap.ticks));
+    lua_setfield(vm, -2, "ticks");
+    lua_pushnumber(vm, static_cast<double>(snap.scripts_loaded));
+    lua_setfield(vm, -2, "scripts_loaded");
+    lua_pushnumber(vm, static_cast<double>(snap.active_listeners));
+    lua_setfield(vm, -2, "active_listeners");
+    lua_pushnumber(vm, static_cast<double>(snap.storage_keys));
+    lua_setfield(vm, -2, "storage_keys");
+    lua_pushnumber(vm, snap.last_tick_us);
+    lua_setfield(vm, -2, "last_tick_us");
+    lua_pushnumber(vm, snap.max_tick_us);
+    lua_setfield(vm, -2, "max_tick_us");
+    return 1;
+}
 
 LightweightMutex runtime_mutex;
 std::unique_ptr<Runtime> runtime;

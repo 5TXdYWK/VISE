@@ -84,6 +84,7 @@ public:
     bool remove(std::string_view key) noexcept;
     bool clear() noexcept;
     std::vector<std::string> keys() const;
+    std::size_t size() const noexcept { return entries_.size(); }
 
 private:
     bool persist_locked(const DataObject& candidate) noexcept;

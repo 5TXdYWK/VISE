@@ -1428,6 +1428,210 @@ bool showcases_smoke()
     return true;
 }
 
+bool runtime_diagnostics_and_telemetry()
+{
+#if defined(_WIN32)
+    constexpr std::string_view expected_platform = "windows";
+#elif defined(__linux__)
+    constexpr std::string_view expected_platform = "linux";
+#else
+    constexpr std::string_view expected_platform = "unknown";
+#endif
+
+    // Part 1: Queue-source mode verifying version(), platform(), stats() tick progression,
+    // active_listeners matching events.on/off, storage_keys matching storage.set/remove/clear,
+    // and finite non-negative uptime_ms / last_tick_us / max_tick_us.
+    {
+        Host host;
+        CHECK(host.start());
+
+        std::string script = R"(
+            local function is_finite_nonneg(v)
+                return type(v) == "number" and v == v and v >= 0 and v < math.huge
+            end
+
+            -- Read-only protection on global vise table fields.
+            local ok_v = pcall(function() vise.version = nil end)
+            local ok_p = pcall(function() vise.platform = nil end)
+            local ok_s = pcall(function() vise.stats = nil end)
+            assert(not ok_v and not ok_p and not ok_s)
+
+            -- vise.version()
+            local ver = vise.version()
+            assert(type(ver) == "table")
+            assert(ver.version == "0.2.0")
+            assert(ver.abi_major == 1)
+            assert(ver.abi_minor == 1)
+            assert(ver.engine == "luau")
+
+            -- vise.platform()
+            local plat = vise.platform()
+            assert(plat == ")";
+        script += expected_platform;
+        script += R"(")
+
+            local init_tok = vise.events.on("diag:init", function() end)
+            assert(type(init_tok) == "number" and init_tok >= 1)
+
+            local step = 0
+            local prev_ticks = 0
+            local prev_uptime = -1
+            local prev_max_us = -1
+            local tok_b = 0
+
+            vise.on_tick(function()
+                step += 1
+                local s = vise.stats()
+                assert(type(s) == "table")
+                assert(is_finite_nonneg(s.uptime_ms))
+                assert(is_finite_nonneg(s.last_tick_us))
+                assert(is_finite_nonneg(s.max_tick_us))
+                assert(s.max_tick_us >= s.last_tick_us)
+                assert(s.uptime_ms >= prev_uptime)
+                assert(s.max_tick_us >= prev_max_us)
+                assert(s.ticks > prev_ticks)
+                assert(s.scripts_loaded == 1)
+
+                prev_ticks = s.ticks
+                prev_uptime = s.uptime_ms
+                prev_max_us = s.max_tick_us
+
+                if step == 1 then
+                    assert(s.ticks == 1)
+                    assert(s.active_listeners == 1)
+                    assert(s.storage_keys == 0)
+
+                    -- Verify active_listeners tracks events.on / events.off live.
+                    local tok_a = vise.events.on("diag:a", function() end)
+                    tok_b = vise.events.on("diag:b", function() end)
+                    assert(vise.stats().active_listeners == 3)
+                    assert(vise.events.off(tok_a) == true)
+                    assert(vise.stats().active_listeners == 2)
+                    assert(vise.events.off(tok_a) == false)
+                    assert(vise.stats().active_listeners == 2)
+
+                    -- Verify storage_keys tracks set / overwrite / remove / nil-delete.
+                    assert(vise.storage.set("alpha", 42) == true)
+                    assert(vise.stats().storage_keys == 1)
+                    assert(vise.storage.set("beta", "hello") == true)
+                    assert(vise.stats().storage_keys == 2)
+                    assert(vise.storage.set("alpha", 99) == true)
+                    assert(vise.stats().storage_keys == 2)
+                    assert(vise.storage.remove("alpha") == true)
+                    assert(vise.stats().storage_keys == 1)
+                    assert(vise.storage.set("beta", nil) == true)
+                    assert(vise.stats().storage_keys == 0)
+
+                    assert(vise.storage.set("gamma", true) == true)
+                    assert(vise.storage.set("delta", { 1, 2, 3 }) == true)
+                    assert(vise.stats().storage_keys == 2)
+                    vise.log("diag_step_1_ok")
+                elseif step == 2 then
+                    assert(s.ticks == 2)
+                    assert(s.active_listeners == 2)
+                    assert(s.storage_keys == 2)
+                    assert(vise.events.off(tok_b) == true)
+                    assert(vise.events.off(init_tok) == true)
+                    assert(vise.stats().active_listeners == 0)
+                    assert(vise.storage.clear() == true)
+                    assert(vise.stats().storage_keys == 0)
+                    vise.log("diag_step_2_ok")
+                elseif step == 3 then
+                    assert(s.ticks == 3)
+                    assert(s.active_listeners == 0)
+                    assert(s.storage_keys == 0)
+                    vise.log("diag_step_3_ok")
+                end
+            end)
+        )";
+
+        CHECK(host.queue(script) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.event_failures == 0);
+        CHECK(host.logs.infos.size() == 3u);
+        CHECK(host.logs.infos[0] == "diag_step_1_ok");
+        CHECK(host.logs.infos[1] == "diag_step_2_ok");
+        CHECK(host.logs.infos[2] == "diag_step_3_ok");
+        host.plugin.stop();
+    }
+
+    // Part 2: Watch-directory multi-script + HUD callback + script unload tracking.
+    {
+        TempDir dir("diag-watch");
+        CHECK(!dir.path.empty());
+
+        CHECK(dir.write("a.luau", R"(
+            assert(vise.storage.set("a1", 1) == true)
+            assert(vise.storage.set("a2", 2) == true)
+            vise.events.on("diag:multi", function() end)
+
+            vise.on_tick(function()
+                local s = vise.stats()
+                assert(s.uptime_ms >= 0 and s.uptime_ms == s.uptime_ms and s.uptime_ms < math.huge)
+                assert(s.last_tick_us >= 0 and s.last_tick_us == s.last_tick_us and s.last_tick_us < math.huge)
+                assert(s.max_tick_us >= s.last_tick_us and s.max_tick_us < math.huge)
+                vise.log(string.format(
+                    "multi:%d:%d:%d:%d",
+                    math.floor(s.ticks),
+                    math.floor(s.scripts_loaded),
+                    math.floor(s.active_listeners),
+                    math.floor(s.storage_keys)
+                ))
+            end)
+
+            vise.ui.on_hud(function()
+                local s = vise.stats()
+                vise.ui.draw_text(
+                    0, 0,
+                    string.format("hud:%d:%d:%d",
+                        math.floor(s.scripts_loaded),
+                        math.floor(s.active_listeners),
+                        math.floor(s.storage_keys)),
+                    1, 1, 1, 1
+                )
+            end)
+        )"));
+
+        CHECK(dir.write("b.luau", R"(
+            assert(vise.storage.set("b1", "only") == true)
+            vise.events.on("diag:multi", function() end)
+            vise.events.on("diag:other", function() end)
+        )"));
+
+        Host host;
+        CHECK(host.start());
+        SimpleUiBridge ui;
+        const auto bridge = ui.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+        CHECK(host.watch(dir.path) == VISE_OK);
+
+        // Two polls at 0.25s load both scripts (ticks 1 and 2).
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "multi:2:2:3:3");
+
+        // HUD callback also observes accurate stats without errors.
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        CHECK(host.logs.ui_failures == 0);
+        CHECK(ui.hud_texts.size() == 1u && ui.hud_texts[0] == "hud:2:3:3");
+
+        // Remove b.luau and poll twice -> scripts_loaded=1, active_listeners=1, storage_keys=2.
+        CHECK(std::filesystem::remove(dir.path / "b.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "multi:4:1:1:2");
+
+        host.plugin.stop();
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1441,8 +1645,10 @@ int main(int argc, char** argv)
         return storage_persistence_and_isolation() ? 0 : 1;
     if (scenario == "input")
         return input_offline_and_invalid_keys() ? 0 : 1;
+    if (scenario == "diagnostics")
+        return runtime_diagnostics_and_telemetry() ? 0 : 1;
     if (scenario == "showcases")
         return showcases_smoke() ? 0 : 1;
-    std::fputs("Expected unit, events, storage, input, or showcases\n", stderr);
+    std::fputs("Expected unit, events, storage, input, diagnostics, or showcases\n", stderr);
     return 2;
 }
