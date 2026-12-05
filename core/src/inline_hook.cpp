@@ -125,10 +125,11 @@ bool InlineHook::install(void* target,
     }
 
     const std::size_t trampoline_size = patch_len + min_patch_len;
+    // Allocate W^X-safe RW memory first, populate trampoline, then transition to RX.
     void* tramp = VirtualAlloc(nullptr,
                                trampoline_size,
                                MEM_COMMIT | MEM_RESERVE,
-                               PAGE_EXECUTE_READWRITE);
+                               PAGE_READWRITE);
     if (tramp == nullptr) {
         set_error(out_error, "VirtualAlloc failed for inline hook trampoline");
         return false;
@@ -151,7 +152,8 @@ bool InlineHook::install(void* target,
         out_trampoline->store(tramp, std::memory_order_release);
 
     DWORD target_old_prot = 0;
-    if (!VirtualProtect(target, patch_len, PAGE_EXECUTE_READWRITE, &target_old_prot)) {
+    if (!VirtualProtect(target, patch_len, PAGE_EXECUTE_READWRITE, &target_old_prot) &&
+        !VirtualProtect(target, patch_len, PAGE_READWRITE, &target_old_prot)) {
         if (out_trampoline != nullptr)
             out_trampoline->store(nullptr, std::memory_order_release);
         (void)VirtualFree(tramp, 0, MEM_RELEASE);
@@ -192,8 +194,10 @@ bool InlineHook::uninstall() noexcept
 
 #if VISE_INLINE_HOOK_WIN64
     DWORD old_prot = 0;
-    if (!VirtualProtect(target_, patch_len_, PAGE_EXECUTE_READWRITE, &old_prot))
+    if (!VirtualProtect(target_, patch_len_, PAGE_EXECUTE_READWRITE, &old_prot) &&
+        !VirtualProtect(target_, patch_len_, PAGE_READWRITE, &old_prot)) {
         return false;
+    }
 
     std::memcpy(target_, original_bytes_.data(), patch_len_);
 

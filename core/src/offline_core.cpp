@@ -596,6 +596,8 @@ vise_status_t VISE_CALL Core::Plugin::invoke_native(void* ctx, uint64_t native_h
         internal.return_count <= VISE_NATIVE_MAX_RETURNS ? internal.return_count : VISE_NATIVE_MAX_RETURNS;
     for (uint32_t i = 0; i < call_ctx->return_count; ++i)
         call_ctx->returns[i] = internal.returns[i];
+    for (uint32_t i = call_ctx->return_count; i < VISE_NATIVE_MAX_RETURNS; ++i)
+        call_ctx->returns[i] = 0u;
     return status;
 }
 
@@ -625,6 +627,8 @@ vise_status_t VISE_CALL Core::Plugin::invoke_interface(void* ctx, uint32_t type_
         internal.return_count <= VISE_NATIVE_MAX_RETURNS ? internal.return_count : VISE_NATIVE_MAX_RETURNS;
     for (uint32_t i = 0; i < call_ctx->return_count; ++i)
         call_ctx->returns[i] = internal.returns[i];
+    for (uint32_t i = call_ctx->return_count; i < VISE_NATIVE_MAX_RETURNS; ++i)
+        call_ctx->returns[i] = 0u;
     return status;
 }
 
