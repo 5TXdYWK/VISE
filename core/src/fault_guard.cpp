@@ -266,7 +266,7 @@ std::uint32_t map_posix_signal_to_code(int sig, int si_code) noexcept
     }
 }
 
-void fault_guard_signal_handler(int sig, siginfo_t* info, void* uctx)
+extern "C" void vise_fault_guard_signal_handler(int sig, siginfo_t* info, void* uctx)
 {
     if (tl_signal_guard != nullptr) {
         SignalGuardFrame* frame = tl_signal_guard;
@@ -335,7 +335,7 @@ void install_signal_guard_handlers() noexcept
 {
     std::call_once(g_signal_handlers_once, []() noexcept {
         struct sigaction sa{};
-        sa.sa_sigaction = &fault_guard_signal_handler;
+        sa.sa_sigaction = &vise_fault_guard_signal_handler;
         sa.sa_flags = SA_SIGINFO | SA_NODEFER;
         sigemptyset(&sa.sa_mask);
 
@@ -346,35 +346,42 @@ void install_signal_guard_handlers() noexcept
     });
 }
 
+// Keep sigsetjmp isolated in a leaf frame whose parameters are all volatile
+// and that declares no automatic locals across setjmp/longjmp (-Wclobbered safe).
+__attribute__((noinline)) bool invoke_posix_trampoline(SignalGuardFrame* volatile frame,
+                                                       GuardedFn volatile fn,
+                                                       void* volatile user) noexcept
+{
+    if (sigsetjmp(frame->env, 1) == 0) {
+        fn(user);
+        return false;
+    }
+    return true;
+}
+
 __attribute__((noinline)) bool invoke_posix_raw(GuardedFn fn,
                                                 void* user,
                                                 CapturedFault* out) noexcept
 {
     install_signal_guard_handlers();
 
-    GuardedFn const volatile guarded_fn = fn;
-    void* const volatile guarded_user = user;
-    CapturedFault* const volatile guarded_out = out;
-
     SignalGuardFrame frame{};
     frame.prev = tl_signal_guard;
     tl_signal_guard = &frame;
 
-    if (sigsetjmp(frame.env, 1) == 0) {
-        guarded_fn(guarded_user);
-        tl_signal_guard = frame.prev;
-        return false;
-    }
-
+    const bool faulted = invoke_posix_trampoline(&frame, fn, user);
     tl_signal_guard = frame.prev;
-    if (guarded_out != nullptr) {
-        guarded_out->exception_code =
+    if (!faulted)
+        return false;
+
+    if (out != nullptr) {
+        out->exception_code =
             map_posix_signal_to_code(frame.caught_signal, frame.caught_si_code);
-        guarded_out->exception_address = frame.fault_ip;
-        guarded_out->fault_ip = frame.fault_ip;
-        guarded_out->fault_addr = static_cast<std::uint64_t>(frame.fault_addr);
-        guarded_out->access_type = frame.access_type;
-        guarded_out->has_access_info = frame.has_access_info;
+        out->exception_address = frame.fault_ip;
+        out->fault_ip = frame.fault_ip;
+        out->fault_addr = static_cast<std::uint64_t>(frame.fault_addr);
+        out->access_type = frame.access_type;
+        out->has_access_info = frame.has_access_info;
     }
     return true;
 }
