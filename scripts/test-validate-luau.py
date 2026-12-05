@@ -200,6 +200,102 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         diags, _, _ = self._validate(src)
         self.assertEqual(diags, [])
 
+    def test_set_ped_armour_repurposed_timer_hazard_by_name_and_hash(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::SET_PED_ARMOUR", "h,i32->", ped, 100)
+            pcall(vise.native.call, "0x344739AAF8F29535", "h,i32->", ped, 100)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["misnamed-native-set-ped-armour", "misnamed-native-set-ped-armour"])
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("CPedECS_C3E", d.message)
+            self.assertIn("_FORCE_SET_PED_ARMOUR_ON_BODY_PART", d.message)
+
+    def test_real_six_zone_armour_natives_pass_cleanly(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART", "h,f32,i32,b->", ped, 100.0, 0, false)
+            pcall(vise.native.call, "PED::_SET_PED_ARMOUR_ZONE_HEALTH", "h,f32,i32->", ped, 50.0, 1)
+            local _ok, total = pcall(vise.native.call, "PED::_GET_PED_TOTAL_ARMOUR", "h->f32", ped)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        self.assertEqual(diags, [])
+
+    def test_change_player_ped_event_only_hazard_by_name_and_hash(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PLAYER::CHANGE_PLAYER_PED", "i32,h,b,b->", 0, ped, false, false)
+            pcall(vise.native.call, "0xF4F8302A9720DDC6", "i32,h,b,b->", 0, ped, false, false)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["dead-native-change-player-ped", "dead-native-change-player-ped"])
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("0x24A", d.message)
+            self.assertIn("_CHANGE_PLAYER_TO_PED", d.message)
+
+    def test_wanted_natives_with_i32_or_u32_instead_of_ped_handle_are_flagged(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PLAYER::SET_PLAYER_WANTED_LEVEL", "i32,i32->", 0, 5)
+            pcall(vise.native.call, "PLAYER::GET_PLAYER_WANTED_LEVEL", "u32->i32", 0)
+            pcall(vise.native.call, "PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "i32->", 0)
+            pcall(vise.native.call, "PLAYER::SET_POLICE_IGNORE_PLAYER", "i32,b->", 0, true)
+            pcall(vise.native.call, "PLAYER::SET_EVERYONE_IGNORE_PLAYER", "u32,b->", 0, true)
+            pcall(vise.native.call, "0x88C97E5E37D82C5F", "i32,i32->", 0, 3)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["wanted-ped-handle-abi"] * 6)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("16-byte Ped handle", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, 5)
+            pcall(vise.native.call, "PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
+            pcall(vise.native.call, "PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", ped)
+            pcall(vise.native.call, "PLAYER::SET_POLICE_IGNORE_PLAYER", "h,b->", ped, true)
+            pcall(vise.native.call, "PLAYER::SET_EVERYONE_IGNORE_PLAYER", "h,b->", ped, true)
+            pcall(vise.native.call, "0x88C97E5E37D82C5F", "handle,i32->", ped, 3)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_exact_abi_cell_count_checks_catch_gtav_signatures(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h->", ped)
+            pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h->v3", ped)
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_HEALTH", "h,i32->", ped, 200)
+            pcall(vise.native.call, "ENTITY::GET_ENTITY_MAX_HEALTH", "h,b->i32", ped, false)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["abi-cell-count-mismatch"] * 4)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", ped, false, false)
+            pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", ped, -1)
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_HEALTH", "h,i32,u64,u64,b,b->", ped, 200, "0x0", "0x0", false, false)
+            pcall(vise.native.call, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->i32", ped)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)

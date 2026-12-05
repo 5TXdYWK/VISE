@@ -38,6 +38,7 @@ namespace vise::game {
 inline constexpr float kPi = 3.14159265358979323846f;
 inline constexpr float kDegToRad = kPi / 180.0f;
 inline constexpr float kRadToDeg = 180.0f / kPi;
+inline constexpr int32_t kMaxWantedLevel = 6;
 
 [[nodiscard]] constexpr float deg_to_rad(float degrees) noexcept
 {
@@ -470,6 +471,17 @@ public:
                                      handle_, relative);
     }
 
+    /* GTA VI 1.0.2.1 ENTITY::GET_ENTITY_VELOCITY (0x27306B56B7FA2D4E, 3 cells):
+     *   +0x00..+0x0F Entity (16B)
+     *   +0x10        i32 bone_index (-1 for root entity velocity; 0 queries bone 0). */
+    [[nodiscard]] vise::Vec3 get_velocity(int32_t bone_index = -1) const noexcept
+    {
+        if (!valid())
+            return {};
+        return inv_.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_VELOCITY,
+                                     handle_, bone_index);
+    }
+
     bool set_velocity(vise::Vec3 velocity) const noexcept
     {
         if (!valid())
@@ -491,13 +503,36 @@ public:
         return inv_.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_HEALTH, handle_);
     }
 
-    bool set_health(int32_t value, vise::NativeHandle instigator = {}, bool p3 = false,
-                    bool p4 = false) const noexcept
+    [[nodiscard]] int32_t max_health() const noexcept
     {
         if (!valid())
+            return 0;
+        return inv_.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_MAX_HEALTH, handle_);
+    }
+
+    /* GTA VI 1.0.2.1 ENTITY::SET_ENTITY_MAX_HEALTH (0x7A68274AE9918309, 3 cells):
+     * Rejects negative values; NO-OP on Vehicles (entity+0x30 == 2). */
+    bool set_max_health(int32_t value) const noexcept
+    {
+        if (!valid() || value < 0)
+            return false;
+        return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_MAX_HEALTH, handle_, value);
+    }
+
+    /* GTA VI 1.0.2.1 ENTITY::SET_ENTITY_HEALTH (0x742054EA53D89812, 7 cells):
+     *   +0x00..+0x0F Entity (16B)
+     *   +0x10        i32 health (>= 0)
+     *   +0x18..+0x27 Entity instigator (16B; {0, 0} if none)
+     *   +0x28        BOOL respect_invincible
+     *   +0x30        BOOL p4
+     * Note: silently NO-OPs on Vehicles (entity+0x30 == 2). */
+    bool set_health(int32_t value, vise::NativeHandle instigator = {},
+                    bool respect_invincible = false, bool p4 = false) const noexcept
+    {
+        if (!valid() || value < 0)
             return false;
         return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_HEALTH,
-                                handle_, value, instigator, p3, p4);
+                                handle_, value, instigator, respect_invincible, p4);
     }
 
     bool set_invincible(bool enabled) const noexcept
@@ -778,6 +813,194 @@ public:
     }
 };
 
+/* Ergonomic ped wrapper extending Entity with verified 1.0.2.1 PED:: natives.
+ *
+ * CRITICAL 1.0.2.1 ARMOUR ABI NOTE:
+ *  - PED::SET_PED_ARMOUR (0x344739AAF8F29535) does NOT set body armour — it writes
+ *    a millisecond expiry timer on CPedECS_C3E!
+ *  - Real ped body armour uses the 6-zone body-part API on CPedECS_C4B:
+ *      PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (0xD4074D363491668F, 5 cells)
+ *      PED::_SET_PED_ARMOUR_ZONE_HEALTH        (0xC3357AF4A6E5DEC9, 4 cells)
+ *      PED::_GET_PED_TOTAL_ARMOUR              (0x6FC6758E4241EB7C, 2 cells -> f32)
+ */
+class Ped : public Entity {
+public:
+    using Entity::Entity;
+
+    static constexpr int32_t kArmourZoneCount = 6;
+
+    /* Sets armour on one of the 6 body-part zones (0..5) via
+     * PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (0xD4074D363491668F, 5 cells). */
+    bool set_armour_zone(int32_t zone, float value,
+                         bool apply_as_damage_when_lower = false) const noexcept
+    {
+        if (!valid() || zone < 0 || zone >= kArmourZoneCount || !std::isfinite(value))
+            return false;
+        const float clamped = value < 0.0f ? 0.0f : value;
+        return inv_.invoke_void(vise::natives::PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART,
+                                handle_, clamped, zone, apply_as_damage_when_lower);
+    }
+
+    static bool set_armour_zone(NativeInvoker inv, vise::NativeHandle ped, int32_t zone,
+                                float value, bool apply_as_damage_when_lower = false) noexcept
+    {
+        return Ped(inv, ped).set_armour_zone(zone, value, apply_as_damage_when_lower);
+    }
+
+    /* Sets armour zone health via PED::_SET_PED_ARMOUR_ZONE_HEALTH (0xC3357AF4A6E5DEC9, 4 cells),
+     * which delegates to the same core with applyAsDamageWhenLower = true. */
+    bool set_armour_zone_health(int32_t zone, float value) const noexcept
+    {
+        if (!valid() || zone < 0 || zone >= kArmourZoneCount || !std::isfinite(value))
+            return false;
+        const float clamped = value < 0.0f ? 0.0f : value;
+        return inv_.invoke_void(vise::natives::PED::_SET_PED_ARMOUR_ZONE_HEALTH,
+                                handle_, clamped, zone);
+    }
+
+    static bool set_armour_zone_health(NativeInvoker inv, vise::NativeHandle ped, int32_t zone,
+                                       float value) noexcept
+    {
+        return Ped(inv, ped).set_armour_zone_health(zone, value);
+    }
+
+    /* Applies per_zone_value across all 6 body-part armour zones (0..5). */
+    bool set_armour_all_zones(float per_zone_value,
+                              bool apply_as_damage_when_lower = false) const noexcept
+    {
+        if (!valid() || !std::isfinite(per_zone_value))
+            return false;
+        bool all_ok = true;
+        for (int32_t zone = 0; zone < kArmourZoneCount; ++zone) {
+            if (!set_armour_zone(zone, per_zone_value, apply_as_damage_when_lower))
+                all_ok = false;
+        }
+        return all_ok;
+    }
+
+    static bool set_armour_all_zones(NativeInvoker inv, vise::NativeHandle ped,
+                                     float per_zone_value,
+                                     bool apply_as_damage_when_lower = false) noexcept
+    {
+        return Ped(inv, ped).set_armour_all_zones(per_zone_value, apply_as_damage_when_lower);
+    }
+
+    /* Returns summed armour across all 6 body zones as float via
+     * PED::_GET_PED_TOTAL_ARMOUR (0x6FC6758E4241EB7C, 2 cells). */
+    [[nodiscard]] float get_total_armour() const noexcept
+    {
+        if (!valid())
+            return 0.0f;
+        return inv_.call<float>(vise::natives::PED::_GET_PED_TOTAL_ARMOUR, handle_);
+    }
+
+    [[nodiscard]] static float get_total_armour(NativeInvoker inv, vise::NativeHandle ped) noexcept
+    {
+        return Ped(inv, ped).get_total_armour();
+    }
+
+    [[nodiscard]] int32_t ped_max_health() const noexcept
+    {
+        if (!valid())
+            return 0;
+        return inv_.call<int32_t>(vise::natives::PED::GET_PED_MAX_HEALTH, handle_);
+    }
+
+    bool set_ped_max_health(int32_t max_hp) const noexcept
+    {
+        if (!valid() || max_hp < 0)
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_MAX_HEALTH, handle_, max_hp);
+    }
+
+    bool set_can_ragdoll(bool enabled) const noexcept
+    {
+        if (!valid())
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_CAN_RAGDOLL, handle_, enabled);
+    }
+
+    bool set_gravity(bool enabled) const noexcept
+    {
+        if (!valid())
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_GRAVITY, handle_, enabled);
+    }
+};
+
+/* Binary-verified GTA VI 1.0.2.1 TASK:: helpers.
+ *
+ * CRITICAL 1.0.2.1 ABI NOTES:
+ *  - TASK::CLEAR_PED_TASKS_IMMEDIATELY takes 4 cells (Ped 16B, BOOL, BOOL), NOT 1 arg.
+ *  - TASK::CLEAR_PED_TASKS takes 3 cells (Ped 16B, BOOL), NOT 1 arg.
+ */
+class Task {
+public:
+    Task() noexcept = default;
+    explicit Task(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Task(vise::Host host) noexcept : inv_(host) {}
+    explicit Task(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Exact 4-cell ABI for TASK::CLEAR_PED_TASKS_IMMEDIATELY (0x834CDF67555CB075):
+     *   +0x00..+0x0F Ped (16B)
+     *   +0x10        BOOL clear_secondary
+     *   +0x18        BOOL reset_motion_state (triggers locomotion reset on CPedECS_C2C). */
+    bool clear_ped_tasks_immediately(vise::NativeHandle ped, bool clear_secondary = false,
+                                     bool reset_motion_state = false) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::TASK::CLEAR_PED_TASKS_IMMEDIATELY,
+                                ped, clear_secondary, reset_motion_state);
+    }
+
+    static bool clear_ped_tasks_immediately(NativeInvoker inv, vise::NativeHandle ped,
+                                            bool clear_secondary = false,
+                                            bool reset_motion_state = false) noexcept
+    {
+        return Task(inv).clear_ped_tasks_immediately(ped, clear_secondary, reset_motion_state);
+    }
+
+    /* Exact 3-cell ABI for TASK::CLEAR_PED_TASKS (0xE9500D321E10C3ED):
+     *   +0x00..+0x0F Ped (16B), +0x10 BOOL clear_secondary. */
+    bool clear_ped_tasks(vise::NativeHandle ped, bool clear_secondary = false) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::TASK::CLEAR_PED_TASKS, ped, clear_secondary);
+    }
+
+    static bool clear_ped_tasks(NativeInvoker inv, vise::NativeHandle ped,
+                                bool clear_secondary = false) noexcept
+    {
+        return Task(inv).clear_ped_tasks(ped, clear_secondary);
+    }
+
+    /* Exact 5-cell ABI for TASK::TASK_WARP_PED_INTO_VEHICLE (0xEE3A097B6582F6EB):
+     *   seat_index: -1 = driver, 0+ = passenger, -2 = any free seat. */
+    bool warp_ped_into_vehicle(vise::NativeHandle ped, vise::NativeHandle vehicle,
+                               int32_t seat_index = -1) const noexcept
+    {
+        if (!ped.valid() || !vehicle.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::TASK::TASK_WARP_PED_INTO_VEHICLE,
+                                ped, vehicle, seat_index);
+    }
+
+    /* Exact 4-cell ABI for TASK::TASK_LEAVE_ANY_VEHICLE (0xC090DDB8AFB2AB20). */
+    bool leave_any_vehicle(vise::NativeHandle ped, int32_t delay_ms = 0,
+                           int32_t exit_flags = 0) const noexcept
+    {
+        if (!ped.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::TASK::TASK_LEAVE_ANY_VEHICLE,
+                                ped, delay_ms, exit_flags);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
 /* Ergonomic weapon operations for GTA VI 1.0.2.1 (32-bit JOAAT weapon keys). */
 class Weapon {
 public:
@@ -863,6 +1086,9 @@ private:
 /* Ergonomic player wrapper (defaults to local single-player index 0). */
 class Player {
 public:
+    /* Binary-verified GTA VI 1.0.2.1 wanted star cap (eWantedLevel: WANTED_CLEAN..WANTED_LEVEL6). */
+    static constexpr int32_t kMaxWantedLevel = 6;
+
     Player() noexcept = default;
     explicit Player(NativeInvoker inv, int32_t player_index = 0) noexcept
         : inv_(inv), player_index_(player_index)
@@ -899,7 +1125,7 @@ public:
         return h;
     }
 
-    [[nodiscard]] Entity ped() const noexcept { return Entity(inv_, ped_handle()); }
+    [[nodiscard]] Ped ped() const noexcept { return Ped(inv_, ped_handle()); }
 
     [[nodiscard]] Vehicle current_vehicle(bool include_last = false) const noexcept
     {
@@ -928,6 +1154,8 @@ public:
         return ent_ok && plr_ok;
     }
 
+    /* GTA VI 1.0.2.1 PLAYER::SET_POLICE_IGNORE_PLAYER (0x3CDC5451252F7504, 3 cells)
+     * takes a 16-byte Ped NativeHandle (NOT a 32-bit Player index). */
     bool set_police_ignore(bool enabled) const noexcept
     {
         const auto h = ped_handle();
@@ -936,7 +1164,19 @@ public:
         return inv_.invoke_void(vise::natives::PLAYER::SET_POLICE_IGNORE_PLAYER, h, enabled);
     }
 
-    [[nodiscard]] int32_t wanted_level() const noexcept
+    /* GTA VI 1.0.2.1 PLAYER::SET_EVERYONE_IGNORE_PLAYER (0x76DA47ADCB9CF589, 3 cells)
+     * takes a 16-byte Ped NativeHandle (NOT a 32-bit Player index). */
+    bool set_everyone_ignore(bool enabled) const noexcept
+    {
+        const auto h = ped_handle();
+        if (!h.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::PLAYER::SET_EVERYONE_IGNORE_PLAYER, h, enabled);
+    }
+
+    /* GTA VI 1.0.2.1 PLAYER::GET_PLAYER_WANTED_LEVEL (0xF6740262543ACD06, 2 cells)
+     * takes a 16-byte Ped NativeHandle and returns 0..kMaxWantedLevel (0..6). */
+    [[nodiscard]] int32_t get_wanted_level() const noexcept
     {
         const auto h = ped_handle();
         if (!h.valid())
@@ -944,14 +1184,30 @@ public:
         return inv_.call<int32_t>(vise::natives::PLAYER::GET_PLAYER_WANTED_LEVEL, h);
     }
 
+    [[nodiscard]] int32_t wanted_level() const noexcept { return get_wanted_level(); }
+
+    /* GTA VI 1.0.2.1 PLAYER::SET_PLAYER_WANTED_LEVEL (0x88C97E5E37D82C5F, 3 cells)
+     * takes a 16-byte Ped NativeHandle, applies immediately (replaces removed
+     * SET_PLAYER_WANTED_LEVEL_NOW), and clamps to [0, kMaxWantedLevel] (0..6). */
     bool set_wanted_level(int32_t level) const noexcept
     {
         const auto h = ped_handle();
         if (!h.valid())
             return false;
-        return inv_.invoke_void(vise::natives::PLAYER::_SET_WANTED_LEVEL_FOR_PED, h, level);
+        const int32_t clamped = level < 0 ? 0 : (level > kMaxWantedLevel ? kMaxWantedLevel : level);
+        return inv_.invoke_void(vise::natives::PLAYER::SET_PLAYER_WANTED_LEVEL, h, clamped);
     }
 
+    [[nodiscard]] bool is_wanted_level_greater(int32_t level) const noexcept
+    {
+        const auto h = ped_handle();
+        if (!h.valid())
+            return false;
+        return inv_.call<bool>(vise::natives::PLAYER::IS_PLAYER_WANTED_LEVEL_GREATER, h, level);
+    }
+
+    /* GTA VI 1.0.2.1 PLAYER::CLEAR_PLAYER_WANTED_LEVEL (0x6D738559B1B46693, 2 cells)
+     * takes a 16-byte Ped NativeHandle (NOT a 32-bit Player index). */
     bool clear_wanted_level() const noexcept
     {
         const auto h = ped_handle();
@@ -960,9 +1216,13 @@ public:
         return inv_.invoke_void(vise::natives::PLAYER::CLEAR_PLAYER_WANTED_LEVEL, h);
     }
 
+    /* GTA VI 1.0.2.1 PLAYER::SET_MAX_WANTED_LEVEL (0x11DC91E6D75B42D3, 1 cell)
+     * hard-clamps to [0, kMaxWantedLevel] (0..6). */
     bool set_max_wanted_level(int32_t max_level) const noexcept
     {
-        return inv_.invoke_void(vise::natives::PLAYER::SET_MAX_WANTED_LEVEL, max_level);
+        const int32_t clamped =
+            max_level < 0 ? 0 : (max_level > kMaxWantedLevel ? kMaxWantedLevel : max_level);
+        return inv_.invoke_void(vise::natives::PLAYER::SET_MAX_WANTED_LEVEL, clamped);
     }
 
     [[nodiscard]] int32_t max_wanted_level() const noexcept
@@ -1188,9 +1448,30 @@ public:
         return inv_.invoke_void(vise::natives::MISC::SET_WIND_SPEED, speed);
     }
 
-    bool set_time_scale(float scale) const noexcept
+    static constexpr float kMinSafeTimeScale = 0.01f;
+    static constexpr float kMaxSafeTimeScale = 1.0f;
+
+    /* GTA VI 1.0.2.1 MISC::SET_TIME_SCALE (0xAF7AB7A9697D509F, 1 cell):
+     * Clamps to [kMinSafeTimeScale, kMaxSafeTimeScale] (0.01f..1.0f) by default to
+     * avoid triggering the g_TimeScaleLocked (0x098F8278) trap on 0.0f and the
+     * vminss effective upper cap at 1.0f. Pass force = true to send raw finite values. */
+    bool set_time_scale(float scale, bool force = false) const noexcept
     {
-        return inv_.invoke_void(vise::natives::MISC::SET_TIME_SCALE, scale);
+        if (!std::isfinite(scale))
+            return false;
+        float effective = scale;
+        if (!force) {
+            if (effective < kMinSafeTimeScale)
+                effective = kMinSafeTimeScale;
+            else if (effective > kMaxSafeTimeScale)
+                effective = kMaxSafeTimeScale;
+        }
+        return inv_.invoke_void(vise::natives::MISC::SET_TIME_SCALE, effective);
+    }
+
+    [[nodiscard]] float script_time_scale() const noexcept
+    {
+        return inv_.call<float>(vise::natives::MISC::_GET_SCRIPT_TIME_SCALE);
     }
 
     bool clear_area(vise::Vec3 center, float radius, uint32_t flags = 0u) const noexcept
@@ -1210,15 +1491,40 @@ public:
         return inv_.try_call<vise::Vec3>(vise::natives::MAP::_GET_WAYPOINT_COORDS);
     }
 
-    [[nodiscard]] std::optional<GroundHit> ground_z_and_normal(vise::Vec3 probe) const noexcept
+    /* Lock-free GTA VI 1.0.2.1 MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD (4 cells):
+     * Passes nullptr when out_normal is omitted, or a stack-allocated alignas(16)
+     * AlignedVec3 buffer to satisfy the stub's aligned vmovaps stores. */
+    [[nodiscard]] std::optional<float> get_ground_z(vise::Vec3 probe,
+                                                    vise::Vec3* out_normal = nullptr) const noexcept
     {
+        if (!is_finite(probe))
+            return std::nullopt;
         float ground_z = 0.0f;
-        AlignedVec3 normal{};
+        if (out_normal != nullptr) {
+            alignas(16) AlignedVec3 aligned_normal{};
+            const auto ok = inv_.try_call<bool>(
+                vise::natives::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,
+                probe, &ground_z, &aligned_normal);
+            if (!ok.has_value() || !*ok)
+                return std::nullopt;
+            *out_normal = aligned_normal.to_vec3();
+            return ground_z;
+        }
         const auto ok = inv_.try_call<bool>(
-            vise::natives::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, probe, &ground_z, &normal);
+            vise::natives::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,
+            probe, &ground_z, static_cast<AlignedVec3*>(nullptr));
         if (!ok.has_value() || !*ok)
             return std::nullopt;
-        return GroundHit{ground_z, normal.to_vec3()};
+        return ground_z;
+    }
+
+    [[nodiscard]] std::optional<GroundHit> ground_z_and_normal(vise::Vec3 probe) const noexcept
+    {
+        vise::Vec3 normal{};
+        const auto z = get_ground_z(probe, &normal);
+        if (!z.has_value())
+            return std::nullopt;
+        return GroundHit{*z, normal};
     }
 
     [[nodiscard]] std::optional<RaycastHit> raycast(vise::Vec3 from, vise::Vec3 to,

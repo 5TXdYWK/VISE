@@ -314,7 +314,8 @@ vise.on_tick(function(dt: number)
     -- Super Jump (SPACE press while grounded or initiating a jump)
     local ok_jmp, jumping = pcall(vise.native.call, "PED::IS_PED_JUMPING", "h->b", ped)
     if super_jump and jump_cooldown <= 0.0 and ((not airborne and vise.input.just_pressed("SPACE")) or (ok_jmp and jumping and vise.input.is_down("SPACE"))) then
-        local ok_v, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", ped, 0)
+        -- GTA VI 1.0.2.1 ENTITY::GET_ENTITY_VELOCITY requires boneIdx = -1 for root velocity (0 queries bone 0).
+        local ok_v, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", ped, -1)
         local fx, fy, _fz = get_camera_forward(ped)
         local cur_vx = if ok_v then vx else 0.0
         local cur_vy = if ok_v then vy else 0.0
@@ -336,7 +337,7 @@ vise.on_tick(function(dt: number)
     -- Low-Gravity Glide (hold SPACE while falling/airborne)
     local ok_fall, falling = pcall(vise.native.call, "PED::IS_PED_FALLING", "h->b", ped)
     if low_grav_glide and (airborne or (ok_fall and falling)) and vise.input.is_down("SPACE") then
-        local ok_v, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", ped, 0)
+        local ok_v, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", ped, -1)
         if ok_v and vz < glide_sink_cap then
             local fx, fy, _fz = get_camera_forward(ped)
             local target_vx = vx * 0.85 + fx * glide_forward * 0.15

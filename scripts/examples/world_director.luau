@@ -117,10 +117,12 @@ local function apply_clock(hour: number, minute: number)
 end
 
 local function apply_time_scale(scale: number)
-    local ok, err = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", scale)
+    -- Clamp to (0.0, 1.0] in GTA VI 1.0.2.1 to avoid the 0.0 g_TimeScaleLocked trap.
+    local safe_scale = if scale < 0.01 then 0.01 elseif scale > 1.0 then 1.0 else scale
+    local ok, err = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", safe_scale)
     if ok then
-        time_scale = scale
-        vise.log(string.format("world_director: time_scale -> %.2fx", scale))
+        time_scale = safe_scale
+        vise.log(string.format("world_director: time_scale -> %.2fx", safe_scale))
     else
         vise.log("world_director: time_scale failed (" .. tostring(err) .. ")")
     end

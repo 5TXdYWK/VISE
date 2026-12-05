@@ -35,8 +35,32 @@ DEFAULT_NATIVES_PATH = REPO_ROOT / "profiles" / "natives.1.0.2.1.json"
 DEFAULT_PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
 
 SET_PLAYER_MODEL_HASH = "0X895CEAF912BFC7FF"
+CHANGE_PLAYER_PED_HASH = "0XF4F8302A9720DDC6"
+SET_PED_ARMOUR_HASH = "0X344739AAF8F29535"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
+
+# GTA VI 1.0.2.1 PLAYER:: wanted/law natives that changed from GTA V's 32-bit
+# Player index to a 16-byte Ped handle (`h`) in arg0.
+PED_HANDLE_WANTED_NATIVES: dict[str, str] = {
+    "0X88C97E5E37D82C5F": "PLAYER::SET_PLAYER_WANTED_LEVEL",
+    "0XF6740262543ACD06": "PLAYER::GET_PLAYER_WANTED_LEVEL",
+    "0X6D738559B1B46693": "PLAYER::CLEAR_PLAYER_WANTED_LEVEL",
+    "0X3CDC5451252F7504": "PLAYER::SET_POLICE_IGNORE_PLAYER",
+    "0X76DA47ADCB9CF589": "PLAYER::SET_EVERYONE_IGNORE_PLAYER",
+    "0XDBCDB3C91E3F52B3": "PLAYER::IS_PLAYER_WANTED_LEVEL_GREATER",
+    "0X7174F351F9D2EB0E": "PLAYER::RESET_WANTED_LEVEL_DIFFICULTY",
+}
+
+# Verified 1.0.2.1 natives whose script arg cell count changed from GTA V.
+# Maps HASH -> (expected_arg_cells, canonical_name, example_luau_sig).
+EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
+    "0X834CDF67555CB075": (4, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->"),
+    "0XE9500D321E10C3ED": (3, "TASK::CLEAR_PED_TASKS", "h,b->"),
+    "0X27306B56B7FA2D4E": (3, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3"),
+    "0X742054EA53D89812": (7, "ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->"),
+    "0X92E8F3C3EA28A89F": (2, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->i32"),
+}
 
 RADIAN_NATIVES: dict[str, str] = {
     GET_GAMEPLAY_CAM_ROT_HASH: "CAMERA::GET_GAMEPLAY_CAM_ROT",
@@ -376,6 +400,30 @@ def _short_note(note: str, limit: int = 180) -> str:
     return compact[: limit - 3].rstrip() + "..."
 
 
+def _parse_luau_sig_args(luau_sig: str) -> Optional[list[str]]:
+    if "->" not in luau_sig:
+        return None
+    arg_part = luau_sig.split("->", 1)[0].strip()
+    if not arg_part:
+        return []
+    return [t.strip().lower() for t in arg_part.split(",") if t.strip()]
+
+
+def _luau_sig_arg_cells(luau_sig: str) -> Optional[int]:
+    args = _parse_luau_sig_args(luau_sig)
+    if args is None:
+        return None
+    cells = 0
+    for tok in args:
+        if tok in ("h", "handle", "v3", "vec3"):
+            cells += 2
+        elif tok in ("i32", "u32", "b", "bool", "f32", "i64", "u64", "str", "ptr"):
+            cells += 1
+        else:
+            return None
+    return cells
+
+
 def _check_u64_sig_mismatch(luau_sig: str, verified_sig: str) -> bool:
     """Return True if a Luau signature passes 32-bit int/u32 where verified_x64_sig expects u64."""
     if "->" not in luau_sig or "->" not in verified_sig:
@@ -402,7 +450,7 @@ def emit_patch_diagnostics(
 ) -> None:
     norm_hash = normalize_hex64(hash_key)
 
-    # 1. Explicit GTA VI 1.0.2.1 dead queue warning for SET_PLAYER_MODEL.
+    # 1. Explicit GTA VI 1.0.2.1 dead ring buffer warning for SET_PLAYER_MODEL.
     if hash_key == SET_PLAYER_MODEL_HASH:
         key = (line, "dead-native-set-player-model", hash_key)
         if key not in seen_warnings:
@@ -417,12 +465,111 @@ def emit_patch_diagnostics(
                     native=native_name,
                     hash=norm_hash,
                     message=(
-                        f"{native_name} ({norm_hash}) writes to a dead write-only queue in "
-                        "GTA VI 1.0.2.1 and does not swap the player model at runtime."
+                        f"{native_name} ({norm_hash}) writes to a dead write-only queue "
+                        "(dead ring buffer) in GTA VI 1.0.2.1 and does not swap the player model at runtime."
                     ),
                 )
             )
         return
+
+    # 2. Explicit GTA VI 1.0.2.1 warning for PLAYER::CHANGE_PLAYER_PED (event 0x24A only).
+    if hash_key == CHANGE_PLAYER_PED_HASH:
+        key = (line, "dead-native-change-player-ped", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="dead-native-change-player-ped",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) only dispatches script event 0x24A and does not "
+                        "swap the player ped in GTA VI 1.0.2.1; use PLAYER::_CHANGE_PLAYER_TO_PED "
+                        "(0x0AB768C90340657C) instead."
+                    ),
+                )
+            )
+        return
+
+    # 3. Explicit GTA VI 1.0.2.1 warning for misnamed PED::SET_PED_ARMOUR (CPedECS_C3E timer).
+    if hash_key == SET_PED_ARMOUR_HASH:
+        key = (line, "misnamed-native-set-ped-armour", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="misnamed-native-set-ped-armour",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) is a repurposed CPedECS_C3E timer native in "
+                        "GTA VI 1.0.2.1 (NOT body armour); use 6-zone armour natives "
+                        "PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (0xD4074D363491668F), "
+                        "PED::_SET_PED_ARMOUR_ZONE_HEALTH (0xC3357AF4A6E5DEC9), or "
+                        "PED::_GET_PED_TOTAL_ARMOUR (0x6FC6758E4241EB7C)."
+                    ),
+                )
+            )
+        return
+
+    # 4. GTA VI 1.0.2.1 PLAYER:: wanted natives require a 16-byte Ped handle (`h`), NOT i32/u32.
+    if luau_sig is not None and hash_key in PED_HANDLE_WANTED_NATIVES:
+        luau_args = _parse_luau_sig_args(luau_sig)
+        if luau_args is not None:
+            first_arg = luau_args[0] if luau_args else "<none>"
+            if first_arg not in ("h", "handle"):
+                key = (line, "wanted-ped-handle-abi", hash_key)
+                if key not in seen_warnings:
+                    seen_warnings.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="warning",
+                            rule="wanted-ped-handle-abi",
+                            native=native_name,
+                            hash=norm_hash,
+                            message=(
+                                f"{native_name} ({norm_hash}) takes a 16-byte Ped handle (`h`) as arg0 "
+                                f"in GTA VI 1.0.2.1 (NOT a 32-bit Player index), but script signature "
+                                f"`{luau_sig}` passes `{first_arg}`."
+                            ),
+                        )
+                    )
+
+    # 5. Verified 1.0.2.1 exact arg cell count checks (TASK/ENTITY ABI shifts from GTA V).
+    if luau_sig is not None and hash_key in EXACT_CELL_COUNT_NATIVES:
+        expected_cells, canonical, example_sig = EXACT_CELL_COUNT_NATIVES[hash_key]
+        actual_cells = _luau_sig_arg_cells(luau_sig)
+        if actual_cells is not None and actual_cells != expected_cells:
+            key = (line, "abi-cell-count-mismatch", hash_key)
+            if key not in seen_warnings:
+                seen_warnings.add(key)
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="warning",
+                        rule="abi-cell-count-mismatch",
+                        native=canonical,
+                        hash=norm_hash,
+                        message=(
+                            f"{canonical} ({norm_hash}) expects {expected_cells} script arg cells "
+                            f"in GTA VI 1.0.2.1 (e.g. `{example_sig}`), but script signature "
+                            f"`{luau_sig}` encodes {actual_cells} cell(s)."
+                        ),
+                    )
+                )
 
     patch = catalog.patches_by_hash.get(hash_key)
     if not patch:
