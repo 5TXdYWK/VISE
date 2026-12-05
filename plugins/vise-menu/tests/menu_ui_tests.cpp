@@ -1701,6 +1701,9 @@ void test_1021_native_abi_fixes() {
         bool load_scene_loaded = true;
         bool player_switch_active = false;
         bool fail_create_camera_with_params = false;
+        bool veh_has_nitrous = false;
+        bool veh_on_all_wheels = false;
+        float veh_speed = 0.0f;
         int32_t next_cam_handle = 0x1201;
         int32_t active_cam_handle = -1;
         std::vector<RecordedCall> calls;
@@ -1787,7 +1790,46 @@ void test_1021_native_abi_fixes() {
                     ret_vec3(0.0f, 10.0f, 0.0f);
                     break;
                 case natives::hash::GET_ENTITY_SPEED:
-                    ret_f32(10.0f);
+                    ret_f32(st->veh_speed);
+                    break;
+                case natives::hash::IS_VEHICLE_ON_ALL_WHEELS:
+                    ret_bool(st->veh_on_all_wheels);
+                    break;
+                case natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY:
+                    ret_bool(true);
+                    break;
+                case natives::hash::HAS_NITROUS:
+                    ret_bool(st->veh_has_nitrous);
+                    break;
+                case natives::hash::OVERRIDE_NITROUS_CAPACITY:
+                    if (nc->arg_count >= 3u) {
+                        float cap = 0.0f;
+                        const uint32_t bits = static_cast<uint32_t>(nc->args[2]);
+                        std::memcpy(&cap, &bits, sizeof(cap));
+                        if (cap > 0.0f) {
+                            st->veh_has_nitrous = true;
+                        }
+                    }
+                    break;
+                case natives::hash::IS_NITROUS_ACTIVE:
+                    ret_bool(false);
+                    break;
+                case natives::hash::GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL:
+                    if (nc->arg_count >= 4u) {
+                        auto* out_cap = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2]));
+                        auto* out_lvl = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[3]));
+                        if (out_cap) *out_cap = 65.0f;
+                        if (out_lvl) *out_lvl = 42.5f;
+                    }
+                    break;
+                case natives::hash::GET_NUMBER_OF_VEHICLE_DOORS:
+                    ret_i32(4);
+                    break;
+                case natives::hash::DOES_VEHICLE_HAVE_DOOR:
+                    ret_bool(nc->arg_count >= 3u && static_cast<int32_t>(nc->args[2]) < 4);
+                    break;
+                case natives::hash::IS_VEHICLE_DOOR_DAMAGED:
+                    ret_bool(false);
                     break;
                 case natives::hash::GET_PED_MAX_HEALTH:
                     ret_i32(250);
@@ -2091,6 +2133,283 @@ void test_1021_native_abi_fixes() {
         }
         constexpr uint64_t kWrongClearTasksHash = 0x8A0947B3918CD635ULL;
         CHECK(find_last_call(kWrongClearTasksHash) == nullptr);
+    }
+
+    // 4b. GTA VI 1.0.2.1 VEHICLE:: ABI Verification:
+    //     - Normalized [0.0f..1.0f] Engine / Body / Petrol Tank Health (NEVER 1000.0f!)
+    //     - Normalized [0.0f..1.0f] Exterior & Interior Dirt Level (NEVER 15.0f!)
+    //     - SET_VEHICLE_LIGHTS only receives 1 (Off) or 2 (On) (NEVER 0 or >= 3!)
+    //     - 4-cell SET_VEHICLE_FORWARD_SPEED (+0x18 BOOL) & 5-cell SET_VEHICLE_ON_GROUND_PROPERLY
+    //     - Verified Nitrous & Multi-Tank Fuel controls, real SET_VEHICLE_BURNOUT hash,
+    //       and NEVER calling misnamed IS_VEHICLE_EXTRA_TURNED_ON or stubbed door lock natives.
+    {
+        auto unpack_f32 = [](uint64_t cell) noexcept -> float {
+            float v = 0.0f;
+            const uint32_t bits = static_cast<uint32_t>(cell);
+            std::memcpy(&v, &bits, sizeof(v));
+            return v;
+        };
+
+        mock.calls.clear();
+        mock.veh_has_nitrous = false;
+        mock.veh_on_all_wheels = false;
+        mock.veh_speed = 0.5f;
+
+        MenuPage veh_page = trainer.build_page("vehicle");
+        MenuPage extras_page = trainer.build_page("veh_extras");
+
+        // (a) Repair & Wash Now -> normalized 1.0f (NOT 1000.0f) to ENGINE/BODY/PETROL_TANK_HEALTH
+        const MenuRow* repair_row = find_row(veh_page, "Repair & Wash Now");
+        CHECK(repair_row != nullptr && repair_row->on_activate);
+        if (repair_row && repair_row->on_activate) {
+            repair_row->on_activate();
+        }
+        trainer.on_script_tick(0.016);
+
+        const auto* c_eng = find_last_call(natives::hash::SET_VEHICLE_ENGINE_HEALTH);
+        const auto* c_body = find_last_call(natives::hash::SET_VEHICLE_BODY_HEALTH);
+        const auto* c_tank = find_last_call(natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH);
+        CHECK(c_eng != nullptr && c_eng->arg_count == 3u &&
+              c_eng->args[0] == mock.veh.lo && c_eng->args[1] == mock.veh.hi &&
+              approx_eq(unpack_f32(c_eng->args[2]), 1.0f));
+        CHECK(c_body != nullptr && c_body->arg_count == 3u &&
+              c_body->args[0] == mock.veh.lo && c_body->args[1] == mock.veh.hi &&
+              approx_eq(unpack_f32(c_body->args[2]), 1.0f));
+        CHECK(c_tank != nullptr && c_tank->arg_count == 3u &&
+              c_tank->args[0] == mock.veh.lo && c_tank->args[1] == mock.veh.hi &&
+              approx_eq(unpack_f32(c_tank->args[2]), 1.0f));
+
+        // Also test Engine Health slider clamp [0.0f..1.0f] against legacy 1000.0f / negative / NaN.
+        const MenuRow* eng_slider = find_row(extras_page, "Engine Health");
+        CHECK(eng_slider != nullptr && eng_slider->kind == RowKind::FloatSlider);
+        CHECK(approx_eq(eng_slider->float_min, 0.0f) && approx_eq(eng_slider->float_max, 1.0f));
+        mock.calls.clear();
+        if (eng_slider && eng_slider->on_float) {
+            eng_slider->on_float(1000.0f);
+            eng_slider->on_float(-5.0f);
+            eng_slider->on_float(std::numeric_limits<float>::quiet_NaN());
+            eng_slider->on_float(0.65f);
+        }
+        trainer.on_script_tick(0.016);
+        int eng_slider_calls = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_VEHICLE_ENGINE_HEALTH) {
+                ++eng_slider_calls;
+                CHECK(c.arg_count == 3u);
+                const float hv = unpack_f32(c.args[2]);
+                CHECK(std::isfinite(hv) && hv >= 0.0f && hv <= 1.0f);
+            }
+        }
+        CHECK(eng_slider_calls == 4);
+
+        // Auto-Repair & Vehicle God Mode pass 1.0f health + verified protection flags.
+        mock.calls.clear();
+        const MenuRow* vgod_row = find_row(veh_page, "Vehicle God Mode");
+        const MenuRow* arep_row = find_row(veh_page, "Auto-Repair Vehicle");
+        CHECK(vgod_row != nullptr && vgod_row->on_toggle);
+        CHECK(arep_row != nullptr && arep_row->on_toggle);
+        vgod_row->on_toggle(true);
+        arep_row->on_toggle(true);
+        for (int i = 0; i < 6; ++i) {
+            trainer.on_script_tick(0.20); // >= 1.0s triggers periodic auto-repair
+        }
+        const auto* c_strong = find_last_call(natives::hash::SET_VEHICLE_STRONG);
+        const auto* c_visdmg = find_last_call(natives::hash::SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED);
+        const auto* c_deform = find_last_call(natives::hash::SET_VEHICLE_DEFORMATION_DISABLED);
+        const auto* c_shield = find_last_call(natives::hash::SHIELD_VEHICLE_PROOFS);
+        CHECK(c_strong != nullptr && c_strong->arg_count == 3u && c_strong->args[2] == 1u);
+        CHECK(c_visdmg != nullptr && c_visdmg->arg_count == 3u && c_visdmg->args[2] == 0u);
+        CHECK(c_deform != nullptr && c_deform->arg_count == 3u && c_deform->args[2] == 1u);
+        CHECK(c_shield != nullptr && c_shield->arg_count == 3u && c_shield->args[2] == 0u); // inverted!
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_VEHICLE_ENGINE_HEALTH ||
+                c.hash == natives::hash::SET_VEHICLE_BODY_HEALTH ||
+                c.hash == natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH) {
+                CHECK(approx_eq(unpack_f32(c.args[2]), 1.0f));
+            }
+        }
+        vgod_row->on_toggle(false);
+        arep_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+
+        // (b) Dirt Level strictly clamped [0.0f..1.0f] (never GTA V 15.0f!)
+        mock.calls.clear();
+        const MenuRow* ext_dirt = find_row(extras_page, "Exterior Dirt Level");
+        const MenuRow* int_dirt = find_row(extras_page, "Interior Dirt Level");
+        const MenuRow* max_dirt = find_row(extras_page, "Max Dirt (Exterior + Interior)");
+        const MenuRow* clean_dirt = find_row(extras_page, "Deep Wash (Exterior + Interior)");
+        CHECK(ext_dirt != nullptr && approx_eq(ext_dirt->float_min, 0.0f) && approx_eq(ext_dirt->float_max, 1.0f));
+        CHECK(int_dirt != nullptr && approx_eq(int_dirt->float_min, 0.0f) && approx_eq(int_dirt->float_max, 1.0f));
+        CHECK(max_dirt != nullptr && clean_dirt != nullptr);
+        if (ext_dirt && ext_dirt->on_float) {
+            ext_dirt->on_float(-2.0f);
+            ext_dirt->on_float(0.45f);
+            ext_dirt->on_float(15.0f);
+            ext_dirt->on_float(std::numeric_limits<float>::quiet_NaN());
+        }
+        if (int_dirt && int_dirt->on_float) {
+            int_dirt->on_float(-1.0f);
+            int_dirt->on_float(15.0f);
+        }
+        if (max_dirt && max_dirt->on_activate) max_dirt->on_activate();
+        if (clean_dirt && clean_dirt->on_activate) clean_dirt->on_activate();
+        trainer.on_script_tick(0.016);
+
+        int ext_dirt_calls = 0;
+        int int_dirt_calls = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_VEHICLE_DIRT_LEVEL) {
+                ++ext_dirt_calls;
+                CHECK(c.arg_count == 3u);
+                const float dv = unpack_f32(c.args[2]);
+                CHECK(std::isfinite(dv) && dv >= 0.0f && dv <= 1.0f);
+            } else if (c.hash == natives::hash::SET_INTERIOR_DIRT_LEVEL) {
+                ++int_dirt_calls;
+                CHECK(c.arg_count == 3u);
+                const float dv = unpack_f32(c.args[2]);
+                CHECK(std::isfinite(dv) && dv >= 0.0f && dv <= 1.0f);
+            }
+        }
+        CHECK(ext_dirt_calls == 6);
+        CHECK(int_dirt_calls == 4);
+
+        // (c) SET_VEHICLE_LIGHTS: Off=1, On=2 (NEVER 0 or >= 3!)
+        mock.calls.clear();
+        const MenuRow* hl_main = find_row(veh_page, "Headlights");
+        const MenuRow* hl_ext = find_row(extras_page, "Headlights Mode");
+        CHECK(hl_main != nullptr && hl_main->choices.size() == 2u &&
+              hl_main->choices[0] == "Off" && hl_main->choices[1] == "On");
+        CHECK(hl_ext != nullptr && hl_ext->choices.size() == 2u &&
+              hl_ext->choices[0] == "Off" && hl_ext->choices[1] == "On");
+        if (hl_main && hl_main->on_choice) {
+            hl_main->on_choice(0);  // Off -> 1
+            hl_main->on_choice(1);  // On -> 2
+            hl_main->on_choice(3);  // Out-of-range -> clamped to 2, NEVER 3
+            hl_main->on_choice(-1); // Out-of-range -> clamped to 1, NEVER 0
+        }
+        if (hl_ext && hl_ext->on_choice) {
+            hl_ext->on_choice(0);
+            hl_ext->on_choice(1);
+        }
+        trainer.on_script_tick(0.016);
+
+        std::vector<int32_t> light_modes;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_VEHICLE_LIGHTS) {
+                CHECK(c.arg_count == 3u);
+                CHECK(c.args[0] == mock.veh.lo && c.args[1] == mock.veh.hi);
+                const int32_t m = static_cast<int32_t>(c.args[2]);
+                CHECK(m == 1 || m == 2);
+                light_modes.push_back(m);
+            }
+        }
+        CHECK(light_modes.size() == 6u);
+        if (light_modes.size() == 6u) {
+            CHECK(light_modes[0] == 1 && light_modes[1] == 2 &&
+                  light_modes[2] == 2 && light_modes[3] == 1 &&
+                  light_modes[4] == 1 && light_modes[5] == 2);
+        }
+
+        // (d) 4-cell SET_VEHICLE_FORWARD_SPEED (+0x18 BOOL) & 5-cell SET_VEHICLE_ON_GROUND_PROPERLY
+        mock.calls.clear();
+        const MenuRow* boost_row = find_row(veh_page, "Speed Boost Now");
+        const MenuRow* stop_row = find_row(veh_page, "Instant Stop Vehicle");
+        const MenuRow* flip_row = find_row(veh_page, "Flip Upright Now");
+        const MenuRow* auto_flip_row = find_row(veh_page, "Auto-Flip Upright");
+        CHECK(boost_row != nullptr && stop_row != nullptr && flip_row != nullptr && auto_flip_row != nullptr);
+        boost_row->on_activate();
+        stop_row->on_activate();
+        flip_row->on_activate();
+        auto_flip_row->on_toggle(true);
+        trainer.on_script_tick(0.20);
+        trainer.on_script_tick(0.20); // >= 0.35s triggers Auto-Flip
+        auto_flip_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+
+        int fwd_speed_calls = 0;
+        int on_ground_calls = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_VEHICLE_FORWARD_SPEED) {
+                ++fwd_speed_calls;
+                CHECK(c.arg_count == 4u);
+                CHECK(c.args[0] == mock.veh.lo && c.args[1] == mock.veh.hi);
+                CHECK(std::isfinite(unpack_f32(c.args[2])) && unpack_f32(c.args[2]) >= 0.0f);
+                CHECK(c.args[3] == 0u); // +0x18 BOOL bFlag
+            } else if (c.hash == natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY) {
+                ++on_ground_calls;
+                CHECK(c.arg_count == 5u);
+                CHECK(c.args[0] == mock.veh.lo && c.args[1] == mock.veh.hi);
+                CHECK(c.args[2] == 0u); // +0x10 BOOL b1
+                CHECK(c.args[3] == 0u); // +0x18 i32 nFlags
+                CHECK(c.args[4] == 0u); // +0x20 BOOL b3
+            }
+        }
+        CHECK(fwd_speed_calls == 2);
+        CHECK(on_ground_calls == 2);
+
+        // (e) Powertrain Nitrous & Fuel Controls + Burnout hash + Doors (never misnamed IS_VEHICLE_EXTRA_TURNED_ON)
+        mock.calls.clear();
+        mock.veh_has_nitrous = false;
+        const MenuRow* refill_nf = find_row(veh_page, "Refill Nitrous & Fuel");
+        const MenuRow* inf_nos = find_row(veh_page, "Infinite Nitrous");
+        const MenuRow* inf_fuel = find_row(veh_page, "Infinite Fuel");
+        const MenuRow* burnout_row = find_row(veh_page, "Burnout Mode");
+        const MenuRow* top_spd_row = find_row(veh_page, "Top Speed Multiplier");
+        const MenuRow* inspect_nf = find_row(extras_page, "Inspect Fuel & Nitrous");
+        const MenuRow* inspect_doors = find_row(extras_page, "Inspect Vehicle Doors (0..5)");
+        CHECK(refill_nf != nullptr && inf_nos != nullptr && inf_fuel != nullptr);
+        CHECK(burnout_row != nullptr && top_spd_row != nullptr);
+        CHECK(inspect_nf != nullptr && inspect_doors != nullptr);
+        CHECK(find_row(extras_page, "Inspect Active Vehicle Extras") == nullptr);
+
+        refill_nf->on_activate();
+        inf_nos->on_toggle(true);
+        inf_fuel->on_toggle(true);
+        burnout_row->on_toggle(true);
+        top_spd_row->on_float(1.50f);
+        inspect_nf->on_activate();
+        inspect_doors->on_activate();
+        trainer.on_script_tick(0.016);
+
+        const auto* c_ov_nos = find_last_call(natives::hash::OVERRIDE_NITROUS_CAPACITY);
+        const auto* c_set_nos = find_last_call(natives::hash::SET_NITROUS_LEVEL);
+        const auto* c_set_fuel = find_last_call(natives::hash::SET_PETROL_LEVEL_FRACTION);
+        const auto* c_min_fuel = find_last_call(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION);
+        const auto* c_get_fuel = find_last_call(natives::hash::GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL);
+        const auto* c_burnout = find_last_call(natives::hash::SET_VEHICLE_BURNOUT);
+        const auto* c_top_spd = find_last_call(natives::hash::MODIFY_VEHICLE_TOP_SPEED);
+        const auto* c_ndoors = find_last_call(natives::hash::GET_NUMBER_OF_VEHICLE_DOORS);
+
+        CHECK(c_ov_nos != nullptr && c_ov_nos->arg_count == 3u && approx_eq(unpack_f32(c_ov_nos->args[2]), 100.0f));
+        CHECK(c_set_nos != nullptr && c_set_nos->arg_count == 3u && approx_eq(unpack_f32(c_set_nos->args[2]), 1.0f));
+        CHECK(c_set_fuel != nullptr && c_set_fuel->arg_count == 3u && approx_eq(unpack_f32(c_set_fuel->args[2]), 1.0f));
+        CHECK(c_min_fuel != nullptr && c_min_fuel->arg_count == 3u && approx_eq(unpack_f32(c_min_fuel->args[2]), 1.0f));
+        CHECK(c_get_fuel != nullptr && c_get_fuel->arg_count == 4u && c_get_fuel->args[2] != 0u && c_get_fuel->args[3] != 0u);
+        CHECK(c_burnout != nullptr && c_burnout->arg_count == 3u && c_burnout->args[2] == 1u);
+        CHECK(c_top_spd != nullptr && c_top_spd->arg_count == 3u && approx_eq(unpack_f32(c_top_spd->args[2]), 50.0f));
+        CHECK(c_ndoors != nullptr && c_ndoors->arg_count == 2u);
+
+        // Forbidden misnamed / stubbed VEHICLE:: hashes must NEVER be called.
+        constexpr uint64_t kMisnamedExtraTurnedOn = 0xDAE82BAE3137EEBDULL;
+        constexpr uint64_t kWrongBurnoutCommandeer = 0x59D3075D3CDA5945ULL;
+        constexpr uint64_t kStubbedDoorsLockedAll = 0x56B70723DC7E6882ULL;
+        constexpr uint64_t kStubbedDoorsLockedPlayer = 0x047290F0CA65715EULL;
+        CHECK(find_last_call(kMisnamedExtraTurnedOn) == nullptr);
+        CHECK(find_last_call(kWrongBurnoutCommandeer) == nullptr);
+        CHECK(find_last_call(kStubbedDoorsLockedAll) == nullptr);
+        CHECK(find_last_call(kStubbedDoorsLockedPlayer) == nullptr);
+
+        // Clean up toggles so subsequent sections start neutral.
+        inf_nos->on_toggle(false);
+        inf_fuel->on_toggle(false);
+        burnout_row->on_toggle(false);
+        top_spd_row->on_float(1.0f);
+        trainer.on_script_tick(0.016);
+
+        const auto* c_min_fuel_off = find_last_call(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION);
+        CHECK(c_min_fuel_off != nullptr && approx_eq(unpack_f32(c_min_fuel_off->args[2]), 0.0f));
+        const auto* c_top_spd_off = find_last_call(natives::hash::MODIFY_VEHICLE_TOP_SPEED);
+        CHECK(c_top_spd_off != nullptr && approx_eq(unpack_f32(c_top_spd_off->args[2]), 0.0f));
     }
 
     // 5. Waypoint teleport (MAP::IS_WAYPOINT_ACTIVE + MAP::_GET_WAYPOINT_COORDS),

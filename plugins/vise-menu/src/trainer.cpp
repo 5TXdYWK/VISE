@@ -47,6 +47,68 @@ constexpr float    kMaxSafeTimeScale  = 1.0f;
     return std::clamp(value, kMinSafeTimeScale, kMaxSafeTimeScale);
 }
 
+[[nodiscard]] float sanitize_unit_float(float value, float fallback) noexcept {
+    if (!std::isfinite(value)) {
+        return fallback;
+    }
+    return std::clamp(value, 0.0f, 1.0f);
+}
+
+// Binary-verified 1.0.2.1 full vehicle repair:
+// SET_VEHICLE_ENGINE_HEALTH / BODY_HEALTH / PETROL_TANK_HEALTH compute damage = 1.0f - health
+// on GlobalECS_G15 (normalized [0.0f..1.0f], NEVER GTA V's 1000.0f!).
+void repair_vehicle_full(const natives::Invoker& inv, vise::NativeHandle veh) noexcept {
+    inv.call<void>(natives::hash::SET_VEHICLE_FIXED, veh);
+    for (int32_t tyre = 0; tyre < 6; ++tyre) {
+        inv.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, veh, tyre);
+    }
+    inv.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1.0f);
+    inv.call<void>(natives::hash::SET_VEHICLE_BODY_HEALTH, veh, 1.0f);
+    inv.call<void>(natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH, veh, 1.0f);
+}
+
+// Binary-verified 1.0.2.1 vehicle god-mode flag set:
+// _SHIELD_VEHICLE_PROOFS uses an inverted BOOL (false sets GlobalECS_G17+0x10 bit 13).
+void apply_vehicle_godmode_flags(const natives::Invoker& inv, vise::NativeHandle veh, bool enabled) noexcept {
+    inv.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, enabled);
+    inv.call<void>(natives::hash::SET_VEHICLE_STRONG, veh, enabled);
+    inv.call<void>(natives::hash::SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED, veh, !enabled);
+    inv.call<void>(natives::hash::SET_VEHICLE_DEFORMATION_DISABLED, veh, enabled);
+    inv.call<void>(natives::hash::SHIELD_VEHICLE_PROOFS, veh, !enabled);
+}
+
+// Binary-verified 1.0.2.1 SET_VEHICLE_LIGHTS only accepts 1 (Off) or 2 (On);
+// rejects mode >= 3 and ignores mode == 0.
+void apply_vehicle_headlights_mode(const natives::Invoker& inv, vise::NativeHandle veh, int mode) noexcept {
+    if (mode == 1) {
+        inv.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, static_cast<int32_t>(1));
+    } else if (mode == 2) {
+        inv.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, static_cast<int32_t>(2));
+    } else if (mode == 3) {
+        inv.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, static_cast<int32_t>(2));
+        inv.call<void>(natives::hash::SET_VEHICLE_FULLBEAM, veh, true);
+    }
+}
+
+// Binary-verified 1.0.2.1 MODIFY_VEHICLE_TOP_SPEED clamps percentage delta to [-99.0f, +100.0f];
+// pair with SET_VEHICLE_CHEAT_POWER_INCREASE for multipliers above 2.0x.
+void apply_vehicle_top_speed_mult(const natives::Invoker& inv, vise::NativeHandle veh, float mult) noexcept {
+    const float safe_mult = std::isfinite(mult) ? std::clamp(mult, 1.0f, 5.0f) : 1.0f;
+    const float pct_delta = std::clamp((safe_mult - 1.0f) * 100.0f, -99.0f, 100.0f);
+    inv.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, veh, pct_delta);
+    inv.call<void>(natives::hash::SET_VEHICLE_CHEAT_POWER_INCREASE, veh, safe_mult);
+}
+
+// Binary-verified 1.0.2.1 CVehicleECS_C12 powertrain nitrous + multi-tank fuel refill.
+void refill_vehicle_nitrous_and_fuel(const natives::Invoker& inv, vise::NativeHandle veh) noexcept {
+    if (!inv.call<bool>(natives::hash::HAS_NITROUS, veh)) {
+        inv.call<void>(natives::hash::OVERRIDE_NITROUS_CAPACITY, veh, 100.0f);
+    }
+    inv.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
+    inv.call<void>(natives::hash::SET_PETROL_LEVEL_FRACTION, veh, 1.0f);
+    inv.call<void>(natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH, veh, 1.0f);
+}
+
 // Binary-verified 1.0.2.1 ENTITY::GET_ENTITY_VELOCITY takes 3 cells:
 //   +0x00 Entity (16B scrGuid), +0x10 int32_t boneIdx (-1 for root entity velocity).
 [[nodiscard]] vise::Vec3 get_entity_root_velocity(const natives::Invoker& inv, vise::NativeHandle ent) noexcept {
@@ -340,6 +402,7 @@ struct TrainerRuntimeExt {
     vise::NativeHandle fast_run_ped{};
     vise::NativeHandle top_speed_veh{};
     vise::NativeHandle burnout_veh{};
+    vise::NativeHandle inf_fuel_veh{};
     vise::NativeHandle seatbelt_ped{};
     vise::NativeHandle crimes_no_stars_ped{};
     vise::NativeHandle police_ignore_ped{};
@@ -358,6 +421,7 @@ struct TrainerRuntimeExt {
         if (handles_equal(god_mode_veh, veh)) god_mode_veh = {};
         if (handles_equal(top_speed_veh, veh)) top_speed_veh = {};
         if (handles_equal(burnout_veh, veh)) burnout_veh = {};
+        if (handles_equal(inf_fuel_veh, veh)) inf_fuel_veh = {};
     }
 };
 
@@ -550,6 +614,8 @@ bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_
         std::snprintf(buf, sizeof(buf), "%.2fx Top", static_cast<double>(pr.top_speed_mult));
         add_tag(buf);
     }
+    if (pr.lights_mode == 1)  add_tag("Lights Off");
+    if (pr.lights_mode == 2)  add_tag("Lights On");
     if (pr.lights_mode == 3)  add_tag("High Beams");
     if (first)                add_tag("Stock");
     out += "]";
@@ -1535,13 +1601,25 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
     if (!vst.god_mode && (prev_veh_god_ || ext.god_mode_veh.valid())) {
         if (ext.god_mode_veh.valid() && !handles_equal(ext.god_mode_veh, veh) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
+            apply_vehicle_godmode_flags(inv_, ext.god_mode_veh, false);
         }
         if (veh.valid()) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, false);
+            apply_vehicle_godmode_flags(inv_, veh, false);
         }
         ext.god_mode_veh = {};
         prev_veh_god_ = false;
+    }
+
+    if (!vst.infinite_fuel && (prev_veh_inf_fuel_ || ext.inf_fuel_veh.valid())) {
+        if (ext.inf_fuel_veh.valid() && !handles_equal(ext.inf_fuel_veh, veh) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_fuel_veh)) {
+            inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, ext.inf_fuel_veh, 0.0f);
+        }
+        if (veh.valid()) {
+            inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, veh, 0.0f);
+        }
+        ext.inf_fuel_veh = {};
+        prev_veh_inf_fuel_ = false;
     }
 
     if (!vst.burnout && (prev_veh_burnout_ || ext.burnout_veh.valid())) {
@@ -1591,20 +1669,24 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         prev_seatbelt_ = true;
     }
 
-    // Vehicle God Mode
+    // Vehicle God Mode (normalized [0..1] part health + GlobalECS_G15/G17/C01 protection flags)
     if (vst.god_mode) {
+        const bool newly_enabled_or_switched = !prev_veh_god_ || !handles_equal(ext.god_mode_veh, veh);
         if (ext.god_mode_veh.valid() && !handles_equal(ext.god_mode_veh, veh) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
+            apply_vehicle_godmode_flags(inv_, ext.god_mode_veh, false);
         }
-        if (inv_.call<bool>(natives::hash::GET_ENTITY_CAN_BE_DAMAGED, veh)) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, true);
+        if (newly_enabled_or_switched || inv_.call<bool>(natives::hash::GET_ENTITY_CAN_BE_DAMAGED, veh)) {
+            apply_vehicle_godmode_flags(inv_, veh, true);
+            inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1.0f);
+            inv_.call<void>(natives::hash::SET_VEHICLE_BODY_HEALTH, veh, 1.0f);
+            inv_.call<void>(natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH, veh, 1.0f);
         }
         ext.god_mode_veh = veh;
         prev_veh_god_ = true;
     }
 
-    // Auto-Repair (fixes chassis + burst tyres)
+    // Auto-Repair (fixes chassis, burst tyres, and normalized [0..1] engine/body/petrol-tank health)
     if (vst.auto_repair || vst.god_mode) {
         veh_repair_timer_ += dt;
         if (veh_repair_timer_ >= 1.0) {
@@ -1618,6 +1700,9 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
             }
             if (vst.auto_repair || any_burst) {
                 inv_.call<void>(natives::hash::SET_VEHICLE_FIXED, veh);
+                inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1.0f);
+                inv_.call<void>(natives::hash::SET_VEHICLE_BODY_HEALTH, veh, 1.0f);
+                inv_.call<void>(natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH, veh, 1.0f);
             }
         }
     }
@@ -1633,7 +1718,7 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, veh);
     }
 
-    // Auto-flip upright
+    // Auto-flip upright (binary-verified 5-cell SET_VEHICLE_ON_GROUND_PROPERLY: veh, false, 0, false)
     if (vst.auto_flip) {
         veh_flip_timer_ += dt;
         if (veh_flip_timer_ >= 0.35) {
@@ -1642,7 +1727,7 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
             const float speed = inv_.call<float>(natives::hash::GET_ENTITY_SPEED, veh);
             if (!on_wheels && speed < 3.0f) {
                 inv_.call<bool>(natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY,
-                                veh, true, static_cast<int32_t>(0), false);
+                                veh, false, static_cast<int32_t>(0), false);
             }
         }
     }
@@ -1668,12 +1753,12 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         }
     }
 
-    // Top speed multiplier
+    // Top speed multiplier (converts 1.0x..5.0x into pctDelta [-99..100] + cheat power mult)
     if (vst.top_speed_mult > 1.01f) {
-        inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, veh, vst.top_speed_mult);
+        apply_vehicle_top_speed_mult(inv_, veh, vst.top_speed_mult);
         ext.top_speed_veh = veh;
     } else if (ext.top_speed_veh.valid() && handles_equal(ext.top_speed_veh, veh)) {
-        inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, veh, 1.0f);
+        apply_vehicle_top_speed_mult(inv_, veh, 1.0f);
         ext.top_speed_veh = {};
     }
 
@@ -1705,8 +1790,26 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         }
     }
 
-    // Real Infinite Nitrous: install nitrous mod part 0x587B20F4 if missing, then refill to 1.0f
+    // Infinite Fuel: locks CVehicleECS_C12 CFuelTank min-level fraction at 1.0f
+    if (vst.infinite_fuel) {
+        if (ext.inf_fuel_veh.valid() && !handles_equal(ext.inf_fuel_veh, veh) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_fuel_veh)) {
+            inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, ext.inf_fuel_veh, 0.0f);
+        }
+        inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, veh, 1.0f);
+        inv_.call<void>(natives::hash::SET_PETROL_LEVEL_FRACTION, veh, 1.0f);
+        ext.inf_fuel_veh = veh;
+        prev_veh_inf_fuel_ = true;
+    }
+
+    // Real Infinite Nitrous: ensures CVehicleECS_C12 nitrous capacity via _OVERRIDE_NITROUS_CAPACITY
+    // (works on any powertrain vehicle) + installs BOOST mod part if available, then keeps level at 1.0f.
     if (vst.infinite_nitrous) {
+        if (!inv_.call<bool>(natives::hash::HAS_NITROUS, veh)) {
+            inv_.call<void>(natives::hash::OVERRIDE_NITROUS_CAPACITY, veh, 100.0f);
+        }
+        inv_.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
+
         if (!nitrous_.installing && !nitrous_.active) {
             uint32_t orig_part = 0u;
             if (scarlett::read_vehicle_mod_part(veh, scarlett::kNitrousCategoryHash, orig_part)) {
@@ -1721,28 +1824,19 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
                     }
                     inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, scarlett::kNitrousPartHash, false);
                 }
-            } else {
-                // Fallback direct fill if vehicle already supports nitrous.
-                inv_.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
             }
-        } else {
+        } else if (nitrous_.installing) {
             nitrous_.elapsed_sec += dt;
             uint32_t cur_part = 0u;
             if (scarlett::read_vehicle_mod_part(veh, scarlett::kNitrousCategoryHash, cur_part) &&
                 cur_part == scarlett::kNitrousPartHash) {
-                if (nitrous_.installing) {
-                    nitrous_.installing = false;
-                    nitrous_.active = true;
-                    notify("Nitrous installed & active");
-                }
-                inv_.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
+                nitrous_.installing = false;
+                nitrous_.active = true;
+                notify("Nitrous installed & active");
             } else if (nitrous_.elapsed_sec > 5.0) {
-                notify("This vehicle does not support nitrous mod");
-                {
-                    std::lock_guard<std::mutex> lk(state_mutex_);
-                    vehicle_.infinite_nitrous = false;
-                }
-                nitrous_ = {};
+                // Keep direct _OVERRIDE_NITROUS_CAPACITY + _SET_NITROUS_LEVEL active even without BOOST mod slot.
+                nitrous_.installing = false;
+                nitrous_.active = true;
             }
         }
     }
@@ -2029,31 +2123,37 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
             scarlett::unlock_and_clear_hotwire(inv_, found);
         }
         if (spawn_god) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, found, true);
+            apply_vehicle_godmode_flags(inv_, found, true);
             inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, found, false);
         }
         if (pending_spawn_.preset_to_apply.has_value()) {
             const VehiclePreset pr = sanitize_vehicle_preset(*pending_spawn_.preset_to_apply);
             if (pr.god_mode) {
-                inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, found, true);
+                apply_vehicle_godmode_flags(inv_, found, true);
             }
             if (pr.bulletproof_tyres) {
                 inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, found, false);
             }
             if (pr.clean) {
                 inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, found, 0.0f);
+                inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, found);
             }
-            if (pr.lights_mode != 0) {
-                inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, found, static_cast<int32_t>(pr.lights_mode));
-            }
+            apply_vehicle_headlights_mode(inv_, found, pr.lights_mode);
             if (pr.top_speed_mult > 1.01f) {
-                inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, found, pr.top_speed_mult);
+                apply_vehicle_top_speed_mult(inv_, found, pr.top_speed_mult);
             }
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 vehicle_.infinite_nitrous = pr.nitrous;
                 vehicle_.top_speed_mult = pr.top_speed_mult;
-                vehicle_.lights_mode = pr.lights_mode;
+                if (pr.lights_mode == 1) {
+                    vehicle_.lights_mode = 1;
+                } else if (pr.lights_mode == 2 || pr.lights_mode == 3) {
+                    vehicle_.lights_mode = 2;
+                    if (pr.lights_mode == 3) {
+                        vehicle_.fullbeam = true;
+                    }
+                }
                 vehicle_.god_mode = pr.god_mode || vehicle_.god_mode;
                 vehicle_.bulletproof_tyres = pr.bulletproof_tyres || vehicle_.bulletproof_tyres;
             }
@@ -2629,7 +2729,13 @@ void Trainer::shutdown_restore() {
     if (ext.no_gravity_ped.valid()) restore_ped_gravity_state(inv_, ext.no_gravity_ped);
     if (ext.no_gravity_veh.valid()) restore_veh_gravity_state(inv_, ext.no_gravity_veh);
     if (ext.god_mode_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
-        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_veh, false);
+        apply_vehicle_godmode_flags(inv_, ext.god_mode_veh, false);
+    }
+    if (ext.inf_fuel_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.inf_fuel_veh)) {
+        inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, ext.inf_fuel_veh, 0.0f);
+    }
+    if (ext.top_speed_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.top_speed_veh)) {
+        apply_vehicle_top_speed_mult(inv_, ext.top_speed_veh, 1.0f);
     }
     if (ext.god_mode_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_ped)) {
         inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ext.god_mode_ped, false);
@@ -2684,7 +2790,8 @@ void Trainer::shutdown_restore() {
         if (veh.valid()) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, veh, false);
             restore_veh_gravity_state(inv_, veh);
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, veh, false);
+            apply_vehicle_godmode_flags(inv_, veh, false);
+            inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, veh, 0.0f);
             inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, veh, false);
         }
     }
@@ -2744,6 +2851,7 @@ void Trainer::shutdown_restore() {
     prev_veh_god_ = false;
     prev_veh_no_grav_ = false;
     prev_veh_burnout_ = false;
+    prev_veh_inf_fuel_ = false;
     prev_seatbelt_ = false;
     last_proofs_mask_ = 0u;
     last_fast_run_mult_ = 1.0f;
@@ -3530,25 +3638,21 @@ MenuPage Trainer::build_vehicle_page() {
 
     p.rows.push_back(make_section("BOOST & NITROUS"));
 
-    p.rows.push_back(make_action("Repair & Wash Now", "Repairs chassis, all 6 tyres, engine, and deep-washes exterior & interior dirt.",
+    p.rows.push_back(make_action("Repair & Wash Now", "Repairs chassis, all 6 tyres, engine/body/petrol tank (1.0), and deep-washes dirt.",
         [this]() {
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 vehicle_.dirt_level = 0.0f;
                 vehicle_.interior_dirt_level = 0.0f;
-                vehicle_.engine_health = 1000.0f;
+                vehicle_.engine_health = 1.0f;
             }
             enqueue([this]() {
                 const auto veh = get_player_vehicle(get_player_ped());
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
-                inv_.call<void>(natives::hash::SET_VEHICLE_FIXED, veh);
-                for (int32_t tyre = 0; tyre < 6; ++tyre) {
-                    inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, veh, tyre);
-                }
+                repair_vehicle_full(inv_, veh);
                 inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, 0.0f);
                 inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, veh, 0.0f);
                 inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, veh);
-                inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1000.0f);
                 notify("Vehicle repaired & washed");
             });
         }));
@@ -3569,12 +3673,26 @@ MenuPage Trainer::build_vehicle_page() {
                 vel.y += (fwd.y / flen) * 22.0f;
                 vel.z += (fwd.z / flen) * 22.0f;
                 const float spd = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+                float target_spd = spd;
                 if (spd > cap && spd > 0.001f) {
                     const float sc = cap / spd;
                     vel.x *= sc; vel.y *= sc; vel.z *= sc;
+                    target_spd = cap;
                 }
+                inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, veh, target_spd, false);
                 inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, veh, vel);
                 notify("Speed boost!");
+            });
+        }));
+
+    p.rows.push_back(make_action("Instant Stop Vehicle", "Zeroes vehicle forward speed cleanly via 4-cell SET_VEHICLE_FORWARD_SPEED.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, veh, 0.0f, false);
+                inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, veh, vise::Vec3{0.0f, 0.0f, 0.0f});
+                notify("Vehicle stopped");
             });
         }));
 
@@ -3585,8 +3703,24 @@ MenuPage Trainer::build_vehicle_page() {
     p.rows.push_back(make_toggle("Horn Boost (Hold E)", "Hold E while driving for smooth forward boost.", vst.horn_boost,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.horn_boost = v; }));
 
-    p.rows.push_back(make_toggle("Infinite Nitrous", "Installs the nitrous mod part on your vehicle and keeps it at 100%.", vst.infinite_nitrous,
+    p.rows.push_back(make_action("Refill Nitrous & Fuel",
+        "Enables nitrous capacity if missing and refills nitrous, all fuel tanks, and petrol tank health to 100%.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                refill_vehicle_nitrous_and_fuel(inv_, veh);
+                notify("Nitrous & fuel refilled (100%)");
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Infinite Nitrous",
+        "Ensures nitrous capacity via _OVERRIDE_NITROUS_CAPACITY and keeps level locked at 100%.", vst.infinite_nitrous,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.infinite_nitrous = v; }));
+
+    p.rows.push_back(make_toggle("Infinite Fuel",
+        "Locks multi-tank fuel minimum fraction at 1.0 via _SET_MIN_PETROL_LEVEL_FRACTION.", vst.infinite_fuel,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.infinite_fuel = v; }));
 
     p.rows.push_back(make_float_slider("Top Speed Multiplier", "Modifies current vehicle top speed (1.0x to 5.0x).",
         vst.top_speed_mult, 1.0f, 5.0f, 0.25f, "%.2fx",
@@ -3594,18 +3728,18 @@ MenuPage Trainer::build_vehicle_page() {
             { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.top_speed_mult = v; }
             enqueue([this, v]() {
                 const auto veh = get_player_vehicle(get_player_ped());
-                if (veh.valid()) inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, veh, v);
+                if (veh.valid()) apply_vehicle_top_speed_mult(inv_, veh, v);
             });
         }));
 
     p.rows.push_back(make_section("DOORS, LIGHTS & CONTROLS"));
 
-    p.rows.push_back(make_action("Flip Upright Now", "Sets current vehicle upright on the ground.",
+    p.rows.push_back(make_action("Flip Upright Now", "Sets current vehicle upright on the ground via 5-cell SET_VEHICLE_ON_GROUND_PROPERLY.",
         [this]() {
             enqueue([this]() {
                 const auto veh = get_player_vehicle(get_player_ped());
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
-                inv_.call<bool>(natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY, veh, true, static_cast<int32_t>(0), false);
+                inv_.call<bool>(natives::hash::SET_VEHICLE_ON_GROUND_PROPERLY, veh, false, static_cast<int32_t>(0), false);
                 notify("Vehicle flipped upright");
             });
         }));
@@ -3656,13 +3790,14 @@ MenuPage Trainer::build_vehicle_page() {
             });
         }));
 
-    p.rows.push_back(make_choice("Headlights", "Sets headlight mode (Auto / Off / On / High Beams).",
-        {"Auto", "Off", "On", "High Beams"}, vst.lights_mode,
+    p.rows.push_back(make_choice("Headlights", "Sets headlight mode via SET_VEHICLE_LIGHTS (1=Off, 2=On).",
+        {"Off", "On"}, vst.lights_mode == 2 ? 1 : 0,
         [this](int idx) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.lights_mode = idx; }
-            enqueue([this, idx]() {
+            const int32_t mode = (idx >= 1) ? 2 : 1;
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.lights_mode = mode; }
+            enqueue([this, mode]() {
                 const auto veh = get_player_vehicle(get_player_ped());
-                if (veh.valid()) inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, static_cast<int32_t>(idx));
+                if (veh.valid()) inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, mode);
             });
         }));
 
@@ -3896,15 +4031,15 @@ MenuPage Trainer::build_vehicle_extras_page() {
     p.rows.push_back(make_section("LIGHTING CONTROLS"));
 
     p.rows.push_back(make_choice("Headlights Mode",
-        "Sets headlight mode via SET_VEHICLE_LIGHTS (Auto / Off / On / Force On).",
-        {"Auto", "Off", "On", "Force On"}, vst.lights_mode,
+        "Sets headlight mode via SET_VEHICLE_LIGHTS (1=Off, 2=On; 1.0.2.1 rejects >=3 and ignores 0).",
+        {"Off", "On"}, vst.lights_mode == 2 ? 1 : 0,
         [this](int idx) {
-            const int clamped = std::clamp(idx, 0, 3);
-            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.lights_mode = clamped; }
-            enqueue([this, clamped]() {
+            const int32_t mode = (idx >= 1) ? 2 : 1;
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.lights_mode = mode; }
+            enqueue([this, mode]() {
                 const auto veh = get_player_vehicle(get_player_ped());
                 if (veh.valid()) {
-                    inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, static_cast<int32_t>(clamped));
+                    inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, mode);
                 }
             });
         }));
@@ -3986,13 +4121,13 @@ MenuPage Trainer::build_vehicle_extras_page() {
             });
         }));
 
-    p.rows.push_back(make_section("DIRT, ENGINE, NITROUS & EXTRAS"));
+    p.rows.push_back(make_section("DIRT, ENGINE, NITROUS & DOORS"));
 
     p.rows.push_back(make_float_slider("Exterior Dirt Level",
-        "Sets exterior dirt accumulation (0.0 spotless to 15.0 max) via SET_VEHICLE_DIRT_LEVEL.",
-        vst.dirt_level, 0.0f, 15.0f, 1.0f, "%.1f",
+        "Sets exterior dirt level (0.00 spotless to 1.00 max) via SET_VEHICLE_DIRT_LEVEL.",
+        vst.dirt_level, 0.0f, 1.0f, 0.05f, "%.2f",
         [this](float v) {
-            const float clamped = std::clamp(v, 0.0f, 15.0f);
+            const float clamped = sanitize_unit_float(v, 0.0f);
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 vehicle_.dirt_level = clamped;
@@ -4009,10 +4144,10 @@ MenuPage Trainer::build_vehicle_extras_page() {
         }));
 
     p.rows.push_back(make_float_slider("Interior Dirt Level",
-        "Sets cabin interior dirt level (0.0 to 15.0) via _SET_INTERIOR_DIRT_LEVEL.",
-        vst.interior_dirt_level, 0.0f, 15.0f, 1.0f, "%.1f",
+        "Sets cabin interior dirt level (0.00 spotless to 1.00 max) via _SET_INTERIOR_DIRT_LEVEL.",
+        vst.interior_dirt_level, 0.0f, 1.0f, 0.05f, "%.2f",
         [this](float v) {
-            const float clamped = std::clamp(v, 0.0f, 15.0f);
+            const float clamped = sanitize_unit_float(v, 0.0f);
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 vehicle_.interior_dirt_level = clamped;
@@ -4029,7 +4164,7 @@ MenuPage Trainer::build_vehicle_extras_page() {
         }));
 
     p.rows.push_back(make_action("Deep Wash (Exterior + Interior)",
-        "Clears both exterior and interior dirt/mud via _RESET_ALL_VEHICLE_DIRT.",
+        "Clears both exterior and interior dirt (0.0) via _RESET_ALL_VEHICLE_DIRT.",
         [this]() {
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
@@ -4046,11 +4181,29 @@ MenuPage Trainer::build_vehicle_extras_page() {
             });
         }));
 
+    p.rows.push_back(make_action("Max Dirt (Exterior + Interior)",
+        "Applies maximum normalized dirt (1.0) to exterior & cabin via SET_VEHICLE_DIRT_LEVEL.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.dirt_level = 1.0f;
+                vehicle_.interior_dirt_level = 1.0f;
+                vehicle_.auto_clean = false;
+            }
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, 1.0f);
+                inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, veh, 1.0f);
+                notify("Applied max dirt (1.00)");
+            });
+        }));
+
     p.rows.push_back(make_float_slider("Engine Health",
-        "Sets engine health (0 = failing, 300 = smoking, 1000 = pristine) via SET_VEHICLE_ENGINE_HEALTH.",
-        vst.engine_health, 0.0f, 1000.0f, 100.0f, "%.0f",
+        "Sets normalized engine health (0.00 = destroyed, 1.00 = pristine) via SET_VEHICLE_ENGINE_HEALTH.",
+        vst.engine_health, 0.0f, 1.0f, 0.05f, "%.2f",
         [this](float v) {
-            const float clamped = std::clamp(v, 0.0f, 1000.0f);
+            const float clamped = sanitize_unit_float(v, 1.0f);
             { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.engine_health = clamped; }
             enqueue([this, clamped]() {
                 const auto veh = get_player_vehicle(get_player_ped());
@@ -4073,6 +4226,26 @@ MenuPage Trainer::build_vehicle_extras_page() {
             });
         }));
 
+    p.rows.push_back(make_action("Inspect Fuel & Nitrous",
+        "Reads live CVehicleECS_C12 fuel capacity/level and nitrous status.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                float fuel_cap = 0.0f;
+                float fuel_lvl = 0.0f;
+                inv_.call<void>(natives::hash::GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL, veh, &fuel_cap, &fuel_lvl);
+                const bool has_nos = inv_.call<bool>(natives::hash::HAS_NITROUS, veh);
+                const bool nos_active = inv_.call<bool>(natives::hash::IS_NITROUS_ACTIVE, veh);
+                char buf[128]{};
+                std::snprintf(buf, sizeof(buf), "Fuel: %.1f/%.1f | Nitrous: %s (%s)",
+                              static_cast<double>(fuel_lvl), static_cast<double>(fuel_cap),
+                              has_nos ? "INSTALLED" : "NONE",
+                              nos_active ? "BOOSTING" : "IDLE");
+                notify(buf);
+            });
+        }));
+
     p.rows.push_back(make_action("Reset License Plate Text",
         "Regenerates the vehicle's license plate text via _RESET_VEHICLE_NUMBER_PLATE_TEXT.",
         [this]() {
@@ -4084,20 +4257,27 @@ MenuPage Trainer::build_vehicle_extras_page() {
             });
         }));
 
-    p.rows.push_back(make_action("Inspect Active Vehicle Extras",
-        "Queries IS_VEHICLE_EXTRA_TURNED_ON (0..15) for active extra components.",
+    p.rows.push_back(make_action("Inspect Vehicle Doors (0..5)",
+        "Queries GET_NUMBER_OF_VEHICLE_DOORS and _DOES_VEHICLE_HAVE_DOOR / IS_VEHICLE_DOOR_DAMAGED (0..5).",
         [this]() {
             enqueue([this]() {
                 const auto veh = get_player_vehicle(get_player_ped());
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
-                std::string active;
-                for (int32_t id = 0; id < 16; ++id) {
-                    if (inv_.call<bool>(natives::hash::IS_VEHICLE_EXTRA_TURNED_ON, veh, id)) {
-                        if (!active.empty()) active += ", ";
-                        active += std::to_string(id);
+                const int32_t count = inv_.call<int32_t>(natives::hash::GET_NUMBER_OF_VEHICLE_DOORS, veh);
+                int32_t present = 0;
+                int32_t damaged = 0;
+                for (int32_t door = 0; door < 6; ++door) {
+                    if (inv_.call<bool>(natives::hash::DOES_VEHICLE_HAVE_DOOR, veh, door)) {
+                        ++present;
+                        if (inv_.call<bool>(natives::hash::IS_VEHICLE_DOOR_DAMAGED, veh, door)) {
+                            ++damaged;
+                        }
                     }
                 }
-                notify(active.empty() ? "No active vehicle extras (0..15)" : ("Active extras: " + active));
+                char buf[96]{};
+                std::snprintf(buf, sizeof(buf), "Doors: %d total (%d script slots, %d damaged)",
+                              count, present, damaged);
+                notify(buf);
             });
         }));
 
@@ -4371,7 +4551,7 @@ MenuPage Trainer::build_vehicle_presets_page() {
                     pr.bulletproof_tyres = vehicle_.bulletproof_tyres || vehicle_.spawn_godmode;
                     pr.nitrous = vehicle_.infinite_nitrous;
                     pr.top_speed_mult = vehicle_.top_speed_mult;
-                    pr.lights_mode = vehicle_.lights_mode;
+                    pr.lights_mode = (vehicle_.lights_mode == 2 && vehicle_.fullbeam) ? 3 : vehicle_.lights_mode;
                     pr.clean = true;
                     favorites_.add_preset(pr);
                 }

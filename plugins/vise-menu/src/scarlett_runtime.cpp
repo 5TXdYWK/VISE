@@ -684,7 +684,7 @@ bool find_nearest_empty_vehicle(const natives::Invoker& inv,
         }
 
         const auto driver = inv.call<vise::NativeHandle>(
-            natives::hash::PED_IN_VEHICLE_SEAT, guid, static_cast<int32_t>(-1));
+            natives::hash::GET_PED_IN_VEHICLE_SEAT, guid, static_cast<int32_t>(-1));
         if (driver.valid()) {
             continue;
         }
