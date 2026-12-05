@@ -1,16 +1,16 @@
 // VISE C++20 Native Mod Template
-// Demonstrates ABI 1.1 plugin lifecycle (vise.hpp) with compile-time verified
-// GTA VI 1.0.2.1 native hashes (vise_natives.hpp).
+// Demonstrates ABI 1.1 plugin lifecycle with VISE's header-only high-level
+// C++20 modding SDK (<vise_game.hpp>) over verified GTA VI 1.0.2.1 natives.
 //
 // Hotkeys (live runtime with "natives" capability):
-//   F4 : Log live game clock and player coordinates
-//   F8 : Snap game clock to Golden Hour (18:30)
+//   F4 : Log live game clock, player position, heading (deg), and camera forward vector
+//   F8 : Snap game clock to Golden Hour (18:30) and set Extra Sunny weather
+//   F9 : Toggle player godmode and repair/wash the current vehicle (if seated)
 //
 // Safe on offline hosts (e.g. vise-sdk-host.exe): logs once and stays idle
 // when the "natives" capability is not active.
 
-#include <vise.hpp>
-#include <vise_natives.hpp>
+#include <vise_game.hpp>
 
 #include <array>
 #include <cstdio>
@@ -31,13 +31,16 @@ namespace {
 
 constexpr int kVkF4 = 0x73;
 constexpr int kVkF8 = 0x77;
+constexpr int kVkF9 = 0x78;
 
 struct ModState {
     vise::Host host{nullptr};
     vise_handle_t tick_handle{};
     bool logged_initial_status = false;
+    bool godmode_enabled = false;
     bool f4_was_down = false;
     bool f8_was_down = false;
+    bool f9_was_down = false;
 };
 
 ModState g_state{};
@@ -66,73 +69,31 @@ bool key_just_pressed(int vk, bool& was_down) noexcept
     return edge;
 }
 
-vise::NativeHandle get_local_player_ped(const vise::Host& host) noexcept
-{
-    vise::NativeCall call{};
-    call.push_i32(0); // Local single-player index
-    if (host.invoke_native(vise::natives::PLAYER::GET_PLAYER_PED, call) != VISE_OK)
-        return {};
-    return call.return_handle();
-}
-
-bool get_entity_coords(const vise::Host& host, vise::NativeHandle entity, vise::Vec3& out_pos) noexcept
-{
-    vise::NativeCall call{};
-    call.push_handle(entity);
-    call.push_bool(true);
-    if (host.invoke_native(vise::natives::ENTITY::GET_ENTITY_COORDS, call) != VISE_OK)
-        return false;
-    out_pos = call.return_vec3();
-    return true;
-}
-
-bool get_clock_hm(const vise::Host& host, int32_t& out_hours, int32_t& out_minutes) noexcept
-{
-    vise::NativeCall hours_call{};
-    vise::NativeCall minutes_call{};
-    if (host.invoke_native(vise::natives::CLOCK::GET_CLOCK_HOURS, hours_call) != VISE_OK)
-        return false;
-    if (host.invoke_native(vise::natives::CLOCK::GET_CLOCK_MINUTES, minutes_call) != VISE_OK)
-        return false;
-    out_hours = hours_call.return_i32();
-    out_minutes = minutes_call.return_i32();
-    return true;
-}
-
-bool set_clock_time(const vise::Host& host, int32_t hour, int32_t minute, int32_t second) noexcept
-{
-    // GTA VI 1.0.2.1 CLOCK::SET_CLOCK_TIME signature: (i32, i32, i32, bool) -> void
-    vise::NativeCall call{};
-    call.push_i32(hour);
-    call.push_i32(minute);
-    call.push_i32(second);
-    call.push_bool(false);
-    return host.invoke_native(vise::natives::CLOCK::SET_CLOCK_TIME, call) == VISE_OK;
-}
-
 void log_live_snapshot(const vise::Host& host) noexcept
 {
-    int32_t hours = 0;
-    int32_t minutes = 0;
-    const bool has_clock = get_clock_hm(host, hours, minutes);
+    const vise::game::World world(host);
+    const vise::game::Player player = vise::game::Player::local(host);
+    const vise::game::Camera camera(host);
 
-    const vise::NativeHandle ped = get_local_player_ped(host);
-    vise::Vec3 pos{};
-    const bool has_pos = ped.valid() && get_entity_coords(host, ped, pos);
+    const auto clock = world.clock_time();
+    const auto ped = player.ped();
+    const auto cam_fwd = camera.cam_forward();
 
-    std::array<char, 192> buf{};
+    std::array<char, 224> buf{};
     int written = 0;
-    if (has_clock && has_pos) {
-        written = std::snprintf(buf.data(), buf.size(),
-                                "cpp-native-mod: clock=%02d:%02d | pos=(%.2f, %.2f, %.2f)",
-                                hours, minutes, pos.x, pos.y, pos.z);
-    } else if (has_clock) {
-        written = std::snprintf(buf.data(), buf.size(),
-                                "cpp-native-mod: clock=%02d:%02d | player ped not ready",
-                                hours, minutes);
+    if (ped.valid()) {
+        const auto pos = ped.coords();
+        const float heading_deg = ped.heading_deg();
+        written = std::snprintf(
+            buf.data(), buf.size(),
+            "cpp-native-mod: clock=%02d:%02d | pos=(%.2f, %.2f, %.2f) hdg=%.1f deg | cam_fwd=(%.2f, %.2f, %.2f)",
+            clock.hours, clock.minutes, pos.x, pos.y, pos.z,
+            static_cast<double>(heading_deg),
+            static_cast<double>(cam_fwd.x), static_cast<double>(cam_fwd.y), static_cast<double>(cam_fwd.z));
     } else {
         written = std::snprintf(buf.data(), buf.size(),
-                                "cpp-native-mod: natives active (waiting for world state)");
+                                "cpp-native-mod: clock=%02d:%02d | player ped not ready",
+                                clock.hours, clock.minutes);
     }
 
     if (written > 0) {
@@ -148,7 +109,8 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
     if (dt_seconds <= 0.0)
         return;
 
-    if (!g_state.host.has_natives()) {
+    const vise::game::NativeInvoker inv(g_state.host);
+    if (!inv.ready()) {
         if (!g_state.logged_initial_status) {
             g_state.logged_initial_status = true;
             g_state.host.log(VISE_LOG_INFO,
@@ -166,11 +128,31 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
         log_live_snapshot(g_state.host);
 
     if (key_just_pressed(kVkF8, g_state.f8_was_down)) {
-        if (set_clock_time(g_state.host, 18, 30, 0)) {
-            g_state.host.log(VISE_LOG_INFO, "cpp-native-mod: clock set to 18:30 (Golden Hour)");
+        const vise::game::World world(inv);
+        const bool clock_ok = world.set_clock_time(18, 30);
+        const bool weather_ok = world.set_weather("extrasunny");
+        if (clock_ok && weather_ok) {
+            g_state.host.log(VISE_LOG_INFO,
+                             "cpp-native-mod: Golden Hour (18:30) + Extra Sunny applied");
         } else {
-            g_state.host.log(VISE_LOG_WARN, "cpp-native-mod: CLOCK::SET_CLOCK_TIME failed");
+            g_state.host.log(VISE_LOG_WARN,
+                             "cpp-native-mod: failed to apply clock/weather state");
         }
+    }
+
+    if (key_just_pressed(kVkF9, g_state.f9_was_down)) {
+        const auto player = vise::game::Player::local(inv);
+        g_state.godmode_enabled = !g_state.godmode_enabled;
+        (void)player.set_invincible(g_state.godmode_enabled);
+
+        if (const auto veh = player.current_vehicle(); veh.valid()) {
+            (void)veh.repair();
+            (void)veh.wash();
+        }
+
+        g_state.host.log(VISE_LOG_INFO,
+                         g_state.godmode_enabled ? "cpp-native-mod: godmode ON"
+                                                 : "cpp-native-mod: godmode OFF");
     }
 }
 
@@ -185,7 +167,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return VISE_ERR_ALREADY_REGISTERED;
     if (!api.has_capability("script_tick"))
         return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "cpp-native-mod", "0.1.0", "VISE");
+    if (const auto status = vise::fill_info(info, "cpp-native-mod", "0.2.0", "VISE");
         status != VISE_OK) {
         return status;
     }
@@ -197,14 +179,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     g_state.host = api;
     g_state.tick_handle = handle;
     g_state.logged_initial_status = false;
+    g_state.godmode_enabled = false;
     g_state.f4_was_down = false;
     g_state.f8_was_down = false;
+    g_state.f9_was_down = false;
 
-    std::array<char, 128> init_msg{};
+    std::array<char, 160> init_msg{};
     const int written = std::snprintf(
         init_msg.data(), init_msg.size(),
-        "cpp-native-mod: initialized (catalog build %s, %zu natives)",
-        vise::natives::kBuild, vise::natives::kNativeCount);
+        "cpp-native-mod: initialized (build %s, %zu natives, tempesta hash=0x%016llX)",
+        vise::natives::kBuild, vise::natives::kNativeCount,
+        static_cast<unsigned long long>(vise::game::model_hash64("tempesta")));
     if (written > 0) {
         const auto len = static_cast<std::size_t>(written) < init_msg.size()
                              ? static_cast<std::size_t>(written)

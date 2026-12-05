@@ -1,24 +1,26 @@
 # VISE C++20 Native Mod Template (`cpp_native_mod.asi`)
 
-A standalone, zero-dependency **C++20 `.asi` plugin template** using VISE's header-only C ABI 1.1 wrapper (`<vise.hpp>`) and compile-time GTA VI `1.0.2.1` native hash catalog (`<vise_natives.hpp>`).
+A standalone, zero-dependency **C++20 `.asi` plugin template** using VISE's header-only high-level modding SDK (`<vise_game.hpp>`, built over `<vise.hpp>` and `<vise_natives.hpp>`).
 
 ## What It Demonstrates
 
 - **ABI 1.1 handshake & clean lifecycle** via `vise::Host`, `vise::fill_info`, `VISE_PLUGIN_ENTRY` (`vise_plugin_init`), and `VISE_PLUGIN_SHUTDOWN` (`vise_plugin_shutdown`).
-- **Typed native invocation** using `vise::NativeCall` and compile-time `vise::natives::*` constants:
-  - `vise::natives::PLAYER::GET_PLAYER_PED` (`i32 -> handle`)
-  - `vise::natives::ENTITY::GET_ENTITY_COORDS` (`handle, bool -> Vec3`)
-  - `vise::natives::CLOCK::GET_CLOCK_HOURS` / `CLOCK::GET_CLOCK_MINUTES` (`-> i32`)
-  - `vise::natives::CLOCK::SET_CLOCK_TIME` (`i32, i32, i32, bool -> void`)
+- **Idiomatic high-level wrappers** from `<vise_game.hpp>` (no manual `NativeCall` cell packing):
+  - `vise::game::Player::local(host)` — ped handle, godmode (`SET_ENTITY_INVINCIBLE` + `SET_PLAYER_INVINCIBLE`), current vehicle lookup
+  - `vise::game::Entity` / `vise::game::Vehicle` — coordinates, radian/degree heading (`heading_rad()` / `heading_deg()`), `repair()`, `wash()`
+  - `vise::game::World` — `clock_time()`, `set_clock_time()`, `set_weather("extrasunny")`
+  - `vise::game::Camera` — `cam_rot_rad()` / `cam_forward()` (GTA VI `1.0.2.1` returns radians)
+  - Compile-time (`constexpr`) `vise::game::model_hash64("tempesta")` & `vise::game::joaat32("extrasunny")`
 - **Graceful offline mode**: runs cleanly inside `vise-sdk-host.exe` when the `"natives"` capability is inactive.
-- **Strict warning hygiene**: compiles cleanly with `/W4 /WX` (MSVC) and `-Wall -Wextra -Wpedantic -Werror` (Clang/GCC), with no static `user32.dll` dependency.
+- **Strict warning hygiene**: compiles cleanly with `/W4 /WX /permissive-` (MSVC) and `-Wall -Wextra -Wpedantic -Werror` (Clang/GCC), with no static `user32.dll` dependency.
 
 ### Hotkeys (Live Runtime)
 
 | Key | Action |
 | :--- | :--- |
-| `F4` | Log live game clock and player coordinates |
-| `F8` | Snap game clock to `18:30` (Golden Hour) |
+| `F4` | Log live game clock, player position, heading (deg), and camera forward vector |
+| `F8` | Snap game clock to `18:30` (Golden Hour) and apply `"extrasunny"` weather |
+| `F9` | Toggle player godmode and repair/wash the current vehicle (if seated) |
 
 ---
 
@@ -66,17 +68,15 @@ Confirm both `vise_plugin_init` and `vise_plugin_shutdown` appear as unmangled C
 
 ---
 
-## Calling Additional Natives (Including Pointer Out-Params)
+## Calling Additional Natives & Aligned Out-Pointers
 
-All 6,829 binary-verified `1.0.2.1` native hashes live in `sdk/include/vise_natives.hpp` under `vise::natives::<NAMESPACE>::<NAME>`. Unlike sandboxed Luau scripts, C++20 `.asi` plugins can also pass stack-allocated out-pointers as `uint64_t` slots for natives such as `WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD`:
+All 6,829 binary-verified `1.0.2.1` native hashes live in `sdk/include/vise_natives.hpp` under `vise::natives::<NAMESPACE>::<NAME>`, and `vise::game::NativeInvoker` handles variadic argument/return marshaling (including `vise::game::AlignedVec3` 16-byte stack buffers for `vmovaps` out-pointers):
 
 ```cpp
-alignas(16) vise::Vec3 impact{};
-vise::NativeCall call{};
-call.push_handle(ped);
-call.push_u64(reinterpret_cast<std::uintptr_t>(&impact));
-if (host.invoke_native(vise::natives::WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD, call) == VISE_OK &&
-    call.return_bool()) {
-    // impact.x, impact.y, impact.z now hold the last bullet impact world coordinates.
+vise::game::NativeInvoker inv(g_state.host);
+vise::game::AlignedVec3 impact{};
+if (inv.call<bool>(vise::natives::WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD, ped.handle(), &impact)) {
+    const vise::Vec3 hit = impact.to_vec3();
+    // hit.x, hit.y, hit.z now hold the last bullet impact world coordinates.
 }
 ```

@@ -210,7 +210,7 @@ cmake -S examples/cpp-native-mod -B build/cpp-native-mod -G "Visual Studio 17 20
 cmake --build build/cpp-native-mod --config Release
 ```
 
-The template demonstrates `vise::Host`, `vise::fill_info`, compile-time `vise::natives::*` constants from `<vise_natives.hpp>`, graceful offline execution in `vise-sdk-host.exe`, and zero static `user32.dll` imports.
+The template demonstrates `vise::Host`, `vise::fill_info`, high-level C++20 wrappers from `<vise_game.hpp>` (built over `<vise_natives.hpp>`), graceful offline execution in `vise-sdk-host.exe`, and zero static `user32.dll` imports.
 
 ### Obtaining the SDK
 
@@ -228,7 +228,7 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 
 Point `CMAKE_PREFIX_PATH` at the extracted kit or installed SDK prefix, call `find_package(VISE 0.1 CONFIG REQUIRED)`, and link one of the header-only targets:
 
-- `vise::sdk_cpp` — C++20 header wrapper (`<vise.hpp>`, includes `<vise.h>`) + `<vise_natives.hpp>` in the include path
+- `vise::sdk_cpp` — C++20 headers (`<vise.hpp>`, `<vise_natives.hpp>`, and `<vise_game.hpp>`)
 - `vise::sdk` — Pure C11 public ABI (`<vise.h>`)
 - `vise::luau_host_api` — Optional Luau cooperating-host header (`<vise_luau.h>`)
 
@@ -258,6 +258,43 @@ add_library(my_mod_c MODULE src/plugin.c)
 target_link_libraries(my_mod_c PRIVATE vise::sdk)
 target_compile_features(my_mod_c PRIVATE c_std_11)
 set_target_properties(my_mod_c PROPERTIES PREFIX "" SUFFIX ".asi")
+```
+
+### High-Level C++20 SDK (`vise_game.hpp`)
+
+For most C++20 mods, include [`<vise_game.hpp>`](../sdk/include/vise_game.hpp) instead of packing `vise::NativeCall` slots by hand. It is a pure portable C++20 header (zero `<Windows.h>` or third-party dependencies, `/W4 /WX` and `-Wall -Wextra -Wpedantic -Werror` clean) providing:
+
+- **Compile-time (`constexpr`) hashes**: `vise::game::model_hash64("tempesta")` (64-bit case-insensitive MurmurHash3_x64_128 low64 for `CModelInfo` vehicle/ped/object keys) and `vise::game::joaat32("extrasunny")` (32-bit case-insensitive JOAAT for weather, weapons, and timecycles).
+- **`vise::game::AlignedVec3`**: `alignas(16)` 4-float stack buffer for native out-pointers that write via aligned SIMD `vmovaps` stores (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, `GET_SHAPE_TEST_RESULT`).
+- **`vise::game::NativeInvoker`**: Type-safe variadic `call<Ret>(hash, args...)`, `try_call<Ret>(...)`, and `invoke_void(...)` over `vise::Host` with automatic 16-byte `NativeHandle`, `Vec3`, scalar, and pointer marshaling.
+- **Verified `1.0.2.1` domain wrappers**: `Player`, `Entity`, `Vehicle`, `World`, `Camera`, and `Weapon` — including explicit `heading_rad()` / `heading_deg()`, `cam_rot_rad()` / `cam_forward()` helpers (GTA VI `1.0.2.1` returns radians for entity heading and gameplay camera rotation).
+
+```cpp
+#include <vise_game.hpp>
+
+void VISE_CALL on_tick(void* /*user*/, double /*dt_seconds*/)
+{
+    const vise::game::NativeInvoker inv(g_host);
+    if (!inv.ready())
+        return;
+
+    const auto player = vise::game::Player::local(inv);
+    const vise::game::World world(inv);
+    const vise::game::Camera cam(inv);
+
+    player.set_invincible(true);
+    world.set_clock_time(18, 30);
+    world.set_weather("extrasunny");
+
+    const float heading_deg = player.heading_deg();
+    const vise::Vec3 look_dir = cam.cam_forward();
+    if (const auto veh = player.current_vehicle(); veh.valid()) {
+        veh.repair();
+        veh.wash();
+    }
+    (void)heading_deg;
+    (void)look_dir;
+}
 ```
 
 ### Compile-Time GTA VI Natives (`<vise_natives.hpp>`) & `vise::NativeCall`
