@@ -583,7 +583,11 @@ LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
-            PostQuitMessage(0);
+            // Only terminate the overlay loop on unexpected/external destruction;
+            // internal HWND recreation during fallback/recovery marks GWLP_USERDATA = 1.
+            if (GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0) {
+                PostQuitMessage(0);
+            }
             return 0;
         default:
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -711,6 +715,7 @@ struct D3D11State {
             if (io_hwnd) {
                 overlay_hwnd_atom.store(0, std::memory_order_release);
                 if (IsWindow(io_hwnd)) {
+                    SetWindowLongPtrW(io_hwnd, GWLP_USERDATA, 1);
                     DestroyWindow(io_hwnd);
                 }
                 io_hwnd = nullptr;
