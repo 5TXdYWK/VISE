@@ -3054,12 +3054,42 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         return;
     }
 
+    // Snapshot current player position/heading before swapping so if the other
+    // protagonist's PersChar is parked inside a locked safehouse interior, we
+    // bring them to our current spot instead of trapping the player indoors.
+    const auto old_ped = inv_.call<vise::NativeHandle>(natives::hash::GET_PLAYER_PED, static_cast<int32_t>(0));
+    bool have_old_pos = false;
+    vise::Vec3 old_pos{};
+    float old_hdg = 0.0f;
+    if (old_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, old_ped)) {
+        old_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, old_ped, false);
+        old_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, old_ped);
+        have_old_pos = std::isfinite(old_pos.x) && std::isfinite(old_pos.y) && std::isfinite(old_pos.z);
+    }
+
     // Exact 5-arg (6-cell) ABI for PLAYER::_CHANGE_PLAYER_TO_PED (0x0AB768C90340657C):
     //   +0x00 playerIndex=0, +0x08..+0x10 Ped (16B), +0x18 bKeepTasks=0, +0x20 p3=0, +0x28 p4=0.
     const bool swapped = inv_.call<bool>(
         natives::hash::CHANGE_PLAYER_TO_PED,
         static_cast<int32_t>(0), target_ped, false, false, false);
     if (swapped) {
+        if (have_old_pos) {
+            const vise::Vec3 new_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target_ped, false);
+            const float dx = new_pos.x - old_pos.x;
+            const float dy = new_pos.y - old_pos.y;
+            const float dz = new_pos.z - old_pos.z;
+            const float dist_sq = dx * dx + dy * dy + dz * dz;
+            if (!std::isfinite(dist_sq) || dist_sq > 100.0f) {
+                // Other protagonist was >10m away (e.g. locked safehouse) — pull to current spot.
+                inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, target_ped, false, true);
+                const vise::Vec3 drop_pos{old_pos.x + 0.8f, old_pos.y + 0.8f, old_pos.z + 0.1f};
+                inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                                target_ped, drop_pos, false, false, false, 0.0f);
+                if (std::isfinite(old_hdg)) {
+                    inv_.call<void>(natives::hash::SET_ENTITY_HEADING, target_ped, old_hdg);
+                }
+            }
+        }
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_protagonist_hash_ = target_perschar_hash;
