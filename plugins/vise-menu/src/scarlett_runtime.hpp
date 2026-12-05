@@ -114,11 +114,23 @@ void unlock_and_clear_hotwire(const natives::Invoker& inv,
                                          uint32_t ammo_quantity) noexcept;
 
 // ---------------------------------------------------------------------------
-// Entity Visibility (preserves neighboring visibility component bit 0x02)
+// Entity Visibility (SET_ENTITY_ALPHA + visibility component safe wrapper)
 // ---------------------------------------------------------------------------
 [[nodiscard]] bool set_entity_visibility_safe(const natives::Invoker& inv,
                                               vise::NativeHandle entity,
                                               bool visible) noexcept;
+
+// ---------------------------------------------------------------------------
+// Per-Frame CPlayerInfo+0x14 Reset Flags (GTA VI 1.0.2.1)
+// Bits documented via joeplenty/menyoo-dx12 (MIT) & verified in 1.0.2.1 binary:
+//   0x01 = Explosive Ammo, 0x02 = Fire Ammo, 0x04 = Explosive Melee, 0x08 = Super Jump.
+// ---------------------------------------------------------------------------
+inline constexpr uint8_t kPlayerResetExplosiveAmmo  = 0x01u;
+inline constexpr uint8_t kPlayerResetFireAmmo       = 0x02u;
+inline constexpr uint8_t kPlayerResetExplosiveMelee = 0x04u;
+inline constexpr uint8_t kPlayerResetSuperJump      = 0x08u;
+
+[[nodiscard]] bool apply_player_reset_flags(vise::NativeHandle ped, uint8_t flag_mask) noexcept;
 
 // ---------------------------------------------------------------------------
 // Protagonist Switcher (GTA VI 1.0.2.1 Jason <-> Lucia PersChar constants)

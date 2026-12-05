@@ -1518,13 +1518,32 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         prev_invisible_ = false;
     }
 
-    // Fast run multiplier
+    // Fast run multiplier (native move-rate override + smooth sprint assist when W+Shift held)
     if (st.fast_run_mult > 1.01f) {
         if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
             inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
         }
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, st.fast_run_mult);
+        if (!get_player_vehicle(ped).valid() && !st.noclip && is_game_foreground() &&
+            key_down('W') && key_down(VK_SHIFT)) {
+            const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+            const float hlen = std::hypot(fwd.x, fwd.y);
+            if (std::isfinite(hlen) && hlen > 0.1f) {
+                const float nx = fwd.x / hlen;
+                const float ny = fwd.y / hlen;
+                const float scale = std::clamp((st.fast_run_mult - 1.0f) * 0.5f, 0.1f, 1.0f);
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
+                if (finite_vec3(pos)) {
+                    const float step = 0.28f * scale;
+                    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                                    ped, vise::Vec3{pos.x + nx * step, pos.y + ny * step, pos.z},
+                                    false, false, false, 0.0f);
+                    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY,
+                                    ped, vise::Vec3{nx * (10.0f * scale), ny * (10.0f * scale), 0.0f});
+                }
+            }
+        }
         ext.fast_run_ped = ped;
         last_fast_run_mult_ = st.fast_run_mult;
     } else if (last_fast_run_mult_ > 1.01f || ext.fast_run_ped.valid()) {
@@ -1638,17 +1657,12 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         prev_low_gravity_ = false;
     }
 
-    if (st.super_jump && !in_veh && !st.noclip && space_edge && super_jump_cooldown_ <= 0.0) {
-        auto vel = get_entity_root_velocity(inv_, ped);
-        const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
-        if (finite_vec3(vel) && finite_vec3(fwd)) {
-            vel.x += fwd.x * 3.5f;
-            vel.y += fwd.y * 3.5f;
-            vel.z = std::max(vel.z + 12.0f, 14.0f);
-            inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ped, vel);
-            super_jump_cooldown_ = 0.35;
-        }
+    // Real engine Super Jump via per-frame CPlayerInfo+0x14 bit 0x08 (PLAYER_RESET_FLAG_SUPER_JUMP_ON).
+    // Resets automatically on the next frame when disabled — never corrupts ped physics or jumping.
+    if (st.super_jump && !in_veh && !st.noclip) {
+        (void)scarlett::apply_player_reset_flags(ped, scarlett::kPlayerResetSuperJump);
     }
+    (void)space_edge;
 }
 
 void Trainer::apply_wanted_tick(vise::NativeHandle ped) {

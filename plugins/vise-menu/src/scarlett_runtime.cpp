@@ -908,21 +908,40 @@ bool set_entity_visibility_safe(const natives::Invoker& inv,
     if (!inv.ready() || !entity.valid()) {
         return false;
     }
-    const uintptr_t base = game_image_base();
-    bool preserve_neighbor = true;
-    if (base != 0u && is_exec_rva(kRvaEntityResolve) && is_exec_rva(kRvaVisibilityComp)) {
-        const uintptr_t ent_ptr = seh_resolve_entity(base, kRvaEntityResolve, entity);
-        uint32_t handle_id = 0u;
-        if (ent_ptr != 0u && safe_read(ent_ptr + 0x9Cu, handle_id)) {
-            const uintptr_t vis_comp = seh_call_u32_to_ptr(base, kRvaVisibilityComp, handle_id);
-            uint8_t vis_state = 0u;
-            if (vis_comp != 0u && safe_read(vis_comp + 0x28u, vis_state)) {
-                preserve_neighbor = (vis_state & 0x02u) == 0u;
-            }
-        }
+    if (!visible) {
+        // Verified 1.0.2.1 free-roam invisibility (credited to joeplenty/menyoo-dx12):
+        // SET_ENTITY_ALPHA(entity, 0, false) reliably hides both player peds and vehicles.
+        inv.call<void>(natives::hash::SET_ENTITY_ALPHA, entity, static_cast<int32_t>(0), false);
+    } else {
+        inv.call<void>(natives::hash::RESET_ENTITY_ALPHA, entity);
+        inv.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, entity, true, true);
     }
-    inv.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, entity, visible, preserve_neighbor);
     return true;
+}
+
+bool apply_player_reset_flags(vise::NativeHandle ped, uint8_t flag_mask) noexcept {
+    if (!ped.valid() || flag_mask == 0u) {
+        return false;
+    }
+    constexpr uintptr_t kRvaGetPlayerInfoByEntId = 0x00D01E10u; // callee of 0x020A0320
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !is_exec_rva(kRvaEntityResolve) || !is_exec_rva(kRvaGetPlayerInfoByEntId)) {
+        return false;
+    }
+    const uintptr_t ent_ptr = seh_resolve_entity(base, kRvaEntityResolve, ped);
+    uint32_t entity_id = 0u;
+    if (ent_ptr == 0u || !safe_read(ent_ptr + 0x9Cu, entity_id)) {
+        return false;
+    }
+    const uintptr_t player_info = seh_call_u32_to_ptr(base, kRvaGetPlayerInfoByEntId, entity_id);
+    if (player_info < 0x10000u) {
+        return false;
+    }
+    uint8_t cur = 0u;
+    if (!safe_read(player_info + 0x14u, cur)) {
+        return false;
+    }
+    return safe_write(player_info + 0x14u, static_cast<uint8_t>(cur | flag_mask));
 }
 
 // ---------------------------------------------------------------------------
