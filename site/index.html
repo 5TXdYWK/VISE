@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub</title>
-  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 873 deep-disassembled natives across all 12 binary RE datasets, 6-star wanted, vehicles/powertrain, paints/plates/lights, ped spawning/population, inventory/combat, weather/clock/water, 1,116 ped flags, 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
+  <meta name="description" content="Open-source MIT-licensed C11, C++20, and Luau modding framework &amp; GTA VI 1.0.2.1 RE Hub: 6,829 binary-verified natives, 873 deep-disassembled natives across all 12 binary RE datasets, 6-star wanted, vehicles/powertrain, paints/plates/lights, ped spawning/population, inventory/combat, weather/clock/water, 1,116 ped flags, 459 unnamed discoveries (Pass 1 + Pass 2), 329 vehicles, 106 weapons, and 227 ECS components.">
   <meta name="theme-color" content="#070911">
   <meta property="og:title" content="VISE — GTA VI 1.0.2.1 Modding &amp; Reverse-Engineering Hub">
-  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 873 deep-disassembled natives across all 12 binary RE datasets (Law, Camera/HUD/Streaming, Vehicles, Paints/Plates/Lights, Ped Spawning/Population, Inventory/Combat, Weather/Clock/Water, Ped Flags/Anims), 349 unnamed discoveries, 329 vehicles, 106 weapons, and 227 ECS components.">
+  <meta property="og:description" content="Explore 6,829 verified GTA VI 1.0.2.1 natives, 873 deep-disassembled natives across all 12 binary RE datasets (Law, Camera/HUD/Streaming, Vehicles, Paints/Plates/Lights, Ped Spawning/Population, Inventory/Combat, Weather/Clock/Water, Ped Flags/Anims), 459 unnamed discoveries (Pass 1 + Pass 2), 329 vehicles, 106 weapons, and 227 ECS components.">
   <meta property="og:image" content="assets/banner.jpg">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff2e93'/%3E%3Cstop offset='0.55' stop-color='%23ff8a3d'/%3E%3Cstop offset='1' stop-color='%2300e5ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230b0f1c'/%3E%3Cpath d='M14 16h10l8 24 8-24h10L36 50h-8L14 16z' fill='url(%23g)'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
@@ -83,7 +83,7 @@
             <span class="pill-badge">6-Star Wanted &middot; 158 <code>LAW::</code> &middot; 100% Radians <code>CAMERA::</code></span>
             <span class="pill-badge">Paints, Plates, 21 Light Groups &amp; 3x Traffic Cap</span>
             <span class="pill-badge">Vehicles, Inventory, Weather/Water &amp; 1,116 Ped Flags</span>
-            <span class="pill-badge">349 Newly Discovered Natives &middot; 227 ECS Components</span>
+            <span class="pill-badge">459 Newly Discovered Natives (Pass 1+2) &middot; 227 ECS Components</span>
             <span class="pill-badge"><code>&lt;vise_game.hpp&gt;</code> C++20 &amp; Luau 0.748</span>
           </div>
         </div>
@@ -105,7 +105,7 @@
           <div class="stat-card">
             <div class="stat-value" id="stat-total">6,829</div>
             <div class="stat-label">Verified 1.0.2.1 Natives</div>
-            <div class="stat-meta"><span id="stat-namespaces">58</span> namespaces &middot; <span id="stat-discovered">349</span> newly discovered</div>
+            <div class="stat-meta"><span id="stat-namespaces">58</span> namespaces &middot; <span id="stat-discovered">459</span> newly discovered</div>
           </div>
           <div class="stat-card">
             <div class="stat-value accent-amber" id="stat-patches">1,051</div>
@@ -135,8 +135,8 @@
         <div class="highlights-grid">
           <article class="feature-card">
             <div class="feature-tag">Disassembly</div>
-            <h3>349 Unnamed Natives Proven</h3>
-            <p>Binary-backed identification of <strong>244 HIGH</strong> + <strong>105 MEDIUM</strong> confidence unnamed <code>1.0.2.1</code> handlers via binary strings, exclusive callees, JOAAT32 constants, vtables, and ECS field accessors.</p>
+            <h3>459 Unnamed Natives Proven</h3>
+            <p>Binary-backed identification of <strong>330 HIGH</strong> + <strong>129 MEDIUM</strong> confidence unnamed <code>1.0.2.1</code> handlers across Pass 1 (349 core) &amp; Pass 2 (110 secondary) via binary strings, exclusive callees, JOAAT32 constants, vtables, and ECS field accessors.</p>
           </article>
           <article class="feature-card">
             <div class="feature-tag tag-cyan">Assets &amp; Map</div>
@@ -165,7 +165,7 @@
             <span class="section-kicker">Interactive Reference &middot; Build 1.0.2.1</span>
             <h2>GTA VI <code>1.0.2.1</code> Native Database</h2>
             <p class="section-desc">
-              Instant client-side fuzzy search across all <strong>6,829</strong> binary-verified natives — merged with <strong>349 binary-proven unnamed discoveries</strong>, <strong>1,051 x64 ABI diffs</strong>, ECS component cross-links, and 1-click <strong>C++20</strong> &amp; <strong>Luau</strong> snippets.
+              Instant client-side fuzzy search across all <strong>6,829</strong> binary-verified natives — merged with <strong>459 binary-proven unnamed discoveries</strong> (Pass 1 + Pass 2), <strong>1,051 x64 ABI diffs</strong>, <strong>2,261 ECS component cross-links</strong>, and 1-click <strong>C++20</strong> &amp; <strong>Luau</strong> snippets.
             </p>
           </div>
           <div class="section-header-actions">
@@ -214,8 +214,11 @@
                   <button class="filter-pill active" data-filter="all" type="button">
                     All <span class="pill-count" data-count="all">6,829</span>
                   </button>
-                  <button class="filter-pill pill-emerald" data-filter="discovered" type="button" title="349 binary-proven unnamed native discoveries (244 HIGH + 105 MEDIUM confidence)">
-                    Newly Discovered <span class="pill-count" data-count="discovered">349</span>
+                  <button class="filter-pill pill-emerald" data-filter="discovered" type="button" title="459 binary-proven unnamed native discoveries across Pass 1 &amp; Pass 2 (330 HIGH + 129 MEDIUM confidence)">
+                    Newly Discovered <span class="pill-count" data-count="discovered">459</span>
+                  </button>
+                  <button class="filter-pill pill-emerald" data-filter="pass2" type="button" title="110 Pass 2 binary-proven unnamed native discoveries across secondary namespaces (INVENTORY, LAW, MAP, PERSCHAR, SCRIPT, PATH, etc.)">
+                    Pass 2 <span class="pill-count" data-count="pass2">110</span>
                   </button>
                   <button class="filter-pill" data-filter="named" type="button" title="Official non-underscore native names">
                     Named <span class="pill-count" data-count="named">1,775</span>
@@ -226,14 +229,23 @@
                   <button class="filter-pill" data-filter="unnamed" type="button" title="Raw unnamed _0x hex symbols (0 remaining in 1.0.2.1)">
                     Unnamed <code>_0x</code> <span class="pill-count" data-count="unnamed">0</span>
                   </button>
-                  <button class="filter-pill pill-amber" data-filter="abi" type="button" title="Verified x64 disassembly ABI discrepancies from ragetools-pr-patches.json">
+                  <button class="filter-pill pill-crimson" data-filter="critical" type="button" title="CRITICAL severity: multi-cell struct return overflows, out-pointer mismatches, and alignment crash hazards from ragetools-pr-patches.json">
+                    Critical Crash <span class="pill-count" data-count="critical">45</span>
+                  </button>
+                  <button class="filter-pill pill-amber" data-filter="high_abi" type="button" title="HIGH severity: u64 handle/hash, AVX2 struct, or arg-count ABI mismatches from ragetools-pr-patches.json">
+                    High ABI <span class="pill-count" data-count="high_abi">192</span>
+                  </button>
+                  <button class="filter-pill pill-amber" data-filter="abi" type="button" title="All 1,051 verified x64 disassembly ABI discrepancies from ragetools-pr-patches.json">
                     ABI Discrepancies <span class="pill-count" data-count="abi">1,051</span>
                   </button>
                   <button class="filter-pill pill-violet" data-filter="noop" type="button" title="Pure NOOP, NOOP+const, orphaned, or stripped stub handlers in 1.0.2.1">
                     NOOPs <span class="pill-count" data-count="noop">110</span>
                   </button>
-                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="Multi-cell return overflows, out-pointer mismatches, alignment traps, GC-object traps, and unzeroed partial returns">
+                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="All 81 crash hazards: multi-cell return overflows, out-pointer mismatches, alignment traps, GC-object traps, and unzeroed partial returns">
                     Crash Hazards <span class="pill-count" data-count="hazard">81</span>
+                  </button>
+                  <button class="filter-pill pill-pink" data-filter="ecs" type="button" title="2,261 natives touching fixed-domain (CVehicleECS, CPedECS, CObjectECS) or global polymorphic ECS components">
+                    ECS Linked <span class="pill-count" data-count="ecs">2,261</span>
                   </button>
                   <button class="filter-pill pill-pink" data-filter="deep_re" type="button" title="645 Wave-3..6 deep-disassembled Law, Sandbox, Camera, HUD, Streaming, Vehicle, Paints/Lights, Ped Spawning, Inventory, Weather/Water &amp; Ped-Flag natives with verified ABI badges">
                     Deep-RE Audit <span class="pill-count" data-count="deep_re">645</span>

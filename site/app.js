@@ -18,6 +18,7 @@
   const FLAG_BASELINE_CONF = 1 << 6;
   const FLAG_NEWLY_DISCOVERED = 1 << 7;
   const FLAG_DEEP_RE_NOTE = 1 << 8;
+  const FLAG_ECS_TOUCH = 1 << 9;
 
   const SEVERITY_META = {
     critical_crash_hazard: { label: "CRASH HAZARD", chipClass: "chip-hazard", rank: 0 },
@@ -51,6 +52,7 @@
     severities: [],
     categories: [],
     proofChannels: [],
+    ecsTags: [],
     imageBase: 0x140000000n,
 
     selectedNs: "ALL",
@@ -923,18 +925,26 @@
     switch (filter) {
       case "discovered":
         return (item.f & FLAG_NEWLY_DISCOVERED) !== 0;
+      case "pass2":
+        return Boolean(item.d && item.d.ps === 2);
       case "named":
         return (item.f & FLAG_OFFICIAL_NAMED) !== 0;
       case "community":
         return (item.f & FLAG_OFFICIAL_NAMED) === 0 && (item.f & FLAG_UNNAMED_HEX) === 0;
       case "unnamed":
         return (item.f & FLAG_UNNAMED_HEX) !== 0;
+      case "critical":
+        return Boolean(item.p && item.p.sv === 0);
+      case "high_abi":
+        return Boolean(item.p && item.p.sv === 1);
       case "abi":
         return (item.f & FLAG_ABI_PATCH) !== 0;
       case "noop":
         return (item.f & FLAG_NOOP_STUB) !== 0;
       case "hazard":
         return (item.f & FLAG_CRASH_HAZARD) !== 0;
+      case "ecs":
+        return (item.f & FLAG_ECS_TOUCH) !== 0;
       case "deep_re":
         return (item.f & FLAG_DEEP_RE_NOTE) !== 0;
       case "alias":
@@ -948,12 +958,16 @@
     const counts = {
       all: 0,
       discovered: 0,
+      pass2: 0,
       named: 0,
       community: 0,
       unnamed: 0,
+      critical: 0,
+      high_abi: 0,
       abi: 0,
       noop: 0,
       hazard: 0,
+      ecs: 0,
       deep_re: 0,
       alias: 0,
     };
@@ -965,13 +979,17 @@
       counts.all++;
       const f = it.f;
       if (f & FLAG_NEWLY_DISCOVERED) counts.discovered++;
+      if (it.d && it.d.ps === 2) counts.pass2++;
       if (f & FLAG_OFFICIAL_NAMED) counts.named++;
       else if (f & FLAG_UNNAMED_HEX) counts.unnamed++;
       else counts.community++;
 
+      if (it.p && it.p.sv === 0) counts.critical++;
+      if (it.p && it.p.sv === 1) counts.high_abi++;
       if (f & FLAG_ABI_PATCH) counts.abi++;
       if (f & FLAG_NOOP_STUB) counts.noop++;
       if (f & FLAG_CRASH_HAZARD) counts.hazard++;
+      if (f & FLAG_ECS_TOUCH) counts.ecs++;
       if (f & FLAG_DEEP_RE_NOTE) counts.deep_re++;
       if (f & FLAG_IMPL_ALIAS) counts.alias++;
     }
@@ -1045,9 +1063,13 @@
     let extra = "";
     if (state.filter !== "all") {
       const labelMap = {
-        discovered: "Newly Discovered (Binary-Proven)",
+        discovered: "Newly Discovered (Pass 1 + Pass 2)",
+        pass2: "Pass 2 Secondary Discoveries",
+        critical: "Critical Crash Hazards (ABI)",
+        high_abi: "High ABI Mismatches (u64 / AVX2)",
         abi: "ABI Discrepancies",
-        hazard: "Crash Hazards",
+        hazard: "All Crash Hazards",
+        ecs: "ECS Component Linked",
         deep_re: "Wave-3..6 Deep-RE Audited",
         noop: "NOOPs",
         alias: "Impl Aliases",
@@ -1065,9 +1087,10 @@
     const chips = [];
     if (item.d) {
       const isHigh = item.d.c === "HIGH";
+      const passTag = item.d.ps === 2 ? "P2 \u00b7 " : "";
       chips.push(
         '<span class="status-chip ' + (isHigh ? "chip-disc-high" : "chip-disc-med") + '">' +
-        (isHigh ? "DISCOVERED \u00b7 HIGH" : "DISCOVERED \u00b7 MED") +
+        "DISCOVERED \u00b7 " + passTag + (isHigh ? "HIGH" : "MED") +
         "</span>"
       );
       if (item.d.v === "contradicts") {
@@ -1098,6 +1121,13 @@
     }
     if (item.f & FLAG_IMPL_ALIAS) {
       chips.push('<span class="status-chip chip-alias">ALIAS</span>');
+    }
+    if (item.ecsTags && item.ecsTags.length > 0) {
+      const firstTag = item.ecsTags[0];
+      const domainKey = firstTag.split("_")[0];
+      const ecsCls = ECS_DOMAIN_CHIP[domainKey] || "chip-global";
+      const ecsLabel = item.ecsTags.length === 1 ? firstTag : (firstTag + " +" + (item.ecsTags.length - 1));
+      chips.push('<span class="status-chip ' + ecsCls + '" title="Touches ECS component(s): ' + escapeHtml(item.ecsTags.join(", ")) + '">' + escapeHtml(ecsLabel) + "</span>");
     }
     if (item.w && item.w.l) {
       let wCls = "chip-ped";
@@ -1153,7 +1183,7 @@
     return (
       '<div class="discovery-panel' + (isContradict ? " is-contradict" : "") + '">' +
         '<div class="abi-panel-head">' +
-          '<span class="abi-panel-title">Binary-Proven Unnamed Native Discovery</span>' +
+          '<span class="abi-panel-title">Binary-Proven Unnamed Native Discovery' + (d.ps ? (" (Pass " + d.ps + ")") : "") + "</span>" +
           '<div class="abi-cats">' +
             '<span class="status-chip ' + (isHigh ? "chip-disc-high" : "chip-disc-med") + '">' + escapeHtml(d.c) + " CONFIDENCE</span>" +
             (isContradict
@@ -1266,6 +1296,18 @@
         "</div>";
     }
 
+    let ecsXrefHtml = "";
+    if (item.ecsTags && item.ecsTags.length > 0) {
+      const ecsBtns = item.ecsTags.map(function (tag) {
+        return '<button class="ecs-jump-pill" type="button" data-jump-ecs="' + escapeHtml(tag) + '">' + escapeHtml(tag) + " &rarr;</button>";
+      }).join("");
+      ecsXrefHtml =
+        '<div class="alias-bar ecs-xref-bar">' +
+          "<strong>ECS Components Touched (" + item.ecsTags.length + "):</strong> " +
+          '<div class="discovery-evidence-list">' + ecsBtns + "</div>" +
+        "</div>";
+    }
+
     const metaCards = [
       '<div class="meta-box">' +
         '<span class="meta-label">64-bit Native Hash</span>' +
@@ -1317,6 +1359,7 @@
         discoveryHtml +
         deepReHtml +
         abiHtml +
+        ecsXrefHtml +
         aliasHtml +
         '<div class="snippets-grid">' +
           '<div class="code-block">' +
@@ -1356,7 +1399,7 @@
       let emptyBody = "Try broadening your search query, switching namespaces, or resetting active filters.";
       if (state.filter === "unnamed" && !state.query.trim()) {
         emptyTitle = "0 raw unnamed _0x natives remaining in 1.0.2.1";
-        emptyBody = "All 6,829 binary-verified 1.0.2.1 natives have canonical or community-estimated names synced with ragetools/vi-natives (plus 349 binary-proven discoveries in Newly Discovered).";
+        emptyBody = "All 6,829 binary-verified 1.0.2.1 natives have canonical or community-estimated names synced with ragetools/vi-natives (plus 459 binary-proven Pass 1 + Pass 2 discoveries in Newly Discovered).";
       }
       els.nativeList.innerHTML =
         '<div class="empty-state">' +
@@ -1568,7 +1611,7 @@
       const sort = params.get("sort");
 
       state.selectedNs = (ns && state.namespaces.some(function (n) { return n.n === ns; })) ? ns : "ALL";
-      state.filter = (filter && ["all", "discovered", "named", "community", "unnamed", "abi", "noop", "hazard", "deep_re", "alias"].includes(filter))
+      state.filter = (filter && ["all", "discovered", "pass2", "named", "community", "unnamed", "critical", "high_abi", "abi", "noop", "hazard", "ecs", "deep_re", "alias"].includes(filter))
         ? filter
         : "all";
       state.query = q || "";
@@ -2904,6 +2947,7 @@
       state.severities = data.severities || [];
       state.categories = data.categories || [];
       state.proofChannels = data.proof_channels || [];
+      state.ecsTags = data.ecs_tags || [];
       if (data.image_base) {
         try {
           state.imageBase = BigInt(data.image_base);
@@ -2981,6 +3025,11 @@
           deepBlob = [w.l || "", w.k || "", w.nt || "", w.ag || "", w.rt || "", w.ir || "", w.tab || ""].join(" ").toLowerCase();
         }
 
+        const ecsTags = Array.isArray(entry.ec)
+          ? entry.ec.map(function (ei) { return state.ecsTags[ei] || ""; }).filter(Boolean)
+          : [];
+        const ecsBlob = ecsTags.join(" ").toLowerCase();
+
         const item = {
           idx: i,
           ns: ns,
@@ -3000,12 +3049,13 @@
           a: entry.a || null,
           d: d,
           w: w,
+          ecsTags: ecsTags,
           severityRank: severityRank,
           discRank: discRank,
           patchBlob: patchBlob,
           discBlob: discBlob,
           deepBlob: deepBlob,
-          searchBlob: (fullName + " " + h + " " + r + " " + patchBlob + " " + discBlob + " " + deepBlob).toLowerCase(),
+          searchBlob: (fullName + " " + h + " " + r + " " + patchBlob + " " + discBlob + " " + deepBlob + " " + ecsBlob).toLowerCase(),
         };
 
         hydrated[i] = item;
