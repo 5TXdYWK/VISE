@@ -1,0 +1,1004 @@
+#!/usr/bin/env python3
+"""Static validator for VISE GTA VI 1.0.2.1 Luau mod scripts.
+
+Pure Python 3 stdlib tool that scans `.luau` files or directories (default:
+`scripts/`) and checks:
+  1. 64-bit native hashes (`0x[0-9A-Fa-f]{16}`) against
+     `profiles/natives.1.0.2.1.json` (unknown/hallucinated hashes -> error).
+  2. Canonical `NAMESPACE::NAME` native references against
+     `profiles/natives.1.0.2.1.json` (unknown names -> error + suggestion).
+  3. Cross-checks referenced natives against `docs/ragetools-pr-patches.json`
+     for NOOP/const stubs, crash hazards (e.g. multi-cell / AVX2 >32B struct
+     returns or by-val struct params), u64 width mismatches, and the dead
+     write-only `PLAYER::SET_PLAYER_MODEL` (`0x895CEAF912BFC7FF`) queue.
+  4. GTA VI 1.0.2.1 radian-vs-degree pitfalls on `CAMERA::GET_GAMEPLAY_CAM_ROT`
+     and `ENTITY::GET_ENTITY_HEADING` (e.g. `* math.pi / 180` or `math.rad()`).
+
+Usage:
+  python scripts/validate-luau-scripts.py [paths...] [--json] [--strict] [--check]
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import difflib
+import json
+import pathlib
+import re
+import sys
+from typing import Iterable, Optional
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_NATIVES_PATH = REPO_ROOT / "profiles" / "natives.1.0.2.1.json"
+DEFAULT_PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
+
+SET_PLAYER_MODEL_HASH = "0X895CEAF912BFC7FF"
+GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
+GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
+
+RADIAN_NATIVES: dict[str, str] = {
+    GET_GAMEPLAY_CAM_ROT_HASH: "CAMERA::GET_GAMEPLAY_CAM_ROT",
+    GET_ENTITY_HEADING_HASH: "ENTITY::GET_ENTITY_HEADING",
+}
+
+# Known non-native 64-bit constants (e.g. MurmurHash3_x64_128 mixing constants).
+KNOWN_NON_NATIVE_HEX64: set[str] = {
+    "0X87C37B91114253D5",
+    "0X4CF5AD432745937F",
+    "0XFF51AFD7ED558CCD",
+    "0XC4CEB9FE1A85EC53",
+}
+
+# Context keywords on a variable/table declaration indicating 64-bit model/asset hashes
+# rather than native handler hashes.
+MODEL_HASH_CONTEXT_RE = re.compile(
+    r"(?:MODEL_HASH|KNOWN_MODEL|VEHICLE_HASH|PED_HASH|OBJECT_HASH|PROP_HASH|IPL_HASH|ASSET_HASH)",
+    re.IGNORECASE,
+)
+
+HEX64_RE = re.compile(r"\b0[xX][0-9A-Fa-f]{16}\b")
+CANONICAL_NAME_RE = re.compile(r'(["\'])([A-Z][A-Z0-9_]*::[A-Z0-9_]+)\1')
+
+# Matches direct or pcall-wrapped vise.native.call / vise.native.resolve invocations.
+NATIVE_CALL_RE = re.compile(
+    r"(?:pcall\s*\(\s*vise\.native\.(?P<pfn>call|resolve)\s*,|vise\.native\.(?P<fn>call|resolve)\s*\()\s*"
+    r'(?P<target>(?:"[^"]*"|\'[^\']*\'|0[xX][0-9A-Fa-f]{16}|[A-Za-z_][A-Za-z0-9_.]*))'
+    r'(?:\s*,\s*(?P<sig>(?:"[^"]*"|\'[^\']*\')))?',
+    re.MULTILINE,
+)
+
+# Degree-to-radian conversion idioms that indicate a radians-as-degrees mistake.
+DEG_TO_RAD_EXPR_RE = re.compile(
+    r"(?:"
+    r"\*\s*\(?\s*math\.pi\s*/\s*180(?:\.0*)?\s*\)?"
+    r"|/\s*180(?:\.0*)?\s*\*\s*math\.pi"
+    r"|math\.pi\s*/\s*180(?:\.0*)?\s*\*"
+    r"|\*\s*(?:DEG_TO_RAD|deg_to_rad|kDegToRad|0\.01745\d*)\b"
+    r")"
+)
+
+LOCAL_ASSIGN_RE = re.compile(
+    r"^\s*(?:local\s+)?(?P<lhs>[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*="
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class Diagnostic:
+    file: str
+    line: int
+    column: int
+    severity: str  # "error" | "warning"
+    rule: str
+    message: str
+    native: Optional[str] = None
+    hash: Optional[str] = None
+
+    def to_dict(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "file": self.file,
+            "line": self.line,
+            "column": self.column,
+            "severity": self.severity,
+            "rule": self.rule,
+            "message": self.message,
+        }
+        if self.native is not None:
+            out["native"] = self.native
+        if self.hash is not None:
+            out["hash"] = self.hash
+        return out
+
+
+@dataclasses.dataclass
+class Catalog:
+    build: str
+    by_hash: dict[str, dict[str, str]]
+    by_name: dict[str, dict[str, str]]
+    namespaces: set[str]
+    names_by_ns: dict[str, list[str]]
+    patches_by_hash: dict[str, dict[str, object]]
+
+
+def normalize_hex64(raw: str) -> str:
+    return "0x" + raw[2:].upper()
+
+
+def load_catalog(natives_path: pathlib.Path, patches_path: Optional[pathlib.Path]) -> Catalog:
+    if not natives_path.is_file():
+        raise FileNotFoundError(f"Native profile not found: {natives_path}")
+
+    raw_natives = json.loads(natives_path.read_text(encoding="utf-8"))
+    build = str(raw_natives.get("build", "unknown"))
+    by_hash: dict[str, dict[str, str]] = {}
+    by_name: dict[str, dict[str, str]] = {}
+    namespaces: set[str] = set()
+    names_by_ns: dict[str, list[str]] = {}
+
+    for entry in raw_natives.get("natives", []):
+        h_raw = str(entry.get("hash", "")).strip()
+        name = str(entry.get("name", "")).strip()
+        if not h_raw or not name:
+            continue
+        h_key = h_raw.upper()
+        norm_entry = {
+            "hash": normalize_hex64(h_raw),
+            "name": name,
+            "rva": str(entry.get("rva", "")),
+        }
+        by_hash[h_key] = norm_entry
+        by_name[name] = norm_entry
+        if "::" in name:
+            ns = name.split("::", 1)[0]
+            namespaces.add(ns)
+            names_by_ns.setdefault(ns, []).append(name)
+
+    patches_by_hash: dict[str, dict[str, object]] = {}
+    if patches_path is not None and patches_path.is_file():
+        raw_patches = json.loads(patches_path.read_text(encoding="utf-8"))
+        for patch in raw_patches.get("patches", []):
+            h_raw = str(patch.get("hash", "")).strip()
+            if h_raw:
+                patches_by_hash[h_raw.upper()] = patch
+
+    return Catalog(
+        build=build,
+        by_hash=by_hash,
+        by_name=by_name,
+        namespaces=namespaces,
+        names_by_ns=names_by_ns,
+        patches_by_hash=patches_by_hash,
+    )
+
+
+def strip_luau_comments(source: str) -> tuple[str, dict[int, set[str]]]:
+    """Strip Luau single-line and block comments while preserving line/column positions.
+
+    Also records per-line inline validator directives (`-- vise-validate: ignore`
+    or `-- vise-validate: model-hash`).
+    """
+    n = len(source)
+    out: list[str] = []
+    directives: dict[int, set[str]] = {}
+    i = 0
+    line = 1
+
+    while i < n:
+        ch = source[i]
+
+        # String literals: preserve verbatim so "--" inside strings is never stripped.
+        if ch in ('"', "'", "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = source[i]
+                out.append(c)
+                if c == "\n":
+                    line += 1
+                if c == "\\" and i + 1 < n:
+                    i += 1
+                    nxt = source[i]
+                    out.append(nxt)
+                    if nxt == "\n":
+                        line += 1
+                    i += 1
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            continue
+
+        # Long bracket string literal [[ ... ]] or [=[ ... ]=]
+        if ch == "[" and i + 1 < n and source[i + 1] in ("[", "="):
+            j = i + 1
+            while j < n and source[j] == "=":
+                j += 1
+            if j < n and source[j] == "[":
+                eq_count = j - (i + 1)
+                close_seq = "]" + ("=" * eq_count) + "]"
+                end_idx = source.find(close_seq, j + 1)
+                if end_idx == -1:
+                    chunk = source[i:]
+                    out.append(chunk)
+                    line += chunk.count("\n")
+                    i = n
+                else:
+                    chunk = source[i : end_idx + len(close_seq)]
+                    out.append(chunk)
+                    line += chunk.count("\n")
+                    i = end_idx + len(close_seq)
+                continue
+
+        # Comments: --[[ ... ]] or -- ...
+        if ch == "-" and i + 1 < n and source[i + 1] == "-":
+            comment_start = i
+            j = i + 2
+            is_block = False
+            if j < n and source[j] == "[":
+                k = j + 1
+                while k < n and source[k] == "=":
+                    k += 1
+                if k < n and source[k] == "[":
+                    is_block = True
+                    eq_count = k - (j + 1)
+                    close_seq = "]" + ("=" * eq_count) + "]"
+                    end_idx = source.find(close_seq, k + 1)
+                    if end_idx == -1:
+                        comment_text = source[comment_start:]
+                        i = n
+                    else:
+                        comment_text = source[comment_start : end_idx + len(close_seq)]
+                        i = end_idx + len(close_seq)
+                    for c in comment_text:
+                        if c == "\n":
+                            out.append("\n")
+                            line += 1
+                        else:
+                            out.append(" ")
+            if not is_block:
+                nl = source.find("\n", i)
+                if nl == -1:
+                    comment_text = source[comment_start:]
+                    i = n
+                else:
+                    comment_text = source[comment_start:nl]
+                    i = nl
+                m_dir = re.search(r"vise-validate\s*:\s*([a-zA-Z0-9_,-]+)", comment_text)
+                if m_dir:
+                    tokens = {t.strip().lower() for t in m_dir.group(1).split(",") if t.strip()}
+                    directives.setdefault(line, set()).update(tokens)
+                out.append(" " * len(comment_text))
+            continue
+
+        out.append(ch)
+        if ch == "\n":
+            line += 1
+        i += 1
+
+    return "".join(out), directives
+
+
+def offset_to_line_col(text: str, offset: int) -> tuple[int, int]:
+    line = text.count("\n", 0, offset) + 1
+    last_nl = text.rfind("\n", 0, offset)
+    col = offset + 1 if last_nl == -1 else offset - last_nl
+    return line, col
+
+
+def find_model_hash_table_lines(code_lines: list[str]) -> set[int]:
+    """Return 1-based line numbers inside table literals clearly holding model/asset hashes."""
+    model_lines: set[int] = set()
+    depth = 0
+    in_model_table = False
+    for idx, line in enumerate(code_lines, start=1):
+        if not in_model_table:
+            if MODEL_HASH_CONTEXT_RE.search(line):
+                model_lines.add(idx)
+                opens = line.count("{")
+                closes = line.count("}")
+                if opens > closes:
+                    in_model_table = True
+                    depth = opens - closes
+        else:
+            model_lines.add(idx)
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                in_model_table = False
+                depth = 0
+    return model_lines
+
+
+def find_native_call_arg_hex_spans(code: str) -> list[tuple[int, int]]:
+    """Return character spans of non-target arguments inside vise.native.call(...).
+
+    In `vise.native.call(target, sig, arg1, arg2, ...)`, arg1+ may be 64-bit
+    model hashes (`"0x4892BE1F9E76DE37"` passed to a `u64` slot), which must not
+    be misclassified as native handler hashes.
+    """
+    spans: list[tuple[int, int]] = []
+    for m in NATIVE_CALL_RE.finditer(code):
+        fn = m.group("fn") or m.group("pfn")
+        if fn != "call":
+            continue
+        # Find the opening '(' of the outer pcall(...) or vise.native.call(...)
+        open_paren = code.find("(", m.start())
+        if open_paren == -1:
+            continue
+        # Walk forward tracking parens and strings to locate matching ')'
+        depth = 0
+        i = open_paren
+        n = len(code)
+        end_paren = -1
+        while i < n:
+            c = code[i]
+            if c in ('"', "'", "`"):
+                q = c
+                i += 1
+                while i < n:
+                    if code[i] == "\\" and i + 1 < n:
+                        i += 2
+                        continue
+                    if code[i] == q:
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    end_paren = i
+                    break
+            i += 1
+        if end_paren == -1:
+            continue
+        # Everything after the signature argument (or after target) inside the call is arg payload.
+        payload_start = m.end("sig") if m.group("sig") else m.end("target")
+        if payload_start < end_paren:
+            spans.append((payload_start, end_paren))
+    return spans
+
+
+def span_contains(spans: list[tuple[int, int]], pos: int) -> bool:
+    for lo, hi in spans:
+        if lo <= pos < hi:
+            return True
+    return False
+
+
+def _short_note(note: str, limit: int = 180) -> str:
+    compact = " ".join(note.split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 3].rstrip() + "..."
+
+
+def _check_u64_sig_mismatch(luau_sig: str, verified_sig: str) -> bool:
+    """Return True if a Luau signature passes 32-bit int/u32 where verified_x64_sig expects u64."""
+    if "->" not in luau_sig or "->" not in verified_sig:
+        return False
+    luau_args = [t.strip().lower() for t in luau_sig.split("->", 1)[0].split(",") if t.strip()]
+    ver_args = [t.strip().lower() for t in verified_sig.split("->", 1)[0].split(",") if t.strip()]
+    for l_tok, v_tok in zip(luau_args, ver_args):
+        if v_tok == "u64" and l_tok in ("u32", "i32"):
+            return True
+    return False
+
+
+def emit_patch_diagnostics(
+    *,
+    file_label: str,
+    line: int,
+    col: int,
+    hash_key: str,
+    native_name: str,
+    luau_sig: Optional[str],
+    catalog: Catalog,
+    seen_warnings: set[tuple[int, str, str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    norm_hash = normalize_hex64(hash_key)
+
+    # 1. Explicit GTA VI 1.0.2.1 dead queue warning for SET_PLAYER_MODEL.
+    if hash_key == SET_PLAYER_MODEL_HASH:
+        key = (line, "dead-native-set-player-model", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="dead-native-set-player-model",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) writes to a dead write-only queue in "
+                        "GTA VI 1.0.2.1 and does not swap the player model at runtime."
+                    ),
+                )
+            )
+        return
+
+    patch = catalog.patches_by_hash.get(hash_key)
+    if not patch:
+        return
+
+    severity = str(patch.get("severity", ""))
+    categories = [str(c) for c in (patch.get("categories") or [])]
+    verified_sig = str(patch.get("verified_x64_sig", ""))
+    note = _short_note(str(patch.get("note", "")))
+
+    if "noop_or_const_stub" in categories:
+        key = (line, "noop-stub", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="noop-stub",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) is a NOOP or constant-return stub in "
+                        f"GTA VI 1.0.2.1: {note}"
+                    ),
+                )
+            )
+
+    is_crash_hazard = (
+        severity == "critical_crash_hazard"
+        or "avx2_byval_struct_param" in categories
+        or "multi_cell_struct_return" in categories
+    )
+    if is_crash_hazard:
+        key = (line, "crash-hazard", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            cat_str = ", ".join(categories) if categories else severity
+            sig_hint = f" (verified x64 sig: `{verified_sig}`)" if verified_sig else ""
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="crash-hazard",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) is flagged as a crash hazard "
+                        f"[{cat_str}]{sig_hint}: {note}"
+                    ),
+                )
+            )
+
+    if (
+        luau_sig is not None
+        and "u64_width_mismatch" in categories
+        and verified_sig
+        and _check_u64_sig_mismatch(luau_sig, verified_sig)
+    ):
+        key = (line, "u64-width-mismatch", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="u64-width-mismatch",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) uses a 64-bit `u64` parameter in 1.0.2.1 "
+                        f"(verified sig `{verified_sig}`), but script signature `{luau_sig}` "
+                        "passes a 32-bit slot."
+                    ),
+                )
+            )
+
+
+def check_radian_pitfalls(
+    file_label: str,
+    code_lines: list[str],
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Detect degree->radian conversions erroneously applied to radian-returning 1.0.2.1 natives."""
+    # Track active radian variables: var_name -> (native_name, native_hash, decl_line, decl_indent)
+    active_rad_vars: dict[str, tuple[str, str, int, int]] = {}
+    reported_lines: set[tuple[int, str]] = set()
+
+    for idx, line in enumerate(code_lines, start=1):
+        line_dirs = directives.get(idx, set())
+        if "ignore" in line_dirs:
+            continue
+
+        stripped = line.lstrip()
+        indent = len(line) - len(stripped)
+
+        # Reset tracked local variables when a new function starts or block closes above decl indent.
+        if re.match(r"^(?:local\s+)?function\b", stripped):
+            active_rad_vars.clear()
+        elif stripped.startswith("end"):
+            active_rad_vars = {
+                var: info for var, info in active_rad_vars.items() if info[3] < indent
+            }
+
+        # Check if this line calls GET_GAMEPLAY_CAM_ROT or GET_ENTITY_HEADING (by name or hash).
+        matched_rad_hash: Optional[str] = None
+        if "GET_GAMEPLAY_CAM_ROT" in line or GET_GAMEPLAY_CAM_ROT_HASH in line.upper():
+            matched_rad_hash = GET_GAMEPLAY_CAM_ROT_HASH
+        elif "GET_ENTITY_HEADING" in line or GET_ENTITY_HEADING_HASH in line.upper():
+            matched_rad_hash = GET_ENTITY_HEADING_HASH
+
+        if matched_rad_hash is not None:
+            native_name = RADIAN_NATIVES[matched_rad_hash]
+            norm_hash = normalize_hex64(matched_rad_hash)
+
+            # Inline conversion on the same line (e.g. `math.rad(vise.native.call(...))` or `* math.pi / 180`).
+            if DEG_TO_RAD_EXPR_RE.search(line) or re.search(r"\bmath\.rad\s*\(", line):
+                key = (idx, "radians-treated-as-degrees")
+                if key not in reported_lines:
+                    reported_lines.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=idx,
+                            column=indent + 1,
+                            severity="warning",
+                            rule="radians-treated-as-degrees",
+                            native=native_name,
+                            hash=norm_hash,
+                            message=(
+                                f"{native_name} already returns RADIANS in GTA VI 1.0.2.1; "
+                                "do not apply `* math.pi / 180` or `math.rad(...)` to its result."
+                            ),
+                        )
+                    )
+
+            # Record assigned local variable names for follow-up checks in this block.
+            m_lhs = LOCAL_ASSIGN_RE.match(line)
+            if m_lhs:
+                raw_vars = [v.strip() for v in m_lhs.group("lhs").split(",")]
+                is_pcall = "pcall" in line
+                angle_vars = raw_vars[1:] if is_pcall and len(raw_vars) >= 2 else raw_vars
+                for v in angle_vars:
+                    if v and not v.startswith("_"):
+                        active_rad_vars[v] = (native_name, norm_hash, idx, indent)
+            continue
+
+        if not active_rad_vars:
+            continue
+
+        # Expire tracked variables after 40 lines to avoid cross-section noise.
+        active_rad_vars = {
+            var: info for var, info in active_rad_vars.items() if idx - info[2] <= 40
+        }
+
+        for var, (native_name, norm_hash, _decl_line, _decl_indent) in list(active_rad_vars.items()):
+            var_pat = rf"\b{re.escape(var)}\b"
+            if not re.search(var_pat, line):
+                continue
+
+            # Check `math.rad(var)` or `var * math.pi / 180` / `math.pi / 180 * var`
+            uses_math_rad = re.search(rf"\bmath\.rad\s*\(\s*{re.escape(var)}\b", line) is not None
+            uses_pi_conv = DEG_TO_RAD_EXPR_RE.search(line) is not None
+            if uses_math_rad or uses_pi_conv:
+                key = (idx, "radians-treated-as-degrees")
+                if key not in reported_lines:
+                    reported_lines.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=idx,
+                            column=indent + 1,
+                            severity="warning",
+                            rule="radians-treated-as-degrees",
+                            native=native_name,
+                            hash=norm_hash,
+                            message=(
+                                f"Suspicious degree->radian conversion on `{var}` from "
+                                f"{native_name}: GTA VI 1.0.2.1 already returns RADIANS "
+                                "(use the value directly, or `math.deg(...)` for degrees)."
+                            ),
+                        )
+                    )
+                continue
+
+            # Check direct clamping of radian camera/heading values to degree ranges like -89..89 or -90..90.
+            if (
+                re.search(
+                    rf"\bclamp\s*\(\s*{re.escape(var)}\s*,\s*-\s*(?:8[0-9]|90)(?:\.0*)?\s*,",
+                    line,
+                )
+                and "math.deg" not in line
+            ):
+                key = (idx, "radians-clamped-as-degrees")
+                if key not in reported_lines:
+                    reported_lines.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=idx,
+                            column=indent + 1,
+                            severity="warning",
+                            rule="radians-clamped-as-degrees",
+                            native=native_name,
+                            hash=norm_hash,
+                            message=(
+                                f"`{var}` from {native_name} is in RADIANS in GTA VI 1.0.2.1, "
+                                "but is being clamped with degree bounds (-89..89). Convert with "
+                                "`math.deg(...)` first or clamp in radians (-1.52..1.52)."
+                            ),
+                        )
+                    )
+
+            # If reassigned after math.deg(var), stop tracking it as radians.
+            if re.search(rf"^\s*(?:local\s+)?{re.escape(var)}\s*=.*math\.deg\s*\(", line):
+                active_rad_vars.pop(var, None)
+
+
+def validate_source(
+    source: str,
+    file_label: str,
+    catalog: Catalog,
+) -> tuple[list[Diagnostic], int, int]:
+    """Validate Luau source text and return (diagnostics, hashes_checked, names_checked)."""
+    code, directives = strip_luau_comments(source)
+    code_lines = code.splitlines()
+    model_table_lines = find_model_hash_table_lines(code_lines)
+    call_arg_spans = find_native_call_arg_hex_spans(code)
+
+    diagnostics: list[Diagnostic] = []
+    seen_warnings: set[tuple[int, str, str]] = set()
+    checked_call_targets: set[tuple[int, int]] = set()
+    hashes_checked = 0
+    names_checked = 0
+
+    # Pass 1: Direct vise.native.call / vise.native.resolve invocations (gives signature context).
+    for m in NATIVE_CALL_RE.finditer(code):
+        target_raw = m.group("target")
+        target_start = m.start("target")
+        line, col = offset_to_line_col(code, target_start)
+        line_dirs = directives.get(line, set())
+        if "ignore" in line_dirs:
+            continue
+
+        sig_raw = m.group("sig")
+        luau_sig = sig_raw[1:-1] if sig_raw and len(sig_raw) >= 2 else None
+
+        unquoted = (
+            target_raw[1:-1]
+            if len(target_raw) >= 2 and target_raw[0] in ('"', "'") and target_raw[-1] == target_raw[0]
+            else target_raw
+        )
+
+        if HEX64_RE.fullmatch(unquoted):
+            hashes_checked += 1
+            checked_call_targets.add((m.start("target"), m.end("target")))
+            h_key = unquoted.upper()
+            entry = catalog.by_hash.get(h_key)
+            if entry is None:
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unknown-native-hash",
+                        hash=normalize_hex64(h_key),
+                        message=(
+                            f"Unknown 64-bit native hash {normalize_hex64(h_key)} is not present "
+                            f"in profiles/natives.{catalog.build}.json."
+                        ),
+                    )
+                )
+            else:
+                emit_patch_diagnostics(
+                    file_label=file_label,
+                    line=line,
+                    col=col,
+                    hash_key=h_key,
+                    native_name=entry["name"],
+                    luau_sig=luau_sig,
+                    catalog=catalog,
+                    seen_warnings=seen_warnings,
+                    diagnostics=diagnostics,
+                )
+        elif "::" in unquoted and target_raw[0] in ('"', "'"):
+            names_checked += 1
+            checked_call_targets.add((m.start("target"), m.end("target")))
+            entry = catalog.by_name.get(unquoted)
+            if entry is None:
+                ns = unquoted.split("::", 1)[0]
+                candidates = catalog.names_by_ns.get(ns, [])
+                close = difflib.get_close_matches(unquoted, candidates, n=2, cutoff=0.65)
+                hint = f" Did you mean {', '.join(close)}?" if close else ""
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unknown-native-name",
+                        native=unquoted,
+                        message=(
+                            f"Unknown native '{unquoted}' is not present in "
+                            f"profiles/natives.{catalog.build}.json.{hint}"
+                        ),
+                    )
+                )
+            else:
+                emit_patch_diagnostics(
+                    file_label=file_label,
+                    line=line,
+                    col=col,
+                    hash_key=entry["hash"].upper(),
+                    native_name=entry["name"],
+                    luau_sig=luau_sig,
+                    catalog=catalog,
+                    seen_warnings=seen_warnings,
+                    diagnostics=diagnostics,
+                )
+
+    # Pass 2: Any remaining 64-bit hex literals in code (e.g. `local H = "0x..."` or `0x...`).
+    for m in HEX64_RE.finditer(code):
+        start, end = m.start(), m.end()
+        if any(lo <= start and end <= hi for lo, hi in checked_call_targets):
+            continue
+        if span_contains(call_arg_spans, start):
+            continue
+
+        line, col = offset_to_line_col(code, start)
+        line_dirs = directives.get(line, set())
+        if "ignore" in line_dirs or "model-hash" in line_dirs:
+            continue
+
+        h_key = m.group(0).upper()
+        if h_key in KNOWN_NON_NATIVE_HEX64:
+            continue
+        if line in model_table_lines:
+            continue
+
+        hashes_checked += 1
+        entry = catalog.by_hash.get(h_key)
+        if entry is None:
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="unknown-native-hash",
+                    hash=normalize_hex64(h_key),
+                    message=(
+                        f"Unknown 64-bit native hash {normalize_hex64(h_key)} is not present "
+                        f"in profiles/natives.{catalog.build}.json "
+                        "(add `-- vise-validate: model-hash` if this is a 64-bit model hash)."
+                    ),
+                )
+            )
+        else:
+            emit_patch_diagnostics(
+                file_label=file_label,
+                line=line,
+                col=col,
+                hash_key=h_key,
+                native_name=entry["name"],
+                luau_sig=None,
+                catalog=catalog,
+                seen_warnings=seen_warnings,
+                diagnostics=diagnostics,
+            )
+
+    # Pass 3: Any remaining quoted canonical `NAMESPACE::NAME` strings belonging to known namespaces.
+    for m in CANONICAL_NAME_RE.finditer(code):
+        start, end = m.start(), m.end()
+        if any(lo <= start and end <= hi for lo, hi in checked_call_targets):
+            continue
+        name = m.group(2)
+        ns = name.split("::", 1)[0]
+        if ns not in catalog.namespaces:
+            continue
+
+        line, col = offset_to_line_col(code, start)
+        line_dirs = directives.get(line, set())
+        if "ignore" in line_dirs:
+            continue
+
+        names_checked += 1
+        entry = catalog.by_name.get(name)
+        if entry is None:
+            candidates = catalog.names_by_ns.get(ns, [])
+            close = difflib.get_close_matches(name, candidates, n=2, cutoff=0.65)
+            hint = f" Did you mean {', '.join(close)}?" if close else ""
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="unknown-native-name",
+                    native=name,
+                    message=(
+                        f"Unknown native '{name}' is not present in "
+                        f"profiles/natives.{catalog.build}.json.{hint}"
+                    ),
+                )
+            )
+        else:
+            emit_patch_diagnostics(
+                file_label=file_label,
+                line=line,
+                col=col,
+                hash_key=entry["hash"].upper(),
+                native_name=entry["name"],
+                luau_sig=None,
+                catalog=catalog,
+                seen_warnings=seen_warnings,
+                diagnostics=diagnostics,
+            )
+
+    # Pass 4: Radian-vs-degree pitfall analysis.
+    check_radian_pitfalls(file_label, code_lines, directives, diagnostics)
+
+    diagnostics.sort(key=lambda d: (d.line, d.column, d.severity, d.rule))
+    return diagnostics, hashes_checked, names_checked
+
+
+def collect_luau_files(targets: Iterable[pathlib.Path]) -> list[pathlib.Path]:
+    files: list[pathlib.Path] = []
+    seen: set[pathlib.Path] = set()
+    for target in targets:
+        if not target.exists():
+            raise FileNotFoundError(f"Path not found: {target}")
+        if target.is_file():
+            resolved = target.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                files.append(target)
+        elif target.is_dir():
+            for path in sorted(target.rglob("*.luau")):
+                if path.is_file():
+                    resolved = path.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        files.append(path)
+    return files
+
+
+def format_display_path(path: pathlib.Path) -> str:
+    try:
+        return path.resolve().relative_to(pathlib.Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Validate VISE GTA VI 1.0.2.1 Luau mod scripts against native & ABI profiles."
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        default=None,
+        help="One or more .luau files or directories to scan (default: scripts/).",
+    )
+    parser.add_argument(
+        "--natives",
+        type=pathlib.Path,
+        default=DEFAULT_NATIVES_PATH,
+        help=f"Path to natives profile JSON (default: {DEFAULT_NATIVES_PATH}).",
+    )
+    parser.add_argument(
+        "--patches",
+        type=pathlib.Path,
+        default=DEFAULT_PATCHES_PATH,
+        help=f"Path to ragetools ABI audit patches JSON (default: {DEFAULT_PATCHES_PATH}).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON diagnostics.",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat warnings as validation failures (exit code 1).",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="CI/check mode: concise summary and non-zero exit code on failure.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.paths:
+        target_paths = [pathlib.Path(p) for p in args.paths]
+    else:
+        cwd_scripts = pathlib.Path("scripts")
+        target_paths = [cwd_scripts if cwd_scripts.exists() else REPO_ROOT / "scripts"]
+
+    try:
+        catalog = load_catalog(args.natives, args.patches)
+        files = collect_luau_files(target_paths)
+    except (FileNotFoundError, json.JSONDecodeError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}, indent=2))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    all_diagnostics: list[Diagnostic] = []
+    scanned_files: list[str] = []
+    total_hashes = 0
+    total_names = 0
+
+    for file_path in files:
+        label = format_display_path(file_path)
+        scanned_files.append(label)
+        source = file_path.read_text(encoding="utf-8", errors="replace")
+        file_diags, h_count, n_count = validate_source(source, label, catalog)
+        all_diagnostics.extend(file_diags)
+        total_hashes += h_count
+        total_names += n_count
+
+    error_count = sum(1 for d in all_diagnostics if d.severity == "error")
+    warning_count = sum(1 for d in all_diagnostics if d.severity == "warning")
+    passed = error_count == 0 and (not args.strict or warning_count == 0)
+
+    if args.json:
+        payload = {
+            "schema": "vise.luau-validator.v1",
+            "build": catalog.build,
+            "strict": args.strict,
+            "check": args.check,
+            "passed": passed,
+            "summary": {
+                "files_scanned": len(scanned_files),
+                "native_hashes_checked": total_hashes,
+                "native_names_checked": total_names,
+                "errors": error_count,
+                "warnings": warning_count,
+            },
+            "files": scanned_files,
+            "diagnostics": [d.to_dict() for d in all_diagnostics],
+        }
+        print(json.dumps(payload, indent=2))
+    else:
+        for d in all_diagnostics:
+            sev = d.severity.upper()
+            print(f"{d.file}:{d.line}:{d.column}: {sev} [{d.rule}] {d.message}")
+
+        status_tag = "OK" if passed else "FAIL"
+        summary = (
+            f"{status_tag}: scanned {len(scanned_files)} .luau file(s) "
+            f"({total_names} native name(s), {total_hashes} 64-bit hash(es)) - "
+            f"{error_count} error(s), {warning_count} warning(s)"
+        )
+        if args.strict:
+            summary += " [strict]"
+        if not args.check or not passed:
+            print(summary)
+        else:
+            print(f"OK: {len(scanned_files)} .luau file(s) checked ({error_count} errors, {warning_count} warnings)")
+
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

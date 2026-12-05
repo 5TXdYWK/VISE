@@ -73,10 +73,11 @@ end
 
 local function compute_aim_point(ped: string): (boolean, number, number, number)
     local ok_c, cx, cy, cz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_COORD", "->v3")
+    -- GTA VI 1.0.2.1 CAMERA::GET_GAMEPLAY_CAM_ROT returns Euler angles in RADIANS.
     local ok_r, rx, _ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", ROT_ORDER_ZYX)
     if ok_c and ok_r then
-        local pitch = math.rad(rx)
-        local yaw = math.rad(rz)
+        local pitch = rx
+        local yaw = rz
         local cos_p = math.cos(pitch)
         local fx = -math.sin(yaw) * cos_p
         local fy = math.cos(yaw) * cos_p
