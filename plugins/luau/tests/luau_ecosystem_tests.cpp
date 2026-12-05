@@ -3,6 +3,7 @@
 #include <vise_luau.h>
 
 #include "../src/input_keys.hpp"
+#include "../src/linux_evdev_input.hpp"
 #include "../src/luau_config.hpp"
 #include "../src/storage.hpp"
 #include "../../../hosts/offline_plugin.hpp"
@@ -2581,6 +2582,157 @@ bool require_and_config_limits()
     return true;
 }
 
+bool linux_evdev_input_tests()
+{
+    // 1. Exhaustive VISE key -> Linux evdev mapping and round-trip parity across
+    //    all 89 named keys, 11 single-char symbols, A-Z, 0-9, and F1-F24.
+    constexpr std::array<std::string_view, 89> kAllNamedKeys{{
+        "LMB", "MOUSE1", "RMB", "MOUSE2", "MMB", "MOUSE3", "XBUTTON1", "MOUSE4", "XBUTTON2", "MOUSE5",
+        "BACKSPACE", "BACK", "TAB", "ENTER", "RETURN", "SHIFT", "CTRL", "CONTROL", "ALT", "MENU",
+        "PAUSE", "CAPSLOCK", "CAPS", "ESC", "ESCAPE", "SPACE", "SPACEBAR", "PAGEUP", "PGUP",
+        "PAGEDOWN", "PGDN", "END", "HOME", "LEFT", "UP", "RIGHT", "DOWN", "INSERT", "INS",
+        "DELETE", "DEL",
+        "NUMPAD0", "NUMPAD1", "NUMPAD2", "NUMPAD3", "NUMPAD4",
+        "NUMPAD5", "NUMPAD6", "NUMPAD7", "NUMPAD8", "NUMPAD9",
+        "NUM0", "NUM1", "NUM2", "NUM3", "NUM4", "NUM5", "NUM6", "NUM7", "NUM8", "NUM9",
+        "MULTIPLY", "ADD", "SUBTRACT", "DECIMAL", "DIVIDE",
+        "LSHIFT", "RSHIFT", "LCTRL", "LCONTROL", "RCTRL", "RCONTROL", "LALT", "LMENU", "RALT", "RMENU",
+        "SEMICOLON", "EQUALS", "PLUS", "COMMA", "MINUS", "PERIOD",
+        "SLASH", "GRAVE", "TILDE", "LBRACKET", "BACKSLASH", "RBRACKET", "APOSTROPHE",
+    }};
+    constexpr std::array<std::string_view, 11> kAllSingleCharSymbols{{
+        "-", "=", "[", "]", ";", "'", ",", ".", "/", "\\", "`",
+    }};
+
+    auto verify_key_mapping = [](std::string_view key_name) -> bool {
+        const int vk = vise::luau::resolve_virtual_key(key_name);
+        CHECK(vk >= 0 && vk <= 255);
+        const int ev = vise::luau::vk_to_evdev_code(vk);
+        CHECK(ev > 0 && ev <= static_cast<int>(vise::luau::evdev::kKeyMax));
+        const int rt = vise::luau::evdev_code_to_vk(ev);
+        if (vk == 0x10) {
+            CHECK(rt == 0xA0);
+            CHECK(vise::luau::vk_to_evdev_secondary_code(vk) == static_cast<int>(vise::luau::evdev::kKeyRightShift));
+        } else if (vk == 0x11) {
+            CHECK(rt == 0xA2);
+            CHECK(vise::luau::vk_to_evdev_secondary_code(vk) == static_cast<int>(vise::luau::evdev::kKeyRightCtrl));
+        } else if (vk == 0x12) {
+            CHECK(rt == 0xA4);
+            CHECK(vise::luau::vk_to_evdev_secondary_code(vk) == static_cast<int>(vise::luau::evdev::kKeyRightAlt));
+        } else {
+            CHECK(rt == vk);
+        }
+        return true;
+    };
+
+    for (std::string_view name : kAllNamedKeys)
+        CHECK(verify_key_mapping(name));
+    for (std::string_view sym : kAllSingleCharSymbols)
+        CHECK(verify_key_mapping(sym));
+    for (char ch = 'A'; ch <= 'Z'; ++ch) {
+        const std::string s(1u, ch);
+        CHECK(verify_key_mapping(s));
+    }
+    for (char ch = '0'; ch <= '9'; ++ch) {
+        const std::string s(1u, ch);
+        CHECK(verify_key_mapping(s));
+    }
+    for (int f = 1; f <= 24; ++f) {
+        const std::string s = "F" + std::to_string(f);
+        CHECK(verify_key_mapping(s));
+    }
+
+    // Secondary Enter (numpad Enter) round-trips back to VK_RETURN.
+    CHECK(vise::luau::vk_to_evdev_secondary_code(0x0D) == static_cast<int>(vise::luau::evdev::kKeyKpEnter));
+    CHECK(vise::luau::evdev_code_to_vk(vise::luau::evdev::kKeyKpEnter) == 0x0D);
+
+    // Out-of-range and unmapped codes safely return -1.
+    CHECK(vise::luau::vk_to_evdev_code(-1) == -1);
+    CHECK(vise::luau::vk_to_evdev_code(0) == -1);
+    CHECK(vise::luau::vk_to_evdev_code(256) == -1);
+    CHECK(vise::luau::evdev_code_to_vk(-1) == -1);
+    CHECK(vise::luau::evdev_code_to_vk(0) == -1);
+    CHECK(vise::luau::evdev_code_to_vk(static_cast<int>(vise::luau::evdev::kKeyMax) + 1) == -1);
+
+    // 2. Simulated evdev key-down / repeat / key-up / reset state transitions.
+    vise::luau::EvdevKeyState state;
+    const int vk_f7 = vise::luau::resolve_virtual_key("F7");
+    const int vk_w = vise::luau::resolve_virtual_key("W");
+    const int vk_lmb = vise::luau::resolve_virtual_key("LMB");
+    CHECK(!state.is_vk_down(vk_f7));
+    CHECK(!state.is_vk_down(vk_w));
+    CHECK(!state.is_vk_down(vk_lmb));
+
+    // Press, repeat, release on F7.
+    state.apply_event(vise::luau::evdev::kEvKey, vise::luau::evdev::kKeyF7, vise::luau::evdev::kKeyPress);
+    CHECK(state.is_evdev_key_down(vise::luau::evdev::kKeyF7));
+    CHECK(state.is_vk_down(vk_f7));
+    CHECK(!state.is_vk_down(vk_w));
+
+    state.apply_event(vise::luau::evdev::kEvKey, vise::luau::evdev::kKeyF7, vise::luau::evdev::kKeyRepeat);
+    CHECK(state.is_vk_down(vk_f7));
+
+    state.apply_event(vise::luau::evdev::kEvKey, vise::luau::evdev::kKeyF7, vise::luau::evdev::kKeyRelease);
+    CHECK(!state.is_evdev_key_down(vise::luau::evdev::kKeyF7));
+    CHECK(!state.is_vk_down(vk_f7));
+
+    // Non-EV_KEY events and out-of-range keycodes are safely ignored.
+    state.apply_event(vise::luau::evdev::kEvSyn, vise::luau::evdev::kKeyW, vise::luau::evdev::kKeyPress);
+    state.apply_event(0x02u, vise::luau::evdev::kKeyW, vise::luau::evdev::kKeyPress);
+    state.apply_event(vise::luau::evdev::kEvKey, static_cast<std::uint16_t>(vise::luau::evdev::kKeyMax + 1u), vise::luau::evdev::kKeyPress);
+    CHECK(!state.is_vk_down(vk_w));
+    CHECK(!state.is_evdev_key_down(static_cast<std::uint16_t>(vise::luau::evdev::kKeyMax + 1u)));
+
+    // Generic modifiers respond to either physical side; mouse buttons work.
+    state.apply_event(vise::luau::evdev::kEvKey, vise::luau::evdev::kKeyRightShift, vise::luau::evdev::kKeyPress);
+    CHECK(state.is_vk_down(vise::luau::resolve_virtual_key("RSHIFT")));
+    CHECK(state.is_vk_down(vise::luau::resolve_virtual_key("SHIFT")));
+    CHECK(!state.is_vk_down(vise::luau::resolve_virtual_key("LSHIFT")));
+
+    state.apply_event(vise::luau::evdev::kEvKey, vise::luau::evdev::kKeyKpEnter, vise::luau::evdev::kKeyPress);
+    CHECK(state.is_vk_down(vise::luau::resolve_virtual_key("ENTER")));
+
+    state.apply_event(vise::luau::evdev::kEvKey, vise::luau::evdev::kBtnLeft, vise::luau::evdev::kKeyPress);
+    CHECK(state.is_vk_down(vk_lmb));
+
+    // Reset releases all pressed keys cleanly.
+    state.reset();
+    CHECK(!state.is_vk_down(vise::luau::resolve_virtual_key("RSHIFT")));
+    CHECK(!state.is_vk_down(vise::luau::resolve_virtual_key("SHIFT")));
+    CHECK(!state.is_vk_down(vise::luau::resolve_virtual_key("ENTER")));
+    CHECK(!state.is_vk_down(vk_lmb));
+
+    // Bitmap sync (EVIOCGKEY-compatible) merges and replaces cleanly.
+    std::array<std::uint8_t, vise::luau::evdev::kKeyBitmapBytes> bits_a{};
+    bits_a[vise::luau::evdev::kKeyW / 8u] |= static_cast<std::uint8_t>(1u << (vise::luau::evdev::kKeyW % 8u));
+    state.set_key_bitmap(bits_a.data(), bits_a.size());
+    CHECK(state.is_vk_down(vk_w));
+    CHECK(!state.is_vk_down(vk_f7));
+
+    std::array<std::uint8_t, vise::luau::evdev::kKeyBitmapBytes> bits_b{};
+    bits_b[vise::luau::evdev::kKeyF7 / 8u] |= static_cast<std::uint8_t>(1u << (vise::luau::evdev::kKeyF7 % 8u));
+    state.apply_key_bitmap(bits_b.data(), bits_b.size());
+    CHECK(state.is_vk_down(vk_w));
+    CHECK(state.is_vk_down(vk_f7));
+
+    state.reset();
+    CHECK(!state.is_vk_down(vk_w));
+    CHECK(!state.is_vk_down(vk_f7));
+
+    // 3. Safe no-op behavior when no device is open.
+    vise::luau::LinuxEvdevBackend backend;
+    CHECK(backend.open_device_count() == 0u);
+    backend.poll();
+    CHECK(!backend.is_vk_down(vk_f7));
+    CHECK(!backend.is_vk_down(-1));
+    CHECK(!backend.is_vk_down(256));
+    backend.shutdown();
+    backend.shutdown();
+    CHECK(backend.open_device_count() == 0u);
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2594,6 +2746,8 @@ int main(int argc, char** argv)
         return storage_persistence_and_isolation() ? 0 : 1;
     if (scenario == "input")
         return input_offline_and_invalid_keys() ? 0 : 1;
+    if (scenario == "linux_evdev_input")
+        return linux_evdev_input_tests() ? 0 : 1;
     if (scenario == "diagnostics")
         return runtime_diagnostics_and_telemetry() ? 0 : 1;
     if (scenario == "showcases")
@@ -2603,7 +2757,7 @@ int main(int argc, char** argv)
     if (scenario == "require_and_config")
         return require_and_config_limits() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, diagnostics, showcases, timers_hashes, or require_and_config\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, or require_and_config\n",
         stderr);
     return 2;
 }

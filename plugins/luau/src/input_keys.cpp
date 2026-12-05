@@ -1,4 +1,5 @@
 #include "input_keys.hpp"
+#include "linux_evdev_input.hpp"
 
 #include <array>
 #include <cstddef>
@@ -241,8 +242,24 @@ bool is_virtual_key_down_foreground(int vk) noexcept
     if (fg_pid != ::GetCurrentProcessId())
         return false;
     return (g_user32_api.get_async_key_state(vk) & 0x8000) != 0;
+#elif defined(__linux__)
+    return global_linux_evdev_backend().is_vk_down(vk);
 #else
     return false;
+#endif
+}
+
+void poll_input_backend() noexcept
+{
+#if defined(__linux__)
+    global_linux_evdev_backend().poll();
+#endif
+}
+
+void shutdown_input_backend() noexcept
+{
+#if defined(__linux__)
+    global_linux_evdev_backend().shutdown();
 #endif
 }
 
