@@ -3,6 +3,7 @@
 
 #include "directory_watch.hpp"
 #include "input_keys.hpp"
+#include "luau_config.hpp"
 #include "storage.hpp"
 
 #include <lua.h>
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -925,9 +927,12 @@ public:
            const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot,
            EventBus* event_bus, vise::luau::ScriptStorage* shared_storage,
            std::optional<std::filesystem::path> owned_storage_path,
-           bool storage_path_rejected = false)
+           bool storage_path_rejected = false,
+           std::size_t max_storage_bytes = vise::luau::default_max_storage_bytes,
+           bool enable_require = false)
         : host_(host), runtime_(runtime_owner), ui_bridge_slot_(ui_bridge_slot),
           event_bus_(event_bus), storage_path_rejected_(storage_path_rejected),
+          enable_require_(enable_require),
           vm_(lua_newstate(allocate, this))
     {
         menu_handlers_.fill(LUA_NOREF);
@@ -935,10 +940,10 @@ public:
         if (shared_storage) {
             storage_ = shared_storage;
         } else if (owned_storage_path) {
-            owned_storage_.emplace(std::move(*owned_storage_path));
+            owned_storage_.emplace(std::move(*owned_storage_path), max_storage_bytes);
             storage_ = &*owned_storage_;
         } else {
-            owned_storage_.emplace();
+            owned_storage_.emplace(std::filesystem::path{}, max_storage_bytes);
             storage_ = &*owned_storage_;
         }
     }
@@ -1016,6 +1021,7 @@ private:
                           std::size_t new_size) noexcept;
     static void interrupt(lua_State*, int gc);
     static int install_api(lua_State*);
+    static int require_module(lua_State*);
     static int log(lua_State*);
     static int register_tick(lua_State*);
     static int wait(lua_State*);
@@ -1082,6 +1088,7 @@ private:
     std::optional<vise::luau::ScriptStorage> owned_storage_;
     vise::luau::ScriptStorage* storage_ = nullptr;
     bool storage_path_rejected_ = false;
+    bool enable_require_ = false;
     std::size_t used_ = 0;
     bool allocation_denied_ = false;
     std::unique_ptr<lua_State, LuaStateDeleter> vm_;
@@ -1108,6 +1115,8 @@ private:
     std::size_t init_log_count_ = 0;
     std::size_t tick_log_count_ = 0;
     std::size_t ui_log_count_ = 0;
+    std::map<std::string, int> module_cache_;
+    std::vector<std::string> module_loading_stack_;
 };
 
 std::size_t EventBus::emit(Script* emitter, std::string_view name,
@@ -1371,6 +1380,10 @@ int Script::install_api(lua_State* vm)
 
     lua_setreadonly(vm, -1, true);
     lua_setglobal(vm, "vise");
+    if (script(vm).enable_require_) {
+        lua_pushcfunction(vm, require_module, "require");
+        lua_setglobal(vm, "require");
+    }
     luaL_sandbox(vm);
     return 0;
 }
@@ -2744,7 +2757,7 @@ struct Runtime {
     {
         auto candidate = std::make_unique<Script>(
             host, this, &ui_bridge, &event_bus, shared_storage, std::move(owned_storage_path),
-            storage_path_rejected);
+            storage_path_rejected, limits.max_storage_bytes, directory.has_value());
         if (!candidate->load(source, chunk))
             return false;
 
@@ -2814,8 +2827,76 @@ struct Runtime {
     std::optional<std::string> pending;
     std::unique_ptr<Script> active;
     std::optional<vise::luau::DirectoryWatch> directory;
+    vise::luau::LuauLimits limits;
     std::map<std::u8string, WatchedScript> watched;
 };
+
+int Script::require_module(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t name_len = 0;
+    const char* name_ptr = luaL_checklstring(vm, 1, &name_len);
+    const std::string_view name_view(name_ptr, name_len);
+
+    if (!self.runtime_ || !self.runtime_->directory.has_value())
+        luaL_errorL(vm, "require() is unavailable without a watched scripts directory");
+
+    const std::string module_key(name_view);
+    if (const auto it = self.module_cache_.find(module_key); it != self.module_cache_.end()) {
+        lua_getref(vm, it->second);
+        return 1;
+    }
+
+    const auto resolved =
+        vise::luau::resolve_module_path(self.runtime_->directory->directory(), name_view);
+    if (!resolved)
+        luaL_errorL(vm, "require() rejected invalid or missing module");
+
+    for (const auto& loading_name : self.module_loading_stack_) {
+        if (loading_name == module_key)
+            luaL_errorL(vm, "circular require detected: %s", module_key.c_str());
+    }
+    if (self.module_loading_stack_.size() >= vise::luau::max_require_depth)
+        luaL_errorL(vm, "require() nesting depth limit exceeded");
+
+    const std::size_t max_bytes = self.runtime_->limits.max_source_bytes;
+    std::string source;
+    try {
+        std::ifstream file(*resolved, std::ios::binary);
+        if (!file.is_open())
+            luaL_errorL(vm, "require() could not open module");
+        std::vector<char> buffer(max_bytes + 1u);
+        file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        if (file.bad())
+            luaL_errorL(vm, "require() failed to read module");
+        if (!file.eof() || file.gcount() > static_cast<std::streamsize>(max_bytes))
+            luaL_errorL(vm, "require() module exceeds source size limit");
+        source.assign(buffer.data(), static_cast<std::size_t>(file.gcount()));
+    } catch (const std::bad_alloc&) {
+        luaL_errorL(vm, "require() out of memory");
+    }
+
+    std::size_t bytecode_len = 0;
+    const std::unique_ptr<char, FreeDeleter> bytecode(
+        luau_compile(source.data(), source.size(), nullptr, &bytecode_len));
+    if (!bytecode)
+        luaL_errorL(vm, "require() failed to compile module");
+
+    const std::string chunk_name = "@lib/" + module_key + ".luau";
+    if (luau_load(vm, chunk_name.c_str(), bytecode.get(), bytecode_len, 0) != LUA_OK)
+        lua_error(vm);
+
+    self.module_loading_stack_.push_back(module_key);
+    const int status = lua_pcall(vm, 0, 1, 0);
+    self.module_loading_stack_.pop_back();
+
+    if (status != LUA_OK)
+        lua_error(vm);
+
+    const int ref = lua_ref(vm, -1);
+    self.module_cache_.insert_or_assign(module_key, ref);
+    return 1;
+}
 
 int Script::stats(lua_State* vm)
 {
@@ -2924,7 +3005,7 @@ VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
         return VISE_ERR_UNAVAILABLE;
     if (runtime->directory)
         return VISE_ERR_UNAVAILABLE;
-    if ((!source.data && source.len) || source.len > VISE_LUAU_MAX_SOURCE_BYTES)
+    if ((!source.data && source.len) || source.len > runtime->limits.max_source_bytes)
         return VISE_ERR_INVALID_ARG;
     try {
         std::string edit(source.data ? source.data : "", source.len);
@@ -2963,7 +3044,10 @@ VISE_LUAU_WATCH_DIRECTORY(vise_str_view_t directory)
         std::error_code error;
         if (!std::filesystem::is_directory(std::filesystem::symlink_status(path, error)) || error)
             return VISE_ERR_INVALID_ARG;
-        runtime->directory.emplace(std::move(path));
+        runtime->limits = vise::luau::load_luau_limits_for_scripts_dir(path);
+        runtime->queued_storage.set_max_bytes(runtime->limits.max_storage_bytes);
+        runtime->directory.emplace(std::move(path), runtime->limits.max_scripts,
+                                   runtime->limits.max_source_bytes);
         return VISE_OK;
     } catch (const std::bad_alloc&) {
         return VISE_ERR_OUT_OF_MEMORY;
