@@ -75,6 +75,14 @@ bool verify_hashes() {
     if (joaat32("PATHSET_PLAYER_CURRENCY") != 0x96F2DE61u) return false;
     if (joaat32("PATHSET_PLAYER_CURRENCY_BANK") != 0x545AA73Au) return false;
     if (joaat32("PATHSET_PLAYER_CURRENCY_STASH") != 0xA1768710u) return false;
+    // All 7 binary-verified 1.0.2.1 weather hashes from weather-time-water-1.0.2.1.json
+    if (joaat32("THUNDER") != 0xB677829Fu) return false;
+    if (joaat32("HAIL") != 0x75A9E268u) return false;
+    if (joaat32("RAIN") != 0x54A69840u) return false;
+    if (joaat32("SNOW") != 0xEFB6EFF6u) return false;
+    if (joaat32("FOG") != 0xD61BDE01u) return false;
+    if (joaat32("SUN") != 0x47AE791Au) return false;
+    if (joaat32("WIND") != 0x35369828u) return false;
 
     // Standard case-insensitive MurmurHash3_x64_128 (seed 0, low 64 bits) vectors
     // cross-checked against re_vehicles_deep.json and re_ped_world_deep.json.
@@ -120,7 +128,14 @@ bool verify_hashes() {
     static_assert(SET_TIME_SCALE == 0xAF7AB7A9697D509FULL);
     static_assert(SET_ENTITY_VISIBLE_REAL == 0x7CD027BC15860A21ULL);
     static_assert(TASK_WARP_PED_INTO_VEHICLE == 0xEE3A097B6582F6EBULL);
+    static_assert(SET_CLOCK_TIME == 0x04D21127C5AD3A60ULL);
+    static_assert(GET_CURR_WEATHER_STATE == 0xCBD0EB0DF539864DULL);
     static_assert(SET_CURR_WEATHER_STATE == 0x5E2192A205C1C357ULL);
+    static_assert(SET_WEATHER_TYPE_FROZEN == 0x247EEB5028B53208ULL);
+    static_assert(GET_WEATHER_TYPE_FROZEN == 0x538F38AD956F1774ULL);
+    static_assert(SET_WETNESS_OVERRIDE == 0xA0A82DD5D52BBF6EULL);
+    static_assert(CLEAR_WETNESS_OVERRIDE == 0xA117AF47CF2C2E11ULL);
+    static_assert(SET_WIND_SPEED == 0x23FB56602FF3D27DULL);
     static_assert(IS_WEAPON_VALID == 0xA30CCB4C6C838EE9ULL);
     static_assert(HAS_PED_GOT_WEAPON == 0x770BD74372134FD0ULL);
     static_assert(SET_CURRENT_PED_WEAPON == 0xAB6883F352096D4DULL);
@@ -153,6 +168,7 @@ bool verify_hashes() {
     static_assert(SET_SHOW_MINIMAP_OVERRIDE == 0xA1EA197B49682366ULL);
     static_assert(OVERRIDE_OCEAN_BEAUFORT_SCALE == 0x077EC09603F21411ULL);
     static_assert(SET_GLOBAL_WATER_HEIGHT_OFFSET == 0x0E6AB09603F21411ULL);
+    static_assert(SET_CALMED_WAVE_HEIGHT_SCALER == 0x72311B09CC69CACFULL);
     static_assert(CREATE_CAMERA == 0x15B993B9A8320786ULL);
     static_assert(CREATE_CAMERA_WITH_PARAMS == 0xD81D29F467466460ULL);
     static_assert(SET_CAM_COORD == 0x611B6219061182BEULL);

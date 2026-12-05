@@ -233,10 +233,16 @@ inline constexpr uint64_t IS_CLOCK_PAUSED                    = 0xE140157F368C199
 inline constexpr uint64_t GET_MS_PER_GAME_MINUTE             = 0x9AFE13AD1B3472EDULL; // () -> i32 (0 -> 1)
 inline constexpr uint64_t SET_MS_PER_GAME_MINUTE             = 0xB7253097FB1124C7ULL; // (i32) -> void (1 -> 0)
 inline constexpr uint64_t GET_CURR_WEATHER_STATE             = 0xCBD0EB0DF539864DULL; // (u32*, u32*, f32*) -> void (3 -> 0)
-inline constexpr uint64_t SET_CURR_WEATHER_STATE             = 0x5E2192A205C1C357ULL; // (u32, u32, f32, b) -> void (4 -> 0)
+inline constexpr uint64_t SET_CURR_WEATHER_STATE             = 0x5E2192A205C1C357ULL; // (u32, u32, f32, b) -> void (4 -> 0, +0x18 bFreezeWeather)
+inline constexpr uint64_t SET_WEATHER_TYPE_FROZEN            = 0x247EEB5028B53208ULL; // (b) -> void (1 -> 0)
+inline constexpr uint64_t GET_WEATHER_TYPE_FROZEN            = 0x538F38AD956F1774ULL; // () -> b (0 -> 1)
 inline constexpr uint64_t FORCE_LIGHTNING_FLASH              = 0xAEF05F7FC9624A4DULL; // () -> void (0 -> 0)
-inline constexpr uint64_t SET_RAIN                           = 0xD97CF029E6C203FAULL; // (f32) -> void (1 -> 0)
-inline constexpr uint64_t SET_WIND_SPEED                     = 0x23FB56602FF3D27DULL; // (f32) -> void (1 -> 0)
+// Binary-verified 1.0.2.1 Surface Wetness Override (misnamed SET_WIND_DIRECTION / _CLEAR_WIND_DIRECTION upstream;
+// writes/clears 0x14AB46410 read by CWeather::UpdateWetness).
+// NOTE: MISC::SET_RAIN (0xD97CF029E6C203FA) is write-only/orphaned (0 readers in .text) and intentionally omitted.
+inline constexpr uint64_t SET_WETNESS_OVERRIDE               = 0xA0A82DD5D52BBF6EULL; // (f32) -> void (1 -> 0, >= 0.0f forces surface wetness)
+inline constexpr uint64_t CLEAR_WETNESS_OVERRIDE             = 0xA117AF47CF2C2E11ULL; // () -> void (0 -> 0, writes -0.01f to clear override)
+inline constexpr uint64_t SET_WIND_SPEED                     = 0x23FB56602FF3D27DULL; // (f32) -> void (1 -> 0, min floor; < 0.0f clears)
 inline constexpr uint64_t SET_TIME_SCALE                     = 0xAF7AB7A9697D509FULL; // (f32) -> void (1 -> 0)
 inline constexpr uint64_t SET_GAME_PAUSED                    = 0xD74E21B50513F772ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t CLEAR_AREA                         = 0x15882A4EC477D569ULL; // (Vec3, f32, u32) -> void (4 -> 0)

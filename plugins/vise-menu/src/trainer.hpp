@@ -165,13 +165,13 @@ private:
     };
 
     struct WorldState {
-        float rain_intensity = 0.0f;
+        float wetness_override = 0.0f;
         float wind_speed = 0.0f;
         bool freeze_time = false;
         float time_scale = 1.0f;
         float clock_speed_mult = 1.0f;
         bool blackout = false;
-        int beaufort_scale = -1; // -1 = Auto, 0..12 = Glass Calm .. Hurricane
+        int beaufort_scale = -1; // -1 = Auto, 0 = Glassy Calm .. 12 = Hurricane
         float water_height_offset = 0.0f;
         float wave_height_scaler = 1.0f;
     };
