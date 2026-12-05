@@ -272,6 +272,80 @@ constexpr std::array<PedModelEntry, 7> kPedModelCatalog = {{
     {"a_m_y_skater_01",  "Skater Civilian",   "civilian"},
 }};
 
+constexpr size_t kMaxCompanions = 8u;
+
+// Fanned follow offsets relative to the player ped so up to 8 companions stay spaced out.
+constexpr std::array<vise::Vec3, kMaxCompanions> kCompanionFollowOffsets = {{
+    {-1.8f, -1.6f, 0.0f},
+    { 1.8f, -1.6f, 0.0f},
+    {-3.2f, -2.6f, 0.0f},
+    { 3.2f, -2.6f, 0.0f},
+    {-1.8f, -3.8f, 0.0f},
+    { 1.8f, -3.8f, 0.0f},
+    {-3.4f, -4.8f, 0.0f},
+    { 3.4f, -4.8f, 0.0f},
+}};
+
+struct TeleportPreset {
+    const char* name;
+    const char* description;
+    const char* tag;
+    const char* section;
+    float x;
+    float y;
+    float z;
+    float heading;
+    bool use_ground_sweep;
+};
+
+// Verified GTA VI 1.0.2.1 live gameplay coordinates + clean sky/explore sweeps.
+// Ground presets run the multi-height GET_GROUND_Z_AND_NORMAL sweep so terrain
+// collision always streams in cleanly before unfreezing.
+constexpr std::array<TeleportPreset, 6> kTeleportPresets = {{
+    {
+        "Vice Keys / Waterfront",
+        "Confirmed 1.0.2.1 live gameplay coordinates (-2275.58, -5708.98, 4.33) with safe ground-Z sweep.",
+        "GROUND",
+        "verified",
+        -2275.58f, -5708.98f, 4.33f, 0.0f, true
+    },
+    {
+        "South Coast / Beach",
+        "Confirmed 1.0.2.1 live gameplay coordinates (-3066.57, -3686.25, 2.28) with safe ground-Z sweep.",
+        "GROUND",
+        "verified",
+        -3066.57f, -3686.25f, 2.28f, 0.0f, true
+    },
+    {
+        "Vice Keys Sky Overlook (350m)",
+        "High-altitude sky drop at Z = 350m above verified Vice Keys / Waterfront coordinates.",
+        "SKY",
+        "sky",
+        -2275.58f, -5708.98f, 350.0f, 0.0f, false
+    },
+    {
+        "South Coast Sky Overlook (350m)",
+        "High-altitude sky drop at Z = 350m above verified South Coast / Beach coordinates.",
+        "SKY",
+        "sky",
+        -3066.57f, -3686.25f, 350.0f, 0.0f, false
+    },
+    {
+        "Keys <-> South Coast Midpoint (Explore)",
+        "Midpoint between verified gameplay sites (-2671, -4697) via safe ground-Z sweep (200m sky fallback).",
+        "SWEEP",
+        "explore",
+        -2671.0f, -4697.0f, 200.0f, 0.0f, true
+    },
+    {
+        "Map Origin (0, 0) (Sky / Sea Sweep)",
+        "World origin (0, 0) via safe multi-height ground-Z sweep (200m sky fallback over water).",
+        "SWEEP",
+        "explore",
+        0.0f, 0.0f, 200.0f, 0.0f, true
+    },
+}};
+
 constexpr std::array<const char*, 14> kBeaufortLabels = {{
     "Auto",
     "0 Glass Calm",
@@ -695,7 +769,14 @@ void Trainer::detach_host() {
     }
     pending_spawn_ = {};
     pending_ped_swap_ = {};
+    pending_companion_ = {};
     pending_wp_ = {};
+    companions_.clear();
+    companion_prune_timer_ = 0.0;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        bodyguard_.active_count = 0;
+    }
     noclip_target_ = {};
     noclip_has_pos_ = false;
     freecam_handle_ = -1;
@@ -839,6 +920,16 @@ void Trainer::on_script_tick(double dt_seconds) {
                 pending_ped_swap_ = {};
             }
         }
+        if (pending_companion_.phase != CompanionSpawnPhase::Idle) {
+            pending_companion_.elapsed_sec += dt;
+            const double limit = (pending_companion_.phase == CompanionSpawnPhase::WaitingModel) ? 5.0 : 3.0;
+            if (pending_companion_.elapsed_sec > limit) {
+                if (pending_companion_.model_hash != 0u) {
+                    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+                }
+                pending_companion_ = {};
+            }
+        }
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         hud_.natives_ready = true;
         hud_.in_vehicle = false;
@@ -846,9 +937,11 @@ void Trainer::on_script_tick(double dt_seconds) {
     }
 
     advance_ped_model_swap(dt);
+    advance_companion_spawn(ped, dt);
     advance_waypoint_teleport(ped);
     advance_vehicle_spawn(ped, dt);
     apply_self_tick(ped, dt);
+    apply_companions_tick(ped, dt);
     apply_camera_tick(ped, dt);
     apply_population_tick();
     apply_wanted_tick(ped);
@@ -1935,6 +2028,342 @@ void Trainer::advance_ped_model_swap(double dt) {
     pending_ped_swap_ = {};
 }
 
+void Trainer::prune_companions() {
+    if (!inv_.ready()) {
+        companions_.clear();
+    } else {
+        companions_.erase(
+            std::remove_if(companions_.begin(), companions_.end(),
+                [this](const CompanionEntry& c) {
+                    return !c.ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, c.ped);
+                }),
+            companions_.end());
+    }
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    bodyguard_.active_count = static_cast<int>(companions_.size());
+}
+
+void Trainer::apply_companions_tick(vise::NativeHandle /*ped*/, double dt) {
+    if (companions_.empty()) {
+        return;
+    }
+
+    companion_prune_timer_ += dt;
+    if (companion_prune_timer_ < 0.5) {
+        return;
+    }
+    companion_prune_timer_ = 0.0;
+
+    prune_companions();
+
+    bool invinc = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        invinc = bodyguard_.invincible;
+    }
+    if (invinc) {
+        for (const auto& c : companions_) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, c.ped, true);
+        }
+    }
+}
+
+void Trainer::begin_companion_spawn(const std::string& model_name, const std::string& display_name, bool is_wildlife) {
+    if (!inv_.ready()) {
+        notify("Natives unavailable");
+        return;
+    }
+
+    prune_companions();
+    if (companions_.size() >= kMaxCompanions) {
+        notify("Companion limit reached (8/8) - delete one first");
+        return;
+    }
+
+    if (pending_companion_.phase != CompanionSpawnPhase::Idle && pending_companion_.model_hash != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+        pending_companion_ = {};
+    }
+
+    const uint64_t mhash = natives::model_hash64(model_name);
+    if (!inv_.call<bool>(natives::hash::IS_MODEL_VALID, mhash) ||
+        !inv_.call<bool>(natives::hash::IS_MODEL_A_PED, mhash)) {
+        notify("Invalid ped model: " + model_name);
+        return;
+    }
+
+    inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
+
+    pending_companion_.phase = CompanionSpawnPhase::WaitingModel;
+    pending_companion_.model_name = model_name;
+    pending_companion_.display_name = display_name;
+    pending_companion_.model_hash = mhash;
+    pending_companion_.is_wildlife = is_wildlife;
+    pending_companion_.elapsed_sec = 0.0;
+    notify("Loading companion " + display_name + "...");
+}
+
+void Trainer::advance_companion_spawn(vise::NativeHandle ped, double dt) {
+    if (pending_companion_.phase == CompanionSpawnPhase::Idle) {
+        return;
+    }
+    pending_companion_.elapsed_sec += dt;
+
+    if (pending_companion_.phase == CompanionSpawnPhase::WaitingModel) {
+        if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_companion_.model_hash)) {
+            if (pending_companion_.elapsed_sec > 5.0) {
+                if (pending_companion_.model_hash != 0u) {
+                    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+                }
+                notify("Timed out loading " + pending_companion_.display_name);
+                pending_companion_ = {};
+            }
+            return;
+        }
+
+        const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
+        const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+        const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+
+        // Spread lateral offset cleanly when spawning multiple companions at 3m ahead.
+        const size_t slot = companions_.size() % kMaxCompanions;
+        const float lateral = (slot == 0u)
+                                  ? 0.0f
+                                  : (((slot % 2u) == 1u ? 1.0f : -1.0f) *
+                                     (1.1f * static_cast<float>((slot + 1u) / 2u)));
+        const vise::Vec3 right{fwd.y, -fwd.x, 0.0f};
+
+        pending_companion_.spawn_pos = {
+            pos.x + fwd.x * 3.0f + right.x * lateral,
+            pos.y + fwd.y * 3.0f + right.y * lateral,
+            pos.z + 0.25f,
+        };
+        pending_companion_.spawn_heading = hdg;
+
+        // Verified 13-cell PED::_CREATE_PED_OUTFIT (0xC3A8018F37C83A00) call frame:
+        //   +0x00 (cell 0):     u64 MurmurHash3-64 modelHash
+        //   +0x08 (cells 1-2):  Vec3 spawn_pos
+        //   +0x18 (cell 3):     f32 heading
+        //   +0x20 (cell 4):     bool flagA (false = non-networked SP)
+        //   +0x28 (cell 5):     bool flagB (true = script host / mission ped)
+        //   +0x30 (cell 6):     i32 unused (0)
+        //   +0x38 (cells 7-8):  Vec3 appearance ({0, 0, 0})
+        //   +0x48 (cell 9):     bool flagD (false)
+        //   +0x50 (cells 10-11): 16B NativeHandle cancelToken ({0, 0})
+        //   +0x60 (cell 12):    i32 typeHandle (0)
+        vise::NativeCall nc{};
+        nc.push_u64(pending_companion_.model_hash);
+        nc.push_vec3(pending_companion_.spawn_pos);
+        nc.push_f32(pending_companion_.spawn_heading);
+        nc.push_bool(false);
+        nc.push_bool(true);
+        nc.push_i32(0);
+        nc.push_vec3(vise::Vec3{0.0f, 0.0f, 0.0f});
+        nc.push_bool(false);
+        nc.push_handle(vise::NativeHandle{});
+        nc.push_i32(0);
+
+        if (!inv_.call_raw(natives::hash::CREATE_PED_OUTFIT, nc)) {
+            if (pending_companion_.model_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+            }
+            notify("Failed to spawn " + pending_companion_.display_name);
+            pending_companion_ = {};
+            return;
+        }
+
+        pending_companion_.phase = CompanionSpawnPhase::FindingPed;
+        pending_companion_.elapsed_sec = 0.0;
+        return;
+    }
+
+    if (pending_companion_.phase == CompanionSpawnPhase::FindingPed) {
+        auto is_already_tracked = [this](vise::NativeHandle h) {
+            for (const auto& c : companions_) {
+                if (handles_equal(c.ped, h)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        auto is_matching_ped = [&](vise::NativeHandle cand) {
+            if (!cand.valid() || handles_equal(cand, ped) || is_already_tracked(cand)) {
+                return false;
+            }
+            if (!inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, cand)) {
+                return false;
+            }
+            if (inv_.call<bool>(natives::hash::IS_PED_A_PLAYER, cand)) {
+                return false;
+            }
+            const uint64_t ent_model = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, cand);
+            return ent_model == pending_companion_.model_hash;
+        };
+
+        alignas(16) vise::NativeHandle found{};
+        bool ok = inv_.call<bool>(
+            natives::hash::GET_CLOSEST_PED,
+            pending_companion_.spawn_pos, 10.0f,
+            true, true, &found,
+            false, false, false, false);
+        if (!ok || !is_matching_ped(found)) {
+            found = {};
+            ok = inv_.call<bool>(
+                natives::hash::GET_CLOSEST_PED,
+                pending_companion_.spawn_pos, 16.0f,
+                true, true, &found,
+                true, true, false, false);
+        }
+
+        if (ok && is_matching_ped(found)) {
+            bool invinc = false;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                invinc = bodyguard_.invincible;
+            }
+
+            inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
+            if (invinc) {
+                inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, found, true);
+            }
+
+            const auto grp = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_GROUP_INDEX, ped);
+            if (grp.valid()) {
+                inv_.call<void>(natives::hash::SET_PED_AS_GROUP_MEMBER, found, grp);
+            }
+            inv_.call<void>(natives::hash::SET_PED_COMBAT_ABILITY, found, static_cast<int32_t>(2));
+            inv_.call<void>(natives::hash::SET_PED_KEEP_TASK, found, true);
+
+            const size_t slot_idx = companions_.size() % kMaxCompanions;
+            const auto& follow_off = kCompanionFollowOffsets[slot_idx];
+            inv_.call<void>(
+                natives::hash::TASK_FOLLOW_TO_OFFSET_OF_ENTITY,
+                found, ped, follow_off, 2.5f, static_cast<int32_t>(-1), 2.0f,
+                true, false, false, false, false);
+
+            companions_.push_back(CompanionEntry{
+                found,
+                pending_companion_.model_hash,
+                pending_companion_.is_wildlife,
+                pending_companion_.display_name,
+            });
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                bodyguard_.active_count = static_cast<int>(companions_.size());
+            }
+
+            if (pending_companion_.model_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+            }
+            notify("Spawned companion: " + pending_companion_.display_name +
+                   " (" + std::to_string(companions_.size()) + "/8)");
+            pending_companion_ = {};
+            return;
+        }
+
+        if (pending_companion_.elapsed_sec > 3.0) {
+            if (pending_companion_.model_hash != 0u) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+            }
+            notify("Companion spawn requested: " + pending_companion_.display_name);
+            pending_companion_ = {};
+        }
+    }
+}
+
+void Trainer::teleport_companions_to_player(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        return;
+    }
+    prune_companions();
+    if (companions_.empty()) {
+        notify("No active companions");
+        return;
+    }
+
+    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
+    const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+    const vise::Vec3 right{fwd.y, -fwd.x, 0.0f};
+    const auto grp = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_GROUP_INDEX, ped);
+
+    for (size_t i = 0; i < companions_.size(); ++i) {
+        const auto& c = companions_[i];
+        const auto& off = kCompanionFollowOffsets[i % kMaxCompanions];
+        const vise::Vec3 dst{
+            pos.x + right.x * off.x + fwd.x * (2.5f - off.y * 0.35f),
+            pos.y + right.y * off.x + fwd.y * (2.5f - off.y * 0.35f),
+            pos.z + 0.25f,
+        };
+        inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF, c.ped, dst, hdg, false, false, 0.0f);
+        if (grp.valid()) {
+            inv_.call<void>(natives::hash::SET_PED_AS_GROUP_MEMBER, c.ped, grp);
+        }
+        inv_.call<void>(natives::hash::SET_PED_KEEP_TASK, c.ped, true);
+        inv_.call<void>(
+            natives::hash::TASK_FOLLOW_TO_OFFSET_OF_ENTITY,
+            c.ped, ped, off, 2.5f, static_cast<int32_t>(-1), 2.0f,
+            true, false, false, false, false);
+    }
+
+    notify("Teleported " + std::to_string(companions_.size()) + " companion(s) to you");
+}
+
+void Trainer::regroup_companions(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        return;
+    }
+    prune_companions();
+    if (companions_.empty()) {
+        notify("No active companions");
+        return;
+    }
+
+    const auto grp = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_GROUP_INDEX, ped);
+    for (size_t i = 0; i < companions_.size(); ++i) {
+        const auto& c = companions_[i];
+        if (grp.valid()) {
+            inv_.call<void>(natives::hash::SET_PED_AS_GROUP_MEMBER, c.ped, grp);
+        }
+        inv_.call<void>(natives::hash::SET_PED_KEEP_TASK, c.ped, true);
+        inv_.call<void>(
+            natives::hash::TASK_FOLLOW_TO_OFFSET_OF_ENTITY,
+            c.ped, ped, kCompanionFollowOffsets[i % kMaxCompanions],
+            2.5f, static_cast<int32_t>(-1), 2.0f,
+            true, false, false, false, false);
+    }
+
+    notify("Regrouped " + std::to_string(companions_.size()) + " companion(s)");
+}
+
+void Trainer::delete_all_companions(bool notify_user) {
+    size_t deleted = 0u;
+    if (inv_.ready()) {
+        for (const auto& c : companions_) {
+            if (c.ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, c.ped)) {
+                inv_.call<void>(natives::hash::REMOVE_PED_FROM_GROUP, c.ped);
+                inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, c.ped, false);
+                inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, c.ped, true, true);
+                inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, c.ped);
+                ++deleted;
+            }
+        }
+    }
+    companions_.clear();
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        bodyguard_.active_count = 0;
+    }
+    if (notify_user) {
+        if (deleted > 0u) {
+            notify("Deleted " + std::to_string(deleted) + " companion(s)");
+        } else {
+            notify("No active companions to delete");
+        }
+    }
+}
+
 void Trainer::give_weapon_spec(vise::NativeHandle ped, const char* weapon_spec) {
     if (!inv_.ready() || !ped.valid() || weapon_spec == nullptr) {
         return;
@@ -1994,6 +2423,45 @@ void Trainer::teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float
     }
 }
 
+void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
+                                          const std::string& label, float fallback_z) {
+    if (!inv_.ready() || !ped.valid()) {
+        return;
+    }
+
+    const auto target = get_move_target(ped);
+
+    // Save undo origin only when starting a fresh sweep so rapid clicks do not record mid-air probe Z.
+    if (!pending_wp_.active) {
+        const auto cur = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, false);
+        const float cur_h = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        teleport_.undo_pos = cur;
+        teleport_.undo_heading = cur_h;
+        teleport_.has_undo = true;
+    }
+
+    pending_wp_.active = true;
+    pending_wp_.target_x = x;
+    pending_wp_.target_y = y;
+    pending_wp_.fallback_z = fallback_z;
+    pending_wp_.sweep_index = 0;
+    pending_wp_.settle_ticks = 0;
+    pending_wp_.target_entity = target;
+    pending_wp_.label = label.empty() ? "destination" : label;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        pending_wp_.was_noclip = self_.noclip;
+    }
+
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
+    const vise::Vec3 initial{x, y, kWaypointSweepZ[0]};
+    inv_.call<void>(natives::hash::SET_FOCUS_POS_AND_VEL, initial, vise::Vec3{0.0f, 0.0f, 0.0f});
+    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, initial);
+    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET, target, initial, false, false, false, 0.0f);
+    notify("Teleporting to " + pending_wp_.label + "...");
+}
+
 void Trainer::begin_waypoint_teleport(vise::NativeHandle ped) {
     if (!inv_.ready() || !ped.valid()) {
         return;
@@ -2004,35 +2472,7 @@ void Trainer::begin_waypoint_teleport(vise::NativeHandle ped) {
     }
 
     const auto wp = inv_.call<vise::Vec3>(natives::hash::GET_WAYPOINT_COORDS);
-    const auto target = get_move_target(ped);
-
-    // Save undo origin before starting sweep.
-    {
-        const auto cur = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, false);
-        const float cur_h = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
-        std::lock_guard<std::mutex> lk(state_mutex_);
-        teleport_.undo_pos = cur;
-        teleport_.undo_heading = cur_h;
-        teleport_.has_undo = true;
-    }
-
-    pending_wp_.active = true;
-    pending_wp_.target_x = wp.x;
-    pending_wp_.target_y = wp.y;
-    pending_wp_.sweep_index = 0;
-    pending_wp_.settle_ticks = 0;
-    pending_wp_.target_entity = target;
-    {
-        std::lock_guard<std::mutex> lk(state_mutex_);
-        pending_wp_.was_noclip = self_.noclip;
-    }
-
-    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
-    const vise::Vec3 initial{wp.x, wp.y, kWaypointSweepZ[0]};
-    inv_.call<void>(natives::hash::SET_FOCUS_POS_AND_VEL, initial, vise::Vec3{0.0f, 0.0f, 0.0f});
-    inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, initial);
-    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET, target, initial, false, false, false, 0.0f);
-    notify("Teleporting to waypoint...");
+    begin_ground_sweep_teleport(ped, wp.x, wp.y, "waypoint", 200.0f);
 }
 
 void Trainer::advance_waypoint_teleport(vise::NativeHandle ped) {
@@ -2074,8 +2514,9 @@ void Trainer::advance_waypoint_teleport(vise::NativeHandle ped) {
             noclip_pos_ = land;
             noclip_has_pos_ = true;
         }
+        const std::string done_label = pending_wp_.label;
         pending_wp_.active = false;
-        notify("Teleported to waypoint");
+        notify("Teleported to " + done_label);
         return;
     }
 
@@ -2087,7 +2528,7 @@ void Trainer::advance_waypoint_teleport(vise::NativeHandle ped) {
     ++pending_wp_.sweep_index;
 
     if (pending_wp_.sweep_index >= static_cast<int>(kWaypointSweepZ.size())) {
-        const vise::Vec3 fallback{pending_wp_.target_x, pending_wp_.target_y, 200.0f};
+        const vise::Vec3 fallback{pending_wp_.target_x, pending_wp_.target_y, pending_wp_.fallback_z};
         inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET, target, fallback, false, false, false, 0.0f);
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
         if (!keep_noclip_frozen()) {
@@ -2096,8 +2537,10 @@ void Trainer::advance_waypoint_teleport(vise::NativeHandle ped) {
             noclip_pos_ = fallback;
             noclip_has_pos_ = true;
         }
+        const std::string done_label = pending_wp_.label;
+        const bool is_high_alt = pending_wp_.fallback_z >= 100.0f;
         pending_wp_.active = false;
-        notify("Teleported to waypoint (high altitude)");
+        notify("Teleported to " + done_label + (is_high_alt ? " (high altitude)" : ""));
         return;
     }
 
@@ -2187,7 +2630,13 @@ void Trainer::shutdown_restore() {
         ext.clear_all();
         pending_spawn_ = {};
         pending_ped_swap_ = {};
+        pending_companion_ = {};
         pending_wp_ = {};
+        companions_.clear();
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            bodyguard_.active_count = 0;
+        }
         noclip_target_ = {};
         noclip_has_pos_ = false;
         freecam_handle_ = -1;
@@ -2205,6 +2654,11 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_swap_.model_hash);
         pending_ped_swap_ = {};
     }
+    if (pending_companion_.phase != CompanionSpawnPhase::Idle && pending_companion_.model_hash != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_companion_.model_hash);
+        pending_companion_ = {};
+    }
+    delete_all_companions(false);
     if (pending_wp_.active) {
         if (pending_wp_.target_entity.valid() &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_wp_.target_entity)) {
@@ -2542,6 +2996,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "main")            return build_main_page();
     if (menu_id == "self")            return build_self_page();
     if (menu_id == "self_models")     return build_self_models_page();
+    if (menu_id == "self_bodyguards") return build_self_bodyguards_page();
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
     if (menu_id == "veh_spawner")     return build_vehicle_spawner_page();
@@ -2551,6 +3006,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "weap_give")       return build_weapon_give_page();
     if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
     if (menu_id == "teleport")        return build_teleport_page();
+    if (menu_id == "tp_presets")      return build_teleport_presets_page();
     if (menu_id == "tp_saved")        return build_saved_positions_page();
     if (menu_id == "camera")          return build_camera_page();
     if (menu_id == "world")           return build_world_page();
@@ -2568,11 +3024,11 @@ MenuPage Trainer::build_main_page() {
     MenuPage p{};
     p.id = "main";
     p.subtitle = "MAIN MENU";
-    p.rows.push_back(make_submenu("Self Menu",       "Invincibility, movement, noclip, cash, and ped recovery.", "self"));
+    p.rows.push_back(make_submenu("Self Menu",       "Invincibility, model swap, bodyguards, movement, noclip, and cash.", "self"));
     p.rows.push_back(make_submenu("Wanted Level",    "Adjust or freeze wanted stars and police awareness.",      "wanted"));
     p.rows.push_back(make_submenu("Vehicle Menu",    "Spawn verified vehicles, repair, boost, and tune.",        "vehicle"));
     p.rows.push_back(make_submenu("Weapon Menu",     "Grant verified weapons, infinite ammo, and special rounds.","weapon"));
-    p.rows.push_back(make_submenu("Teleport Menu",    "Waypoint warp (F6), directional hops, and saved spots.",     "teleport"));
+    p.rows.push_back(make_submenu("Teleport Menu",    "Waypoint warp (F6), verified presets, hops, and saved spots.", "teleport"));
     p.rows.push_back(make_submenu("Camera & Freecam", "6-DoF cinematic freecam, live FOV, blur, and camera warp.",  "camera"));
     p.rows.push_back(make_submenu("World & Time",     "Weather, water, visual FX, population, and clock controls.", "world"));
     p.rows.push_back(make_submenu("Misc & Radio",    "Radio skip, HUD/minimap visibility, and pause controls.",  "misc"));
@@ -2592,6 +3048,7 @@ MenuPage Trainer::build_self_page() {
     p.subtitle = "SELF MENU";
 
     p.rows.push_back(make_submenu("Ped Model Swap", "Swap player model to verified protagonists, wildlife, or civilians.", "self_models"));
+    p.rows.push_back(make_submenu("Bodyguards & Companions", "Spawn up to 8 verified ped companions that follow and protect you.", "self_bodyguards"));
 
     p.rows.push_back(make_toggle("God Mode", "Makes your character completely invincible.", st.god_mode,
         [this](bool v) {
@@ -2766,6 +3223,119 @@ MenuPage Trainer::build_self_models_page() {
     add_group("PROTAGONISTS", "protagonist");
     add_group("WILDLIFE", "wildlife");
     add_group("CIVILIANS", "civilian");
+
+    return p;
+}
+
+MenuPage Trainer::build_self_bodyguards_page() {
+    BodyguardState bst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        bst = bodyguard_;
+    }
+
+    MenuPage p{};
+    p.id = "self_bodyguards";
+    p.subtitle = "BODYGUARDS (" + std::to_string(bst.active_count) + "/8)";
+
+    p.rows.push_back(make_section("SQUAD CONTROLS"));
+
+    p.rows.push_back(make_toggle(
+        "Invincible Companions",
+        "Keeps all tracked companions invincible via SET_ENTITY_INVINCIBLE.",
+        bst.invincible,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                bodyguard_.invincible = v;
+            }
+            enqueue([this, v]() {
+                prune_companions();
+                for (const auto& c : companions_) {
+                    inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, c.ped, v);
+                }
+                notify(v ? "Companions Invincible ON" : "Companions Invincible OFF");
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Teleport Companions to Me",
+        "Warps all tracked companions cleanly around your position and resumes following.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (ped.valid()) {
+                    teleport_companions_to_player(ped);
+                }
+            });
+        },
+        std::to_string(bst.active_count) + "/8"));
+
+    p.rows.push_back(make_action(
+        "Regroup / Follow Me",
+        "Re-adds companions to your ped group and re-issues TASK_FOLLOW_TO_OFFSET_OF_ENTITY.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (ped.valid()) {
+                    regroup_companions(ped);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Arm Human Companions (Duke 556)",
+        "Equips non-wildlife companions with the verified Duke 556 carbine.",
+        [this]() {
+            enqueue([this]() {
+                prune_companions();
+                int armed = 0;
+                for (const auto& c : companions_) {
+                    if (!c.is_wildlife) {
+                        give_weapon_spec(c.ped, "weaponspec_autorifle_carbine_default");
+                        ++armed;
+                    }
+                }
+                if (armed > 0) {
+                    notify("Armed " + std::to_string(armed) + " human companion(s)");
+                } else {
+                    notify("No human companions to arm");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Delete All Companions",
+        "Removes every tracked companion from your group and deletes them cleanly.",
+        [this]() {
+            enqueue([this]() {
+                delete_all_companions(true);
+            });
+        }));
+
+    auto add_spawn_group = [&](const char* header, const char* group_key, bool wildlife) {
+        p.rows.push_back(make_section(header));
+        for (const auto& entry : kPedModelCatalog) {
+            if (std::string_view(entry.group) != group_key) {
+                continue;
+            }
+            std::string model = entry.model;
+            std::string display = entry.display;
+            p.rows.push_back(make_action(
+                "Spawn " + display,
+                "Spawns verified 1.0.2.1 ped '" + model + "' 3m ahead via _CREATE_PED_OUTFIT and assigns follow task.",
+                [this, model, display, wildlife]() {
+                    enqueue([this, model, display, wildlife]() {
+                        begin_companion_spawn(model, display, wildlife);
+                    });
+                },
+                model));
+        }
+    };
+
+    add_spawn_group("SPAWN PROTAGONISTS", "protagonist", false);
+    add_spawn_group("SPAWN CIVILIANS", "civilian", false);
+    add_spawn_group("SPAWN WILDLIFE", "wildlife", true);
 
     return p;
 }
@@ -3271,6 +3841,9 @@ MenuPage Trainer::build_teleport_page() {
     p.rows.push_back(make_action("Teleport to Waypoint", "Safe ground-Z sweep to your active map waypoint (Hotkey: F6).",
         [this]() { trigger_quick_waypoint(); }, "F6"));
 
+    p.rows.push_back(make_submenu("Quick Teleport Presets",
+        "Verified 1.0.2.1 Leonida coordinates, sky overlooks, and safe ground-Z explore sweeps.", "tp_presets"));
+
     p.rows.push_back(make_action("Undo Last Teleport", "Returns to your position before the most recent teleport.",
         [this]() {
             enqueue([this]() {
@@ -3350,6 +3923,112 @@ MenuPage Trainer::build_teleport_page() {
         }));
 
     p.rows.push_back(make_submenu("Saved Positions", "Save and teleport to custom locations (locations.json).", "tp_saved"));
+
+    return p;
+}
+
+MenuPage Trainer::build_teleport_presets_page() {
+    MenuPage p{};
+    p.id = "tp_presets";
+    p.subtitle = "QUICK TELEPORT PRESETS";
+
+    auto add_preset_section = [&](const char* header, const char* section_key) {
+        p.rows.push_back(make_section(header));
+        for (const auto& preset : kTeleportPresets) {
+            if (std::string_view(preset.section) != section_key) {
+                continue;
+            }
+            p.rows.push_back(make_action(
+                preset.name,
+                preset.description,
+                [this, preset]() {
+                    enqueue([this, preset]() {
+                        const auto ped = get_player_ped();
+                        if (!ped.valid()) return;
+                        if (preset.use_ground_sweep) {
+                            begin_ground_sweep_teleport(ped, preset.x, preset.y, preset.name, preset.z);
+                        } else {
+                            teleport_entity_safe(ped, {preset.x, preset.y, preset.z}, preset.heading, true);
+                            notify(std::string("Warped to ") + preset.name);
+                        }
+                    });
+                },
+                preset.tag));
+        }
+    };
+
+    add_preset_section("VERIFIED LEONIDA LANDMARKS", "verified");
+    add_preset_section("VERIFIED SKY OVERLOOKS", "sky");
+    add_preset_section("EXPLORE & SAFE GROUND SWEEPS", "explore");
+
+    p.rows.push_back(make_section("LOCAL SKY & CARDINAL EXPLORE"));
+
+    p.rows.push_back(make_action(
+        "Snap Current X/Y to Solid Ground",
+        "Runs the safe multi-height GET_GROUND_Z_AND_NORMAL sweep at your current X/Y.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                const auto target = get_move_target(ped);
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, false);
+                begin_ground_sweep_teleport(ped, pos.x, pos.y, "solid ground", std::max(pos.z, 25.0f));
+            });
+        },
+        "GROUND"));
+
+    p.rows.push_back(make_action(
+        "Sky Dive Above Current Spot (500m)",
+        "Warps straight to Z = 500m above your current X/Y for skydiving or aerial scouting.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                const auto target = get_move_target(ped);
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, false);
+                const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+                teleport_entity_safe(ped, {pos.x, pos.y, 500.0f}, hdg, true);
+                notify("Warped to 500m sky dive");
+            });
+        },
+        "SKY"));
+
+    p.rows.push_back(make_action(
+        "Stratosphere Above Current Spot (1500m)",
+        "Warps straight to Z = 1500m above your current X/Y for high-altitude flight.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                const auto target = get_move_target(ped);
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, false);
+                const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+                teleport_entity_safe(ped, {pos.x, pos.y, 1500.0f}, hdg, true);
+                notify("Warped to 1500m stratosphere");
+            });
+        },
+        "SKY"));
+
+    auto add_cardinal_hop = [&](const char* label, const char* dir_tag, float dx, float dy) {
+        p.rows.push_back(make_action(
+            label,
+            "Explores 1000m from your current X/Y using safe multi-height ground-Z sweep (200m sky fallback).",
+            [this, label, dx, dy]() {
+                enqueue([this, label, dx, dy]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    const auto target = get_move_target(ped);
+                    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, false);
+                    begin_ground_sweep_teleport(ped, pos.x + dx, pos.y + dy, label, 200.0f);
+                });
+            },
+            dir_tag));
+    };
+
+    add_cardinal_hop("Explore North (+1000m Y)", "N +1km",     0.0f,  1000.0f);
+    add_cardinal_hop("Explore South (-1000m Y)", "S +1km",     0.0f, -1000.0f);
+    add_cardinal_hop("Explore East (+1000m X)",  "E +1km",  1000.0f,     0.0f);
+    add_cardinal_hop("Explore West (-1000m X)",  "W +1km", -1000.0f,     0.0f);
 
     return p;
 }

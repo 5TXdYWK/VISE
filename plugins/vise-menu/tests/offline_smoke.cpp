@@ -86,6 +86,8 @@ bool verify_hashes() {
     if (model_hash64("trailergooseneck") != 0x524EE43F28963650ULL) return false;
     if (model_hash64("player_zero") != 0xC2EF4E3028B7EF11ULL) return false;
     if (model_hash64("player_one") != 0x0D55AC9A19F4487AULL) return false;
+    if (model_hash64("player_two") != 0x86537EC76F8A2C28ULL) return false;
+    if (model_hash64("player_three") != 0xB0B9B0861AB8A109ULL) return false;
     if (model_hash64("a_c_alligator_01") != 0xE16499EB1B7A6734ULL) return false;
     if (model_hash64("a_c_sharktiger") != 0xD5F0871D393437EFULL) return false;
     if (model_hash64("a_m_y_skater_01") != 0x4BEC7AD8E68C98D3ULL) return false;
@@ -117,6 +119,19 @@ bool verify_hashes() {
     static_assert(SET_PED_DENSITY_MULT_FRAME == 0x20E10293D13ADD21ULL);
     static_assert(DISABLE_AMBIENT_ROAD_POPULATION == 0x577DA37A39233D5CULL);
     static_assert(ENABLE_AMBIENT_ROAD_POPULATION == 0x1ADD715E436F420BULL);
+    static_assert(IS_MODEL_A_PED == 0x292E82253C0F6216ULL);
+    static_assert(CREATE_PED_OUTFIT == 0xC3A8018F37C83A00ULL);
+    static_assert(CREATE_PED_WITH_FLAGS == 0x0565F19B487129C6ULL);
+    static_assert(GET_CLOSEST_PED == 0x58807E9B3CC54789ULL);
+    static_assert(GET_ENTITY_MODEL == 0x6DEF2C9A2589560CULL);
+    static_assert(IS_PED_A_PLAYER == 0x73934974EDACB3CBULL);
+    static_assert(GET_PED_GROUP_INDEX == 0x4B18598A0E9D1ECCULL);
+    static_assert(SET_PED_AS_GROUP_MEMBER == 0x9A24CE4A60CB7F01ULL);
+    static_assert(REMOVE_PED_FROM_GROUP == 0x04EB943D128BFF80ULL);
+    static_assert(SET_PED_KEEP_TASK == 0xF043FD1068E2C789ULL);
+    static_assert(SET_PED_COMBAT_ABILITY == 0xC94D0257389DD3F2ULL);
+    static_assert(TASK_FOLLOW_TO_OFFSET_OF_ENTITY == 0xCA847381CFB51BD1ULL);
+    static_assert(DELETE_ENTITY_DEFERRED == 0x18DF83E9A16B15F6ULL);
 
     return true;
 }

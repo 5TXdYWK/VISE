@@ -174,10 +174,21 @@ private:
         bool game_paused = false;
     };
 
+    struct BodyguardState {
+        bool invincible = false;
+        int active_count = 0;
+    };
+
     enum class SpawnPhase {
         Idle,
         WaitingModel,
         FindingVehicle,
+    };
+
+    enum class CompanionSpawnPhase {
+        Idle,
+        WaitingModel,
+        FindingPed,
     };
 
     struct AsyncVehicleSpawn {
@@ -199,14 +210,34 @@ private:
         double elapsed_sec = 0.0;
     };
 
+    struct AsyncCompanionSpawn {
+        CompanionSpawnPhase phase = CompanionSpawnPhase::Idle;
+        std::string model_name;
+        std::string display_name;
+        uint64_t model_hash = 0;
+        bool is_wildlife = false;
+        vise::Vec3 spawn_pos{};
+        float spawn_heading = 0.0f;
+        double elapsed_sec = 0.0;
+    };
+
+    struct CompanionEntry {
+        vise::NativeHandle ped{};
+        uint64_t model_hash = 0;
+        bool is_wildlife = false;
+        std::string display_name;
+    };
+
     struct AsyncWaypointTeleport {
         bool active = false;
         float target_x = 0.0f;
         float target_y = 0.0f;
+        float fallback_z = 200.0f;
         int sweep_index = 0;
         int settle_ticks = 0;
         vise::NativeHandle target_entity{};
         bool was_noclip = false;
+        std::string label = "waypoint";
     };
 
     // Internal helpers (thread-safe enqueue + logging/toast).
@@ -231,13 +262,22 @@ private:
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
     void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
     void advance_ped_model_swap(double dt);
+    void advance_companion_spawn(vise::NativeHandle ped, double dt);
+    void apply_companions_tick(vise::NativeHandle ped, double dt);
+    void prune_companions();
+    void delete_all_companions(bool notify_user);
+    void teleport_companions_to_player(vise::NativeHandle ped);
+    void regroup_companions(vise::NativeHandle ped);
     void advance_waypoint_teleport(vise::NativeHandle ped);
     void update_hud_snapshot(vise::NativeHandle ped);
 
     void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name);
     void begin_ped_model_swap(const std::string& model_name, const std::string& display_name);
+    void begin_companion_spawn(const std::string& model_name, const std::string& display_name, bool is_wildlife);
     void give_weapon_spec(vise::NativeHandle ped, const char* weapon_spec);
     void begin_waypoint_teleport(vise::NativeHandle ped);
+    void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
+                                     const std::string& label, float fallback_z = 200.0f);
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
     bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
 
@@ -245,6 +285,7 @@ private:
     MenuPage build_main_page();
     MenuPage build_self_page();
     MenuPage build_self_models_page();
+    MenuPage build_self_bodyguards_page();
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
     MenuPage build_vehicle_spawner_page();
@@ -254,6 +295,7 @@ private:
     MenuPage build_weapon_give_page();
     MenuPage build_weapon_category_page(const std::string& category_id);
     MenuPage build_teleport_page();
+    MenuPage build_teleport_presets_page();
     MenuPage build_saved_positions_page();
     MenuPage build_camera_page();
     MenuPage build_world_page();
@@ -297,6 +339,7 @@ private:
     VisualFxState fx_{};
     PopulationState pop_{};
     MiscState misc_{};
+    BodyguardState bodyguard_{};
     MenuSettings settings_{};
     std::vector<SavedLocation> saved_locations_;
 
@@ -342,7 +385,10 @@ private:
 
     AsyncVehicleSpawn pending_spawn_{};
     AsyncPedModelSwap pending_ped_swap_{};
+    AsyncCompanionSpawn pending_companion_{};
     AsyncWaypointTeleport pending_wp_{};
+    std::vector<CompanionEntry> companions_;
+    double companion_prune_timer_ = 0.0;
 
     double uptime_seconds_ = 0.0;
     bool crash_guard_active_ = false;
