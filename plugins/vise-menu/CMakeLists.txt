@@ -102,7 +102,7 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
         WIN32_LEAN_AND_MEAN
         NOMINMAX
     )
-    target_link_libraries(vise_menu_ui_tests PRIVATE vise_menu_imgui)
+    target_link_libraries(vise_menu_ui_tests PRIVATE vise::sdk vise_menu_imgui)
     target_compile_features(vise_menu_ui_tests PRIVATE cxx_std_20)
     if(MSVC)
         target_compile_options(vise_menu_ui_tests PRIVATE /W4 /permissive- /utf-8)
