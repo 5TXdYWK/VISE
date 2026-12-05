@@ -217,6 +217,8 @@ void resolve_faulting_module(std::uintptr_t address, FaultReport& report) noexce
 struct SignalGuardFrame {
     sigjmp_buf env{};
     SignalGuardFrame* prev = nullptr;
+    GuardedFn fn = nullptr;
+    void* user = nullptr;
     volatile int caught_signal = 0;
     volatile int caught_si_code = 0;
     volatile std::uintptr_t fault_ip = 0;
@@ -266,7 +268,7 @@ std::uint32_t map_posix_signal_to_code(int sig, int si_code) noexcept
     }
 }
 
-extern "C" void vise_fault_guard_signal_handler(int sig, siginfo_t* info, void* uctx)
+void fault_guard_signal_handler(int sig, siginfo_t* info, void* uctx)
 {
     if (tl_signal_guard != nullptr) {
         SignalGuardFrame* frame = tl_signal_guard;
@@ -335,7 +337,7 @@ void install_signal_guard_handlers() noexcept
 {
     std::call_once(g_signal_handlers_once, []() noexcept {
         struct sigaction sa{};
-        sa.sa_sigaction = &vise_fault_guard_signal_handler;
+        sa.sa_sigaction = &fault_guard_signal_handler;
         sa.sa_flags = SA_SIGINFO | SA_NODEFER;
         sigemptyset(&sa.sa_mask);
 
@@ -346,14 +348,12 @@ void install_signal_guard_handlers() noexcept
     });
 }
 
-// Keep sigsetjmp isolated in a leaf frame whose parameters are all volatile
-// and that declares no automatic locals across setjmp/longjmp (-Wclobbered safe).
-__attribute__((noinline)) bool invoke_posix_trampoline(SignalGuardFrame* volatile frame,
-                                                       GuardedFn volatile fn,
-                                                       void* volatile user) noexcept
+// Keep sigsetjmp isolated in a leaf frame that never reads frame after
+// siglongjmp returns non-zero (avoids both -Wclobbered and C++20 -Wvolatile).
+__attribute__((noinline)) bool invoke_posix_trampoline(SignalGuardFrame* frame) noexcept
 {
     if (sigsetjmp(frame->env, 1) == 0) {
-        fn(user);
+        frame->fn(frame->user);
         return false;
     }
     return true;
@@ -367,9 +367,11 @@ __attribute__((noinline)) bool invoke_posix_raw(GuardedFn fn,
 
     SignalGuardFrame frame{};
     frame.prev = tl_signal_guard;
+    frame.fn = fn;
+    frame.user = user;
     tl_signal_guard = &frame;
 
-    const bool faulted = invoke_posix_trampoline(&frame, fn, user);
+    const bool faulted = invoke_posix_trampoline(&frame);
     tl_signal_guard = frame.prev;
     if (!faulted)
         return false;
