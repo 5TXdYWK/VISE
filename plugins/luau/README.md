@@ -129,7 +129,22 @@ ticks and UI dispatches internally.
 - `vise.native.interface_call(type_id, method_slot, sig, ...)` invokes a typed
   interface virtual slot through the same marshaler.
 - `vise.input.is_key_down(vk)` polls a Win32 virtual key state (dynamically
-  resolved from `user32.dll` when loaded; returns `false` otherwise).
+  resolved from `user32.dll` with foreground process check; returns `false`
+  otherwise).
+- `vise.input.is_down(vk_or_name)` and `vise.input.just_pressed(vk_or_name)`
+  poll held state or per-script rising-edge presses using either numeric VKs
+  (`0..255`) or case-insensitive friendly names (`"F7"`, `"W"`, `"SPACE"`,
+  `"SHIFT"`, `"NUMPAD5"`, etc.), returning `false` cleanly on Linux/offline
+  or invalid keys.
+- `vise.events.on(name, fn) -> token`, `vise.events.off(token) -> boolean`,
+  and `vise.events.emit(name, payload?) -> number` provide a cross-script
+  pub/sub event bus with isolated value marshaling, recursion-depth caps, and
+  automatic subscription cleanup on script hot-reload or unload.
+- `vise.storage.get(key)`, `vise.storage.set(key, value)`,
+  `vise.storage.remove(key)`, `vise.storage.clear()`, and `vise.storage.keys()`
+  provide sandboxed per-script JSON KV persistence under
+  `<scripts_dir>/.data/<script_stem>.json` with strict path-traversal
+  protection, atomic file replacement, and a 64 KiB cap.
 - `vise.ui.available()` returns `true` when the host has bound a UI bridge via
   `vise_luau_set_ui_bridge`.
 - `vise.ui.on_menu(fn)` and `vise.ui.on_hud(fn)` register render-thread UI

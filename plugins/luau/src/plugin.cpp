@@ -2,6 +2,8 @@
 #include <vise_luau.h>
 
 #include "directory_watch.hpp"
+#include "input_keys.hpp"
+#include "storage.hpp"
 
 #include <lua.h>
 #include <luacode.h>
@@ -24,6 +26,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -45,6 +48,10 @@ constexpr std::size_t handler_limit = 8;
 constexpr std::size_t log_limit = 16;
 constexpr std::size_t log_length = 256;
 constexpr int color_stack_limit = 64;
+constexpr std::size_t max_event_name_bytes = 128;
+constexpr std::size_t max_event_subs_per_script = 64;
+constexpr std::size_t max_event_emit_depth = 8;
+constexpr std::size_t max_init_queued_events = 32;
 
 // Lightweight mutex using SRWLOCK on Windows so vise-luau.asi keeps strictly
 // KERNEL32.dll-only static imports and avoids DLL unload destructor ordering issues.
@@ -348,24 +355,191 @@ bool parse_signature(std::string_view sig, ParsedSignature& out, const char*& er
     return true;
 }
 
-// Dynamically resolve user32!GetAsyncKeyState so vise-luau.asi keeps strictly
-// KERNEL32.dll-only static imports on Windows.
-bool is_virtual_key_down(int vk) noexcept
+int resolve_lua_vk_arg(lua_State* vm, int idx)
 {
-#ifdef _WIN32
-    using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
-    const HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
-    if (!user32)
+    const int arg_type = lua_type(vm, idx);
+    if (arg_type == LUA_TNUMBER) {
+        const double vk = lua_tonumber(vm, idx);
+        if (!std::isfinite(vk) || vk < 0.0 || vk > 255.0 || std::trunc(vk) != vk)
+            return -1;
+        return static_cast<int>(vk);
+    }
+    if (arg_type == LUA_TSTRING) {
+        std::size_t len = 0;
+        const char* name = lua_tolstring(vm, idx, &len);
+        return vise::luau::resolve_virtual_key(std::string_view(name, len));
+    }
+    luaL_typeerror(vm, idx, "number or string");
+}
+
+bool lua_to_data_value(lua_State* vm, int idx, vise::luau::DataValue& out, std::size_t depth,
+                       std::size_t& nodes, std::size_t max_string_bytes,
+                       const char*& err_msg)
+{
+    if (depth > vise::luau::max_data_depth) {
+        err_msg = "table nesting depth limit exceeded";
         return false;
-    const auto fn =
-        reinterpret_cast<GetAsyncKeyStateFn>(::GetProcAddress(user32, "GetAsyncKeyState"));
-    if (!fn)
+    }
+    if (++nodes > vise::luau::max_data_nodes) {
+        err_msg = "value exceeds node limit";
         return false;
-    return (fn(vk) & 0x8000) != 0;
-#else
-    (void)vk;
-    return false;
-#endif
+    }
+
+    const int abs_idx = lua_absindex(vm, idx);
+    const int type = lua_type(vm, abs_idx);
+    switch (type) {
+    case LUA_TNIL:
+        out = vise::luau::DataValue(nullptr);
+        return true;
+    case LUA_TBOOLEAN:
+        out = vise::luau::DataValue(lua_toboolean(vm, abs_idx) != 0);
+        return true;
+    case LUA_TNUMBER: {
+        const double num = lua_tonumber(vm, abs_idx);
+        if (!std::isfinite(num)) {
+            err_msg = "numbers must be finite";
+            return false;
+        }
+        out = vise::luau::DataValue(num);
+        return true;
+    }
+    case LUA_TSTRING: {
+        std::size_t len = 0;
+        const char* text = lua_tolstring(vm, abs_idx, &len);
+        if (len > max_string_bytes) {
+            err_msg = "string exceeds size limit";
+            return false;
+        }
+        out = vise::luau::DataValue(std::string(text, len));
+        return true;
+    }
+    case LUA_TTABLE: {
+        if (!lua_checkstack(vm, 4)) {
+            err_msg = "Luau stack overflow";
+            return false;
+        }
+
+        bool saw_string = false;
+        bool saw_int = false;
+        std::size_t int_count = 0;
+        std::size_t max_int_key = 0;
+
+        lua_pushnil(vm);
+        while (lua_next(vm, abs_idx) != 0) {
+            const int kt = lua_type(vm, -2);
+            if (kt == LUA_TSTRING) {
+                saw_string = true;
+            } else if (kt == LUA_TNUMBER) {
+                const double k = lua_tonumber(vm, -2);
+                if (!std::isfinite(k) || std::trunc(k) != k || k < 1.0 ||
+                    k > static_cast<double>(vise::luau::max_data_nodes)) {
+                    lua_pop(vm, 2);
+                    err_msg = "table keys must be strings or 1..N array indices";
+                    return false;
+                }
+                const auto idx_val = static_cast<std::size_t>(k);
+                saw_int = true;
+                ++int_count;
+                if (idx_val > max_int_key)
+                    max_int_key = idx_val;
+            } else {
+                lua_pop(vm, 2);
+                err_msg = "table keys must be strings or 1..N array indices";
+                return false;
+            }
+            if (saw_string && saw_int) {
+                lua_pop(vm, 2);
+                err_msg = "table cannot mix string and numeric keys";
+                return false;
+            }
+            lua_pop(vm, 1);
+        }
+
+        if (!saw_string && !saw_int) {
+            out = vise::luau::DataValue(vise::luau::DataObject{});
+            return true;
+        }
+
+        if (saw_int) {
+            if (max_int_key != int_count) {
+                err_msg = "array table indices must be contiguous 1..N";
+                return false;
+            }
+            vise::luau::DataArray arr(int_count);
+            for (std::size_t i = 0; i < int_count; ++i) {
+                lua_rawgeti(vm, abs_idx, static_cast<int>(i + 1u));
+                vise::luau::DataValue elem;
+                const bool ok = lua_to_data_value(vm, -1, elem, depth + 1u, nodes,
+                                                  max_string_bytes, err_msg);
+                lua_pop(vm, 1);
+                if (!ok)
+                    return false;
+                arr[i] = std::move(elem);
+            }
+            out = vise::luau::DataValue(std::move(arr));
+            return true;
+        }
+
+        vise::luau::DataObject obj;
+        lua_pushnil(vm);
+        while (lua_next(vm, abs_idx) != 0) {
+            std::size_t klen = 0;
+            const char* kstr = lua_tolstring(vm, -2, &klen);
+            if (klen > vise::luau::max_storage_key_bytes) {
+                lua_pop(vm, 2);
+                err_msg = "table key exceeds length limit";
+                return false;
+            }
+            std::string key(kstr, klen);
+            vise::luau::DataValue val;
+            const bool ok = lua_to_data_value(vm, -1, val, depth + 1u, nodes,
+                                              max_string_bytes, err_msg);
+            lua_pop(vm, 1);
+            if (!ok) {
+                lua_pop(vm, 1);
+                return false;
+            }
+            obj.insert_or_assign(std::move(key), std::move(val));
+        }
+        out = vise::luau::DataValue(std::move(obj));
+        return true;
+    }
+    default:
+        err_msg = "unsupported value type (expected nil, boolean, number, string, or table)";
+        return false;
+    }
+}
+
+void push_data_value(lua_State* vm, const vise::luau::DataValue& val)
+{
+    luaL_checkstack(vm, 4, "data value stack");
+    if (val.is_null()) {
+        lua_pushnil(vm);
+    } else if (val.is_bool()) {
+        lua_pushboolean(vm, std::get<bool>(val.value) ? 1 : 0);
+    } else if (val.is_number()) {
+        lua_pushnumber(vm, std::get<double>(val.value));
+    } else if (val.is_string()) {
+        const auto& str = std::get<std::string>(val.value);
+        lua_pushlstring(vm, str.data(), str.size());
+    } else if (val.is_array()) {
+        const auto& arr = std::get<vise::luau::DataArray>(val.value);
+        lua_createtable(vm, static_cast<int>(arr.size()), 0);
+        for (std::size_t i = 0; i < arr.size(); ++i) {
+            push_data_value(vm, arr[i]);
+            lua_rawseti(vm, -2, static_cast<int>(i + 1u));
+        }
+    } else if (val.is_object()) {
+        const auto& obj = std::get<vise::luau::DataObject>(val.value);
+        lua_createtable(vm, 0, static_cast<int>(obj.size()));
+        for (const auto& [k, v] : obj) {
+            lua_pushlstring(vm, k.data(), k.size());
+            push_data_value(vm, v);
+            lua_rawset(vm, -3);
+        }
+    } else {
+        lua_pushnil(vm);
+    }
 }
 
 void open_library(lua_State* vm, const char* name, lua_CFunction loader)
@@ -520,19 +694,108 @@ struct LuaStateDeleter {
     }
 };
 
+class Script;
+
+class EventBus {
+public:
+    struct Subscription {
+        uint64_t token = 0;
+        std::string name;
+        Script* owner = nullptr;
+        int fn_ref = LUA_NOREF;
+        bool active = false;
+    };
+
+    std::size_t emit_depth() const noexcept { return emit_depth_; }
+
+    uint64_t subscribe(Script* owner, std::string name, int fn_ref, bool active)
+    {
+        std::size_t owned = 0;
+        for (const auto& sub : subs_) {
+            if (sub.owner == owner)
+                ++owned;
+        }
+        if (owned >= max_event_subs_per_script)
+            return 0u;
+        const uint64_t token = ++next_token_;
+        subs_.push_back({token, std::move(name), owner, fn_ref, active});
+        return token;
+    }
+
+    bool unsubscribe(Script* owner, uint64_t token, lua_State* vm) noexcept
+    {
+        for (auto it = subs_.begin(); it != subs_.end(); ++it) {
+            if (it->token == token && it->owner == owner) {
+                const int ref = it->fn_ref;
+                subs_.erase(it);
+                if (vm && ref != LUA_NOREF)
+                    lua_unref(vm, ref);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void activate_owner(Script* owner) noexcept
+    {
+        for (auto& sub : subs_) {
+            if (sub.owner == owner)
+                sub.active = true;
+        }
+    }
+
+    void unsubscribe_owner(Script* owner) noexcept
+    {
+        std::erase_if(subs_, [owner](const Subscription& sub) { return sub.owner == owner; });
+    }
+
+    std::size_t emit(Script* emitter, std::string_view name, const vise::luau::DataValue& payload,
+                     bool allow_natives, bool self_only, bool peers_only);
+
+private:
+    uint64_t next_token_ = 0;
+    std::size_t emit_depth_ = 0;
+    std::vector<Subscription> subs_;
+};
+
 class Script {
 public:
-    Script(vise::Host host, const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot)
-        : host_(host), ui_bridge_slot_(ui_bridge_slot),
+    Script(vise::Host host, const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot,
+           EventBus* event_bus, vise::luau::ScriptStorage* shared_storage,
+           std::optional<std::filesystem::path> owned_storage_path,
+           bool storage_path_rejected = false)
+        : host_(host), ui_bridge_slot_(ui_bridge_slot), event_bus_(event_bus),
+          storage_path_rejected_(storage_path_rejected),
           vm_(lua_newstate(allocate, this))
     {
         menu_handlers_.fill(LUA_NOREF);
         hud_handlers_.fill(LUA_NOREF);
+        if (shared_storage) {
+            storage_ = shared_storage;
+        } else if (owned_storage_path) {
+            owned_storage_.emplace(std::move(*owned_storage_path));
+            storage_ = &*owned_storage_;
+        } else {
+            owned_storage_.emplace();
+            storage_ = &*owned_storage_;
+        }
     }
 
+    ~Script() noexcept
+    {
+        if (event_bus_)
+            event_bus_->unsubscribe_owner(this);
+    }
+
+    Script(const Script&) = delete;
+    Script& operator=(const Script&) = delete;
+
     bool load(const std::string& source, const char* chunk = "=offline Luau");
+    void activate();
     void tick(double dt);
     void dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge);
+    void invoke_event_listener(int fn_ref, const vise::luau::DataValue& payload,
+                               bool allow_natives, bool same_script);
     void publish_init_logs() const noexcept;
 
 private:
@@ -546,6 +809,16 @@ private:
     struct LogLine {
         std::array<char, log_length> text{};
         std::size_t length = 0;
+    };
+
+    struct QueuedEvent {
+        std::string name;
+        vise::luau::DataValue payload;
+    };
+
+    struct EventCallContext {
+        int fn_ref = LUA_NOREF;
+        const vise::luau::DataValue* payload = nullptr;
     };
 
     static Script& script(lua_State* vm)
@@ -567,6 +840,16 @@ private:
     static int native_call(lua_State*);
     static int native_interface_call(lua_State*);
     static int input_is_key_down(lua_State*);
+    static int input_is_down(lua_State*);
+    static int input_just_pressed(lua_State*);
+    static int events_on(lua_State*);
+    static int events_off(lua_State*);
+    static int events_emit(lua_State*);
+    static int storage_get(lua_State*);
+    static int storage_set(lua_State*);
+    static int storage_remove(lua_State*);
+    static int storage_clear(lua_State*);
+    static int storage_keys(lua_State*);
     static int ui_available(lua_State*);
     static int ui_on_menu(lua_State*);
     static int ui_on_hud(lua_State*);
@@ -584,6 +867,7 @@ private:
     static int ui_draw_text(lua_State*);
     static int ui_draw_line(lua_State*);
     static int prepare_thread(lua_State*);
+    static int call_event_trampoline(lua_State*);
     const vise_luau_ui_bridge_v1& require_ui_bridge(lua_State* vm, const char* fn_name) const;
     void step(Handler& handler, double dt);
     void run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& bridge);
@@ -594,6 +878,10 @@ private:
     vise::Host host_;
     const std::optional<vise_luau_ui_bridge_v1>* ui_bridge_slot_ = nullptr;
     const vise_luau_ui_bridge_v1* ui_bridge_active_ = nullptr;
+    EventBus* event_bus_ = nullptr;
+    std::optional<vise::luau::ScriptStorage> owned_storage_;
+    vise::luau::ScriptStorage* storage_ = nullptr;
+    bool storage_path_rejected_ = false;
     std::size_t used_ = 0;
     bool allocation_denied_ = false;
     std::unique_ptr<lua_State, LuaStateDeleter> vm_;
@@ -604,14 +892,67 @@ private:
     std::array<int, handler_limit> hud_handlers_{};
     std::size_t hud_handler_count_ = 0;
     Handler* current_ = nullptr;
+    bool in_tick_event_ = false;
     unsigned interrupts_ = 0;
     int color_stack_depth_ = 0;
     bool loading_ = true;
+    std::array<uint8_t, 256> input_watched_{};
+    std::array<uint8_t, 256> input_prev_{};
+    std::array<uint8_t, 256> input_curr_{};
+    std::vector<QueuedEvent> init_events_;
     std::array<LogLine, log_limit> init_logs_{};
     std::size_t init_log_count_ = 0;
     std::size_t tick_log_count_ = 0;
     std::size_t ui_log_count_ = 0;
 };
+
+std::size_t EventBus::emit(Script* emitter, std::string_view name,
+                           const vise::luau::DataValue& payload, bool allow_natives,
+                           bool self_only, bool peers_only)
+{
+    struct DepthGuard {
+        std::size_t& depth;
+        explicit DepthGuard(std::size_t& d) noexcept : depth(d) { ++depth; }
+        ~DepthGuard() noexcept { --depth; }
+    };
+
+    DepthGuard guard(emit_depth_);
+    std::vector<uint64_t> snapshot;
+    snapshot.reserve(subs_.size());
+    for (const auto& sub : subs_) {
+        if (sub.name != name)
+            continue;
+        if (self_only) {
+            if (sub.owner != emitter)
+                continue;
+        } else if (peers_only) {
+            if (!sub.active || sub.owner == emitter)
+                continue;
+        } else {
+            if (!sub.active)
+                continue;
+        }
+        snapshot.push_back(sub.token);
+    }
+
+    std::size_t delivered = 0;
+    for (uint64_t token : snapshot) {
+        Script* target = nullptr;
+        int fn_ref = LUA_NOREF;
+        for (const auto& sub : subs_) {
+            if (sub.token == token) {
+                target = sub.owner;
+                fn_ref = sub.fn_ref;
+                break;
+            }
+        }
+        if (!target || fn_ref == LUA_NOREF)
+            continue;
+        target->invoke_event_listener(fn_ref, payload, allow_natives, target == emitter);
+        ++delivered;
+    }
+    return delivered;
+}
 
 void* Script::allocate(void* userdata, void* block, std::size_t old_size,
                        std::size_t new_size) noexcept
@@ -653,6 +994,12 @@ bool Script::load(const std::string& source, const char* chunk)
         return false;
     }
 
+    if (storage_path_rejected_) {
+        host_.log(VISE_LOG_WARN, "Luau storage path unsafe; using isolated in-memory storage");
+    } else if (owned_storage_ && owned_storage_->disk_backed() && !owned_storage_->load()) {
+        host_.log(VISE_LOG_WARN, "Luau storage file unreadable or corrupt; starting empty");
+    }
+
     std::size_t length = 0;
     const std::unique_ptr<char, FreeDeleter> bytecode(
         luau_compile(source.data(), source.size(), nullptr, &length));
@@ -676,6 +1023,19 @@ bool Script::load(const std::string& source, const char* chunk)
     return true;
 }
 
+void Script::activate()
+{
+    if (!event_bus_)
+        return;
+    event_bus_->activate_owner(this);
+    auto queued = std::move(init_events_);
+    init_events_.clear();
+    for (const auto& ev : queued) {
+        if (event_bus_->emit_depth() < max_event_emit_depth)
+            event_bus_->emit(this, ev.name, ev.payload, false, false, true);
+    }
+}
+
 int Script::install_api(lua_State* vm)
 {
     open_library(vm, "", luaopen_base);
@@ -687,7 +1047,7 @@ int Script::install_api(lua_State* vm)
     open_library(vm, LUA_TABLIBNAME, luaopen_table);
     open_library(vm, LUA_BITLIBNAME, luaopen_bit32);
 
-    lua_createtable(vm, 0, 7);
+    lua_createtable(vm, 0, 9);
     lua_pushcfunction(vm, log, "vise.log");
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
@@ -713,11 +1073,39 @@ int Script::install_api(lua_State* vm)
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "native");
 
-    lua_createtable(vm, 0, 1);
+    lua_createtable(vm, 0, 3);
     lua_pushcfunction(vm, input_is_key_down, "vise.input.is_key_down");
     lua_setfield(vm, -2, "is_key_down");
+    lua_pushcfunction(vm, input_is_down, "vise.input.is_down");
+    lua_setfield(vm, -2, "is_down");
+    lua_pushcfunction(vm, input_just_pressed, "vise.input.just_pressed");
+    lua_setfield(vm, -2, "just_pressed");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "input");
+
+    lua_createtable(vm, 0, 3);
+    lua_pushcfunction(vm, events_on, "vise.events.on");
+    lua_setfield(vm, -2, "on");
+    lua_pushcfunction(vm, events_off, "vise.events.off");
+    lua_setfield(vm, -2, "off");
+    lua_pushcfunction(vm, events_emit, "vise.events.emit");
+    lua_setfield(vm, -2, "emit");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "events");
+
+    lua_createtable(vm, 0, 5);
+    lua_pushcfunction(vm, storage_get, "vise.storage.get");
+    lua_setfield(vm, -2, "get");
+    lua_pushcfunction(vm, storage_set, "vise.storage.set");
+    lua_setfield(vm, -2, "set");
+    lua_pushcfunction(vm, storage_remove, "vise.storage.remove");
+    lua_setfield(vm, -2, "remove");
+    lua_pushcfunction(vm, storage_clear, "vise.storage.clear");
+    lua_setfield(vm, -2, "clear");
+    lua_pushcfunction(vm, storage_keys, "vise.storage.keys");
+    lua_setfield(vm, -2, "keys");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "storage");
 
     lua_createtable(vm, 0, 16);
     lua_pushcfunction(vm, ui_available, "vise.ui.available");
@@ -1062,7 +1450,7 @@ int Script::native_call(lua_State* vm)
         }
     }
 
-    if (self.loading_ || !self.current_)
+    if (self.loading_ || (!self.current_ && !self.in_tick_event_))
         luaL_errorL(vm, "vise.native.call failed: %s", vise_status_name(VISE_ERR_UNAVAILABLE));
 
     const vise_status_t status = self.host_.invoke_native(hash, call);
@@ -1098,7 +1486,7 @@ int Script::native_interface_call(lua_State* vm)
     vise::NativeCall call{};
     pack_native_args(vm, sig, 4, call);
 
-    if (self.loading_ || !self.current_) {
+    if (self.loading_ || (!self.current_ && !self.in_tick_event_)) {
         luaL_errorL(vm, "vise.native.interface_call failed: %s",
                    vise_status_name(VISE_ERR_UNAVAILABLE));
     }
@@ -1118,7 +1506,206 @@ int Script::input_is_key_down(lua_State* vm)
         lua_pushboolean(vm, 0);
         return 1;
     }
-    lua_pushboolean(vm, is_virtual_key_down(static_cast<int>(vk)) ? 1 : 0);
+    lua_pushboolean(vm, vise::luau::is_virtual_key_down_foreground(static_cast<int>(vk)) ? 1 : 0);
+    return 1;
+}
+
+int Script::input_is_down(lua_State* vm)
+{
+    const int vk = resolve_lua_vk_arg(vm, 1);
+    if (vk < 0) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    lua_pushboolean(vm, vise::luau::is_virtual_key_down_foreground(vk) ? 1 : 0);
+    return 1;
+}
+
+int Script::input_just_pressed(lua_State* vm)
+{
+    auto& self = script(vm);
+    const int vk = resolve_lua_vk_arg(vm, 1);
+    if (vk < 0 || self.loading_) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    const auto idx = static_cast<std::size_t>(vk);
+    if (self.input_watched_[idx] == 0u) {
+        self.input_watched_[idx] = 1u;
+        self.input_prev_[idx] = 0u;
+        self.input_curr_[idx] = vise::luau::is_virtual_key_down_foreground(vk) ? 1u : 0u;
+    }
+    const bool pressed = (self.input_curr_[idx] != 0u) && (self.input_prev_[idx] == 0u);
+    lua_pushboolean(vm, pressed ? 1 : 0);
+    return 1;
+}
+
+int Script::events_on(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t name_len = 0;
+    const char* name_ptr = luaL_checklstring(vm, 1, &name_len);
+    const std::string_view name(name_ptr, name_len);
+    if (name.empty() || name.size() > max_event_name_bytes ||
+        name.find('\0') != std::string_view::npos) {
+        luaL_argerror(vm, 1, "event name must be 1..128 bytes without NUL");
+    }
+    luaL_checktype(vm, 2, LUA_TFUNCTION);
+
+    if (!self.event_bus_)
+        luaL_errorL(vm, "vise.events unavailable");
+
+    const int fn_ref = lua_ref(vm, 2);
+    const uint64_t token =
+        self.event_bus_->subscribe(&self, std::string(name), fn_ref, !self.loading_);
+    if (token == 0u) {
+        lua_unref(vm, fn_ref);
+        luaL_errorL(vm, "Luau event subscription limit exceeded");
+    }
+    lua_pushnumber(vm, static_cast<double>(token));
+    return 1;
+}
+
+int Script::events_off(lua_State* vm)
+{
+    auto& self = script(vm);
+    const double raw = luaL_checknumber(vm, 1);
+    if (!std::isfinite(raw) || raw < 1.0 || std::trunc(raw) != raw ||
+        raw > 9007199254740992.0 || !self.event_bus_) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    const bool removed =
+        self.event_bus_->unsubscribe(&self, static_cast<uint64_t>(raw), self.vm_.get());
+    lua_pushboolean(vm, removed ? 1 : 0);
+    return 1;
+}
+
+int Script::events_emit(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t name_len = 0;
+    const char* name_ptr = luaL_checklstring(vm, 1, &name_len);
+    const std::string_view name(name_ptr, name_len);
+    if (name.empty() || name.size() > max_event_name_bytes ||
+        name.find('\0') != std::string_view::npos) {
+        luaL_argerror(vm, 1, "event name must be 1..128 bytes without NUL");
+    }
+    if (!self.event_bus_)
+        luaL_errorL(vm, "vise.events unavailable");
+    if (self.event_bus_->emit_depth() >= max_event_emit_depth)
+        luaL_errorL(vm, "vise.events.emit recursion limit exceeded");
+
+    vise::luau::DataValue payload(nullptr);
+    if (!lua_isnoneornil(vm, 2)) {
+        std::size_t nodes = 0;
+        const char* err_msg = nullptr;
+        if (!lua_to_data_value(vm, 2, payload, 0u, nodes, vise::luau::max_event_string_bytes,
+                               err_msg)) {
+            luaL_argerror(vm, 2, err_msg ? err_msg : "invalid event payload");
+        }
+    }
+
+    if (self.loading_) {
+        const std::size_t self_delivered =
+            self.event_bus_->emit(&self, name, payload, false, true, false);
+        if (self.init_events_.size() < max_init_queued_events)
+            self.init_events_.push_back({std::string(name), std::move(payload)});
+        lua_pushnumber(vm, static_cast<double>(self_delivered));
+        return 1;
+    }
+
+    const bool allow_natives =
+        (self.ui_bridge_active_ == nullptr) && (self.current_ != nullptr || self.in_tick_event_);
+    const std::size_t delivered =
+        self.event_bus_->emit(&self, name, payload, allow_natives, false, false);
+    lua_pushnumber(vm, static_cast<double>(delivered));
+    return 1;
+}
+
+int Script::storage_get(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t key_len = 0;
+    const char* key_ptr = luaL_checklstring(vm, 1, &key_len);
+    const std::string_view key(key_ptr, key_len);
+    if (!vise::luau::is_valid_storage_key(key))
+        luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
+    if (!self.storage_) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    const vise::luau::DataValue* value = self.storage_->get(key);
+    if (!value) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    push_data_value(vm, *value);
+    return 1;
+}
+
+int Script::storage_set(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t key_len = 0;
+    const char* key_ptr = luaL_checklstring(vm, 1, &key_len);
+    const std::string_view key(key_ptr, key_len);
+    if (!vise::luau::is_valid_storage_key(key))
+        luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
+    if (!self.storage_) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    if (lua_isnoneornil(vm, 2)) {
+        self.storage_->remove(key);
+        lua_pushboolean(vm, 1);
+        return 1;
+    }
+    vise::luau::DataValue value;
+    std::size_t nodes = 0;
+    const char* err_msg = nullptr;
+    if (!lua_to_data_value(vm, 2, value, 0u, nodes, vise::luau::max_data_string_bytes, err_msg))
+        luaL_argerror(vm, 2, err_msg ? err_msg : "invalid storage value");
+
+    const bool ok = self.storage_->set(key, std::move(value));
+    lua_pushboolean(vm, ok ? 1 : 0);
+    return 1;
+}
+
+int Script::storage_remove(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t key_len = 0;
+    const char* key_ptr = luaL_checklstring(vm, 1, &key_len);
+    const std::string_view key(key_ptr, key_len);
+    if (!vise::luau::is_valid_storage_key(key))
+        luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
+    const bool removed = self.storage_ ? self.storage_->remove(key) : false;
+    lua_pushboolean(vm, removed ? 1 : 0);
+    return 1;
+}
+
+int Script::storage_clear(lua_State* vm)
+{
+    auto& self = script(vm);
+    const bool ok = self.storage_ ? self.storage_->clear() : false;
+    lua_pushboolean(vm, ok ? 1 : 0);
+    return 1;
+}
+
+int Script::storage_keys(lua_State* vm)
+{
+    auto& self = script(vm);
+    if (!self.storage_) {
+        lua_createtable(vm, 0, 0);
+        return 1;
+    }
+    const auto keys = self.storage_->keys();
+    lua_createtable(vm, static_cast<int>(keys.size()), 0);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        lua_pushlstring(vm, keys[i].data(), keys[i].size());
+        lua_rawseti(vm, -2, static_cast<int>(i + 1u));
+    }
     return 1;
 }
 
@@ -1487,9 +2074,53 @@ void Script::step(Handler& handler, double dt)
     handler.function = LUA_NOREF;
 }
 
+int Script::call_event_trampoline(lua_State* vm)
+{
+    const auto& ctx = *static_cast<const EventCallContext*>(lua_touserdata(vm, 1));
+    lua_getref(vm, ctx.fn_ref);
+    push_data_value(vm, *ctx.payload);
+    lua_call(vm, 1, 0);
+    return 0;
+}
+
+void Script::invoke_event_listener(int fn_ref, const vise::luau::DataValue& payload,
+                                   bool allow_natives, bool same_script)
+{
+    if (!vm_ || fn_ref == LUA_NOREF)
+        return;
+    auto* vm = vm_.get();
+    const int saved_top = lua_gettop(vm);
+    const bool prev_in_tick_event = in_tick_event_;
+    const unsigned prev_interrupts = interrupts_;
+    const bool prev_alloc_denied = allocation_denied_;
+
+    if (!same_script)
+        reset_execution();
+    in_tick_event_ = allow_natives;
+
+    EventCallContext ctx{fn_ref, &payload};
+    const int status = lua_cpcall(vm, call_event_trampoline, &ctx);
+
+    in_tick_event_ = prev_in_tick_event;
+    if (status != LUA_OK)
+        report(vm, "Luau event handler failed");
+    lua_settop(vm, saved_top);
+    if (!same_script) {
+        interrupts_ = prev_interrupts;
+        allocation_denied_ = prev_alloc_denied;
+    }
+}
+
 void Script::tick(double dt)
 {
     tick_log_count_ = 0;
+    for (std::size_t vk = 0; vk < input_watched_.size(); ++vk) {
+        if (input_watched_[vk] != 0u) {
+            input_prev_[vk] = input_curr_[vk];
+            input_curr_[vk] =
+                vise::luau::is_virtual_key_down_foreground(static_cast<int>(vk)) ? 1u : 0u;
+        }
+    }
     const double elapsed = std::isfinite(dt) && dt > 0 ? dt : 0;
     for (std::size_t i = 0; i < handler_count_; ++i)
         step(handlers_[i], elapsed);
@@ -1546,7 +2177,7 @@ struct Runtime {
             } else if (pending) {
                 auto source = std::move(*pending);
                 pending.reset();
-                replace(active, source, "=offline Luau");
+                replace(active, source, "=offline Luau", &queued_storage, std::nullopt, false);
             }
         } catch (const std::bad_alloc&) {
             host.log(VISE_LOG_ERROR, "Luau reload rejected: allocation failed");
@@ -1574,13 +2205,22 @@ struct Runtime {
         }
     }
 
-    bool replace(std::unique_ptr<Script>& script, const std::string& source, const char* chunk)
+    bool replace(std::unique_ptr<Script>& script, const std::string& source, const char* chunk,
+                 vise::luau::ScriptStorage* shared_storage,
+                 std::optional<std::filesystem::path> owned_storage_path,
+                 bool storage_path_rejected)
     {
-        auto candidate = std::make_unique<Script>(host, &ui_bridge);
+        auto candidate = std::make_unique<Script>(
+            host, &ui_bridge, &event_bus, shared_storage, std::move(owned_storage_path),
+            storage_path_rejected);
         if (!candidate->load(source, chunk))
             return false;
 
+        // Destroy the prior VM first so its event subscriptions are unregistered
+        // before activating the replacement and flushing queued init events.
+        script.reset();
         script = std::move(candidate);
+        script->activate();
         script->publish_init_logs();
         return true;
     }
@@ -1608,7 +2248,12 @@ struct Runtime {
 
             std::string candidate_source = source;
             const std::string chunk = "@" + std::string(name.begin(), name.end());
-            if (replace(entry.active, source, chunk.c_str())) {
+            const auto stem_u8 = std::filesystem::path(name).stem().u8string();
+            const std::string stem(stem_u8.begin(), stem_u8.end());
+            auto storage_path = vise::luau::resolve_storage_path(directory->directory(), stem);
+            const bool rejected = !storage_path.has_value();
+            if (replace(entry.active, source, chunk.c_str(), nullptr, std::move(storage_path),
+                        rejected)) {
                 entry.loaded_source = std::move(candidate_source);
                 entry.rejected_source.reset();
             } else {
@@ -1628,6 +2273,8 @@ struct Runtime {
     vise_handle_t tick_handle{};
     bool shutting_down = false;
     std::optional<vise_luau_ui_bridge_v1> ui_bridge;
+    EventBus event_bus;
+    vise::luau::ScriptStorage queued_storage;
     std::optional<std::string> pending;
     std::unique_ptr<Script> active;
     std::optional<vise::luau::DirectoryWatch> directory;

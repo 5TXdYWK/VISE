@@ -1,0 +1,820 @@
+#include <vise/offline_core.hpp>
+#include <vise.hpp>
+#include <vise_luau.h>
+
+#include "../src/input_keys.hpp"
+#include "../src/storage.hpp"
+#include "../../../hosts/offline_plugin.hpp"
+#include "luau_ecosystem_config.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using vise::offline::Core;
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __func__, __LINE__, #condition); \
+        return false; \
+    } \
+} while (false)
+
+struct Logs {
+    std::vector<std::string> infos;
+    std::vector<std::string> errors;
+    unsigned reload_failures = 0;
+    unsigned tick_failures = 0;
+    unsigned ui_failures = 0;
+    unsigned event_failures = 0;
+
+    std::string_view last_info() const noexcept
+    {
+        return infos.empty() ? std::string_view{} : std::string_view(infos.back());
+    }
+
+    static void write(void* ctx, vise_log_level_t level, vise_str_view_t message) noexcept
+    {
+        auto& self = *static_cast<Logs*>(ctx);
+        const auto text = vise::view(message);
+        if (level == VISE_LOG_INFO) {
+            self.infos.emplace_back(text);
+        } else if (level == VISE_LOG_ERROR) {
+            self.errors.emplace_back(text);
+            if (text.starts_with("Luau reload rejected"))
+                ++self.reload_failures;
+            else if (text.starts_with("Luau tick failed"))
+                ++self.tick_failures;
+            else if (text.starts_with("Luau UI failed"))
+                ++self.ui_failures;
+            else if (text.starts_with("Luau event handler failed"))
+                ++self.event_failures;
+        }
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        std::fputc('\n', stdout);
+    }
+};
+
+struct Host {
+    Logs logs;
+    OfflineModule module{luau_plugin_path};
+    Core core{Logs::write, &logs};
+    Core::Plugin plugin{core};
+    vise_plugin_entry_fn init = module.symbol<vise_plugin_entry_fn>("vise_plugin_init");
+    vise_plugin_shutdown_fn shutdown =
+        module.symbol<vise_plugin_shutdown_fn>("vise_plugin_shutdown");
+    vise_luau_queue_source_fn queue_source =
+        module.symbol<vise_luau_queue_source_fn>("vise_luau_queue_source");
+    vise_luau_watch_directory_fn watch_directory =
+        module.symbol<vise_luau_watch_directory_fn>("vise_luau_watch_directory");
+    vise_luau_set_ui_bridge_fn set_ui_bridge =
+        module.symbol<vise_luau_set_ui_bridge_fn>("vise_luau_set_ui_bridge");
+    vise_luau_dispatch_ui_fn dispatch_ui =
+        module.symbol<vise_luau_dispatch_ui_fn>("vise_luau_dispatch_ui");
+
+    bool start()
+    {
+        if (!module.loaded() || !init || !shutdown || !queue_source || !watch_directory)
+            return false;
+        return plugin.start(init, shutdown) == VISE_OK;
+    }
+
+    vise_status_t queue(std::string_view source)
+    {
+        return queue_source(vise::view(source));
+    }
+
+    vise_status_t watch(const std::filesystem::path& dir)
+    {
+        const auto utf8 = dir.u8string();
+        const std::string path(utf8.begin(), utf8.end());
+        return watch_directory(vise::view(path));
+    }
+};
+
+class TempDir {
+public:
+    explicit TempDir(const char* prefix)
+    {
+        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto base = std::filesystem::path(luau_test_temp_base);
+        std::error_code ec;
+        std::filesystem::create_directories(base, ec);
+        const auto candidate = base / (std::string(prefix) + "-" + std::to_string(nonce));
+        if (std::filesystem::create_directory(candidate, ec) && !ec)
+            path = candidate;
+    }
+
+    ~TempDir()
+    {
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    }
+
+    bool write(const char* name, std::string_view content) const
+    {
+        std::ofstream out(path / name, std::ios::binary | std::ios::trunc);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        out.close();
+        return !!out;
+    }
+
+    std::filesystem::path path;
+};
+
+bool read_file_text(const std::filesystem::path& path, std::string& out)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !out.empty();
+}
+
+bool unit_storage_and_input()
+{
+    // 1. Key name resolution tests.
+    CHECK(vise::luau::resolve_virtual_key("F7") == 0x76);
+    CHECK(vise::luau::resolve_virtual_key("f7") == 0x76);
+    CHECK(vise::luau::resolve_virtual_key("F1") == 0x70);
+    CHECK(vise::luau::resolve_virtual_key("F24") == 0x87);
+    CHECK(vise::luau::resolve_virtual_key("W") == 0x57);
+    CHECK(vise::luau::resolve_virtual_key("w") == 0x57);
+    CHECK(vise::luau::resolve_virtual_key("0") == 0x30);
+    CHECK(vise::luau::resolve_virtual_key("SPACE") == 0x20);
+    CHECK(vise::luau::resolve_virtual_key("shift") == 0x10);
+    CHECK(vise::luau::resolve_virtual_key("NUMPAD5") == 0x65);
+    CHECK(vise::luau::resolve_virtual_key("ctrl") == 0x11);
+    CHECK(vise::luau::resolve_virtual_key("ENTER") == 0x0D);
+    CHECK(vise::luau::resolve_virtual_key("ESC") == 0x1B);
+    CHECK(vise::luau::resolve_virtual_key("") == -1);
+    CHECK(vise::luau::resolve_virtual_key("F0") == -1);
+    CHECK(vise::luau::resolve_virtual_key("F25") == -1);
+    CHECK(vise::luau::resolve_virtual_key("NOT_A_KEY") == -1);
+    CHECK(vise::luau::resolve_virtual_key("THIS_NAME_IS_WAY_TOO_LONG") == -1);
+    CHECK(!vise::luau::is_virtual_key_down_foreground(-1));
+    CHECK(!vise::luau::is_virtual_key_down_foreground(256));
+
+    // 2. Path traversal & reserved device name protection.
+    TempDir dir("unit-storage");
+    CHECK(!dir.path.empty());
+
+    const auto good = vise::luau::resolve_storage_path(dir.path, "super_powers");
+    CHECK(good.has_value());
+    CHECK(good->filename() == "super_powers.json");
+    CHECK(good->parent_path().filename() == ".data");
+
+    const auto good_dot = vise::luau::resolve_storage_path(dir.path, "mod.v2-beta");
+    CHECK(good_dot.has_value());
+
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, ".").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "..").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "../escape").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "..\\escape").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "sub/file").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "sub\\file").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "C:drive").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, ".hidden").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "trailing.").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "a..b").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "CON").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "nul").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "COM1").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "lpt9").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, "con.extra").has_value());
+    CHECK(!vise::luau::resolve_storage_path(dir.path, std::string(65, 'a')).has_value());
+    CHECK(!vise::luau::resolve_storage_path(std::filesystem::path("relative/dir"), "ok").has_value());
+
+    // 3. JSON roundtrip + edge cases.
+    vise::luau::DataObject root;
+    root["flag"] = vise::luau::DataValue(true);
+    root["count"] = vise::luau::DataValue(42.0);
+    root["pi"] = vise::luau::DataValue(3.14159);
+    root["text"] = vise::luau::DataValue(std::string("line1\n\"quoted\"\\tab\t"));
+    root["list"] = vise::luau::DataValue(vise::luau::DataArray{
+        vise::luau::DataValue(1.0),
+        vise::luau::DataValue(false),
+        vise::luau::DataValue(std::string("three")),
+    });
+    vise::luau::DataObject nested;
+    nested["x"] = vise::luau::DataValue(-12.5);
+    root["nested"] = vise::luau::DataValue(std::move(nested));
+
+    std::string serialized;
+    CHECK(vise::luau::serialize_json(vise::luau::DataValue(root), serialized));
+    vise::luau::DataValue parsed;
+    CHECK(vise::luau::parse_json(serialized, parsed));
+    CHECK(parsed.is_object());
+    CHECK(std::get<vise::luau::DataObject>(parsed.value) == root);
+
+    // Malformed & oversized JSON rejection.
+    vise::luau::DataValue bad;
+    CHECK(!vise::luau::parse_json("", bad));
+    CHECK(!vise::luau::parse_json("{unquoted:1}", bad));
+    CHECK(!vise::luau::parse_json("[1,2,]", bad));
+    CHECK(!vise::luau::parse_json("{\"a\":1} trailing", bad));
+
+    // UTF-16 surrogate pair unescaping.
+    vise::luau::DataValue emoji;
+    CHECK(vise::luau::parse_json("\"\\uD83D\\uDE00\"", emoji));
+    CHECK(emoji.is_string() && std::get<std::string>(emoji.value) == "\xF0\x9F\x98\x80");
+
+    // 4. ScriptStorage atomic persistence & cap enforcement.
+    {
+        vise::luau::ScriptStorage store(*good);
+        CHECK(store.load());
+        CHECK(store.set("greeting", vise::luau::DataValue(std::string("hello"))));
+        CHECK(store.set("score", vise::luau::DataValue(99.5)));
+        CHECK(store.keys().size() == 2u);
+
+        // Oversized payload rejected without losing existing entries.
+        vise::luau::DataObject big_obj;
+        for (int i = 0; i < 6; ++i) {
+            big_obj["k" + std::to_string(i)] =
+                vise::luau::DataValue(std::string(14000, 'x'));
+        }
+        CHECK(!store.set("too_big", vise::luau::DataValue(std::move(big_obj))));
+        CHECK(store.get("greeting") != nullptr);
+    }
+
+    // Reload from disk in fresh instance.
+    {
+        vise::luau::ScriptStorage reloaded(*good);
+        CHECK(reloaded.load());
+        const auto* g = reloaded.get("greeting");
+        const auto* s = reloaded.get("score");
+        CHECK(g && g->is_string() && std::get<std::string>(g->value) == "hello");
+        CHECK(s && s->is_number() && std::get<double>(s->value) == 99.5);
+        CHECK(reloaded.remove("score"));
+        CHECK(!reloaded.remove("score"));
+        CHECK(reloaded.keys().size() == 1u);
+        CHECK(reloaded.clear());
+        CHECK(reloaded.keys().empty());
+    }
+
+    // Corrupt file recovery on load.
+    {
+        std::ofstream corrupt(*good, std::ios::binary | std::ios::trunc);
+        corrupt << "{corrupt json!!!";
+        corrupt.close();
+        vise::luau::ScriptStorage store(*good);
+        CHECK(!store.load());
+        CHECK(store.keys().empty());
+    }
+
+    return true;
+}
+
+bool events_pubsub_and_hot_reload()
+{
+    TempDir dir("events-watch");
+    CHECK(!dir.path.empty());
+
+    // Script a: subscribes to "ping" and logs payload; also tests off().
+    CHECK(dir.write("a.luau", R"(
+        local count = 0
+        local temp_tok = vise.events.on("temp", function()
+            vise.log("temp should not fire")
+        end)
+        assert(type(temp_tok) == "number" and temp_tok >= 1)
+        assert(vise.events.off(temp_tok) == true)
+        assert(vise.events.off(temp_tok) == false)
+
+        vise.events.on("ping", function(p)
+            count += 1
+            vise.log("a_v1:" .. tostring(count) .. ":" .. p.msg .. ":" .. tostring(p.nums[2]))
+        end)
+    )"));
+
+    // Script b: emits "ping" and "temp" on each tick.
+    CHECK(dir.write("b.luau", R"(
+        local seq = 0
+        vise.on_tick(function()
+            seq += 1
+            local t = vise.events.emit("temp", "ignored")
+            assert(t == 0)
+            local n = vise.events.emit("ping", { msg = "hi" .. tostring(seq), nums = { 10, 20, 30 } })
+            vise.log("b_emitted:" .. tostring(n))
+        end)
+    )"));
+
+    Host host;
+    CHECK(host.start());
+    CHECK(host.watch(dir.path) == VISE_OK);
+
+    // Two polls at 0.25s to confirm initial directory snapshot.
+    CHECK(host.core.dispatch(0.0) == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+          host.logs.event_failures == 0);
+    CHECK(host.logs.infos.size() == 2u);
+    CHECK(host.logs.infos[0] == "a_v1:1:hi1:20");
+    CHECK(host.logs.infos[1] == "b_emitted:1");
+
+    // Hot-reload a.luau -> old listener MUST be auto-cleaned, only v2 runs!
+    CHECK(dir.write("a.luau", R"(
+        vise.events.on("ping", function(p)
+            vise.log("a_v2:" .. p.msg)
+        end)
+    )"));
+    CHECK(host.core.dispatch(0.25) == VISE_OK); // Observe change
+    CHECK(host.core.dispatch(0.25) == VISE_OK); // Confirm & reload + tick
+    CHECK(host.logs.reload_failures == 0 && host.logs.event_failures == 0);
+    // Find the last two info lines from the reloaded tick:
+    CHECK(host.logs.infos.size() >= 2u);
+    CHECK(host.logs.infos[host.logs.infos.size() - 2] == "a_v2:hi3");
+    CHECK(host.logs.infos.back() == "b_emitted:1");
+
+    // Rejected reload of a.luau: subscribes & emits before failing -> must NOT leak listener!
+    CHECK(dir.write("a.luau", R"(
+        vise.events.on("ping", function()
+            vise.log("LEAKED_CANDIDATE")
+        end)
+        vise.events.emit("ping", { msg = "bad", nums = { 1, 2 } })
+        local boom
+        boom()
+    )"));
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.reload_failures == 1u);
+    for (const auto& line : host.logs.infos) {
+        CHECK(line != "LEAKED_CANDIDATE");
+    }
+    CHECK(host.logs.infos[host.logs.infos.size() - 2] == "a_v2:hi5");
+    CHECK(host.logs.infos.back() == "b_emitted:1");
+
+    // Delete a.luau -> subscription MUST be cleaned up automatically on unload!
+    CHECK(std::filesystem::remove(dir.path / "a.luau"));
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.core.dispatch(0.25) == VISE_OK);
+    CHECK(host.logs.last_info() == "b_emitted:0");
+    host.plugin.stop();
+
+    // Error containment + recursion depth cap (queue-source host).
+    Host host2;
+    CHECK(host2.start());
+    CHECK(host2.queue(R"(
+        local ok_ro = pcall(function() vise.events.emit = nil end)
+        assert(not ok_ro)
+
+        local peer_ran = false
+        vise.events.on("boom", function()
+            error("listener failed")
+        end)
+        vise.events.on("boom", function(v)
+            peer_ran = (v == "still_here")
+        end)
+
+        local depth_hit = false
+        vise.events.on("loop", function(n)
+            local ok, err = pcall(vise.events.emit, "loop", n + 1)
+            if not ok and string.find(tostring(err), "recursion", 1, true) ~= nil then
+                depth_hit = true
+            end
+        end)
+
+        vise.on_tick(function()
+            local delivered = vise.events.emit("boom", "still_here")
+            assert(delivered == 2)
+            assert(peer_ran == true)
+            vise.events.emit("loop", 0)
+            assert(depth_hit == true)
+            vise.log("events_guard_ok")
+        end)
+    )") == VISE_OK);
+    CHECK(host2.core.dispatch(0.016) == VISE_OK);
+    CHECK(host2.logs.reload_failures == 0 && host2.logs.tick_failures == 0);
+    CHECK(host2.logs.event_failures == 1u);
+    CHECK(host2.logs.last_info() == "events_guard_ok");
+    return true;
+}
+
+bool storage_persistence_and_isolation()
+{
+    TempDir dir("storage-watch");
+    CHECK(!dir.path.empty());
+
+    CHECK(dir.write("alpha.luau", R"(
+        local ok_ro = pcall(function() vise.storage.set = nil end)
+        assert(not ok_ro)
+        local ok_bad_k = pcall(vise.storage.get, "")
+        local ok_bad_v = pcall(vise.storage.set, "fn", function() end)
+        local ok_nan = pcall(vise.storage.set, "nan", 0 / 0)
+        assert(not ok_bad_k and not ok_bad_v and not ok_nan)
+
+        assert(vise.storage.set("flag", true) == true)
+        assert(vise.storage.set("num", 123.5) == true)
+        assert(vise.storage.set("str", "Vice City") == true)
+        assert(vise.storage.set("arr", { 1, 2, 3 }) == true)
+        assert(vise.storage.set("obj", { name = "Home", x = 10.5, y = -20.25 }) == true)
+        assert(vise.storage.set("ephemeral", "bye") == true)
+        assert(vise.storage.remove("ephemeral") == true)
+        assert(vise.storage.remove("ephemeral") == false)
+
+        -- Cap check: > 64 KiB must fail cleanly without losing saved keys.
+        local big = {}
+        for i = 1, 6 do
+            big["k" .. tostring(i)] = string.rep("z", 14000)
+        end
+        assert(vise.storage.set("oversized", big) == false)
+
+        local ks = vise.storage.keys()
+        assert(#ks == 5)
+        vise.log("alpha_saved")
+    )"));
+
+    CHECK(dir.write("beta.luau", R"(
+        -- Must be isolated from alpha.luau!
+        assert(vise.storage.get("str") == nil)
+        assert(vise.storage.set("str", "Beta Only") == true)
+        vise.log("beta_saved")
+    )"));
+
+    // Session 1: write to disk.
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.infos.size() == 2u);
+        host.plugin.stop();
+    }
+
+    // Verify JSON files exist in <scripts_dir>/.data/ and no stray .tmp files exist.
+    const auto data_dir = dir.path / ".data";
+    CHECK(std::filesystem::is_regular_file(data_dir / "alpha.json"));
+    CHECK(std::filesystem::is_regular_file(data_dir / "beta.json"));
+    for (const auto& entry : std::filesystem::directory_iterator(data_dir)) {
+        const auto fname = entry.path().filename().string();
+        CHECK(fname.find(".tmp.") == std::string::npos);
+    }
+
+    // Session 2: brand new plugin instance reads persisted data from disk!
+    CHECK(dir.write("alpha.luau", R"(
+        assert(vise.storage.get("flag") == true)
+        assert(vise.storage.get("num") == 123.5)
+        assert(vise.storage.get("str") == "Vice City")
+        local arr = vise.storage.get("arr")
+        assert(type(arr) == "table" and #arr == 3 and arr[3] == 3)
+        local obj = vise.storage.get("obj")
+        assert(type(obj) == "table" and obj.name == "Home" and obj.x == 10.5 and obj.y == -20.25)
+        assert(vise.storage.get("ephemeral") == nil)
+        assert(vise.storage.get("oversized") == nil)
+        assert(vise.storage.clear() == true)
+        assert(#vise.storage.keys() == 0)
+        vise.log("alpha_reloaded_and_cleared")
+    )"));
+    CHECK(dir.write("beta.luau", R"(
+        assert(vise.storage.get("str") == "Beta Only")
+        vise.log("beta_reloaded")
+    )"));
+
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.infos.size() == 2u);
+        CHECK(host.logs.infos[0] == "alpha_reloaded_and_cleared");
+        CHECK(host.logs.infos[1] == "beta_reloaded");
+        host.plugin.stop();
+    }
+
+    return true;
+}
+
+bool input_offline_and_invalid_keys()
+{
+    Host host;
+    CHECK(host.start());
+    CHECK(host.queue(R"(
+        local ok_ro = pcall(function() vise.input.is_down = nil end)
+        assert(not ok_ro)
+
+        -- Friendly names & numeric VKs return boolean (false when offline/not foreground).
+        for _, key in ipairs({ "F7", "f7", "W", "w", "SPACE", "SHIFT", "NUMPAD5", "CTRL", "ENTER", 0x76, 0x20 }) do
+            assert(type(vise.input.is_down(key)) == "boolean")
+            assert(type(vise.input.just_pressed(key)) == "boolean")
+        end
+
+        -- Invalid key names & out-of-range numbers safely return false.
+        for _, bad in ipairs({ "", "NO_SUCH_KEY", "F0", "F99", -1, 256, 1.5, 0 / 0 }) do
+            assert(vise.input.is_down(bad) == false)
+            assert(vise.input.just_pressed(bad) == false)
+        end
+
+        -- Wrong types raise pcall-catchable errors.
+        local ok1 = pcall(vise.input.is_down, nil)
+        local ok2 = pcall(vise.input.just_pressed, {})
+        assert(not ok1 and not ok2)
+
+        vise.on_tick(function()
+            assert(vise.input.is_down("INVALID") == false)
+            assert(vise.input.just_pressed("INVALID") == false)
+            assert(type(vise.input.just_pressed("F2")) == "boolean")
+            assert(type(vise.input.just_pressed("NUMPAD5")) == "boolean")
+            vise.log("input_ok")
+        end)
+    )") == VISE_OK);
+
+    CHECK(host.core.dispatch(0.016) == VISE_OK);
+    CHECK(host.core.dispatch(0.016) == VISE_OK);
+    CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+    CHECK(host.logs.last_info() == "input_ok");
+    return true;
+}
+
+struct MockShowcaseState {
+    static constexpr uint64_t ped_lo = 0x1020304050607080ULL;
+    static constexpr uint64_t ped_hi = 0x90A0B0C0D0E0F001ULL;
+    bool set_vel_called = false;
+    bool teleport_called = false;
+    bool heading_called = false;
+    float vel_x = 0.0f;
+    float vel_y = 0.0f;
+    float vel_z = 0.0f;
+    float tp_x = 0.0f;
+    float tp_y = 0.0f;
+    float tp_z = 0.0f;
+    float tp_heading = 0.0f;
+};
+
+vise_status_t mock_ped_id(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(MockShowcaseState::ped_lo, 0u);
+    ctx.set_return_u64(MockShowcaseState::ped_hi, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_return_true(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(1u, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_return_false(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(0u, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_noop(void*, vise::core::NativeCallContext&) noexcept
+{
+    return VISE_OK;
+}
+
+vise_status_t mock_null_handle(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(0u, 0u);
+    ctx.set_return_u64(0u, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_coords(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    const uint32_t bx = std::bit_cast<uint32_t>(100.0f);
+    const uint32_t by = std::bit_cast<uint32_t>(200.0f);
+    const uint32_t bz = std::bit_cast<uint32_t>(25.0f);
+    ctx.set_return_u64(static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u), 0u);
+    ctx.set_return_u64(static_cast<uint64_t>(bz), 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_cam_rot_rad(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    // 0 pitch, 0 roll, 0 rad yaw (+Y north).
+    ctx.set_return_u64(0u, 0u);
+    ctx.set_return_u64(0u, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_heading_rad(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_f32(1.5707963f, 0u); // pi/2 radians = 90 degrees
+    return VISE_OK;
+}
+
+vise_status_t mock_speed(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_f32(10.0f, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_clock_hour(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_i32(18, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_clock_min(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_i32(45, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_set_velocity(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = *static_cast<MockShowcaseState*>(user);
+    const uint64_t lo = ctx.arg_u64(2u);
+    const uint64_t hi = ctx.arg_u64(3u);
+    st.vel_x = std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu));
+    st.vel_y = std::bit_cast<float>(static_cast<uint32_t>(lo >> 32u));
+    st.vel_z = std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu));
+    st.set_vel_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_coords_no_off(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = *static_cast<MockShowcaseState*>(user);
+    const uint64_t lo = ctx.arg_u64(2u);
+    const uint64_t hi = ctx.arg_u64(3u);
+    st.tp_x = std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu));
+    st.tp_y = std::bit_cast<float>(static_cast<uint32_t>(lo >> 32u));
+    st.tp_z = std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu));
+    st.teleport_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_heading(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = *static_cast<MockShowcaseState*>(user);
+    st.tp_heading = ctx.arg_f32(2u);
+    st.heading_called = true;
+    return VISE_OK;
+}
+
+struct SimpleUiBridge {
+    std::string click_label;
+    std::vector<std::string> texts;
+    std::vector<std::string> hud_texts;
+
+    vise_luau_ui_bridge_v1 table() noexcept
+    {
+        vise_luau_ui_bridge_v1 b{};
+        b.size = sizeof(b);
+        b.ctx = this;
+        b.begin_window = [](void*, const char*, float, float, float, float, uint32_t) -> int {
+            return 1;
+        };
+        b.end_window = [](void*) {};
+        b.text = [](void* ctx, const char* s) {
+            static_cast<SimpleUiBridge*>(ctx)->texts.emplace_back(s ? s : "");
+        };
+        b.button = [](void* ctx, const char* label) -> int {
+            auto& self = *static_cast<SimpleUiBridge*>(ctx);
+            return (!self.click_label.empty() && label && self.click_label == label) ? 1 : 0;
+        };
+        b.checkbox = [](void*, const char*, int*) -> int { return 0; };
+        b.slider_float = [](void*, const char*, float*, float, float) -> int { return 0; };
+        b.slider_int = [](void*, const char*, int*, int, int) -> int { return 0; };
+        b.separator = [](void*) {};
+        b.same_line = [](void*) {};
+        b.push_color = [](void*, uint32_t, float, float, float, float) {};
+        b.pop_color = [](void*, int) {};
+        b.draw_rect = [](void*, float, float, float, float, float, float, float, float, float) {};
+        b.draw_text = [](void* ctx, float, float, const char* s, float, float, float, float) {
+            static_cast<SimpleUiBridge*>(ctx)->hud_texts.emplace_back(s ? s : "");
+        };
+        b.draw_line = [](void*, float, float, float, float, float, float, float, float, float) {};
+        return b;
+    }
+};
+
+bool showcases_smoke()
+{
+    std::string super_src;
+    std::string hud_src;
+    const auto examples_dir = std::filesystem::path(luau_examples_dir);
+    CHECK(read_file_text(examples_dir / "super_powers.luau", super_src));
+    CHECK(read_file_text(examples_dir / "session_logger_hud.luau", hud_src));
+
+    TempDir dir("showcases");
+    CHECK(!dir.path.empty());
+    CHECK(dir.write("super_powers.luau", super_src));
+    CHECK(dir.write("session_logger_hud.luau", hud_src));
+
+    // Part A: offline mode (no natives).
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.event_failures == 0);
+        host.plugin.stop();
+    }
+
+    // Part B: with mock NativeRegistry + UI bridge + cross-script events + disk persistence.
+    {
+        MockShowcaseState st{};
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x6471F11FF69D8A77ULL, mock_ped_id, &st, "PLAYER::PLAYER_PED_ID") == VISE_OK);
+        CHECK(reg.register_native(0xE5D157829F6B52FEULL, mock_null_handle, &st, "PED::GET_VEHICLE_PED_IS_USING") == VISE_OK);
+        CHECK(reg.register_native(0xD1F0E9882BD42914ULL, mock_return_true, &st, "ENTITY::DOES_ENTITY_EXIST") == VISE_OK);
+        CHECK(reg.register_native(0x6C660BB25792A0F9ULL, mock_coords, &st, "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
+        CHECK(reg.register_native(0x91D0AAF83DCF226AULL, mock_heading_rad, &st, "ENTITY::GET_ENTITY_HEADING") == VISE_OK);
+        CHECK(reg.register_native(0x5ACC207E04945AEFULL, mock_speed, &st, "ENTITY::GET_ENTITY_SPEED") == VISE_OK);
+        CHECK(reg.register_native(0x53E25C7ADC65CCAEULL, mock_set_coords_no_off, &st, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET") == VISE_OK);
+        CHECK(reg.register_native(0xBA3B9AE430D463F9ULL, mock_set_heading, &st, "ENTITY::SET_ENTITY_HEADING") == VISE_OK);
+        CHECK(reg.register_native(0x9D5FCC36F5C8DF0EULL, mock_noop, &st, "STREAMING::REQUEST_COLLISION_AT_COORD") == VISE_OK);
+        CHECK(reg.register_native(0x3D4E6E6637D30DF7ULL, mock_clock_hour, &st, "CLOCK::GET_CLOCK_HOURS") == VISE_OK);
+        CHECK(reg.register_native(0x47DC2440B1E9DDCEULL, mock_clock_min, &st, "CLOCK::GET_CLOCK_MINUTES") == VISE_OK);
+        CHECK(reg.register_native(0x4C80A64DFE011982ULL, mock_return_true, &st, "PED::IS_PED_ON_FOOT") == VISE_OK);
+        CHECK(reg.register_native(0x3BD903475A3C78C9ULL, mock_noop, &st, "ENTITY::SET_ENTITY_INVINCIBLE") == VISE_OK);
+        CHECK(reg.register_native(0xA95AB1D54ED7C88FULL, mock_noop, &st, "PED::SET_PED_CAN_RAGDOLL") == VISE_OK);
+        CHECK(reg.register_native(0x5AF5C62EF7A407F0ULL, mock_noop, &st, "PED::SET_PED_MOVE_RATE_OVERRIDE") == VISE_OK);
+        CHECK(reg.register_native(0xB68DFF497791C813ULL, mock_return_false, &st, "ENTITY::IS_ENTITY_IN_AIR") == VISE_OK);
+        CHECK(reg.register_native(0xFF5F4068312543A6ULL, mock_return_false, &st, "PED::IS_PED_JUMPING") == VISE_OK);
+        CHECK(reg.register_native(0x0E3B205C046D5EFDULL, mock_return_false, &st, "PED::IS_PED_FALLING") == VISE_OK);
+        CHECK(reg.register_native(0x0667F0282335E6E2ULL, mock_return_false, &st, "PED::IS_PED_PERFORMING_MELEE_ACTION") == VISE_OK);
+        CHECK(reg.register_native(0xA7D6A859FDAD2D4AULL, mock_cam_rot_rad, &st, "CAMERA::GET_GAMEPLAY_CAM_ROT") == VISE_OK);
+        CHECK(reg.register_native(0x91692E90E3664484ULL, mock_set_velocity, &st, "ENTITY::SET_ENTITY_VELOCITY") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        SimpleUiBridge ui;
+        const auto bridge = ui.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+        CHECK(host.watch(dir.path) == VISE_OK);
+
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+
+        // Click "Dash Now (NUMPAD5)" in super_powers menu -> next tick dashes & emits telemetry!
+        ui.click_label = "Dash Now (NUMPAD5)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(st.set_vel_called);
+        CHECK(std::fabs(st.vel_y - 36.0f) < 0.01f); // Radians yaw=0 -> +Y north!
+
+        // Click "Save Current Spot (NUMPAD0)" in session_logger_hud menu -> persists warp spot!
+        ui.click_label = "Save Current Spot (NUMPAD0)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "super_powers.json"));
+        CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "session_logger_hud.json"));
+
+        // Verify session_logger_hud HUD received the cross-script dash event from super_powers!
+        ui.click_label.clear();
+        ui.hud_texts.clear();
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        bool saw_dash_event = false;
+        bool saw_heading_90 = false;
+        for (const auto& line : ui.hud_texts) {
+            if (line.find("super_powers.dash") != std::string::npos)
+                saw_dash_event = true;
+            if (line.find("90") != std::string::npos)
+                saw_heading_90 = true;
+        }
+        CHECK(saw_dash_event);
+        CHECK(saw_heading_90);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.ui_failures == 0 && host.logs.event_failures == 0);
+
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const std::string_view scenario = argc == 2 ? argv[1] : "";
+    if (scenario == "unit")
+        return unit_storage_and_input() ? 0 : 1;
+    if (scenario == "events")
+        return events_pubsub_and_hot_reload() ? 0 : 1;
+    if (scenario == "storage")
+        return storage_persistence_and_isolation() ? 0 : 1;
+    if (scenario == "input")
+        return input_offline_and_invalid_keys() ? 0 : 1;
+    if (scenario == "showcases")
+        return showcases_smoke() ? 0 : 1;
+    std::fputs("Expected unit, events, storage, input, or showcases\n", stderr);
+    return 2;
+}

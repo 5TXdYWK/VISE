@@ -35,7 +35,12 @@ foreach(_luau_target IN ITEMS Luau.Common Luau.Ast Luau.Bytecode Luau.Compiler L
     endif()
 endforeach()
 
-add_library(vise_luau_plugin SHARED src/plugin.cpp src/directory_watch.cpp)
+add_library(vise_luau_plugin SHARED
+    src/plugin.cpp
+    src/directory_watch.cpp
+    src/storage.cpp
+    src/input_keys.cpp
+)
 target_compile_features(vise_luau_plugin PRIVATE cxx_std_20)
 target_link_libraries(vise_luau_plugin PRIVATE vise_luau_host_api Luau.Compiler Luau.VM)
 if(WIN32)
@@ -62,6 +67,52 @@ if(MSVC)
     target_compile_options(vise_luau_plugin PRIVATE /W4 /permissive- /utf-8)
 else()
     target_compile_options(vise_luau_plugin PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(VISE_BUILD_LUAU_TESTS AND BUILD_TESTING AND TARGET vise_offline_core)
+    set(_luau_eco_header [=[
+#pragma once
+constexpr auto luau_plugin_path = u8R"vise($<TARGET_FILE:vise_luau_plugin>)vise";
+constexpr auto luau_test_temp_base = u8R"vise(@CMAKE_CURRENT_BINARY_DIR@/test-tmp/$<CONFIG>)vise";
+constexpr auto luau_examples_dir = u8R"vise(@PROJECT_SOURCE_DIR@/scripts/examples)vise";
+]=])
+    string(CONFIGURE "${_luau_eco_header}" _luau_eco_header @ONLY)
+    file(GENERATE
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/luau_ecosystem_config.hpp"
+        CONTENT "${_luau_eco_header}"
+    )
+
+    add_executable(vise_luau_ecosystem_tests
+        tests/luau_ecosystem_tests.cpp
+        src/storage.cpp
+        src/input_keys.cpp
+    )
+    target_compile_features(vise_luau_ecosystem_tests PRIVATE cxx_std_20)
+    target_include_directories(vise_luau_ecosystem_tests PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+    )
+    target_link_libraries(vise_luau_ecosystem_tests PRIVATE
+        vise::offline_core
+        vise_luau_host_api
+        ${CMAKE_DL_LIBS}
+    )
+    if(NOT WIN32)
+        target_link_libraries(vise_luau_ecosystem_tests PRIVATE Threads::Threads)
+    endif()
+    add_dependencies(vise_luau_ecosystem_tests vise_luau_plugin)
+    if(MSVC)
+        target_compile_options(vise_luau_ecosystem_tests PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(vise_luau_ecosystem_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+
+    foreach(_eco_scenario IN ITEMS unit events storage input showcases)
+        add_test(
+            NAME vise.offline.luau_ecosystem_${_eco_scenario}
+            COMMAND vise_luau_ecosystem_tests ${_eco_scenario}
+        )
+        set_tests_properties(vise.offline.luau_ecosystem_${_eco_scenario} PROPERTIES TIMEOUT 15)
+    endforeach()
 endif()
 
 if(VISE_BUILD_LUAU_PLUGIN)
