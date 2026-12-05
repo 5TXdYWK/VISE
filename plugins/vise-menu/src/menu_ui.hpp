@@ -20,12 +20,28 @@ enum class ThemeId : int {
     Count       = 5,
 };
 
+enum class MenuSoundEvent {
+    Open,
+    Close,
+    Navigate,
+    Select,
+    Back,
+    ToggleOn,
+    ToggleOff,
+    SliderStep,
+    Favorite,
+};
+
 struct MenuSettings {
     int theme = static_cast<int>(ThemeId::ClassicBlue);
     float pos_x = 0.024f;
     float pos_y = 0.036f;
     float width = 0.225f; // Classic GTAVMenuBase 22.5% screen width
     int toggle_vk = 0x73; // VK_F4 (also VK_INSERT accepted as secondary)
+    bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
+    bool gamepad_enabled = true;     // Xbox XInput gamepad navigation
+    int gamepad_combo = 0;           // 0 = RB + D-Pad Left, 1 = RB + A, 2 = LB + D-Pad Left
+    bool sound_haptics = true;       // Subtle UI sound cues + gamepad haptics
 };
 
 enum class RowKind {
@@ -44,6 +60,7 @@ struct MenuRow {
     std::string description;
     std::string target_menu;
     std::string right_text;
+    bool starred = false;
 
     bool bool_val = false;
     int int_val = 0;
@@ -61,6 +78,7 @@ struct MenuRow {
     int choice_index = 0;
 
     std::function<void()> on_activate;
+    std::function<void()> on_secondary;
     std::function<void(bool)> on_toggle;
     std::function<void(int)> on_int;
     std::function<void(float)> on_float;
@@ -86,6 +104,7 @@ struct HudState {
     int wanted_level = 0;
     bool noclip_active = false;
     bool natives_ready = false;
+    float fps = 0.0f;
 };
 
 // Pure GTAVMenuBase-inspired menu state & ImDrawList canvas renderer.
@@ -103,26 +122,30 @@ public:
     void toggle_open() noexcept { set_open(!open_); }
 
     void push_toast(std::string message, double duration_sec = 2.6);
+    void set_feedback_callback(std::function<void(MenuSoundEvent)> cb);
 
-    // Navigation input actions (driven by Arrow keys or Numpad 8/2/4/6/5/0).
+    // Navigation input actions (driven by Keyboard or Xbox XInput Gamepad).
     void nav_up();
     void nav_down();
     void nav_left();
     void nav_right();
     void nav_select();
     void nav_back();
+    void nav_secondary();
 
     // Rebuilds the current page rows from the trainer builder before drawing.
     void set_page_builder(std::function<MenuPage(const std::string& menu_id)> builder);
     void reset_to_root();
 
-    // Renders the menu + toast + optional speedometer directly onto ImDrawList.
+    // Renders the menu + toast + optional speedometer + optional telemetry HUD onto ImDrawList.
     void render(ImDrawList* dl, float screen_w, float screen_h,
                 ImFont* title_font, ImFont* body_font, ImFont* bold_font,
                 const HudState& hud, float dt_sec);
 
     [[nodiscard]] const std::string& current_menu_id() const noexcept { return current_menu_id_; }
     [[nodiscard]] int selected_index() const noexcept { return selected_index_; }
+    [[nodiscard]] std::string breadcrumb_text() const;
+    [[nodiscard]] float current_fps() const noexcept { return smoothed_fps_; }
 
 private:
     void ensure_page_loaded();
@@ -130,17 +153,22 @@ private:
     void clamp_selection();
     void enter_submenu(const std::string& target_id);
     void step_row_horizontal(int delta);
+    void emit_feedback(MenuSoundEvent ev) noexcept;
 
     MenuSettings settings_{};
     bool open_ = false;
     std::string current_menu_id_ = "main";
     std::vector<std::string> nav_stack_;
+    std::vector<std::string> nav_titles_;
     std::unordered_map<std::string, int> last_selected_;
     int selected_index_ = 0;
     int scroll_offset_ = 0;
     float smooth_sel_y_ = -1.0f;
+    float smooth_scroll_frac_ = -1.0f;
+    float smoothed_fps_ = 0.0f;
 
     std::function<MenuPage(const std::string&)> page_builder_;
+    std::function<void(MenuSoundEvent)> feedback_cb_;
     MenuPage active_page_{};
 
     std::string toast_text_;

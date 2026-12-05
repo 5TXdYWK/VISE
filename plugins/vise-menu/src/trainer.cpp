@@ -671,6 +671,62 @@ bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_
     return false;
 }
 
+[[nodiscard]] const VehicleEntry* find_catalog_vehicle_by_model(std::string_view model) noexcept {
+    const std::string key = detail::to_lower_trimmed(model);
+    for (const auto& entry : kVehicleCatalog) {
+        if (key == entry.model) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+[[nodiscard]] const VehicleEntry* find_catalog_vehicle_by_hash(uint64_t hash) noexcept {
+    if (hash == 0u) {
+        return nullptr;
+    }
+    for (const auto& entry : kVehicleCatalog) {
+        if (natives::model_hash64(entry.model) == hash) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+[[nodiscard]] std::vector<VehiclePreset> built_in_vehicle_presets() {
+    return {
+        {"Tempesta Track Spec",   "tempesta",   "Pegassi Tempesta", false, true, true,  1.50f, 3, true},
+        {"Insurgent Armored Spec","insurgent2", "HVY Insurgent",    true,  true, false, 1.25f, 2, true},
+        {"Hydra Air Superiority", "hydra",      "Mammoth Hydra",    true,  true, false, 1.50f, 0, true},
+    };
+}
+
+[[nodiscard]] std::string describe_vehicle_preset(const VehiclePreset& pr) {
+    std::string out = pr.display_name + " [";
+    bool first = true;
+    auto add_tag = [&](const std::string& tag) {
+        if (!first) out += ", ";
+        out += tag;
+        first = false;
+    };
+    if (pr.god_mode)          add_tag("God");
+    if (pr.bulletproof_tyres) add_tag("BP Tyres");
+    if (pr.nitrous)           add_tag("Nitrous");
+    if (pr.top_speed_mult > 1.01f) {
+        char buf[24]{};
+        std::snprintf(buf, sizeof(buf), "%.2fx Top", static_cast<double>(pr.top_speed_mult));
+        add_tag(buf);
+    }
+    if (pr.lights_mode == 3)  add_tag("High Beams");
+    if (first)                add_tag("Stock");
+    out += "]";
+    return out;
+}
+
+[[nodiscard]] bool json_find_bool(const std::string& json, std::string_view key, bool& out) {
+    return detail::find_json_bool(json, key, out);
+}
+
 [[nodiscard]] MenuSettings sanitize_settings(MenuSettings s) noexcept {
     const MenuSettings defaults{};
     s.theme = std::clamp(s.theme, 0, static_cast<int>(ThemeId::Count) - 1);
@@ -681,6 +737,7 @@ bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_
     if (!valid_vk) {
         s.toggle_vk = VK_F4;
     }
+    s.gamepad_combo = std::clamp(s.gamepad_combo, 0, static_cast<int>(GamepadCombo::Count) - 1);
     return s;
 }
 
@@ -790,6 +847,7 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     uptime_seconds_ = 0.0;
     reset_runtime_ext(this);
     load_saved_locations();
+    load_favorites();
 }
 
 void Trainer::detach_host() {
@@ -1916,7 +1974,8 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
     }
 }
 
-void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::string& display_name) {
+void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::string& display_name,
+                                  std::optional<VehiclePreset> preset) {
     if (!inv_.ready()) {
         notify("Natives unavailable");
         return;
@@ -1965,6 +2024,7 @@ void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::stri
         anchor_pos.y + std::cos(hdg_rad) * dist,
         anchor_pos.z + 1.0f,
     };
+    pending_spawn_.preset_to_apply = std::move(preset);
 
     inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
     inv_.call<void>(natives::hash::REQUEST_ADDITIONAL_COLLISION, pending_spawn_.spawn_pos);
@@ -2075,6 +2135,36 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
         if (spawn_god) {
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, found, true);
             inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, found, false);
+        }
+        if (pending_spawn_.preset_to_apply.has_value()) {
+            const VehiclePreset pr = sanitize_vehicle_preset(*pending_spawn_.preset_to_apply);
+            if (pr.god_mode) {
+                inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, found, true);
+            }
+            if (pr.bulletproof_tyres) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, found, false);
+            }
+            if (pr.clean) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, found, 0.0f);
+            }
+            if (pr.lights_mode != 0) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, found, static_cast<int32_t>(pr.lights_mode));
+            }
+            if (pr.top_speed_mult > 1.01f) {
+                inv_.call<void>(natives::hash::MODIFY_VEHICLE_TOP_SPEED, found, pr.top_speed_mult);
+            }
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.infinite_nitrous = pr.nitrous;
+                vehicle_.top_speed_mult = pr.top_speed_mult;
+                vehicle_.lights_mode = pr.lights_mode;
+                vehicle_.god_mode = pr.god_mode || vehicle_.god_mode;
+                vehicle_.bulletproof_tyres = pr.bulletproof_tyres || vehicle_.bulletproof_tyres;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            last_spawned_model_ = pending_spawn_.model_name;
         }
         if (spawn_inside) {
             const auto cur_veh = get_player_vehicle(ped);
@@ -2600,6 +2690,10 @@ std::filesystem::path Trainer::locations_path() {
     return config_dir() / L"locations.json";
 }
 
+std::filesystem::path Trainer::favorites_path() {
+    return config_dir() / L"favorites.json";
+}
+
 std::filesystem::path Trainer::crash_guard_path() {
     return config_dir() / L"config.applying";
 }
@@ -2646,11 +2740,16 @@ MenuSettings Trainer::load_settings() {
     std::string text;
     if (read_bounded_text_file(path, text)) {
         double val = 0.0;
-        if (json_find_number(text, "theme", val))     loaded.theme = static_cast<int>(val);
-        if (json_find_number(text, "pos_x", val))     loaded.pos_x = static_cast<float>(val);
-        if (json_find_number(text, "pos_y", val))     loaded.pos_y = static_cast<float>(val);
-        if (json_find_number(text, "width", val))     loaded.width = static_cast<float>(val);
-        if (json_find_number(text, "toggle_vk", val)) loaded.toggle_vk = static_cast<int>(val);
+        bool bval = false;
+        if (json_find_number(text, "theme", val))            loaded.theme = static_cast<int>(val);
+        if (json_find_number(text, "pos_x", val))            loaded.pos_x = static_cast<float>(val);
+        if (json_find_number(text, "pos_y", val))            loaded.pos_y = static_cast<float>(val);
+        if (json_find_number(text, "width", val))            loaded.width = static_cast<float>(val);
+        if (json_find_number(text, "toggle_vk", val))        loaded.toggle_vk = static_cast<int>(val);
+        if (json_find_bool(text, "show_telemetry_hud", bval)) loaded.show_telemetry_hud = bval;
+        if (json_find_bool(text, "gamepad_enabled", bval))   loaded.gamepad_enabled = bval;
+        if (json_find_number(text, "gamepad_combo", val))    loaded.gamepad_combo = static_cast<int>(val);
+        if (json_find_bool(text, "sound_haptics", bval))     loaded.sound_haptics = bval;
     }
 
     loaded = sanitize_settings(loaded);
@@ -2671,16 +2770,24 @@ bool Trainer::save_settings(const MenuSettings& settings) {
         return false;
     }
 
-    char buf[256];
+    char buf[512];
     std::snprintf(buf, sizeof(buf),
                   "{\n"
                   "  \"theme\": %d,\n"
                   "  \"pos_x\": %.4f,\n"
                   "  \"pos_y\": %.4f,\n"
                   "  \"width\": %.4f,\n"
-                  "  \"toggle_vk\": %d\n"
+                  "  \"toggle_vk\": %d,\n"
+                  "  \"show_telemetry_hud\": %s,\n"
+                  "  \"gamepad_enabled\": %s,\n"
+                  "  \"gamepad_combo\": %d,\n"
+                  "  \"sound_haptics\": %s\n"
                   "}\n",
-                  clean.theme, clean.pos_x, clean.pos_y, clean.width, clean.toggle_vk);
+                  clean.theme, clean.pos_x, clean.pos_y, clean.width, clean.toggle_vk,
+                  clean.show_telemetry_hud ? "true" : "false",
+                  clean.gamepad_enabled ? "true" : "false",
+                  clean.gamepad_combo,
+                  clean.sound_haptics ? "true" : "false");
     ofs << buf;
     return ofs.good();
 }
@@ -2781,6 +2888,25 @@ bool Trainer::save_saved_locations() const {
     return ofs.good();
 }
 
+bool Trainer::load_favorites() {
+    VehicleFavoritesStore loaded{};
+    if (!loaded.load_from_file(favorites_path())) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    favorites_ = std::move(loaded);
+    return true;
+}
+
+bool Trainer::save_favorites() const {
+    VehicleFavoritesStore copy;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        copy = favorites_;
+    }
+    return copy.save_to_file(favorites_path());
+}
+
 // ---------------------------------------------------------------------------
 // Hierarchical Menu Page Builders
 // ---------------------------------------------------------------------------
@@ -2791,6 +2917,9 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
     if (menu_id == "veh_spawner")     return build_vehicle_spawner_page();
+    if (menu_id == "veh_favorites")   return build_vehicle_favorites_page();
+    if (menu_id == "veh_search")      return build_vehicle_search_page();
+    if (menu_id == "veh_presets")     return build_vehicle_presets_page();
     if (menu_id == "veh_spawn_opts")  return build_vehicle_spawn_opts_page();
     if (menu_id.rfind("veh_cat_", 0) == 0) return build_vehicle_category_page(menu_id);
     if (menu_id == "weapon")          return build_weapon_page();
@@ -3346,10 +3475,75 @@ MenuPage Trainer::build_vehicle_page() {
     return p;
 }
 
+MenuRow Trainer::make_vehicle_spawn_row(const std::string& model, const std::string& display, bool is_fav) {
+    MenuRow r = make_action(
+        display,
+        "Spawn '" + model + "' via Scarlett async spawner. Left/Right, F7, or Gamepad X stars/unstars.",
+        [this, model, display]() {
+            enqueue([this, model, display]() {
+                begin_vehicle_spawn(model, display);
+            });
+        },
+        model);
+    r.starred = is_fav;
+    r.on_secondary = [this, model, display]() {
+        bool now_fav = false;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            now_fav = favorites_.toggle_favorite(model);
+        }
+        save_favorites();
+        notify(now_fav ? ("Starred " + display) : ("Unstarred " + display));
+    };
+    return r;
+}
+
 MenuPage Trainer::build_vehicle_spawner_page() {
+    std::vector<std::string> favs;
+    size_t preset_count = 0u;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        favs = favorites_.favorites();
+        preset_count = favorites_.presets().size();
+    }
+
     MenuPage p{};
     p.id = "veh_spawner";
     p.subtitle = "VEHICLE SPAWNER (110)";
+
+    // Favorites quick-spawn right at the top of the Vehicle Spawner.
+    if (!favs.empty()) {
+        p.rows.push_back(make_section("FAVORITES (" + std::to_string(favs.size()) + ")"));
+        constexpr size_t kMaxInlineFavs = 5u;
+        const size_t inline_count = std::min(favs.size(), kMaxInlineFavs);
+        for (size_t i = 0; i < inline_count; ++i) {
+            const auto* entry = find_catalog_vehicle_by_model(favs[i]);
+            const std::string model = entry ? std::string(entry->model) : favs[i];
+            const std::string display = entry ? std::string(entry->display) : favs[i];
+            p.rows.push_back(make_vehicle_spawn_row(model, display, true));
+        }
+        p.rows.push_back(make_submenu(
+            "Manage Favorites (" + std::to_string(favs.size()) + ")",
+            "View all starred vehicles, star current vehicle, or clear favorites (favorites.json).",
+            "veh_favorites"));
+    } else {
+        p.rows.push_back(make_submenu(
+            "Favorite Vehicles (0)",
+            "Star vehicles with Left/Right, F7, or Gamepad X to pin them here (favorites.json).",
+            "veh_favorites"));
+    }
+
+    p.rows.push_back(make_submenu(
+        "Quick Search & Filter",
+        "Filter all 110 vehicles by first letter, brand/make, type, or favorites.",
+        "veh_search"));
+
+    p.rows.push_back(make_submenu(
+        "Custom Vehicle Presets (" + std::to_string(preset_count) + ")",
+        "Save and spawn custom vehicle setups (god mode, tyres, nitrous, top speed, lights).",
+        "veh_presets"));
+
+    p.rows.push_back(make_section("VEHICLE CLASSES (110)"));
     p.rows.push_back(make_submenu("Super (4)",              "4 verified supercars.",                           "veh_cat_super"));
     p.rows.push_back(make_submenu("Sports (10)",            "10 verified sports cars.",                        "veh_cat_sports"));
     p.rows.push_back(make_submenu("Sports Classics (5)",    "5 verified classic sports cars.",                 "veh_cat_sports_classics"));
@@ -3367,7 +3561,256 @@ MenuPage Trainer::build_vehicle_spawner_page() {
     return p;
 }
 
+MenuPage Trainer::build_vehicle_favorites_page() {
+    std::vector<std::string> favs;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        favs = favorites_.favorites();
+    }
+
+    MenuPage p{};
+    p.id = "veh_favorites";
+    p.subtitle = "FAVORITE VEHICLES";
+
+    p.rows.push_back(make_action(
+        "Star / Unstar Current Vehicle",
+        "Reads your current vehicle model (GET_ENTITY_MODEL) and toggles it in favorites.json.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                const VehicleEntry* entry = nullptr;
+                if (veh.valid()) {
+                    const uint64_t mhash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
+                    entry = find_catalog_vehicle_by_hash(mhash);
+                }
+                if (!entry) {
+                    std::string fallback_model;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        fallback_model = last_spawned_model_;
+                    }
+                    entry = find_catalog_vehicle_by_model(fallback_model);
+                }
+                if (!entry) {
+                    notify("Enter or spawn a catalog vehicle first");
+                    return;
+                }
+                bool now_fav = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    now_fav = favorites_.toggle_favorite(entry->model);
+                }
+                save_favorites();
+                notify(std::string(now_fav ? "Starred " : "Unstarred ") + entry->display);
+            });
+        }));
+
+    if (!favs.empty()) {
+        p.rows.push_back(make_section("STARRED VEHICLES (" + std::to_string(favs.size()) + ")"));
+        for (const auto& model_key : favs) {
+            const auto* entry = find_catalog_vehicle_by_model(model_key);
+            const std::string model = entry ? std::string(entry->model) : model_key;
+            const std::string display = entry ? std::string(entry->display) : model_key;
+            p.rows.push_back(make_vehicle_spawn_row(model, display, true));
+        }
+
+        p.rows.push_back(make_section("MANAGE"));
+        p.rows.push_back(make_action(
+            "Clear All Favorites",
+            "Removes all starred vehicles from favorites.json.",
+            [this]() {
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    favorites_.clear_favorites();
+                }
+                save_favorites();
+                notify("Cleared all favorite vehicles");
+            }));
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_vehicle_search_page() {
+    VehicleSearchFilter filter{};
+    VehicleFavoritesStore fav_snapshot{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        filter = vehicle_search_;
+        fav_snapshot = favorites_;
+    }
+
+    MenuPage p{};
+    p.id = "veh_search";
+    p.subtitle = "VEHICLE SEARCH & FILTER";
+
+    std::vector<std::string> letter_opts(kVehicleLetterChoices.begin(), kVehicleLetterChoices.end());
+    p.rows.push_back(make_choice(
+        "Letter Filter",
+        "Filter vehicles by first letter of model or display name.",
+        std::move(letter_opts), filter.letter_index,
+        [this](int idx) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            vehicle_search_.letter_index = std::clamp(idx, 0, static_cast<int>(kVehicleLetterChoices.size()) - 1);
+        }));
+
+    std::vector<std::string> brand_opts(kVehicleBrandChoices.begin(), kVehicleBrandChoices.end());
+    p.rows.push_back(make_choice(
+        "Brand / Make",
+        "Filter vehicles by manufacturer or brand keyword.",
+        std::move(brand_opts), filter.brand_index,
+        [this](int idx) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            vehicle_search_.brand_index = std::clamp(idx, 0, static_cast<int>(kVehicleBrandChoices.size()) - 1);
+        }));
+
+    std::vector<std::string> domain_opts(kVehicleDomainChoices.begin(), kVehicleDomainChoices.end());
+    p.rows.push_back(make_choice(
+        "Vehicle Type",
+        "Filter by vehicle domain (Favorites, Street, Off-Road, Air, Water, Utility, Military).",
+        std::move(domain_opts), filter.domain_index,
+        [this](int idx) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            vehicle_search_.domain_index = std::clamp(idx, 0, static_cast<int>(kVehicleDomainChoices.size()) - 1);
+        }));
+
+    if (!filter.is_default()) {
+        p.rows.push_back(make_action(
+            "Reset All Filters",
+            "Clears Letter, Brand, and Type filters back to All.",
+            [this]() {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_search_.reset();
+            }));
+    }
+
+    std::vector<const VehicleEntry*> matches;
+    matches.reserve(kVehicleCatalog.size());
+    for (const auto& entry : kVehicleCatalog) {
+        const bool is_fav = fav_snapshot.is_favorite(entry.model);
+        if (vehicle_matches_filter(entry.model, entry.display, entry.category, is_fav, filter)) {
+            matches.push_back(&entry);
+        }
+    }
+
+    p.rows.push_back(make_section("MATCHES (" + std::to_string(matches.size()) + ")"));
+    for (const auto* entry : matches) {
+        const bool is_fav = fav_snapshot.is_favorite(entry->model);
+        p.rows.push_back(make_vehicle_spawn_row(entry->model, entry->display, is_fav));
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_vehicle_presets_page() {
+    std::vector<VehiclePreset> custom_presets;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        custom_presets = favorites_.presets();
+    }
+
+    MenuPage p{};
+    p.id = "veh_presets";
+    p.subtitle = "VEHICLE PRESETS";
+
+    p.rows.push_back(make_action(
+        "Save Current Vehicle as Preset",
+        "Saves your current vehicle model + godmode, tyres, nitrous, top speed, and headlight mode to favorites.json.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                const VehicleEntry* entry = nullptr;
+                if (veh.valid()) {
+                    const uint64_t mhash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
+                    entry = find_catalog_vehicle_by_hash(mhash);
+                }
+                if (!entry) {
+                    std::string fallback_model;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        fallback_model = last_spawned_model_;
+                    }
+                    entry = find_catalog_vehicle_by_model(fallback_model);
+                }
+                if (!entry) {
+                    notify("Enter or spawn a catalog vehicle first");
+                    return;
+                }
+
+                VehiclePreset pr{};
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    const size_t idx = favorites_.presets().size() + 1u;
+                    char namebuf[96]{};
+                    std::snprintf(namebuf, sizeof(namebuf), "Preset #%zu (%s)", idx, entry->display);
+                    pr.name = namebuf;
+                    pr.model = entry->model;
+                    pr.display_name = entry->display;
+                    pr.god_mode = vehicle_.god_mode || vehicle_.spawn_godmode;
+                    pr.bulletproof_tyres = vehicle_.bulletproof_tyres || vehicle_.spawn_godmode;
+                    pr.nitrous = vehicle_.infinite_nitrous;
+                    pr.top_speed_mult = vehicle_.top_speed_mult;
+                    pr.lights_mode = vehicle_.lights_mode;
+                    pr.clean = true;
+                    favorites_.add_preset(pr);
+                }
+                save_favorites();
+                notify("Saved " + pr.name);
+            });
+        }));
+
+    if (!custom_presets.empty()) {
+        p.rows.push_back(make_section("CUSTOM PRESETS (" + std::to_string(custom_presets.size()) + ")"));
+        for (const auto& pr : custom_presets) {
+            p.rows.push_back(make_action(
+                pr.name,
+                "Spawn preset: " + describe_vehicle_preset(pr),
+                [this, pr]() {
+                    enqueue([this, pr]() {
+                        begin_vehicle_spawn(pr.model, pr.name, pr);
+                    });
+                },
+                pr.model));
+        }
+        p.rows.push_back(make_action(
+            "Delete Last Custom Preset",
+            "Removes the most recently saved custom vehicle preset.",
+            [this]() {
+                std::string removed;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    (void)favorites_.remove_last_preset(&removed);
+                }
+                if (!removed.empty()) {
+                    save_favorites();
+                    notify("Deleted " + removed);
+                }
+            }));
+    }
+
+    p.rows.push_back(make_section("FEATURED PRESETS"));
+    for (const auto& pr : built_in_vehicle_presets()) {
+        p.rows.push_back(make_action(
+            pr.name,
+            "Spawn verified preset: " + describe_vehicle_preset(pr),
+            [this, pr]() {
+                enqueue([this, pr]() {
+                    begin_vehicle_spawn(pr.model, pr.name, pr);
+                });
+            },
+            pr.model));
+    }
+
+    return p;
+}
+
 MenuPage Trainer::build_vehicle_category_page(const std::string& category_id) {
+    VehicleFavoritesStore fav_snapshot{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        fav_snapshot = favorites_;
+    }
+
     MenuPage p{};
     p.id = category_id;
     if      (category_id == "veh_cat_super")           p.subtitle = "SUPER";
@@ -3387,17 +3830,8 @@ MenuPage Trainer::build_vehicle_category_page(const std::string& category_id) {
 
     for (const auto& entry : kVehicleCatalog) {
         if (category_id == entry.category) {
-            std::string model = entry.model;
-            std::string display = entry.display;
-            p.rows.push_back(make_action(
-                display,
-                "Spawn verified GTA VI model '" + model + "' via Scarlett async spawner.",
-                [this, model, display]() {
-                    enqueue([this, model, display]() {
-                        begin_vehicle_spawn(model, display);
-                    });
-                },
-                model));
+            const bool is_fav = fav_snapshot.is_favorite(entry.model);
+            p.rows.push_back(make_vehicle_spawn_row(entry.model, entry.display, is_fav));
         }
     }
     return p;
@@ -4552,6 +4986,46 @@ MenuPage Trainer::build_settings_page() {
             auto s = menu_settings();
             const size_t clamped = static_cast<size_t>(std::clamp(idx, 0, static_cast<int>(kToggleKeyVks.size()) - 1));
             s.toggle_vk = kToggleKeyVks[clamped];
+            set_menu_settings(s);
+        }));
+
+    p.rows.push_back(make_section("HUD, GAMEPAD & FEEDBACK"));
+
+    p.rows.push_back(make_toggle("Live Telemetry HUD",
+        "Shows a compact corner HUD bar with XYZ coords, clock, wanted stars, noclip status, and FPS.",
+        cfg.show_telemetry_hud,
+        [this](bool v) {
+            auto s = menu_settings();
+            s.show_telemetry_hud = v;
+            set_menu_settings(s);
+            notify(v ? "Telemetry HUD ON" : "Telemetry HUD OFF");
+        }));
+
+    p.rows.push_back(make_toggle("Xbox Gamepad Navigation",
+        "Enables dynamic XInput controller navigation (D-Pad, A=Select, B=Back, X=Favorite).",
+        cfg.gamepad_enabled,
+        [this](bool v) {
+            auto s = menu_settings();
+            s.gamepad_enabled = v;
+            set_menu_settings(s);
+            notify(v ? "Xbox Gamepad Nav ON" : "Xbox Gamepad Nav OFF");
+        }));
+
+    p.rows.push_back(make_choice("Gamepad Open Combo",
+        "Controller button chord to open or hide the menu.",
+        {"RB + D-Pad Left", "RB + A", "LB + D-Pad Left"}, cfg.gamepad_combo,
+        [this](int idx) {
+            auto s = menu_settings();
+            s.gamepad_combo = std::clamp(idx, 0, static_cast<int>(GamepadCombo::Count) - 1);
+            set_menu_settings(s);
+        }));
+
+    p.rows.push_back(make_toggle("Menu Sound & Haptics",
+        "Subtle UI audio cues and short Xbox controller haptic feedback on menu actions.",
+        cfg.sound_haptics,
+        [this](bool v) {
+            auto s = menu_settings();
+            s.sound_haptics = v;
             set_menu_settings(s);
         }));
 

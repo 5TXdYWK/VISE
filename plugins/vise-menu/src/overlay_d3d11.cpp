@@ -1,5 +1,7 @@
 #include "overlay_d3d11.hpp"
 
+#include "input_nav.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -18,25 +20,286 @@
 #include <imgui_impl_win32.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace vise_menu {
 
 namespace {
 
 constexpr wchar_t kOverlayClassName[] = L"ViseMenuTransparentOverlayClass";
-constexpr std::chrono::milliseconds kInitialRepeatDelay{350};
-constexpr std::chrono::milliseconds kHeldRepeatInterval{75};
 constexpr std::int64_t kMinGameWindowWidth = 160;
 constexpr std::int64_t kMinGameWindowHeight = 120;
+constexpr DWORD kSndAsync     = 0x0001u;
+constexpr DWORD kSndNoDefault = 0x0002u;
+constexpr DWORD kSndMemory    = 0x0004u;
 
 std::mutex g_overlay_lifecycle_mutex;
 
 using Clock = std::chrono::steady_clock;
+
+// Clean-room documented Windows XInput ABI layouts (zero static import).
+struct XInputGamepadRaw {
+    WORD wButtons;
+    BYTE bLeftTrigger;
+    BYTE bRightTrigger;
+    SHORT sThumbLX;
+    SHORT sThumbLY;
+    SHORT sThumbRX;
+    SHORT sThumbRY;
+};
+static_assert(sizeof(XInputGamepadRaw) == 12);
+
+struct XInputStateRaw {
+    DWORD dwPacketNumber;
+    XInputGamepadRaw Gamepad;
+};
+static_assert(sizeof(XInputStateRaw) == 16);
+
+struct XInputVibrationRaw {
+    WORD wLeftMotorSpeed;
+    WORD wRightMotorSpeed;
+};
+static_assert(sizeof(XInputVibrationRaw) == 4);
+
+class XInputDynamic {
+public:
+    using GetStateFn = DWORD(WINAPI*)(DWORD, XInputStateRaw*);
+    using SetStateFn = DWORD(WINAPI*)(DWORD, XInputVibrationRaw*);
+
+    XInputDynamic() {
+        static constexpr const wchar_t* kDlls[] = {
+            L"xinput1_4.dll",
+            L"xinput9_1_0.dll",
+            L"xinput1_3.dll",
+        };
+        for (const wchar_t* dll : kDlls) {
+            mod_ = LoadLibraryW(dll);
+            if (!mod_) {
+                continue;
+            }
+            get_state_ = reinterpret_cast<GetStateFn>(GetProcAddress(mod_, "XInputGetState"));
+            set_state_ = reinterpret_cast<SetStateFn>(GetProcAddress(mod_, "XInputSetState"));
+            if (get_state_) {
+                break;
+            }
+            FreeLibrary(mod_);
+            mod_ = nullptr;
+            get_state_ = nullptr;
+            set_state_ = nullptr;
+        }
+    }
+
+    ~XInputDynamic() {
+        stop_vibration();
+        if (mod_) {
+            FreeLibrary(mod_);
+            mod_ = nullptr;
+        }
+    }
+
+    XInputDynamic(const XInputDynamic&) = delete;
+    XInputDynamic& operator=(const XInputDynamic&) = delete;
+
+    [[nodiscard]] bool available() const noexcept {
+        return get_state_ != nullptr;
+    }
+
+    [[nodiscard]] bool poll_buttons(std::int64_t now_ms, std::uint16_t& out_buttons) noexcept {
+        out_buttons = 0u;
+        if (!get_state_) {
+            return false;
+        }
+
+        XInputStateRaw st{};
+        if (active_slot_ < 4u) {
+            if (get_state_(active_slot_, &st) == ERROR_SUCCESS) {
+                out_buttons = st.Gamepad.wButtons;
+                return true;
+            }
+            active_slot_ = 4u;
+            last_scan_ms_ = 0;
+        }
+
+        if (now_ms - last_scan_ms_ < 500) {
+            return false;
+        }
+        last_scan_ms_ = now_ms;
+
+        for (DWORD slot = 0u; slot < 4u; ++slot) {
+            if (get_state_(slot, &st) == ERROR_SUCCESS) {
+                active_slot_ = slot;
+                out_buttons = st.Gamepad.wButtons;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void trigger_pulse(WORD left_motor, WORD right_motor, std::int64_t now_ms, std::int64_t duration_ms) noexcept {
+        if (!set_state_ || active_slot_ >= 4u) {
+            return;
+        }
+        XInputVibrationRaw vib{left_motor, right_motor};
+        if (set_state_(active_slot_, &vib) == ERROR_SUCCESS) {
+            vibrating_ = true;
+            vib_slot_ = active_slot_;
+            vib_until_ms_ = now_ms + duration_ms;
+        }
+    }
+
+    void tick_haptics(std::int64_t now_ms) noexcept {
+        if (vibrating_ && now_ms >= vib_until_ms_) {
+            stop_vibration();
+        }
+    }
+
+    void stop_vibration() noexcept {
+        if (vibrating_ && set_state_ && vib_slot_ < 4u) {
+            XInputVibrationRaw zero{0u, 0u};
+            (void)set_state_(vib_slot_, &zero);
+        }
+        vibrating_ = false;
+        vib_slot_ = 4u;
+        vib_until_ms_ = 0;
+    }
+
+private:
+    HMODULE mod_ = nullptr;
+    GetStateFn get_state_ = nullptr;
+    SetStateFn set_state_ = nullptr;
+    DWORD active_slot_ = 4u;
+    std::int64_t last_scan_ms_ = -1000;
+    bool vibrating_ = false;
+    DWORD vib_slot_ = 4u;
+    std::int64_t vib_until_ms_ = 0;
+};
+
+// Synthesizes tiny in-memory 16-bit PCM WAV UI feedback clicks played asynchronously
+// via dynamically loaded winmm.dll::PlaySoundW (zero static link, zero blocking).
+class MenuSoundPlayer {
+public:
+    using PlaySoundWFn = BOOL(WINAPI*)(LPCWSTR, HMODULE, DWORD);
+
+    MenuSoundPlayer() {
+        winmm_ = LoadLibraryW(L"winmm.dll");
+        if (winmm_) {
+            play_sound_ = reinterpret_cast<PlaySoundWFn>(GetProcAddress(winmm_, "PlaySoundW"));
+        }
+        if (play_sound_) {
+            wav_open_       = build_tone_wav(520.0f, 780.0f, 42, 0.13f);
+            wav_close_      = build_tone_wav(660.0f, 440.0f, 38, 0.12f);
+            wav_nav_        = build_tone_wav(880.0f, 880.0f, 14, 0.09f);
+            wav_select_     = build_tone_wav(1040.0f, 1180.0f, 24, 0.13f);
+            wav_back_       = build_tone_wav(480.0f, 400.0f, 22, 0.11f);
+            wav_toggle_on_  = build_tone_wav(740.0f, 990.0f, 26, 0.12f);
+            wav_toggle_off_ = build_tone_wav(720.0f, 500.0f, 26, 0.11f);
+            wav_slider_     = build_tone_wav(940.0f, 940.0f, 11, 0.08f);
+            wav_favorite_   = build_tone_wav(920.0f, 1340.0f, 44, 0.14f);
+        }
+    }
+
+    ~MenuSoundPlayer() {
+        if (play_sound_) {
+            (void)play_sound_(nullptr, nullptr, 0u);
+        }
+        if (winmm_) {
+            FreeLibrary(winmm_);
+            winmm_ = nullptr;
+        }
+    }
+
+    MenuSoundPlayer(const MenuSoundPlayer&) = delete;
+    MenuSoundPlayer& operator=(const MenuSoundPlayer&) = delete;
+
+    void play(MenuSoundEvent ev) const noexcept {
+        if (!play_sound_) {
+            return;
+        }
+        const std::vector<std::uint8_t>* buf = nullptr;
+        switch (ev) {
+            case MenuSoundEvent::Open:       buf = &wav_open_; break;
+            case MenuSoundEvent::Close:      buf = &wav_close_; break;
+            case MenuSoundEvent::Navigate:   buf = &wav_nav_; break;
+            case MenuSoundEvent::Select:     buf = &wav_select_; break;
+            case MenuSoundEvent::Back:       buf = &wav_back_; break;
+            case MenuSoundEvent::ToggleOn:   buf = &wav_toggle_on_; break;
+            case MenuSoundEvent::ToggleOff:  buf = &wav_toggle_off_; break;
+            case MenuSoundEvent::SliderStep: buf = &wav_slider_; break;
+            case MenuSoundEvent::Favorite:   buf = &wav_favorite_; break;
+            default:                         return;
+        }
+        if (buf && !buf->empty()) {
+            (void)play_sound_(reinterpret_cast<LPCWSTR>(buf->data()), nullptr,
+                              kSndMemory | kSndAsync | kSndNoDefault);
+        }
+    }
+
+private:
+    static std::vector<std::uint8_t> build_tone_wav(float freq_start, float freq_end,
+                                                    int duration_ms, float gain) {
+        constexpr std::uint32_t kSampleRate = 22050u;
+        constexpr float kTwoPi = 6.28318530717958647692f;
+        const std::uint32_t samples = std::max<std::uint32_t>(
+            64u, static_cast<std::uint32_t>((kSampleRate * static_cast<std::uint32_t>(duration_ms)) / 1000u));
+        const std::uint32_t data_bytes = samples * sizeof(std::int16_t);
+        const std::uint32_t riff_size = 36u + data_bytes;
+
+        std::vector<std::uint8_t> out(44u + data_bytes, 0u);
+        auto write_u16 = [&](size_t off, std::uint16_t v) {
+            std::memcpy(out.data() + off, &v, sizeof(v));
+        };
+        auto write_u32 = [&](size_t off, std::uint32_t v) {
+            std::memcpy(out.data() + off, &v, sizeof(v));
+        };
+
+        std::memcpy(out.data() + 0u, "RIFF", 4u);
+        write_u32(4u, riff_size);
+        std::memcpy(out.data() + 8u, "WAVEfmt ", 8u);
+        write_u32(16u, 16u);
+        write_u16(20u, 1u); // PCM
+        write_u16(22u, 1u); // Mono
+        write_u32(24u, kSampleRate);
+        write_u32(28u, kSampleRate * 2u);
+        write_u16(32u, 2u);
+        write_u16(34u, 16u);
+        std::memcpy(out.data() + 36u, "data", 4u);
+        write_u32(40u, data_bytes);
+
+        float phase = 0.0f;
+        for (std::uint32_t i = 0u; i < samples; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(samples);
+            const float freq = freq_start + (freq_end - freq_start) * t;
+            phase += (kTwoPi * freq) / static_cast<float>(kSampleRate);
+            const float attack = std::min(1.0f, t * 18.0f);
+            const float decay = std::exp(-4.5f * t);
+            const float sample_f = std::sin(phase) * gain * attack * decay;
+            const int sample_i = std::clamp(static_cast<int>(std::lround(sample_f * 32767.0f)), -32767, 32767);
+            const auto sample_s16 = static_cast<std::int16_t>(sample_i);
+            std::memcpy(out.data() + 44u + static_cast<size_t>(i) * 2u, &sample_s16, sizeof(sample_s16));
+        }
+        return out;
+    }
+
+    HMODULE winmm_ = nullptr;
+    PlaySoundWFn play_sound_ = nullptr;
+    std::vector<std::uint8_t> wav_open_;
+    std::vector<std::uint8_t> wav_close_;
+    std::vector<std::uint8_t> wav_nav_;
+    std::vector<std::uint8_t> wav_select_;
+    std::vector<std::uint8_t> wav_back_;
+    std::vector<std::uint8_t> wav_toggle_on_;
+    std::vector<std::uint8_t> wav_toggle_off_;
+    std::vector<std::uint8_t> wav_slider_;
+    std::vector<std::uint8_t> wav_favorite_;
+};
 
 bool is_process_foreground() noexcept {
     const HWND fg = GetForegroundWindow();
@@ -52,51 +315,34 @@ bool is_device_lost_hr(HRESULT hr) noexcept {
     return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET;
 }
 
-struct KeyState {
-    bool was_down = false;
-    Clock::time_point next_repeat{};
-
-    void reset() noexcept {
-        was_down = false;
-    }
-
-    bool poll(bool is_down, Clock::time_point now, bool allow_repeat) noexcept {
-        if (!is_down) {
-            was_down = false;
-            return false;
-        }
-        if (!was_down) {
-            was_down = true;
-            next_repeat = now + kInitialRepeatDelay;
-            return true;
-        }
-        if (allow_repeat && now >= next_repeat) {
-            next_repeat = now + kHeldRepeatInterval;
-            return true;
-        }
-        return false;
-    }
-};
-
 struct InputPoller {
-    KeyState toggle{};
-    KeyState waypoint{};
-    KeyState up{};
-    KeyState down{};
-    KeyState left{};
-    KeyState right{};
-    KeyState select{};
-    KeyState back{};
+    RepeatButtonState toggle{};
+    RepeatButtonState waypoint{};
+    RepeatButtonState up{};
+    RepeatButtonState down{};
+    RepeatButtonState left{};
+    RepeatButtonState right{};
+    RepeatButtonState select{};
+    RepeatButtonState back{};
+    RepeatButtonState secondary{};
+    GamepadNavPoller gamepad{};
+    bool last_input_was_gamepad = false;
 
     void reset_all() noexcept {
         toggle.reset();
         waypoint.reset();
+        reset_kbd_nav();
+        gamepad.reset_all();
+    }
+
+    void reset_kbd_nav() noexcept {
         up.reset();
         down.reset();
         left.reset();
         right.reset();
         select.reset();
         back.reset();
+        secondary.reset();
     }
 
     static bool vk_down(int vk) noexcept {
@@ -106,56 +352,95 @@ struct InputPoller {
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
     }
 
-    void tick(MenuUi* ui, const std::function<void()>& on_quick_waypoint) {
+    void tick(MenuUi* ui,
+              const std::function<void()>& on_quick_waypoint,
+              XInputDynamic& xinput,
+              std::int64_t now_ms) {
         if (!ui) {
             return;
         }
 
+        xinput.tick_haptics(now_ms);
+
         if (!is_process_foreground()) {
             reset_all();
+            xinput.stop_vibration();
             return;
         }
 
-        const auto now = Clock::now();
-        const int toggle_vk = ui->settings().toggle_vk > 0 ? ui->settings().toggle_vk : VK_F4;
+        const MenuSettings cfg = ui->settings();
+        const int toggle_vk = cfg.toggle_vk > 0 ? cfg.toggle_vk : VK_F4;
         const bool toggle_pressed = vk_down(toggle_vk) || vk_down(VK_INSERT);
-        if (toggle.poll(toggle_pressed, now, false)) {
+        if (toggle.poll(toggle_pressed, now_ms, false)) {
+            last_input_was_gamepad = false;
             ui->toggle_open();
         }
 
-        if (waypoint.poll(vk_down(VK_F6), now, false)) {
+        if (waypoint.poll(vk_down(VK_F6), now_ms, false)) {
             if (on_quick_waypoint) {
                 on_quick_waypoint();
             }
         }
 
+        // Poll Xbox Gamepad via dynamically loaded XInput (if enabled in Settings).
+        if (cfg.gamepad_enabled && xinput.available()) {
+            std::uint16_t pad_buttons = 0u;
+            if (xinput.poll_buttons(now_ms, pad_buttons)) {
+                const GamepadNavActions pad = gamepad.poll(
+                    pad_buttons, ui->is_open(), cfg.gamepad_enabled, cfg.gamepad_combo, now_ms);
+                if (pad.any()) {
+                    last_input_was_gamepad = true;
+                }
+                if (pad.toggle) {
+                    ui->toggle_open();
+                } else if (ui->is_open()) {
+                    if (pad.up)        ui->nav_up();
+                    if (pad.down)      ui->nav_down();
+                    if (pad.left)      ui->nav_left();
+                    if (pad.right)     ui->nav_right();
+                    if (pad.select)    ui->nav_select();
+                    if (pad.back)      ui->nav_back();
+                    if (pad.secondary) ui->nav_secondary();
+                }
+            } else {
+                gamepad.reset_all();
+            }
+        } else {
+            gamepad.reset_all();
+        }
+
         if (!ui->is_open()) {
-            up.reset();
-            down.reset();
-            left.reset();
-            right.reset();
-            select.reset();
-            back.reset();
+            reset_kbd_nav();
             return;
         }
 
-        if (up.poll(vk_down(VK_UP) || vk_down(VK_NUMPAD8), now, true)) {
+        if (up.poll(vk_down(VK_UP) || vk_down(VK_NUMPAD8), now_ms, true)) {
+            last_input_was_gamepad = false;
             ui->nav_up();
         }
-        if (down.poll(vk_down(VK_DOWN) || vk_down(VK_NUMPAD2), now, true)) {
+        if (down.poll(vk_down(VK_DOWN) || vk_down(VK_NUMPAD2), now_ms, true)) {
+            last_input_was_gamepad = false;
             ui->nav_down();
         }
-        if (left.poll(vk_down(VK_LEFT) || vk_down(VK_NUMPAD4), now, true)) {
+        if (left.poll(vk_down(VK_LEFT) || vk_down(VK_NUMPAD4), now_ms, true)) {
+            last_input_was_gamepad = false;
             ui->nav_left();
         }
-        if (right.poll(vk_down(VK_RIGHT) || vk_down(VK_NUMPAD6), now, true)) {
+        if (right.poll(vk_down(VK_RIGHT) || vk_down(VK_NUMPAD6), now_ms, true)) {
+            last_input_was_gamepad = false;
             ui->nav_right();
         }
-        if (select.poll(vk_down(VK_RETURN) || vk_down(VK_NUMPAD5), now, false)) {
+        if (select.poll(vk_down(VK_RETURN) || vk_down(VK_NUMPAD5), now_ms, false)) {
+            last_input_was_gamepad = false;
             ui->nav_select();
         }
-        if (back.poll(vk_down(VK_BACK) || vk_down(VK_NUMPAD0), now, false)) {
+        if (back.poll(vk_down(VK_BACK) || vk_down(VK_NUMPAD0), now_ms, false)) {
+            last_input_was_gamepad = false;
             ui->nav_back();
+        }
+        if (secondary.poll(vk_down(VK_F7) || vk_down(VK_MULTIPLY), now_ms, false)) {
+            last_input_was_gamepad = false;
+            ui->nav_secondary();
         }
     }
 };
@@ -699,11 +984,44 @@ void OverlayD3D11::thread_main() {
     }
 
     InputPoller input{};
+    XInputDynamic xinput{};
+    MenuSoundPlayer sound{};
+    std::int64_t current_now_ms = 0;
+
+    ui_->set_feedback_callback([&](MenuSoundEvent ev) {
+        sound.play(ev);
+        if (!input.last_input_was_gamepad) {
+            return;
+        }
+        switch (ev) {
+            case MenuSoundEvent::Navigate:
+            case MenuSoundEvent::SliderStep:
+                xinput.trigger_pulse(0u, 5200u, current_now_ms, 22);
+                break;
+            case MenuSoundEvent::Select:
+            case MenuSoundEvent::ToggleOn:
+            case MenuSoundEvent::Favorite:
+                xinput.trigger_pulse(4200u, 11800u, current_now_ms, 36);
+                break;
+            case MenuSoundEvent::ToggleOff:
+            case MenuSoundEvent::Back:
+                xinput.trigger_pulse(0u, 7600u, current_now_ms, 26);
+                break;
+            case MenuSoundEvent::Open:
+            case MenuSoundEvent::Close:
+                xinput.trigger_pulse(5000u, 9000u, current_now_ms, 32);
+                break;
+            default:
+                break;
+        }
+    });
+
     HWND target_hwnd = nullptr;
     RECT last_rect{0, 0, 0, 0};
     bool overlay_visible = false;
     bool device_lost = false;
-    auto last_frame_time = Clock::now();
+    const auto start_time = Clock::now();
+    auto last_frame_time = start_time;
     auto last_window_scan = Clock::time_point{};
     auto next_device_retry = Clock::time_point{};
 
@@ -723,6 +1041,7 @@ void OverlayD3D11::thread_main() {
         }
 
         const auto now = Clock::now();
+        current_now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count();
         const float dt_sec = std::chrono::duration<float>(now - last_frame_time).count();
         last_frame_time = now;
 
@@ -745,6 +1064,7 @@ void OverlayD3D11::thread_main() {
                 overlay_visible = false;
             }
             input.reset_all();
+            xinput.stop_vibration();
             Sleep(16);
             continue;
         }
@@ -761,6 +1081,7 @@ void OverlayD3D11::thread_main() {
                 overlay_visible = false;
             }
             input.reset_all();
+            xinput.stop_vibration();
             Sleep(16);
             continue;
         }
@@ -838,7 +1159,7 @@ void OverlayD3D11::thread_main() {
             continue;
         }
 
-        input.tick(ui_, on_quick_waypoint_);
+        input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
 
         const HudState hud = hud_provider_ ? hud_provider_() : HudState{};
 
@@ -885,6 +1206,9 @@ void OverlayD3D11::thread_main() {
             Sleep(16);
         }
     }
+
+    ui_->set_feedback_callback({});
+    xinput.stop_vibration();
 
     if (imgui_dx11_inited) {
         ImGui_ImplDX11_Shutdown();

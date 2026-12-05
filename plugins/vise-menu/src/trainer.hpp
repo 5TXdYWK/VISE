@@ -1,8 +1,10 @@
 #pragma once
 
+#include "input_nav.hpp"
 #include "menu_ui.hpp"
 #include "natives.hpp"
 #include "scarlett_runtime.hpp"
+#include "vehicle_favorites.hpp"
 
 #include <vise.hpp>
 
@@ -66,6 +68,9 @@ public:
 
     bool load_saved_locations();
     bool save_saved_locations() const;
+
+    bool load_favorites();
+    bool save_favorites() const;
 
 private:
     struct SelfState {
@@ -205,6 +210,7 @@ private:
         double poll_timer_sec = 0.0;
         double post_elapsed_sec = 0.0;
         bool seating_sent = false;
+        std::optional<VehiclePreset> preset_to_apply;
     };
 
     struct AsyncWeaponAcquire {
@@ -273,7 +279,8 @@ private:
     void advance_teleport(vise::NativeHandle ped, double dt);
     void update_hud_snapshot(vise::NativeHandle ped);
 
-    void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name);
+    void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name,
+                             std::optional<VehiclePreset> preset = std::nullopt);
     void begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
                               const std::string& display_name, uint32_t ammo_qty);
     void begin_waypoint_teleport(vise::NativeHandle ped);
@@ -288,8 +295,12 @@ private:
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
     MenuPage build_vehicle_spawner_page();
+    MenuPage build_vehicle_favorites_page();
+    MenuPage build_vehicle_search_page();
+    MenuPage build_vehicle_presets_page();
     MenuPage build_vehicle_category_page(const std::string& category_id);
     MenuPage build_vehicle_spawn_opts_page();
+    MenuRow make_vehicle_spawn_row(const std::string& model, const std::string& display, bool is_fav);
     MenuPage build_weapon_page();
     MenuPage build_weapon_give_page();
     MenuPage build_weapon_category_page(const std::string& category_id);
@@ -310,6 +321,7 @@ private:
     static std::filesystem::path config_dir();
     static std::filesystem::path settings_path();
     static std::filesystem::path locations_path();
+    static std::filesystem::path favorites_path();
     static std::filesystem::path crash_guard_path();
     void clear_crash_guard();
 
@@ -340,6 +352,9 @@ private:
     MiscState misc_{};
     MenuSettings settings_{};
     std::vector<SavedLocation> saved_locations_;
+    VehicleFavoritesStore favorites_{};
+    VehicleSearchFilter vehicle_search_{};
+    std::string last_spawned_model_;
     std::vector<uint32_t> cached_weather_hashes_;
 
     // Thread-safe HUD snapshot.
@@ -373,7 +388,7 @@ private:
     double veh_burnout_timer_ = 0.0;
     double breath_timer_ = 0.0;
     double time_scale_timer_ = 0.0;
-    double hud_clock_timer_ = 0.0;
+    double hud_clock_timer_ = 15.0;
 
     vise::NativeHandle noclip_target_{};
     vise::Vec3 noclip_pos_{};

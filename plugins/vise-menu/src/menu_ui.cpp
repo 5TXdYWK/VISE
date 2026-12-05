@@ -1,21 +1,28 @@
 #include "menu_ui.hpp"
 
+#include "input_nav.hpp"
+
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace vise_menu {
 
 namespace {
 
 constexpr int kMaxVisibleRows = 12;
+constexpr float kTwoPi = 6.28318530717958647692f;
+constexpr float kHalfPi = 1.57079632679489661923f;
 
 std::mutex g_toast_mutex;
+std::mutex g_feedback_mutex;
 
 struct ThemePalette {
     ImU32 header_tl;
@@ -114,6 +121,25 @@ std::string to_upper_ascii(const std::string& input) {
     return out;
 }
 
+std::string compact_crumb_label(const std::string& menu_id, const std::string& subtitle) {
+    if (menu_id == "main") {
+        return "MAIN";
+    }
+    std::string s = subtitle.empty() ? menu_id : subtitle;
+    // Strip trailing parenthetical counters such as "VEHICLE SPAWNER (110)" -> "VEHICLE SPAWNER".
+    const size_t paren = s.rfind(" (");
+    if (paren != std::string::npos && paren > 2u && !s.empty() && s.back() == ')') {
+        s.erase(paren);
+    }
+    s = to_upper_ascii(s);
+    constexpr std::string_view kMenuSuffix = " MENU";
+    if (s.size() > kMenuSuffix.size() &&
+        s.compare(s.size() - kMenuSuffix.size(), kMenuSuffix.size(), kMenuSuffix) == 0) {
+        s.erase(s.size() - kMenuSuffix.size());
+    }
+    return s;
+}
+
 std::string format_float_value(const MenuRow& row) {
     if (!row.right_text.empty()) {
         return row.right_text;
@@ -138,6 +164,21 @@ void draw_drop_shadow(ImDrawList* dl, ImVec2 min_p, ImVec2 max_p, float rounding
         ImVec2(max_p.x + 5.0f, max_p.y + 6.0f),
         IM_COL32(0, 0, 0, 36),
         rounding);
+}
+
+// Draws a crisp 5-pointed filled star using 5 convex triangles around center.
+void draw_filled_star(ImDrawList* dl, float cx, float cy, float outer_r, ImU32 col) {
+    const float inner_r = outer_r * 0.43f;
+    std::array<ImVec2, 10> pts{};
+    for (size_t i = 0; i < 10; ++i) {
+        const float angle = -kHalfPi + static_cast<float>(i) * (kTwoPi / 10.0f);
+        const float r = ((i & 1u) == 0u) ? outer_r : inner_r;
+        pts[i] = ImVec2(cx + std::cos(angle) * r, cy + std::sin(angle) * r);
+    }
+    const ImVec2 center(cx, cy);
+    for (size_t i = 0; i < 10; ++i) {
+        dl->AddTriangleFilled(center, pts[i], pts[(i + 1u) % 10u], col);
+    }
 }
 
 void draw_double_chevron_right(ImDrawList* dl, float right_x, float center_y, float size, ImU32 col) {
@@ -347,6 +388,156 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
     }
 }
 
+void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
+                        ImFont* body_font, ImFont* bold_font,
+                        const HudState& hud, float fps_value,
+                        bool menu_open, float menu_x, float menu_y, float menu_w,
+                        const ThemePalette& pal) {
+    const float scale = std::clamp(screen_h / 1080.0f, 0.72f, 1.35f);
+    const float label_sz = std::clamp(11.0f * scale, 9.5f, 13.5f);
+    const float val_sz = std::clamp(14.5f * scale, 12.0f, 18.0f);
+    const float pad_x = snap_px(12.0f * scale);
+    const float seg_gap = snap_px(11.0f * scale);
+    const float bar_h = snap_px(32.0f * scale);
+    const float margin_x = snap_px(24.0f * scale);
+    const float margin_y = snap_px(20.0f * scale);
+
+    const float px = std::isfinite(hud.player_x) ? std::clamp(hud.player_x, -99999.0f, 99999.0f) : 0.0f;
+    const float py = std::isfinite(hud.player_y) ? std::clamp(hud.player_y, -99999.0f, 99999.0f) : 0.0f;
+    const float pz = std::isfinite(hud.player_z) ? std::clamp(hud.player_z, -99999.0f, 99999.0f) : 0.0f;
+
+    char coords_buf[64]{};
+    std::snprintf(coords_buf, sizeof(coords_buf), "%.1f, %.1f, %.1f",
+                  static_cast<double>(px), static_cast<double>(py), static_cast<double>(pz));
+
+    const int ch = std::clamp(hud.clock_hour, 0, 23);
+    const int cm = std::clamp(hud.clock_min, 0, 59);
+    char clock_buf[16]{};
+    std::snprintf(clock_buf, sizeof(clock_buf), "%02d:%02d", ch, cm);
+
+    const int wanted = std::clamp(hud.wanted_level, 0, 5);
+
+    const float safe_fps = std::isfinite(fps_value) ? std::clamp(fps_value, 0.0f, 999.0f) : 0.0f;
+    const int fps_int = static_cast<int>(std::round(safe_fps));
+    char fps_buf[16]{};
+    std::snprintf(fps_buf, sizeof(fps_buf), "%d", fps_int);
+
+    const ImVec2 xyz_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "XYZ");
+    const ImVec2 xyz_val_sz = body_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, coords_buf);
+    const ImVec2 clk_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "TIME");
+    const ImVec2 clk_val_sz = bold_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, clock_buf);
+    const ImVec2 nc_lbl_sz  = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "NOCLIP");
+    const ImVec2 fps_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "FPS");
+    const ImVec2 fps_val_sz = bold_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, fps_buf);
+
+    const float star_r = std::clamp(5.4f * scale, 4.2f, 7.0f);
+    const float star_step = star_r * 2.35f;
+    const float stars_w = star_step * 4.0f + star_r * 2.0f;
+    const float nc_pill_w = snap_px(nc_lbl_sz.x + 12.0f * scale);
+    const float nc_pill_h = snap_px(18.0f * scale);
+    const float inner_gap = snap_px(5.0f * scale);
+
+    const float seg1_w = xyz_lbl_sz.x + inner_gap + xyz_val_sz.x;
+    const float seg2_w = clk_lbl_sz.x + inner_gap + clk_val_sz.x;
+    const float seg3_w = stars_w;
+    const float seg4_w = nc_pill_w;
+    const float seg5_w = fps_lbl_sz.x + inner_gap + fps_val_sz.x;
+
+    const float total_w = snap_px(
+        pad_x * 2.0f + seg1_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 8.0f);
+
+    float x1 = snap_px(screen_w - margin_x);
+    float x0 = snap_px(std::max(8.0f, x1 - total_w));
+    const float y0 = margin_y;
+    const float y1 = y0 + bar_h;
+
+    // Avoid overlapping the menu when the user docks the menu on the top-right.
+    if (menu_open && (menu_x + menu_w > x0 - 12.0f) && (menu_y < y1 + 12.0f) &&
+        (menu_x > total_w + 24.0f)) {
+        x0 = margin_x;
+        x1 = x0 + total_w;
+    }
+
+    draw_drop_shadow(dl, ImVec2(x0, y0), ImVec2(x1, y1), 3.0f);
+
+    dl->AddRectFilledMultiColor(
+        ImVec2(x0, y0), ImVec2(x1, y1),
+        IM_COL32(14, 21, 34, 226), IM_COL32(14, 21, 34, 226),
+        IM_COL32(8, 12, 20, 240), IM_COL32(8, 12, 20, 240));
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(255, 255, 255, 26), 0.0f, ImDrawFlags_None, 1.0f);
+
+    // Top 2px theme accent hairline matching all 5 themes
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 2.0f), pal.accent);
+
+    const float cy = y0 + bar_h * 0.5f + 0.5f;
+    float cx = x0 + pad_x;
+
+    auto draw_divider = [&]() {
+        cx += seg_gap;
+        dl->AddLine(
+            ImVec2(snap_px(cx), y0 + 7.0f * scale),
+            ImVec2(snap_px(cx), y1 - 6.0f * scale),
+            IM_COL32(255, 255, 255, 26), 1.0f);
+        cx += seg_gap;
+    };
+
+    // 1. Live Coordinates (X, Y, Z)
+    dl->AddText(bold_font, label_sz, ImVec2(snap_px(cx), snap_px(cy - xyz_lbl_sz.y * 0.5f)), pal.accent, "XYZ");
+    cx += xyz_lbl_sz.x + inner_gap;
+    dl->AddText(body_font, val_sz, ImVec2(snap_px(cx), snap_px(cy - xyz_val_sz.y * 0.5f)),
+                IM_COL32(236, 242, 250, 248), coords_buf);
+    cx += xyz_val_sz.x;
+
+    draw_divider();
+
+    // 2. In-Game Clock
+    dl->AddText(bold_font, label_sz, ImVec2(snap_px(cx), snap_px(cy - clk_lbl_sz.y * 0.5f)),
+                IM_COL32(148, 163, 184, 205), "TIME");
+    cx += clk_lbl_sz.x + inner_gap;
+    dl->AddText(bold_font, val_sz, ImVec2(snap_px(cx), snap_px(cy - clk_val_sz.y * 0.5f)),
+                IM_COL32(242, 246, 252, 250), clock_buf);
+    cx += clk_val_sz.x;
+
+    draw_divider();
+
+    // 3. Wanted Stars (5 crisp vector stars)
+    for (int i = 0; i < 5; ++i) {
+        const float sx = cx + star_r + static_cast<float>(i) * star_step;
+        const ImU32 scol = (i < wanted)
+            ? IM_COL32(255, 206, 68, 255)
+            : IM_COL32(148, 163, 184, 58);
+        draw_filled_star(dl, sx, cy, star_r, scol);
+    }
+    cx += stars_w;
+
+    draw_divider();
+
+    // 4. Noclip Indicator Pill
+    const float nc_y0 = snap_px(cy - nc_pill_h * 0.5f);
+    const float nc_y1 = nc_y0 + nc_pill_h;
+    const ImU32 nc_fill = hud.noclip_active ? scale_alpha(pal.toggle_on, 0.22f) : IM_COL32(255, 255, 255, 10);
+    const ImU32 nc_border = hud.noclip_active ? scale_alpha(pal.toggle_on, 0.90f) : IM_COL32(148, 163, 184, 65);
+    const ImU32 nc_txt = hud.noclip_active ? pal.toggle_on : IM_COL32(138, 152, 174, 175);
+    dl->AddRectFilled(ImVec2(snap_px(cx), nc_y0), ImVec2(snap_px(cx + nc_pill_w), nc_y1), nc_fill, 3.0f);
+    dl->AddRect(ImVec2(snap_px(cx), nc_y0), ImVec2(snap_px(cx + nc_pill_w), nc_y1), nc_border, 3.0f, ImDrawFlags_None, 1.0f);
+    dl->AddText(bold_font, label_sz,
+                ImVec2(snap_px(cx + (nc_pill_w - nc_lbl_sz.x) * 0.5f),
+                       snap_px(nc_y0 + (nc_pill_h - nc_lbl_sz.y) * 0.5f)),
+                nc_txt, "NOCLIP");
+    cx += nc_pill_w;
+
+    draw_divider();
+
+    // 5. FPS Readout
+    dl->AddText(bold_font, label_sz, ImVec2(snap_px(cx), snap_px(cy - fps_lbl_sz.y * 0.5f)),
+                IM_COL32(148, 163, 184, 205), "FPS");
+    cx += fps_lbl_sz.x + inner_gap;
+    const ImU32 fps_col = (fps_int <= 0 || fps_int >= 45)
+        ? IM_COL32(242, 246, 252, 252)
+        : (fps_int >= 25 ? IM_COL32(255, 202, 74, 255) : IM_COL32(255, 96, 96, 255));
+    dl->AddText(bold_font, val_sz, ImVec2(snap_px(cx), snap_px(cy - fps_val_sz.y * 0.5f)), fps_col, fps_buf);
+}
+
 void draw_toast(ImDrawList* dl, float screen_w, float screen_h,
                 ImFont* body_font, const std::string& text,
                 double remaining_sec, const ThemePalette& pal) {
@@ -399,6 +590,29 @@ void draw_toast(ImDrawList* dl, float screen_w, float screen_h,
 
 MenuUi::MenuUi() = default;
 
+void MenuUi::set_feedback_callback(std::function<void(MenuSoundEvent)> cb) {
+    std::lock_guard<std::mutex> lock(g_feedback_mutex);
+    feedback_cb_ = std::move(cb);
+}
+
+void MenuUi::emit_feedback(MenuSoundEvent ev) noexcept {
+    if (!settings_.sound_haptics) {
+        return;
+    }
+    std::function<void(MenuSoundEvent)> cb;
+    {
+        std::lock_guard<std::mutex> lock(g_feedback_mutex);
+        cb = feedback_cb_;
+    }
+    if (!cb) {
+        return;
+    }
+    try {
+        cb(ev);
+    } catch (...) {
+    }
+}
+
 void MenuUi::set_open(bool open) noexcept {
     if (open_ == open) {
         return;
@@ -406,6 +620,10 @@ void MenuUi::set_open(bool open) noexcept {
     open_ = open;
     if (open_) {
         smooth_sel_y_ = -1.0f;
+        smooth_scroll_frac_ = -1.0f;
+        emit_feedback(MenuSoundEvent::Open);
+    } else {
+        emit_feedback(MenuSoundEvent::Close);
     }
 }
 
@@ -427,11 +645,29 @@ void MenuUi::set_page_builder(std::function<MenuPage(const std::string& menu_id)
 
 void MenuUi::reset_to_root() {
     nav_stack_.clear();
+    nav_titles_.clear();
     current_menu_id_ = "main";
     selected_index_ = 0;
     scroll_offset_ = 0;
     smooth_sel_y_ = -1.0f;
+    smooth_scroll_frac_ = -1.0f;
     ensure_page_loaded();
+}
+
+std::string MenuUi::breadcrumb_text() const {
+    const std::string leaf = active_page_.subtitle.empty()
+        ? (current_menu_id_ == "main" ? std::string("MAIN MENU") : to_upper_ascii(current_menu_id_))
+        : to_upper_ascii(active_page_.subtitle);
+    if (nav_titles_.empty()) {
+        return leaf;
+    }
+    std::string out;
+    for (const auto& t : nav_titles_) {
+        out += t;
+        out += " > ";
+    }
+    out += compact_crumb_label(current_menu_id_, active_page_.subtitle);
+    return out;
 }
 
 void MenuUi::ensure_page_loaded() {
@@ -505,12 +741,14 @@ void MenuUi::enter_submenu(const std::string& target_id) {
     }
     last_selected_[current_menu_id_] = selected_index_;
     nav_stack_.push_back(current_menu_id_);
+    nav_titles_.push_back(compact_crumb_label(current_menu_id_, active_page_.subtitle));
     current_menu_id_ = target_id;
 
     const auto it = last_selected_.find(current_menu_id_);
     selected_index_ = (it != last_selected_.end()) ? it->second : 0;
     scroll_offset_ = 0;
     smooth_sel_y_ = -1.0f;
+    smooth_scroll_frac_ = -1.0f;
     ensure_page_loaded();
 }
 
@@ -520,6 +758,7 @@ void MenuUi::nav_up() {
     if (n <= 0) {
         return;
     }
+    const int prev = selected_index_;
     for (int step = 1; step <= n; ++step) {
         const int cand = (selected_index_ - step + n) % n;
         if (is_selectable(cand)) {
@@ -529,6 +768,9 @@ void MenuUi::nav_up() {
     }
     last_selected_[current_menu_id_] = selected_index_;
     clamp_selection();
+    if (selected_index_ != prev) {
+        emit_feedback(MenuSoundEvent::Navigate);
+    }
 }
 
 void MenuUi::nav_down() {
@@ -537,6 +779,7 @@ void MenuUi::nav_down() {
     if (n <= 0) {
         return;
     }
+    const int prev = selected_index_;
     for (int step = 1; step <= n; ++step) {
         const int cand = (selected_index_ + step) % n;
         if (is_selectable(cand)) {
@@ -546,6 +789,9 @@ void MenuUi::nav_down() {
     }
     last_selected_[current_menu_id_] = selected_index_;
     clamp_selection();
+    if (selected_index_ != prev) {
+        emit_feedback(MenuSoundEvent::Navigate);
+    }
 }
 
 void MenuUi::step_row_horizontal(int delta) {
@@ -561,6 +807,7 @@ void MenuUi::step_row_horizontal(int delta) {
             if (row.on_toggle) {
                 row.on_toggle(next);
             }
+            emit_feedback(next ? MenuSoundEvent::ToggleOn : MenuSoundEvent::ToggleOff);
             break;
         }
         case RowKind::IntSlider: {
@@ -572,6 +819,7 @@ void MenuUi::step_row_horizontal(int delta) {
             if (row.on_int) {
                 row.on_int(next);
             }
+            emit_feedback(MenuSoundEvent::SliderStep);
             break;
         }
         case RowKind::FloatSlider: {
@@ -585,6 +833,7 @@ void MenuUi::step_row_horizontal(int delta) {
             if (row.on_float) {
                 row.on_float(next);
             }
+            emit_feedback(MenuSoundEvent::SliderStep);
             break;
         }
         case RowKind::Choice: {
@@ -594,10 +843,16 @@ void MenuUi::step_row_horizontal(int delta) {
                 if (row.on_choice) {
                     row.on_choice(next);
                 }
+                emit_feedback(MenuSoundEvent::SliderStep);
             }
             break;
         }
         case RowKind::Action:
+            if (row.on_secondary) {
+                row.on_secondary();
+                emit_feedback(MenuSoundEvent::Favorite);
+            }
+            break;
         case RowKind::Submenu:
         case RowKind::SectionHeader:
         default:
@@ -627,26 +882,34 @@ void MenuUi::nav_select() {
             if (row.on_activate) {
                 row.on_activate();
             }
+            emit_feedback(MenuSoundEvent::Select);
             ensure_page_loaded();
             break;
         case RowKind::Submenu:
             if (row.on_activate) {
                 row.on_activate();
             }
-            enter_submenu(row.target_menu);
-            break;
-        case RowKind::Toggle:
-            if (row.on_toggle) {
-                row.on_toggle(!row.bool_val);
+            if (!row.target_menu.empty()) {
+                emit_feedback(MenuSoundEvent::Select);
+                enter_submenu(row.target_menu);
             }
+            break;
+        case RowKind::Toggle: {
+            const bool next = !row.bool_val;
+            if (row.on_toggle) {
+                row.on_toggle(next);
+            }
+            emit_feedback(next ? MenuSoundEvent::ToggleOn : MenuSoundEvent::ToggleOff);
             ensure_page_loaded();
             break;
+        }
         case RowKind::IntSlider:
             if (row.on_activate) {
                 row.on_activate();
             } else if (row.on_int) {
                 row.on_int(row.int_val);
             }
+            emit_feedback(MenuSoundEvent::Select);
             ensure_page_loaded();
             break;
         case RowKind::FloatSlider:
@@ -655,11 +918,13 @@ void MenuUi::nav_select() {
             } else if (row.on_float) {
                 row.on_float(row.float_val);
             }
+            emit_feedback(MenuSoundEvent::Select);
             ensure_page_loaded();
             break;
         case RowKind::Choice:
             if (row.on_activate) {
                 row.on_activate();
+                emit_feedback(MenuSoundEvent::Select);
                 ensure_page_loaded();
             } else {
                 step_row_horizontal(1);
@@ -671,6 +936,19 @@ void MenuUi::nav_select() {
     }
 }
 
+void MenuUi::nav_secondary() {
+    ensure_page_loaded();
+    if (!is_selectable(selected_index_)) {
+        return;
+    }
+    const MenuRow row = active_page_.rows[static_cast<std::size_t>(selected_index_)];
+    if (row.on_secondary) {
+        row.on_secondary();
+        emit_feedback(MenuSoundEvent::Favorite);
+        ensure_page_loaded();
+    }
+}
+
 void MenuUi::nav_back() {
     if (nav_stack_.empty()) {
         set_open(false);
@@ -679,11 +957,16 @@ void MenuUi::nav_back() {
     last_selected_[current_menu_id_] = selected_index_;
     current_menu_id_ = nav_stack_.back();
     nav_stack_.pop_back();
+    if (!nav_titles_.empty()) {
+        nav_titles_.pop_back();
+    }
 
     const auto it = last_selected_.find(current_menu_id_);
     selected_index_ = (it != last_selected_.end()) ? it->second : 0;
     scroll_offset_ = 0;
     smooth_sel_y_ = -1.0f;
+    smooth_scroll_frac_ = -1.0f;
+    emit_feedback(MenuSoundEvent::Back);
     ensure_page_loaded();
 }
 
@@ -704,6 +987,18 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
     }
 
     const float clamped_dt = std::isfinite(dt_sec) ? std::clamp(dt_sec, 0.0f, 0.1f) : 0.0f;
+    if (std::isfinite(hud.fps) && hud.fps > 0.0f) {
+        smoothed_fps_ = std::clamp(hud.fps, 0.0f, 999.0f);
+    } else if (std::isfinite(dt_sec) && dt_sec > 0.0005f) {
+        const float inst_fps = std::clamp(1.0f / dt_sec, 0.0f, 999.0f);
+        if (smoothed_fps_ <= 0.1f) {
+            smoothed_fps_ = inst_fps;
+        } else {
+            const float alpha = 1.0f - std::exp(-8.0f * std::max(clamped_dt, 0.001f));
+            smoothed_fps_ += (inst_fps - smoothed_fps_) * alpha;
+        }
+    }
+
     const ThemePalette pal = palette_for(settings_.theme);
 
     // Tick and snapshot toast state safely across threads.
@@ -721,21 +1016,26 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         }
     }
 
-    // Speedometer HUD renders independently of menu open state.
+    const float safe_width = std::isfinite(settings_.width) ? settings_.width : 0.225f;
+    const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
+    const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
+
+    const float menu_w = snap_px(std::clamp(safe_width * screen_w, 280.0f, 480.0f));
+    const float menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
+                                            std::max(8.0f, screen_w - menu_w - 8.0f)));
+    const float menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
+                                            std::max(8.0f, screen_h - 220.0f)));
+
+    // Speedometer & Telemetry HUD render independently of menu open state.
     draw_speedometer(dl, screen_w, screen_h, f_bold, hud, pal);
+    if (settings_.show_telemetry_hud) {
+        draw_telemetry_hud(dl, screen_w, screen_h, f_body, f_bold, hud, smoothed_fps_,
+                           open_, menu_x, menu_y, menu_w, pal);
+    }
 
     if (open_) {
         ensure_page_loaded();
 
-        const float safe_width = std::isfinite(settings_.width) ? settings_.width : 0.225f;
-        const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
-        const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
-
-        const float menu_w = snap_px(std::clamp(safe_width * screen_w, 280.0f, 480.0f));
-        const float menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
-                                                std::max(8.0f, screen_w - menu_w - 8.0f)));
-        const float menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
-                                                std::max(8.0f, screen_h - 220.0f)));
         const float pad_x = 12.0f;
 
         const float header_h = snap_px(std::clamp(0.095f * screen_h, 72.0f, 108.0f));
@@ -745,6 +1045,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
         const int total_rows = static_cast<int>(active_page_.rows.size());
         const int visible_rows = std::min(total_rows, kMaxVisibleRows);
+        const bool has_scrollbar = (total_rows > kMaxVisibleRows);
         const float list_h = static_cast<float>(std::max(visible_rows, 1)) * row_h;
 
         // Compute 1-based selectable item counter (skips SectionHeaders).
@@ -826,7 +1127,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         dl->AddText(f_title, title_size, ImVec2(title_x, title_y), IM_COL32(255, 255, 255, 255), title_str);
 
         // -----------------------------------------------------------------
-        // 2. Solid Black Subheader Bar
+        // 2. Solid Black Breadcrumb Subheader Bar
         // -----------------------------------------------------------------
         dl->AddRectFilled(
             ImVec2(menu_x, sub_y),
@@ -837,21 +1138,74 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             ImVec2(menu_x + menu_w, sub_y + sub_h - 1.0f),
             IM_COL32(255, 255, 255, 20), 1.0f);
 
-        const std::string subtitle = active_page_.subtitle.empty()
-            ? std::string("MAIN MENU")
-            : to_upper_ascii(active_page_.subtitle);
-
-        const ImVec2 sub_sz = f_bold->CalcTextSizeA(sub_size, FLT_MAX, 0.0f, subtitle.c_str());
         const ImVec2 cnt_sz = f_bold->CalcTextSizeA(sub_size, FLT_MAX, 0.0f, counter_buf);
-        const float sub_text_y = snap_px(sub_y + (sub_h - sub_sz.y) * 0.5f);
         const float cnt_text_y = snap_px(sub_y + (sub_h - cnt_sz.y) * 0.5f);
+        const float sub_clip_max = std::max(menu_x + pad_x + 40.0f, menu_x + menu_w - pad_x - cnt_sz.x - 10.0f);
+        const float avail_sub_w = sub_clip_max - (menu_x + pad_x);
 
-        dl->AddText(f_bold, sub_size, ImVec2(menu_x + pad_x, sub_text_y), pal.accent, subtitle.c_str());
+        dl->PushClipRect(ImVec2(menu_x + pad_x, sub_y), ImVec2(sub_clip_max, sub_y + sub_h), true);
+        if (nav_titles_.empty()) {
+            const std::string subtitle = active_page_.subtitle.empty()
+                ? std::string("MAIN MENU")
+                : to_upper_ascii(active_page_.subtitle);
+            const ImVec2 sub_sz = f_bold->CalcTextSizeA(sub_size, FLT_MAX, 0.0f, subtitle.c_str());
+            const float sub_text_y = snap_px(sub_y + (sub_h - sub_sz.y) * 0.5f);
+            dl->AddText(f_bold, sub_size, ImVec2(menu_x + pad_x, sub_text_y), pal.accent, subtitle.c_str());
+        } else {
+            const float crumb_size = std::clamp(sub_size * 0.92f, 11.5f, 15.0f);
+            const std::string leaf = compact_crumb_label(current_menu_id_, active_page_.subtitle);
+            const char* sep = " > ";
+            const float sep_w = f_body->CalcTextSizeA(crumb_size, FLT_MAX, 0.0f, sep).x;
+            const float leaf_w = f_bold->CalcTextSizeA(crumb_size, FLT_MAX, 0.0f, leaf.c_str()).x;
+
+            // Build visible parent chain, collapsing leading ancestors to "..." if wider than available space.
+            std::vector<std::string> parents = nav_titles_;
+            auto measure_parents = [&](const std::vector<std::string>& p_list) -> float {
+                float w = 0.0f;
+                for (const auto& s : p_list) {
+                    w += f_body->CalcTextSizeA(crumb_size, FLT_MAX, 0.0f, s.c_str()).x + sep_w;
+                }
+                return w;
+            };
+            while (parents.size() > 1u && (measure_parents(parents) + leaf_w) > avail_sub_w) {
+                parents.erase(parents.begin());
+                if (parents.front() != "...") {
+                    parents.insert(parents.begin(), "...");
+                    if (parents.size() == 2u && (measure_parents(parents) + leaf_w) > avail_sub_w) {
+                        parents.pop_back();
+                        break;
+                    }
+                } else if (parents.size() > 2u) {
+                    parents.erase(parents.begin() + 1);
+                } else {
+                    break;
+                }
+            }
+            if (parents.size() == 1u && parents.front() != "..." &&
+                (measure_parents(parents) + leaf_w) > avail_sub_w) {
+                parents.front() = "...";
+            }
+
+            const float text_y = snap_px(sub_y + (sub_h - f_bold->CalcTextSizeA(crumb_size, FLT_MAX, 0.0f, leaf.c_str()).y) * 0.5f);
+            float cur_x = menu_x + pad_x;
+            for (const auto& p_str : parents) {
+                const float pw = f_body->CalcTextSizeA(crumb_size, FLT_MAX, 0.0f, p_str.c_str()).x;
+                dl->AddText(f_body, crumb_size, ImVec2(snap_px(cur_x), text_y),
+                            IM_COL32(158, 174, 196, 215), p_str.c_str());
+                cur_x += pw;
+                dl->AddText(f_body, crumb_size, ImVec2(snap_px(cur_x), text_y),
+                            IM_COL32(110, 128, 152, 180), sep);
+                cur_x += sep_w;
+            }
+            dl->AddText(f_bold, crumb_size, ImVec2(snap_px(cur_x), text_y), pal.accent, leaf.c_str());
+        }
+        dl->PopClipRect();
+
         dl->AddText(f_bold, sub_size, ImVec2(menu_x + menu_w - pad_x - cnt_sz.x, cnt_text_y),
                     IM_COL32(240, 244, 248, 250), counter_buf);
 
         // -----------------------------------------------------------------
-        // 3. Option Rows Background + Smooth Selection Bar
+        // 3. Option Rows Background + Smooth Selection Bar + Scroll Bar
         // -----------------------------------------------------------------
         dl->AddRectFilledMultiColor(
             ImVec2(menu_x, list_y), ImVec2(menu_x + menu_w, list_y + list_h),
@@ -893,9 +1247,10 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
                 const float bar_y0 = snap_px(std::clamp(smooth_sel_y_, list_y, list_y + list_h - row_h));
                 const float bar_y1 = bar_y0 + row_h;
+                const float bar_x1 = has_scrollbar ? (menu_x + menu_w - 7.0f) : (menu_x + menu_w);
 
                 dl->AddRectFilledMultiColor(
-                    ImVec2(menu_x, bar_y0), ImVec2(menu_x + menu_w, bar_y1),
+                    ImVec2(menu_x, bar_y0), ImVec2(bar_x1, bar_y1),
                     IM_COL32(244, 247, 252, 250), IM_COL32(244, 247, 252, 250),
                     IM_COL32(230, 236, 244, 248), IM_COL32(230, 236, 244, 248));
                 // Crisp 3px theme accent indicator on the left edge of active row
@@ -903,6 +1258,8 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     ImVec2(menu_x, bar_y0), ImVec2(menu_x + 3.0f, bar_y1),
                     pal.accent);
             }
+
+            const float scroll_reserve = has_scrollbar ? 7.0f : 0.0f;
 
             // Draw individual rows
             for (int vis = 0; vis < visible_rows; ++vis) {
@@ -919,7 +1276,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
                 if (row.kind == RowKind::SectionHeader) {
                     dl->AddRectFilled(
-                        ImVec2(menu_x, ry0), ImVec2(menu_x + menu_w, ry1),
+                        ImVec2(menu_x, ry0), ImVec2(menu_x + menu_w - scroll_reserve, ry1),
                         IM_COL32(0, 0, 0, 72));
                     const std::string hdr = to_upper_ascii(row.label);
                     const float hdr_size = std::clamp(body_size * 0.78f, 11.5f, 14.5f);
@@ -927,32 +1284,33 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     const float hy = snap_px(rcy - hsz.y * 0.5f);
                     dl->AddText(f_bold, hdr_size, ImVec2(menu_x + pad_x, hy), pal.accent, hdr.c_str());
                     const float line_x0 = menu_x + pad_x + hsz.x + 8.0f;
-                    if (line_x0 < menu_x + menu_w - pad_x) {
+                    const float line_x1 = menu_x + menu_w - pad_x - scroll_reserve;
+                    if (line_x0 < line_x1) {
                         dl->AddLine(
                             ImVec2(line_x0, snap_px(rcy)),
-                            ImVec2(menu_x + menu_w - pad_x, snap_px(rcy)),
+                            ImVec2(line_x1, snap_px(rcy)),
                             pal.accent_dim, 1.0f);
                     }
                     continue;
                 }
 
                 // Determine right-hand reserved width so label never overlaps right control.
-                float right_reserve = 12.0f;
+                float right_reserve = 12.0f + scroll_reserve;
                 std::string value_str;
                 switch (row.kind) {
                     case RowKind::Submenu:
-                        right_reserve = 28.0f;
+                        right_reserve = 28.0f + scroll_reserve;
                         break;
                     case RowKind::Toggle:
-                        right_reserve = 52.0f;
+                        right_reserve = 52.0f + scroll_reserve;
                         break;
                     case RowKind::IntSlider:
                         value_str = row.right_text.empty() ? std::to_string(row.int_val) : row.right_text;
-                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f;
+                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f + scroll_reserve;
                         break;
                     case RowKind::FloatSlider:
                         value_str = format_float_value(row);
-                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f;
+                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f + scroll_reserve;
                         break;
                     case RowKind::Choice: {
                         if (!row.choices.empty()) {
@@ -961,12 +1319,12 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                         } else {
                             value_str = row.right_text;
                         }
-                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f;
+                        right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, value_str.c_str()).x + 36.0f + scroll_reserve;
                         break;
                     }
                     case RowKind::Action:
                         if (!row.right_text.empty()) {
-                            right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row.right_text.c_str()).x + 18.0f;
+                            right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row.right_text.c_str()).x + 18.0f + scroll_reserve;
                         }
                         break;
                     case RowKind::SectionHeader:
@@ -977,7 +1335,14 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 const ImU32 text_col = is_sel ? IM_COL32(11, 14, 20, 255) : IM_COL32(238, 242, 247, 245);
                 ImFont* row_font = is_sel ? f_bold : f_body;
                 const ImVec2 lsz = row_font->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row.label.c_str());
-                const float lx = menu_x + pad_x + (is_sel ? 2.0f : 0.0f);
+                float lx = menu_x + pad_x + (is_sel ? 2.0f : 0.0f);
+                if (row.starred) {
+                    const float star_r = std::clamp(body_size * 0.34f, 4.5f, 6.4f);
+                    const ImU32 star_col = is_sel ? IM_COL32(204, 138, 0, 255) : IM_COL32(255, 206, 68, 255);
+                    draw_filled_star(dl, lx + star_r, rcy, star_r, star_col);
+                    lx += star_r * 2.0f + 6.0f;
+                }
+
                 const float ly = snap_px(rcy - lsz.y * 0.5f);
                 const float label_clip_max = std::max(lx + 40.0f, menu_x + menu_w - pad_x - right_reserve);
 
@@ -985,7 +1350,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 dl->AddText(row_font, body_size, ImVec2(lx, ly), text_col, row.label.c_str());
                 dl->PopClipRect();
 
-                const float right_edge = menu_x + menu_w - pad_x;
+                const float right_edge = menu_x + menu_w - pad_x - scroll_reserve;
                 switch (row.kind) {
                     case RowKind::Submenu: {
                         const ImU32 chev_col = is_sel ? IM_COL32(11, 14, 20, 235) : IM_COL32(205, 218, 236, 215);
@@ -1013,6 +1378,44 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     default:
                         break;
                 }
+            }
+
+            // Smooth vertical scrollbar track & exponentially smoothed thumb
+            if (has_scrollbar) {
+                const int max_scroll = std::max(1, total_rows - kMaxVisibleRows);
+                const float target_frac = std::clamp(
+                    static_cast<float>(scroll_offset_) / static_cast<float>(max_scroll), 0.0f, 1.0f);
+                if (!std::isfinite(smooth_scroll_frac_) || smooth_scroll_frac_ < 0.0f || clamped_dt <= 0.0f) {
+                    smooth_scroll_frac_ = target_frac;
+                } else {
+                    const float lerp_t = 1.0f - std::exp(-20.0f * clamped_dt);
+                    smooth_scroll_frac_ += (target_frac - smooth_scroll_frac_) * lerp_t;
+                    if (std::fabs(smooth_scroll_frac_ - target_frac) < 0.002f) {
+                        smooth_scroll_frac_ = target_frac;
+                    }
+                }
+
+                const float track_w = 3.0f;
+                const float track_x1 = menu_x + menu_w - 2.5f;
+                const float track_x0 = track_x1 - track_w;
+                const float track_y0 = list_y + 4.0f;
+                const float track_y1 = list_y + list_h - 4.0f;
+                const float track_h = std::max(8.0f, track_y1 - track_y0);
+
+                dl->AddRectFilled(
+                    ImVec2(track_x0, track_y0), ImVec2(track_x1, track_y1),
+                    IM_COL32(255, 255, 255, 22), 1.5f);
+
+                const float ratio = static_cast<float>(visible_rows) / static_cast<float>(total_rows);
+                const float thumb_h = std::clamp(track_h * ratio, 18.0f, track_h);
+                const float thumb_y0 = snap_px(track_y0 + (track_h - thumb_h) * std::clamp(smooth_scroll_frac_, 0.0f, 1.0f));
+                const float thumb_y1 = std::min(track_y1, thumb_y0 + thumb_h);
+
+                dl->AddRectFilled(
+                    ImVec2(track_x0, thumb_y0), ImVec2(track_x1, thumb_y1),
+                    pal.accent, 1.5f);
+            } else {
+                smooth_scroll_frac_ = -1.0f;
             }
         }
 
@@ -1043,7 +1446,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     IM_COL32(198, 210, 226, 215), counter_buf);
 
         if (!nav_stack_.empty()) {
-            const char* back_hint = "BACK";
+            const char* back_hint = settings_.gamepad_enabled ? "BACK (B)" : "BACK";
             const ImVec2 bsz = f_body->CalcTextSizeA(foot_size, FLT_MAX, 0.0f, back_hint);
             dl->AddText(f_body, foot_size,
                         ImVec2(menu_x + pad_x, snap_px(footer_y + (footer_h - bsz.y) * 0.5f)),
@@ -1063,7 +1466,14 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         if (is_selectable(selected_index_)) {
             desc_text = active_page_.rows[static_cast<std::size_t>(selected_index_)].description;
         }
-        const char* hint_str = "Arrows/Num: Nav | Enter: Select | Backspace: Back | F4: Hide";
+        std::string hint_buf;
+        if (settings_.gamepad_enabled) {
+            hint_buf = std::string("Arrows/D-Pad: Nav | Enter/A: Select | Back/B | F4/") +
+                       gamepad_combo_short_hint(settings_.gamepad_combo);
+        } else {
+            hint_buf = "Arrows/Num: Nav | Enter: Select | Backspace: Back | F4: Hide";
+        }
+        const char* hint_str = hint_buf.c_str();
 
         const float desc_y = footer_y + footer_h + 5.0f;
         const float wrap_w = std::max(60.0f, menu_w - pad_x * 2.0f);

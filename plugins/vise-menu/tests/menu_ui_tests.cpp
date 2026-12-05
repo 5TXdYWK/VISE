@@ -1,9 +1,13 @@
+#include "../src/input_nav.hpp"
 #include "../src/menu_ui.hpp"
+#include "../src/vehicle_favorites.hpp"
 
 #include <imgui.h>
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -660,6 +664,365 @@ void test_toast_expiry_and_headless_render() {
     ImGui::DestroyContext(ctx);
 }
 
+void test_breadcrumb_scrollbar_and_feedback_events() {
+    std::vector<vise_menu::MenuSoundEvent> events;
+    bool starred = false;
+    bool toggle_val = false;
+    int slider_val = 5;
+
+    vise_menu::MenuUi ui{};
+    ui.set_feedback_callback([&](vise_menu::MenuSoundEvent ev) {
+        events.push_back(ev);
+    });
+
+    ui.set_page_builder([&](const std::string& id) {
+        vise_menu::MenuPage page{};
+        page.id = id;
+        if (id == "main") {
+            page.subtitle = "MAIN MENU";
+            page.rows.push_back(make_submenu("Vehicle Menu", "vehicle"));
+            page.rows.push_back(make_action("Tail"));
+        } else if (id == "vehicle") {
+            page.subtitle = "VEHICLE MENU";
+            page.rows.push_back(make_submenu("Vehicle Spawner", "veh_spawner"));
+            {
+                vise_menu::MenuRow r{};
+                r.kind = vise_menu::RowKind::Toggle;
+                r.label = "Vehicle God";
+                r.bool_val = toggle_val;
+                r.on_toggle = [&](bool v) { toggle_val = v; };
+                page.rows.push_back(std::move(r));
+            }
+            {
+                vise_menu::MenuRow r{};
+                r.kind = vise_menu::RowKind::IntSlider;
+                r.label = "Boost";
+                r.int_val = slider_val;
+                r.int_min = 0;
+                r.int_max = 10;
+                r.int_step = 1;
+                r.on_int = [&](int v) { slider_val = v; };
+                page.rows.push_back(std::move(r));
+            }
+        } else if (id == "veh_spawner") {
+            page.subtitle = "VEHICLE SPAWNER (110)";
+            page.rows.push_back(make_submenu("Super", "veh_cat_super"));
+        } else {
+            page.subtitle = "SUPER";
+            vise_menu::MenuRow car = make_action("Pegassi Tempesta");
+            car.starred = starred;
+            car.on_secondary = [&] { starred = !starred; };
+            page.rows.push_back(std::move(car));
+        }
+        return page;
+    });
+
+    CHECK(ui.breadcrumb_text() == "MAIN MENU");
+    ui.set_open(true);
+    CHECK(!events.empty() && events.back() == vise_menu::MenuSoundEvent::Open);
+
+    // Enter vehicle -> spawner -> super and verify breadcrumbs
+    ui.nav_select();
+    CHECK(ui.breadcrumb_text() == "MAIN > VEHICLE");
+    CHECK(events.back() == vise_menu::MenuSoundEvent::Select);
+
+    // Test toggle & slider feedback
+    ui.nav_down();
+    CHECK(events.back() == vise_menu::MenuSoundEvent::Navigate);
+    ui.nav_select();
+    CHECK(toggle_val == true);
+    CHECK(events.back() == vise_menu::MenuSoundEvent::ToggleOn);
+    ui.nav_select();
+    CHECK(toggle_val == false);
+    CHECK(events.back() == vise_menu::MenuSoundEvent::ToggleOff);
+
+    ui.nav_down();
+    ui.nav_right();
+    CHECK(slider_val == 6);
+    CHECK(events.back() == vise_menu::MenuSoundEvent::SliderStep);
+
+    // Move back to Vehicle Spawner -> enter -> enter Super
+    ui.nav_up();
+    ui.nav_up();
+    ui.nav_select();
+    CHECK(ui.breadcrumb_text() == "MAIN > VEHICLE > VEHICLE SPAWNER");
+    ui.nav_select();
+    CHECK(ui.breadcrumb_text() == "MAIN > VEHICLE > VEHICLE SPAWNER > SUPER");
+
+    // Star via nav_secondary (Gamepad X / F7) and unstar via nav_right (Action secondary)
+    ui.nav_secondary();
+    CHECK(starred == true);
+    CHECK(events.back() == vise_menu::MenuSoundEvent::Favorite);
+    ui.nav_right();
+    CHECK(starred == false);
+    CHECK(events.back() == vise_menu::MenuSoundEvent::Favorite);
+
+    // Back unwinds breadcrumbs cleanly
+    ui.nav_back();
+    CHECK(ui.breadcrumb_text() == "MAIN > VEHICLE > VEHICLE SPAWNER");
+    CHECK(events.back() == vise_menu::MenuSoundEvent::Back);
+
+    // Suppressing sound_haptics stops further feedback events
+    const size_t count_before = events.size();
+    auto cfg = ui.settings();
+    cfg.sound_haptics = false;
+    ui.set_settings(cfg);
+    ui.nav_back();
+    ui.nav_back();
+    ui.nav_back();
+    CHECK(!ui.is_open());
+    CHECK(events.size() == count_before);
+}
+
+void test_telemetry_hud_and_themes() {
+    IMGUI_CHECKVERSION();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+
+    ImFont* font = io.Fonts->AddFontDefault();
+    unsigned char* tex_pixels = nullptr;
+    int tex_w = 0;
+    int tex_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&tex_pixels, &tex_w, &tex_h);
+
+    auto render_vtx = [&](vise_menu::MenuUi& ui, const vise_menu::HudState& hud, float dt) -> int {
+        ImGui::NewFrame();
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const int before = dl->VtxBuffer.Size;
+        ui.render(dl, 1280.0f, 720.0f, font, font, font, hud, dt);
+        const int after = dl->VtxBuffer.Size;
+        ImGui::EndFrame();
+        return after - before;
+    };
+
+    vise_menu::MenuUi ui{};
+    vise_menu::HudState hud{};
+    hud.player_x = -2275.58f;
+    hud.player_y = -5708.98f;
+    hud.player_z = 4.33f;
+    hud.clock_hour = 19;
+    hud.clock_min = 30;
+    hud.wanted_level = 3;
+    hud.noclip_active = true;
+    hud.natives_ready = true;
+
+    // Default show_telemetry_hud is false -> 0 vertices when menu closed.
+    CHECK(!ui.settings().show_telemetry_hud);
+    CHECK(render_vtx(ui, hud, 1.0f / 60.0f) == 0);
+    CHECK(ui.current_fps() > 55.0f && ui.current_fps() < 65.0f);
+
+    // Enable Telemetry HUD -> draws across all 5 themes even while menu is closed.
+    for (int t = 0; t < static_cast<int>(vise_menu::ThemeId::Count); ++t) {
+        auto s = ui.settings();
+        s.theme = t;
+        s.show_telemetry_hud = true;
+        ui.set_settings(s);
+        hud.wanted_level = t;
+        hud.noclip_active = (t % 2 == 0);
+        CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 80);
+    }
+
+    // Explicit hud.fps overrides dt-derived FPS, and NaN/Inf coords remain safe.
+    hud.fps = 120.0f;
+    hud.player_x = std::numeric_limits<float>::quiet_NaN();
+    hud.player_y = std::numeric_limits<float>::infinity();
+    hud.wanted_level = 99;
+    hud.clock_hour = -5;
+    CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 80);
+    CHECK(approx_eq(ui.current_fps(), 120.0f));
+
+    // Menu open + docked on top-right still renders both cleanly without crash.
+    auto s = ui.settings();
+    s.pos_x = 0.72f;
+    s.pos_y = 0.02f;
+    s.show_telemetry_hud = true;
+    ui.set_settings(s);
+    ui.set_page_builder([](const std::string& id) {
+        vise_menu::MenuPage p{};
+        p.id = id;
+        p.subtitle = "LONG SUBMENU BREADCRUMB TITLE";
+        for (int i = 0; i < 18; ++i) {
+            auto r = make_action("Starred Row " + std::to_string(i));
+            r.starred = (i % 3 == 0);
+            p.rows.push_back(std::move(r));
+        }
+        return p;
+    });
+    ui.set_open(true);
+    CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 200);
+    for (int i = 0; i < 15; ++i) {
+        ui.nav_down();
+        CHECK(render_vtx(ui, hud, 1.0f / 60.0f) > 200);
+    }
+
+    ImGui::DestroyContext(ctx);
+}
+
+void test_gamepad_navigation_and_combos() {
+    using namespace vise_menu;
+    GamepadNavPoller pad{};
+
+    // Combo 0 (RB + D-Pad Left) opens menu without firing nav_left.
+    auto a = pad.poll(kXInputRightShoulder | kXInputDpadLeft, false, true,
+                      static_cast<int>(GamepadCombo::RbDpadLeft), 1000);
+    CHECK(a.toggle);
+    CHECK(!a.left);
+
+    // Holding the combo on subsequent frames must not re-toggle or leak left.
+    a = pad.poll(kXInputRightShoulder | kXInputDpadLeft, true, true,
+                 static_cast<int>(GamepadCombo::RbDpadLeft), 1100);
+    CHECK(!a.toggle && !a.left);
+
+    // Releasing combo clears suppression.
+    a = pad.poll(0u, true, true, static_cast<int>(GamepadCombo::RbDpadLeft), 1150);
+    CHECK(!a.any());
+
+    // D-Pad Down: initial press fires immediately, no repeat before 350ms, repeats every 75ms after.
+    a = pad.poll(kXInputDpadDown, true, true, 0, 2000);
+    CHECK(a.down);
+    a = pad.poll(kXInputDpadDown, true, true, 0, 2300);
+    CHECK(!a.down);
+    a = pad.poll(kXInputDpadDown, true, true, 0, 2350);
+    CHECK(a.down);
+    a = pad.poll(kXInputDpadDown, true, true, 0, 2400);
+    CHECK(!a.down);
+    a = pad.poll(kXInputDpadDown, true, true, 0, 2425);
+    CHECK(a.down);
+
+    // A (Select), B (Back), X (Secondary/Favorite) fire once and do not repeat.
+    a = pad.poll(kXInputA, true, true, 0, 3000);
+    CHECK(a.select);
+    a = pad.poll(kXInputA, true, true, 0, 3500);
+    CHECK(!a.select);
+
+    a = pad.poll(kXInputB, true, true, 0, 3600);
+    CHECK(a.back);
+    a = pad.poll(kXInputB, true, true, 0, 4100);
+    CHECK(!a.back);
+
+    a = pad.poll(kXInputX, true, true, 0, 4200);
+    CHECK(a.secondary);
+    a = pad.poll(kXInputX, true, true, 0, 4700);
+    CHECK(!a.secondary);
+
+    // Combo 1 (RB + A) toggles menu without leaking select.
+    pad.reset_all();
+    a = pad.poll(kXInputRightShoulder, true, true, static_cast<int>(GamepadCombo::RbA), 5000);
+    CHECK(!a.any());
+    a = pad.poll(kXInputRightShoulder | kXInputA, true, true, static_cast<int>(GamepadCombo::RbA), 5020);
+    CHECK(a.toggle && !a.select);
+
+    // Combo 2 (LB + D-Pad Left) toggles menu without leaking left.
+    pad.reset_all();
+    a = pad.poll(kXInputLeftShoulder | kXInputDpadLeft, true, true, static_cast<int>(GamepadCombo::LbDpadLeft), 6000);
+    CHECK(a.toggle && !a.left);
+
+    // Disabled gamepad ignores everything.
+    pad.reset_all();
+    a = pad.poll(kXInputRightShoulder | kXInputDpadLeft | kXInputA, true, false, 0, 7000);
+    CHECK(!a.any());
+
+    // Menu closed suppresses all nav buttons.
+    pad.reset_all();
+    a = pad.poll(kXInputDpadUp | kXInputA | kXInputB | kXInputX, false, true, 0, 8000);
+    CHECK(!a.any());
+}
+
+void test_vehicle_favorites_search_and_presets() {
+    using namespace vise_menu;
+
+    VehicleFavoritesStore store{};
+    CHECK(!store.is_favorite("tempesta"));
+    CHECK(store.toggle_favorite("Tempesta") == true);
+    CHECK(store.is_favorite("tempesta"));
+    CHECK(store.is_favorite("TEMPESTA"));
+    CHECK(store.favorites().size() == 1u);
+
+    CHECK(store.toggle_favorite("banshee") == true);
+    CHECK(store.favorites().size() == 2u);
+    CHECK(store.toggle_favorite("tempesta") == false);
+    CHECK(!store.is_favorite("tempesta"));
+    CHECK(store.is_favorite("banshee"));
+
+    // Custom presets + clamping
+    VehiclePreset pr{};
+    pr.name = "My Track Furia";
+    pr.model = "FURIA";
+    pr.display_name = "Piccia Furia";
+    pr.god_mode = true;
+    pr.bulletproof_tyres = true;
+    pr.nitrous = true;
+    pr.top_speed_mult = 99.0f; // clamped to 5.0f
+    pr.lights_mode = 99;       // clamped to 3
+    pr.clean = true;
+    store.add_preset(pr);
+
+    CHECK(store.presets().size() == 1u);
+    CHECK(store.presets()[0].model == "furia");
+    CHECK(approx_eq(store.presets()[0].top_speed_mult, 5.0f));
+    CHECK(store.presets()[0].lights_mode == 3);
+
+    // Round-trip persistence to temp favorites.json
+    const auto temp_path = std::filesystem::temp_directory_path() / L"vise_menu_unit_favorites_test.json";
+    std::error_code ec;
+    std::filesystem::remove(temp_path, ec);
+
+    CHECK(store.save_to_file(temp_path));
+
+    VehicleFavoritesStore reloaded{};
+    CHECK(reloaded.load_from_file(temp_path));
+    CHECK(reloaded.favorites().size() == 1u);
+    CHECK(reloaded.is_favorite("banshee"));
+    CHECK(reloaded.presets().size() == 1u);
+    CHECK(reloaded.presets()[0].name == "My Track Furia");
+    CHECK(reloaded.presets()[0].model == "furia");
+    CHECK(reloaded.presets()[0].god_mode == true);
+    CHECK(reloaded.presets()[0].nitrous == true);
+    CHECK(approx_eq(reloaded.presets()[0].top_speed_mult, 5.0f));
+    CHECK(reloaded.presets()[0].lights_mode == 3);
+
+    std::filesystem::remove(temp_path, ec);
+
+    // Corrupt JSON does not crash or clobber existing state
+    CHECK(!reloaded.parse_json("not valid json {{{"));
+    CHECK(reloaded.is_favorite("banshee"));
+
+    // Search & filter tests
+    VehicleSearchFilter f{};
+    CHECK(f.is_default());
+    CHECK(vehicle_matches_filter("banshee", "Bravado Banshee", "veh_cat_sports", true, f));
+
+    // Filter by Favorites Only
+    f.domain_index = 1;
+    CHECK(vehicle_matches_filter("banshee", "Bravado Banshee", "veh_cat_sports", true, f));
+    CHECK(!vehicle_matches_filter("tempesta", "Pegassi Tempesta", "veh_cat_super", false, f));
+
+    // Filter by Brand ("Bravado" = index 1) + Letter ('B' = index 2)
+    f.reset();
+    f.brand_index = 1; // Bravado
+    f.letter_index = 2; // B
+    CHECK(vehicle_matches_filter("banshee", "Bravado Banshee", "veh_cat_sports", false, f));
+    CHECK(!vehicle_matches_filter("tempesta", "Pegassi Tempesta", "veh_cat_super", false, f));
+
+    // Filter by Air domain (4)
+    f.reset();
+    f.domain_index = 4;
+    CHECK(vehicle_matches_filter("hydra", "Mammoth Hydra", "veh_cat_planes", false, f));
+    CHECK(vehicle_matches_filter("buzzard", "Bottcher Buzzard", "veh_cat_helicopters", false, f));
+    CHECK(!vehicle_matches_filter("banshee", "Bravado Banshee", "veh_cat_sports", false, f));
+
+    // Filter by 0-9 letter index (27) matches "'95 Grotti Cheetah" and "216cstreamer"
+    f.reset();
+    f.letter_index = 27;
+    CHECK(vehicle_matches_filter("216cstreamer", "Streamer 216-C", "veh_cat_planes", false, f));
+    CHECK(vehicle_matches_filter("cheetah2", "'95 Grotti Cheetah", "veh_cat_sports_classics", false, f));
+    CHECK(!vehicle_matches_filter("banshee", "Bravado Banshee", "veh_cat_sports", false, f));
+}
+
 } // namespace
 
 int main() {
@@ -669,6 +1032,10 @@ int main() {
     test_horizontal_controls_and_callbacks();
     test_reset_to_root();
     test_toast_expiry_and_headless_render();
+    test_breadcrumb_scrollbar_and_feedback_events();
+    test_telemetry_hud_and_themes();
+    test_gamepad_navigation_and_combos();
+    test_vehicle_favorites_search_and_presets();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

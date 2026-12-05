@@ -1,0 +1,615 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace vise_menu {
+
+struct VehiclePreset {
+    std::string name;
+    std::string model;
+    std::string display_name;
+    bool god_mode = false;
+    bool bulletproof_tyres = false;
+    bool nitrous = false;
+    float top_speed_mult = 1.0f;
+    int lights_mode = 0; // 0=Auto, 1=Off, 2=On, 3=High Beams
+    bool clean = true;
+};
+
+struct VehicleSearchFilter {
+    int letter_index = 0; // 0=All, 1..26='A'..'Z', 27='0-9'
+    int brand_index = 0;  // 0=All, 1..N brands
+    int domain_index = 0; // 0=All, 1=Favorites, 2=Street/Sport, 3=Off-Road/SUV, 4=Air, 5=Water, 6=Heavy/Utility, 7=Emergency/Mil
+
+    void reset() noexcept {
+        letter_index = 0;
+        brand_index = 0;
+        domain_index = 0;
+    }
+
+    [[nodiscard]] bool is_default() const noexcept {
+        return letter_index == 0 && brand_index == 0 && domain_index == 0;
+    }
+};
+
+inline constexpr std::array<const char*, 28> kVehicleLetterChoices = {{
+    "All",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "0-9",
+}};
+
+inline constexpr std::array<const char*, 14> kVehicleBrandChoices = {{
+    "All Makes",
+    "Bravado",
+    "Vapid",
+    "Declasse",
+    "Grotti",
+    "Pegassi",
+    "Pfister",
+    "Karin",
+    "HVY",
+    "Hauners",
+    "Bottcher",
+    "Maibatsu",
+    "Buckingham",
+    "Whiffler",
+}};
+
+inline constexpr std::array<const char*, 8> kVehicleDomainChoices = {{
+    "All Types",
+    "Favorites Only",
+    "Street & Sport",
+    "Off-Road & SUV",
+    "Air (Planes & Helis)",
+    "Water (Boats)",
+    "Utility & Trains",
+    "Emergency & Military",
+}};
+
+namespace detail {
+
+[[nodiscard]] inline std::string to_lower_trimmed(std::string_view s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
+    std::string out;
+    out.reserve(end - start);
+    for (size_t i = start; i < end; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
+    }
+    return out;
+}
+
+[[nodiscard]] inline bool contains_icase(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty()) {
+        return true;
+    }
+    if (needle.size() > haystack.size()) {
+        return false;
+    }
+    for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < needle.size(); ++j) {
+            const auto a = static_cast<unsigned char>(haystack[i + j]);
+            const auto b = static_cast<unsigned char>(needle[j]);
+            if (std::tolower(a) != std::tolower(b)) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] inline std::string escape_json_str(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n";  break;
+            case '\r': out += "\\r";  break;
+            case '\t': out += "\\t";  break;
+            default:
+                if (static_cast<unsigned char>(c) >= 0x20u) {
+                    out.push_back(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] inline bool parse_quoted_at(std::string_view text, size_t& pos, std::string& out) {
+    if (pos >= text.size() || text[pos] != '"') {
+        return false;
+    }
+    ++pos;
+    std::string result;
+    while (pos < text.size()) {
+        const char c = text[pos++];
+        if (c == '\\' && pos < text.size()) {
+            const char next = text[pos++];
+            switch (next) {
+                case 'n': result.push_back('\n'); break;
+                case 'r': result.push_back('\r'); break;
+                case 't': result.push_back('\t'); break;
+                default:  result.push_back(next); break;
+            }
+        } else if (c == '"') {
+            out = std::move(result);
+            return true;
+        } else {
+            result.push_back(c);
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] inline bool find_json_string(std::string_view obj, std::string_view key, std::string& out) {
+    std::string needle;
+    needle.reserve(key.size() + 2);
+    needle.push_back('"');
+    needle.append(key);
+    needle.push_back('"');
+    size_t pos = obj.find(needle);
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    pos = obj.find(':', pos + needle.size());
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    ++pos;
+    while (pos < obj.size() && std::isspace(static_cast<unsigned char>(obj[pos]))) {
+        ++pos;
+    }
+    return parse_quoted_at(obj, pos, out);
+}
+
+[[nodiscard]] inline bool find_json_number(std::string_view obj, std::string_view key, double& out) {
+    std::string needle;
+    needle.reserve(key.size() + 2);
+    needle.push_back('"');
+    needle.append(key);
+    needle.push_back('"');
+    size_t pos = obj.find(needle);
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    pos = obj.find(':', pos + needle.size());
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    ++pos;
+    while (pos < obj.size() && std::isspace(static_cast<unsigned char>(obj[pos]))) {
+        ++pos;
+    }
+    if (pos >= obj.size()) {
+        return false;
+    }
+    const std::string tail(obj.substr(pos));
+    char* end_ptr = nullptr;
+    const double v = std::strtod(tail.c_str(), &end_ptr);
+    if (end_ptr == tail.c_str() || !std::isfinite(v)) {
+        return false;
+    }
+    out = v;
+    return true;
+}
+
+[[nodiscard]] inline bool find_json_bool(std::string_view obj, std::string_view key, bool& out) {
+    std::string needle;
+    needle.reserve(key.size() + 2);
+    needle.push_back('"');
+    needle.append(key);
+    needle.push_back('"');
+    size_t pos = obj.find(needle);
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    pos = obj.find(':', pos + needle.size());
+    if (pos == std::string_view::npos) {
+        return false;
+    }
+    ++pos;
+    while (pos < obj.size() && std::isspace(static_cast<unsigned char>(obj[pos]))) {
+        ++pos;
+    }
+    if (pos >= obj.size()) {
+        return false;
+    }
+    if (obj.substr(pos, 4) == "true") {
+        out = true;
+        return true;
+    }
+    if (obj.substr(pos, 5) == "false") {
+        out = false;
+        return true;
+    }
+    double num = 0.0;
+    if (find_json_number(obj, key, num)) {
+        out = (num != 0.0);
+        return true;
+    }
+    return false;
+}
+
+[[nodiscard]] inline char first_alnum_upper(std::string_view s) noexcept {
+    for (char c : s) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (std::isalnum(uc)) {
+            return static_cast<char>(std::toupper(uc));
+        }
+    }
+    return '\0';
+}
+
+} // namespace detail
+
+[[nodiscard]] inline VehiclePreset sanitize_vehicle_preset(VehiclePreset p) {
+    p.model = detail::to_lower_trimmed(p.model);
+    if (p.display_name.empty()) {
+        p.display_name = p.model;
+    }
+    if (p.name.empty()) {
+        p.name = p.display_name;
+    }
+    p.top_speed_mult = std::isfinite(p.top_speed_mult)
+        ? std::clamp(p.top_speed_mult, 1.0f, 5.0f)
+        : 1.0f;
+    p.lights_mode = std::clamp(p.lights_mode, 0, 3);
+    return p;
+}
+
+[[nodiscard]] inline bool vehicle_matches_filter(std::string_view model,
+                                                 std::string_view display,
+                                                 std::string_view category,
+                                                 bool is_favorite,
+                                                 const VehicleSearchFilter& filter) noexcept {
+    // 1. Domain / Type filter
+    switch (filter.domain_index) {
+        case 1: // Favorites Only
+            if (!is_favorite) return false;
+            break;
+        case 2: // Street & Sport
+            if (category != "veh_cat_super" &&
+                category != "veh_cat_sports" &&
+                category != "veh_cat_sports_classics" &&
+                category != "veh_cat_muscle" &&
+                category != "veh_cat_coupes_sedans" &&
+                category != "veh_cat_motorcycles") {
+                return false;
+            }
+            break;
+        case 3: // Off-Road & SUV
+            if (category != "veh_cat_offroad" && category != "veh_cat_suvs") {
+                return false;
+            }
+            break;
+        case 4: // Air
+            if (category != "veh_cat_planes" && category != "veh_cat_helicopters") {
+                return false;
+            }
+            break;
+        case 5: // Water
+            if (category != "veh_cat_boats") {
+                return false;
+            }
+            break;
+        case 6: // Utility & Trains
+            if (category != "veh_cat_utility") {
+                return false;
+            }
+            break;
+        case 7: // Emergency & Military
+            if (category != "veh_cat_emergency" && category != "veh_cat_military") {
+                return false;
+            }
+            break;
+        case 0:
+        default:
+            break;
+    }
+
+    // 2. Brand / Make filter
+    if (filter.brand_index > 0 &&
+        filter.brand_index < static_cast<int>(kVehicleBrandChoices.size())) {
+        const std::string_view brand = kVehicleBrandChoices[static_cast<size_t>(filter.brand_index)];
+        if (!detail::contains_icase(display, brand) && !detail::contains_icase(model, brand)) {
+            return false;
+        }
+    }
+
+    // 3. First Letter filter (matches first alphanumeric char of model or display name)
+    if (filter.letter_index > 0 &&
+        filter.letter_index < static_cast<int>(kVehicleLetterChoices.size())) {
+        const char m_ch = detail::first_alnum_upper(model);
+        const char d_ch = detail::first_alnum_upper(display);
+        if (filter.letter_index == 27) {
+            const bool m_digit = (m_ch >= '0' && m_ch <= '9');
+            const bool d_digit = (d_ch >= '0' && d_ch <= '9');
+            if (!m_digit && !d_digit) {
+                return false;
+            }
+        } else {
+            const char target = static_cast<char>('A' + (filter.letter_index - 1));
+            // Also check the word after leading year like "'95 Grotti Cheetah" -> 'G' or 'C'
+            bool word_hit = (m_ch == target) || (d_ch == target);
+            if (!word_hit) {
+                bool at_word_start = true;
+                for (char c : display) {
+                    const auto uc = static_cast<unsigned char>(c);
+                    if (std::isspace(uc) || c == '\'' || c == '-' || c == '(') {
+                        at_word_start = true;
+                    } else if (at_word_start) {
+                        if (std::isalpha(uc) && static_cast<char>(std::toupper(uc)) == target) {
+                            word_hit = true;
+                            break;
+                        }
+                        at_word_start = false;
+                    }
+                }
+            }
+            if (!word_hit) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// Persistent store for starred favorite vehicles and custom vehicle presets
+// (%LOCALAPPDATA%\VISE\favorites.json).
+class VehicleFavoritesStore {
+public:
+    static constexpr size_t kMaxFavorites = 64u;
+    static constexpr size_t kMaxPresets   = 32u;
+
+    [[nodiscard]] bool is_favorite(std::string_view model) const {
+        const std::string key = detail::to_lower_trimmed(model);
+        if (key.empty()) {
+            return false;
+        }
+        return std::find(favorites_.begin(), favorites_.end(), key) != favorites_.end();
+    }
+
+    // Returns true if model is now starred, false if unstarred or invalid.
+    bool toggle_favorite(std::string_view model) {
+        const std::string key = detail::to_lower_trimmed(model);
+        if (key.empty()) {
+            return false;
+        }
+        const auto it = std::find(favorites_.begin(), favorites_.end(), key);
+        if (it != favorites_.end()) {
+            favorites_.erase(it);
+            return false;
+        }
+        if (favorites_.size() >= kMaxFavorites) {
+            favorites_.erase(favorites_.begin());
+        }
+        favorites_.push_back(key);
+        return true;
+    }
+
+    void clear_favorites() noexcept {
+        favorites_.clear();
+    }
+
+    [[nodiscard]] const std::vector<std::string>& favorites() const noexcept {
+        return favorites_;
+    }
+
+    void add_preset(VehiclePreset preset) {
+        preset = sanitize_vehicle_preset(std::move(preset));
+        if (preset.model.empty()) {
+            return;
+        }
+        const std::string key_name = detail::to_lower_trimmed(preset.name);
+        for (auto& existing : presets_) {
+            if (detail::to_lower_trimmed(existing.name) == key_name) {
+                existing = std::move(preset);
+                return;
+            }
+        }
+        if (presets_.size() >= kMaxPresets) {
+            presets_.erase(presets_.begin());
+        }
+        presets_.push_back(std::move(preset));
+    }
+
+    bool remove_last_preset(std::string* out_name = nullptr) {
+        if (presets_.empty()) {
+            return false;
+        }
+        if (out_name) {
+            *out_name = presets_.back().name;
+        }
+        presets_.pop_back();
+        return true;
+    }
+
+    void clear_presets() noexcept {
+        presets_.clear();
+    }
+
+    [[nodiscard]] const std::vector<VehiclePreset>& presets() const noexcept {
+        return presets_;
+    }
+
+    [[nodiscard]] std::string serialize_json() const {
+        std::ostringstream os;
+        os << "{\n  \"favorites\": [";
+        for (size_t i = 0; i < favorites_.size(); ++i) {
+            if (i > 0) os << ", ";
+            os << "\"" << detail::escape_json_str(favorites_[i]) << "\"";
+        }
+        os << "],\n  \"presets\": [\n";
+        for (size_t i = 0; i < presets_.size(); ++i) {
+            const auto& pr = presets_[i];
+            char speed_buf[32]{};
+            std::snprintf(speed_buf, sizeof(speed_buf), "%.2f", static_cast<double>(pr.top_speed_mult));
+            os << "    {"
+               << "\"name\": \"" << detail::escape_json_str(pr.name) << "\", "
+               << "\"model\": \"" << detail::escape_json_str(pr.model) << "\", "
+               << "\"display_name\": \"" << detail::escape_json_str(pr.display_name) << "\", "
+               << "\"god_mode\": " << (pr.god_mode ? "true" : "false") << ", "
+               << "\"bulletproof_tyres\": " << (pr.bulletproof_tyres ? "true" : "false") << ", "
+               << "\"nitrous\": " << (pr.nitrous ? "true" : "false") << ", "
+               << "\"top_speed_mult\": " << speed_buf << ", "
+               << "\"lights_mode\": " << pr.lights_mode << ", "
+               << "\"clean\": " << (pr.clean ? "true" : "false")
+               << "}";
+            if (i + 1 < presets_.size()) {
+                os << ",";
+            }
+            os << "\n";
+        }
+        os << "  ]\n}\n";
+        return os.str();
+    }
+
+    bool parse_json(std::string_view text) {
+        std::vector<std::string> parsed_favs;
+        std::vector<VehiclePreset> parsed_presets;
+
+        // Parse "favorites": [ ... ]
+        const size_t fav_key = text.find("\"favorites\"");
+        if (fav_key != std::string_view::npos) {
+            const size_t arr_start = text.find('[', fav_key);
+            const size_t arr_end = (arr_start != std::string_view::npos) ? text.find(']', arr_start) : std::string_view::npos;
+            if (arr_start != std::string_view::npos && arr_end != std::string_view::npos && arr_end > arr_start) {
+                size_t pos = arr_start + 1;
+                while (pos < arr_end && parsed_favs.size() < kMaxFavorites) {
+                    const size_t q = text.find('"', pos);
+                    if (q == std::string_view::npos || q >= arr_end) {
+                        break;
+                    }
+                    pos = q;
+                    std::string item;
+                    if (!detail::parse_quoted_at(text, pos, item)) {
+                        break;
+                    }
+                    const std::string key = detail::to_lower_trimmed(item);
+                    if (!key.empty() &&
+                        std::find(parsed_favs.begin(), parsed_favs.end(), key) == parsed_favs.end()) {
+                        parsed_favs.push_back(key);
+                    }
+                }
+            }
+        }
+
+        // Parse "presets": [ { ... }, ... ]
+        const size_t pre_key = text.find("\"presets\"");
+        if (pre_key != std::string_view::npos) {
+            const size_t arr_start = text.find('[', pre_key);
+            const size_t arr_end = (arr_start != std::string_view::npos) ? text.find(']', arr_start) : std::string_view::npos;
+            if (arr_start != std::string_view::npos && arr_end != std::string_view::npos && arr_end > arr_start) {
+                size_t pos = arr_start + 1;
+                while (pos < arr_end && parsed_presets.size() < kMaxPresets) {
+                    const size_t obj_start = text.find('{', pos);
+                    if (obj_start == std::string_view::npos || obj_start >= arr_end) {
+                        break;
+                    }
+                    const size_t obj_end = text.find('}', obj_start);
+                    if (obj_end == std::string_view::npos || obj_end > arr_end) {
+                        break;
+                    }
+                    const std::string_view obj = text.substr(obj_start, obj_end - obj_start + 1);
+                    pos = obj_end + 1;
+
+                    VehiclePreset pr{};
+                    if (!detail::find_json_string(obj, "model", pr.model)) {
+                        continue;
+                    }
+                    (void)detail::find_json_string(obj, "name", pr.name);
+                    (void)detail::find_json_string(obj, "display_name", pr.display_name);
+                    (void)detail::find_json_bool(obj, "god_mode", pr.god_mode);
+                    (void)detail::find_json_bool(obj, "bulletproof_tyres", pr.bulletproof_tyres);
+                    (void)detail::find_json_bool(obj, "nitrous", pr.nitrous);
+                    double dval = 1.0;
+                    if (detail::find_json_number(obj, "top_speed_mult", dval)) {
+                        pr.top_speed_mult = static_cast<float>(dval);
+                    }
+                    if (detail::find_json_number(obj, "lights_mode", dval)) {
+                        pr.lights_mode = static_cast<int>(dval);
+                    }
+                    (void)detail::find_json_bool(obj, "clean", pr.clean);
+                    pr = sanitize_vehicle_preset(std::move(pr));
+                    if (!pr.model.empty()) {
+                        parsed_presets.push_back(std::move(pr));
+                    }
+                }
+            }
+        }
+
+        if (fav_key == std::string_view::npos && pre_key == std::string_view::npos) {
+            return false;
+        }
+
+        favorites_ = std::move(parsed_favs);
+        presets_ = std::move(parsed_presets);
+        return true;
+    }
+
+    bool load_from_file(const std::filesystem::path& path) {
+        constexpr std::uintmax_t kMaxBytes = 1024u * 1024u;
+        std::error_code ec;
+        if (!std::filesystem::exists(path, ec)) {
+            return false;
+        }
+        const auto sz = std::filesystem::file_size(path, ec);
+        if (ec || sz > kMaxBytes) {
+            return false;
+        }
+        std::ifstream ifs(path);
+        if (!ifs) {
+            return false;
+        }
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        return parse_json(ss.str());
+    }
+
+    bool save_to_file(const std::filesystem::path& path) const {
+        std::error_code ec;
+        if (path.has_parent_path()) {
+            std::filesystem::create_directories(path.parent_path(), ec);
+        }
+        std::ofstream ofs(path, std::ios::trunc);
+        if (!ofs) {
+            return false;
+        }
+        ofs << serialize_json();
+        return ofs.good();
+    }
+
+private:
+    std::vector<std::string> favorites_;
+    std::vector<VehiclePreset> presets_;
+};
+
+} // namespace vise_menu
