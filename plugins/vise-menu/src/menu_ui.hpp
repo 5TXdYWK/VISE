@@ -109,6 +109,9 @@ struct HudState {
     bool natives_ready = false;
     float fps = 0.0f;
     std::string protagonist_name; // "Jason" / "Lucia" when known, empty otherwise
+    std::string zone_name;        // Live Leonida region / area name (e.g. "Vice City", "Leonida Keys")
+    uint32_t street_hash = 0u;    // Live PATH::GET_STREET_NAME_AT_COORD JOAAT32 hash
+    bool on_road = false;         // Live PATH::IS_POINT_ON_ROAD readout
 };
 
 struct MenuPanelBounds {

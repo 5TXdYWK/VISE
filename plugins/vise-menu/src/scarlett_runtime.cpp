@@ -1274,4 +1274,59 @@ bool read_weather_frozen_flag(uint8_t& out_frozen) noexcept {
     return base != 0u && safe_read(base + kRvaWeatherFrozen, out_frozen);
 }
 
+// ---------------------------------------------------------------------------
+// Ped ModelInfo Lookup (binary-verified 1.0.2.1 CModelInfo 0x076D5C98..0x076D5CC0)
+// ---------------------------------------------------------------------------
+
+uint64_t pick_loaded_ped_model_hash64(size_t pick_index) noexcept {
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return 0u;
+    }
+    uintptr_t slot_base = 0u;
+    uint32_t stride = 0u;
+    uint32_t max_slots = 0u;
+    uintptr_t bitmap = 0u;
+    if (!safe_read(base + 0x076D5C98u, slot_base) ||
+        !safe_read(base + 0x076D5CA0u, stride) ||
+        !safe_read(base + 0x076D5CA8u, max_slots) ||
+        !safe_read(base + 0x076D5CC0u, bitmap)) {
+        return 0u;
+    }
+    if (slot_base == 0u || stride == 0u || bitmap == 0u || max_slots == 0u || max_slots > 0x3FFFFFu) {
+        return 0u;
+    }
+
+    uint64_t first = 0u;
+    size_t seen = 0u;
+    for (uint32_t s = 0u; s < max_slots; ++s) {
+        uint8_t byte_val = 0u;
+        if (!safe_read(bitmap + static_cast<uintptr_t>(s >> 3u), byte_val)) {
+            break;
+        }
+        if (((byte_val >> (s & 7u)) & 1u) == 0u) {
+            continue;
+        }
+        uintptr_t info = 0u;
+        if (!safe_read(slot_base + static_cast<uintptr_t>(s) * stride, info) || info == 0u) {
+            continue;
+        }
+        uint8_t type_byte = 0u;
+        if (!safe_read(info + 0x99u, type_byte) || (type_byte & 0x07u) != 6u) {
+            continue;
+        }
+        uint64_t h = 0u;
+        if (!safe_read(info + 0x60u, h) || h == 0u) {
+            continue;
+        }
+        if (first == 0u) {
+            first = h;
+        }
+        if (seen++ == pick_index) {
+            return h;
+        }
+    }
+    return first;
+}
+
 } // namespace vise_menu::scarlett

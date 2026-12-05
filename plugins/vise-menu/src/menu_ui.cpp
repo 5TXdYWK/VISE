@@ -527,8 +527,20 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
         protag_text = to_upper_ascii(hud.protagonist_name.substr(0, 16u));
     }
 
+    const bool has_zone = !hud.zone_name.empty();
+    std::string zone_text;
+    if (has_zone) {
+        zone_text = hud.zone_name.substr(0, 18u);
+    }
+
     const ImVec2 protag_lbl_sz = has_protag
         ? bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, protag_text.c_str())
+        : ImVec2(0.0f, 0.0f);
+    const ImVec2 zone_lbl_sz = has_zone
+        ? bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "AREA")
+        : ImVec2(0.0f, 0.0f);
+    const ImVec2 zone_val_sz = has_zone
+        ? body_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, zone_text.c_str())
         : ImVec2(0.0f, 0.0f);
     const ImVec2 xyz_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "XYZ");
     const ImVec2 xyz_val_sz = body_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, coords_buf);
@@ -548,6 +560,7 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     const float inner_gap = snap_px(5.0f * scale);
 
     const float seg0_w = has_protag ? (protag_pill_w + seg_gap * 2.0f) : 0.0f;
+    const float seg_zone_w = has_zone ? (zone_lbl_sz.x + inner_gap + zone_val_sz.x + seg_gap * 2.0f) : 0.0f;
     const float seg1_w = xyz_lbl_sz.x + inner_gap + xyz_val_sz.x;
     const float seg2_w = clk_lbl_sz.x + inner_gap + clk_val_sz.x;
     const float seg3_w = stars_w;
@@ -555,7 +568,7 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     const float seg5_w = fps_lbl_sz.x + inner_gap + fps_val_sz.x;
 
     const float total_w = snap_px(
-        pad_x * 2.0f + seg0_w + seg1_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 8.0f);
+        pad_x * 2.0f + seg0_w + seg_zone_w + seg1_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 8.0f);
 
     float x1 = snap_px(screen_w - margin_x);
     float x0 = snap_px(std::max(8.0f, x1 - total_w));
@@ -605,6 +618,17 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
                            snap_px(p_y0 + (pill_h - protag_lbl_sz.y) * 0.5f)),
                     pal.accent, protag_text.c_str());
         cx += protag_pill_w;
+        draw_divider();
+    }
+
+    // 0b. Optional Live Leonida Zone / Area Name
+    if (has_zone) {
+        dl->AddText(bold_font, label_sz, ImVec2(snap_px(cx), snap_px(cy - zone_lbl_sz.y * 0.5f)),
+                    IM_COL32(148, 163, 184, 205), "AREA");
+        cx += zone_lbl_sz.x + inner_gap;
+        dl->AddText(body_font, val_sz, ImVec2(snap_px(cx), snap_px(cy - zone_val_sz.y * 0.5f)),
+                    IM_COL32(236, 242, 250, 248), zone_text.c_str());
+        cx += zone_val_sz.x;
         draw_divider();
     }
 
@@ -1724,6 +1748,9 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                         break;
                     case RowKind::Toggle:
                         right_reserve = 52.0f + scroll_reserve;
+                        if (!row.right_text.empty()) {
+                            right_reserve += f_body->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, row.right_text.c_str()).x + 10.0f;
+                        }
                         break;
                     case RowKind::IntSlider:
                         value_str = row.right_text.empty() ? std::to_string(row.int_val) : row.right_text;
@@ -1780,6 +1807,16 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                         break;
                     }
                     case RowKind::Toggle:
+                        if (!row.right_text.empty()) {
+                            const float rsz_font = body_size * 0.86f;
+                            const ImVec2 rsz = f_body->CalcTextSizeA(rsz_font, FLT_MAX, 0.0f, row.right_text.c_str());
+                            const ImU32 rcol = is_sel ? IM_COL32(42, 52, 68, 225) : IM_COL32(158, 174, 198, 215);
+                            const float pill_w_est = std::clamp(body_size * 2.55f, 38.0f, 48.0f);
+                            dl->AddText(f_body, rsz_font,
+                                        ImVec2(snap_px(right_edge - pill_w_est - 8.0f - rsz.x),
+                                               snap_px(rcy - rsz.y * 0.5f)),
+                                        rcol, row.right_text.c_str());
+                        }
                         draw_toggle_pill(dl, f_bold, body_size, right_edge, rcy, row.bool_val, is_sel, pal);
                         break;
                     case RowKind::IntSlider:
