@@ -787,6 +787,228 @@ function ViseHelpers.is_player_switch_in_progress(): boolean
     return ok and active == true
 end
 
+-- ============================================================================
+-- Binary-Verified GTA VI 1.0.2.1 Vehicle Physics, Health, Lights & Nitrous Helpers
+-- ============================================================================
+
+-- Binary-verified 1.0.2.1 VEHICLE::SET_VEHICLE_LIGHTS modes (0 and >=3 are rejected).
+ViseHelpers.VEHICLE_LIGHTS = {
+    OFF = 1,
+    ON = 2,
+}
+
+-- Sets vehicle engine health using normalized [0.0..1.0] scale (NOT GTA V 0..1000).
+function ViseHelpers.set_vehicle_engine_health(veh: string, norm_health: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(norm_health, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Reads normalized [0.0..1.0] vehicle engine health -> (ok, health).
+function ViseHelpers.get_vehicle_engine_health(veh: string): (boolean, number)
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false, 0.0
+    end
+    local ok, health = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", veh)
+    if not ok then
+        return false, 0.0
+    end
+    return true, health
+end
+
+-- Sets vehicle body health using normalized [0.0..1.0] scale (NOT GTA V 0..1000).
+function ViseHelpers.set_vehicle_body_health(veh: string, norm_health: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(norm_health, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Sets vehicle petrol tank health using normalized [0.0..1.0] scale (NOT GTA V 0..1000).
+function ViseHelpers.set_vehicle_petrol_tank_health(veh: string, norm_health: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(norm_health, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Sets vehicle dirt level using normalized [0.0..1.0] scale (NOT GTA V 0..15; >1.0 is discarded).
+function ViseHelpers.set_vehicle_dirt_level(veh: string, dirt_level: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(dirt_level, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DIRT_LEVEL", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Full 1.0.2.1 vehicle repair, wash, normalized 1.0 part health, and engine restart.
+function ViseHelpers.repair_vehicle(veh: string): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
+    ViseHelpers.set_vehicle_dirt_level(veh, 0.0)
+    ViseHelpers.set_vehicle_engine_health(veh, 1.0)
+    ViseHelpers.set_vehicle_body_health(veh, 1.0)
+    ViseHelpers.set_vehicle_petrol_tank_health(veh, 1.0)
+    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
+    return ok
+end
+
+-- Sets vehicle headlight mode via VEHICLE::SET_VEHICLE_LIGHTS (ONLY 1=OFF or 2=ON in 1.0.2.1).
+function ViseHelpers.set_vehicle_lights(veh: string, mode: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local m = math.floor(mode)
+    if m ~= ViseHelpers.VEHICLE_LIGHTS.OFF and m ~= ViseHelpers.VEHICLE_LIGHTS.ON then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_LIGHTS", "h,i32->", veh, m)
+    return ok
+end
+
+-- Forces all vehicle lights on/off via VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON.
+function ViseHelpers.set_vehicle_all_lights_on(veh: string, on: boolean): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON", "h,b->", veh, on)
+    return ok
+end
+
+-- Sets vehicle forward speed using the exact 4-cell 1.0.2.1 ABI (`h,f32,b->`).
+function ViseHelpers.set_vehicle_forward_speed(veh: string, speed_mps: number, flag: boolean?): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "VEHICLE::SET_VEHICLE_FORWARD_SPEED",
+        "h,f32,b->",
+        veh,
+        speed_mps,
+        flag == true
+    )
+    return ok
+end
+
+-- Places a vehicle on ground properly using the exact 5-cell 1.0.2.1 ABI (`h,b,i32,b->b`).
+function ViseHelpers.set_vehicle_on_ground_properly(
+    veh: string,
+    p1: boolean?,
+    p2: number?,
+    p3: boolean?
+): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local ok, snapped = pcall(
+        vise.native.call,
+        "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY",
+        "h,b,i32,b->b",
+        veh,
+        if p1 == nil then true else p1,
+        math.floor(p2 or 0),
+        p3 == true
+    )
+    return ok and snapped == true
+end
+
+-- Grants/overrides nitrous capacity on CVehicleECS_C12 (> 0.0 enables nitrous on any vehicle).
+function ViseHelpers.override_nitrous_capacity(veh: string, capacity: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) or capacity < 0.0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::_OVERRIDE_NITROUS_CAPACITY", "h,f32->", veh, capacity)
+    return ok
+end
+
+-- Sets normalized [0.0..1.0] nitrous fill level on CVehicleECS_C12.
+function ViseHelpers.set_nitrous_level(veh: string, normalized_level: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(normalized_level, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::_SET_NITROUS_LEVEL", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Returns true if the vehicle has nitrous capacity > 0.0 on CVehicleECS_C12.
+function ViseHelpers.has_nitrous(veh: string): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local ok, has_nos = pcall(vise.native.call, "VEHICLE::_HAS_NITROUS", "h->b", veh)
+    return ok and has_nos == true
+end
+
+-- Returns true while nitrous boost is actively firing on CVehicleECS_C12.
+function ViseHelpers.is_nitrous_active(veh: string): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local ok, active = pcall(vise.native.call, "VEHICLE::IS_NITROUS_ACTIVE", "h->b", veh)
+    return ok and active == true
+end
+
+-- Sets all fuel tanks to fraction [0.0..1.0] of capacity via VEHICLE::_SET_PETROL_LEVEL_FRACTION.
+function ViseHelpers.set_petrol_level_fraction(veh: string, fraction: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(fraction, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::_SET_PETROL_LEVEL_FRACTION", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Clamps minimum fuel tank fraction [0.0..1.0] (pass 1.0 for infinite fuel).
+function ViseHelpers.set_min_petrol_level_fraction(veh: string, min_fraction: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(min_fraction, 0.0, 1.0)
+    local ok = pcall(vise.native.call, "VEHICLE::_SET_MIN_PETROL_LEVEL_FRACTION", "h,f32->", veh, clamped)
+    return ok
+end
+
+-- Sets vehicle door lock status (expanded 0..20 range in 1.0.2.1; 1=Unlocked, 2=Locked).
+function ViseHelpers.set_vehicle_doors_locked(veh: string, lock_status: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) then
+        return false
+    end
+    local status = math.floor(lock_status)
+    if status < 0 or status > 20 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DOORS_LOCKED", "h,i32->", veh, status)
+    return ok
+end
+
+-- Per-ped door lock via VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED (replaces stubbed _FOR_PLAYER).
+function ViseHelpers.set_vehicle_doors_locked_for_ped(veh: string, ped: string, locked: boolean): boolean
+    if not vise.native.available() or not vise.native.handle_valid(veh) or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED",
+        "h,h,b->",
+        veh,
+        ped,
+        locked
+    )
+    return ok
+end
+
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.
 if vise and vise.log then
     if not vise.native.available() then

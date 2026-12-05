@@ -156,6 +156,21 @@ static_assert(Ped::kArmourZoneCount == 6);
 static_assert(World::kMinSafeTimeScale > 0.0f);
 static_assert(World::kMaxSafeTimeScale == 1.0f);
 
+// --- Wave 4 compile-time Vehicle physics & controls constants ---
+
+static_assert(Vehicle::kLightsOff == 1);
+static_assert(Vehicle::kLightsOn == 2);
+static_assert(Vehicle::kDoorLockNone == 0);
+static_assert(Vehicle::kDoorLockUnlocked == 1);
+static_assert(Vehicle::kDoorLockLocked == 2);
+static_assert(Vehicle::kDoorLockPartially == 11);
+static_assert(Vehicle::kMaxDoorLockStatus == 20);
+static_assert(Vehicle::kScriptDoorCount == 6);
+static_assert(Vehicle::kScriptWindowCount == 12);
+static_assert(Vehicle::kScriptTyreCount == 8);
+static_assert(Vehicle::kMinTopSpeedModPct == -99.0f);
+static_assert(Vehicle::kMaxTopSpeedModPct == 100.0f);
+
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -340,6 +355,29 @@ struct MockHostState {
             break;
         case VEHICLE::GET_LAST_PED_IN_VEHICLE_SEAT:
             write_return_handle(call_ctx, self->seat_ped_handle);
+            break;
+        case VEHICLE::GET_VEHICLE_ENGINE_HEALTH:
+            write_return_f32(call_ctx, 0.875f);
+            break;
+        case VEHICLE::GET_VEHICLE_BODY_HEALTH:
+            write_return_f32(call_ctx, 0.75f);
+            break;
+        case VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH:
+            write_return_f32(call_ctx, 0.95f);
+            break;
+        case VEHICLE::_HAS_NITROUS:
+        case VEHICLE::IS_NITROUS_ACTIVE:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL:
+            if (call_ctx->arg_count == 4u && call_ctx->args[2] != 0u && call_ctx->args[3] != 0u) {
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[2])) = 65.0f;
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[3])) = 48.75f;
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS:
+            write_return_u64(call_ctx, 11u);
             break;
         case WEAPON::IS_WEAPON_VALID:
             write_return_u64(call_ctx, 1u);
@@ -986,33 +1024,150 @@ bool test_vehicle_wrapper()
     CHECK(mock.calls.back().arg_count == 3u);
     CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
 
+    // Normalized [0.0f..1.0f] dirt clamping (rejects GTA V 0..15 overflow by clamping to 1.0f)
+    CHECK(veh.set_dirt_level(0.45f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_DIRT_LEVEL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.45f));
+    CHECK(veh.set_dirt_level(15.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(Vehicle::set_dirt_level(NativeInvoker(&api), mock.veh_handle, -2.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+
     CHECK(veh.set_tyres_can_burst(false));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_TYRES_CAN_BURST);
     CHECK(mock.calls.back().arg_count == 3u);
 
+    CHECK(veh.set_tyre_bulletproof(0, true));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_VEHICLE_TYRE_BULLETPROOF);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 0u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(veh.set_tyre_fixed(5));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_TYRE_FIXED);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 5u);
+
+    // Exact 5-cell layout for SET_VEHICLE_ON_GROUND_PROPERLY (0xFE1F80AD8D9CCCDA)
     CHECK(veh.set_on_ground_properly());
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY);
+    CHECK(mock.calls.back().hash == 0xFE1F80AD8D9CCCDAULL);
     CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u); // default p1 = true
+    CHECK(mock.calls.back().args[3] == 0u); // default p2 = 0
+    CHECK(mock.calls.back().args[4] == 0u); // default p3 = false
+
+    CHECK(Vehicle::set_on_ground_properly(NativeInvoker(&api), mock.veh_handle, false, 3, true));
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[2] == 0u);
+    CHECK(mock.calls.back().args[3] == 3u);
+    CHECK(mock.calls.back().args[4] == 1u);
 
     CHECK(veh.is_on_all_wheels());
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::IS_VEHICLE_ON_ALL_WHEELS);
     CHECK(mock.calls.back().arg_count == 2u);
 
+    // Exact 4-cell layout for SET_VEHICLE_FORWARD_SPEED (0x60ED09180606D50B) with +0x18 BOOL
     CHECK(veh.set_forward_speed(45.0f));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_FORWARD_SPEED);
+    CHECK(mock.calls.back().hash == 0x60ED09180606D50BULL);
     CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == pack_f32(45.0f));
+    CHECK(mock.calls.back().args[3] == 0u); // default p2 = false
+
+    CHECK(Vehicle::set_forward_speed(NativeInvoker(&api), mock.veh_handle, 60.0f, true));
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == pack_f32(60.0f));
+    CHECK(mock.calls.back().args[3] == 1u);
 
     CHECK(veh.set_engine_on(true, true, false));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_ENGINE_ON);
     CHECK(mock.calls.back().arg_count == 5u);
 
-    CHECK(veh.set_engine_health(1000.0f));
+    // Normalized [0.0f..1.0f] engine/body/petrol-tank health setters & getters
+    CHECK(veh.set_engine_health(0.75f));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_ENGINE_HEALTH);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.75f));
+    CHECK(veh.set_engine_health(1000.0f)); // GTA V scale clamped safely to 1.0f
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(Vehicle::set_engine_health(NativeInvoker(&api), mock.veh_handle, -4000.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+    CHECK(approx(veh.engine_health(), 0.875f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::GET_VEHICLE_ENGINE_HEALTH);
+    CHECK(mock.calls.back().arg_count == 2u);
 
+    CHECK(veh.set_body_health(0.5f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_BODY_HEALTH);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.5f));
+    CHECK(veh.set_body_health(1000.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(Vehicle::set_body_health(NativeInvoker(&api), mock.veh_handle, -1.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+    CHECK(approx(veh.body_health(), 0.75f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::GET_VEHICLE_BODY_HEALTH);
+
+    CHECK(veh.set_petrol_tank_health(0.8f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.8f));
+    CHECK(veh.set_petrol_tank_health(1000.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(Vehicle::set_petrol_tank_health(NativeInvoker(&api), mock.veh_handle, -0.5f));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+    CHECK(approx(veh.petrol_tank_health(), 0.95f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH);
+
+    // SET_VEHICLE_LIGHTS: ONLY 1 (Off) and 2 (On) accepted; 0 and >=3 rejected
+    CHECK(veh.set_lights(Vehicle::kLightsOff));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_LIGHTS);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 1u);
+    CHECK(Vehicle::set_lights(NativeInvoker(&api), mock.veh_handle, Vehicle::kLightsOn));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_LIGHTS);
+    CHECK(mock.calls.back().args[2] == 2u);
+
+    CHECK(veh.set_all_lights_on(true));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(veh.set_fullbeam(true));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_FULLBEAM);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    // Expanded 0..20 door lock states & live _SET_VEHICLE_DOORS_LOCKED_FOR_PED
     CHECK(veh.set_doors_locked(2));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_DOORS_LOCKED);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 2u);
+    CHECK(veh.set_doors_locked(20));
+    CHECK(mock.calls.back().args[2] == 20u);
+    CHECK(veh.door_lock_status() == 11);
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(veh.set_individual_door_locked(5, 2));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_INDIVIDUAL_DOORS_LOCKED);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 5u);
+    CHECK(mock.calls.back().args[3] == 2u);
+
+    CHECK(veh.set_doors_locked_for_ped(mock.ped_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED);
+    CHECK(mock.calls.back().hash == 0x88EA2F09E464074EULL);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[3] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[4] == 1u);
 
     CHECK(veh.set_gravity(true));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_GRAVITY);
@@ -1021,10 +1176,58 @@ bool test_vehicle_wrapper()
     CHECK(veh.modify_top_speed(1.5f));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::MODIFY_VEHICLE_TOP_SPEED);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(1.5f));
+    CHECK(veh.modify_top_speed(250.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(100.0f));
+    CHECK(veh.modify_top_speed(-150.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(-99.0f));
+
+    // Verified 1.0.2.1 Nitrous & Multi-Tank Fuel APIs (CVehicleECS_C12)
+    CHECK(veh.has_nitrous());
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_HAS_NITROUS);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(veh.is_nitrous_active());
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::IS_NITROUS_ACTIVE);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(veh.override_nitrous_capacity(2.5f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_OVERRIDE_NITROUS_CAPACITY);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(2.5f));
 
     CHECK(veh.set_nitrous_level(1.0f));
     CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_NITROUS_LEVEL);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(veh.set_nitrous_level(5.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(veh.set_nitrous_level(-0.5f));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+
+    const auto fuel = veh.petrol_capacity_and_level();
+    CHECK(fuel.has_value());
+    CHECK(approx(fuel->capacity, 65.0f) && approx(fuel->level, 48.75f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL);
+    CHECK(mock.calls.back().arg_count == 4u);
+
+    CHECK(veh.set_petrol_level_fraction(0.6f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_PETROL_LEVEL_FRACTION);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.6f));
+    CHECK(veh.set_petrol_level_fraction(2.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+
+    CHECK(veh.set_min_petrol_level_fraction(0.25f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_MIN_PETROL_LEVEL_FRACTION);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.25f));
+
+    CHECK(veh.set_infinite_fuel(true));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_MIN_PETROL_LEVEL_FRACTION);
+    CHECK(mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(veh.set_infinite_fuel(false));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
 
     CHECK(veh.warp_ped_into(mock.ped_handle, -1));
     CHECK(mock.calls.back().hash == vise::natives::TASK::TASK_WARP_PED_INTO_VEHICLE);
@@ -1088,11 +1291,34 @@ bool test_vehicle_wrapper()
     CHECK(mock.calls.back().arg_count == 3u);
     CHECK(mock.calls.back().args[2] == Vehicle::kModSlotRoof);
 
-    // Zero mod hash / invalid handle must fail cleanly without invoking native
+    // Zero mod hash / invalid lights / out-of-range lock / NaN / invalid handle must fail cleanly
     mock.clear();
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
     CHECK(!veh.add_mod_item(0u));
     CHECK(!veh.remove_mod_item(0u));
     CHECK(!Vehicle(&api, {}).set_mod_kit(1));
+    CHECK(!veh.set_lights(0));
+    CHECK(!veh.set_lights(-1));
+    CHECK(!veh.set_lights(3));
+    CHECK(!veh.set_lights(4));
+    CHECK(!veh.set_doors_locked(-1));
+    CHECK(!veh.set_doors_locked(21));
+    CHECK(!veh.set_individual_door_locked(-1, 2));
+    CHECK(!veh.set_individual_door_locked(6, 2));
+    CHECK(!veh.set_doors_locked_for_ped({}, true));
+    CHECK(!veh.set_tyre_bulletproof(-1, true));
+    CHECK(!veh.set_tyre_bulletproof(8, true));
+    CHECK(!veh.set_tyre_fixed(8));
+    CHECK(!veh.set_dirt_level(kNan));
+    CHECK(!veh.set_engine_health(kNan));
+    CHECK(!veh.set_body_health(kNan));
+    CHECK(!veh.set_petrol_tank_health(kNan));
+    CHECK(!veh.set_forward_speed(kNan));
+    CHECK(!veh.override_nitrous_capacity(-1.0f));
+    CHECK(!veh.override_nitrous_capacity(kNan));
+    CHECK(!veh.set_nitrous_level(kNan));
+    CHECK(!veh.set_petrol_level_fraction(kNan));
+    CHECK(!veh.set_min_petrol_level_fraction(kNan));
     CHECK(mock.calls.empty());
     return true;
 }

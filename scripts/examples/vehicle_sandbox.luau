@@ -79,8 +79,9 @@ end
 local function repair_and_wash(veh: string)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FIXED", "h->", veh)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DIRT_LEVEL", "h,f32->", veh, 0.0)
-    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1000.0)
-    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1000.0)
+    -- GTA VI 1.0.2.1 vehicle health natives use normalized [0.0..1.0] (damage = 1.0 - health).
+    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
+    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_BODY_HEALTH", "h,f32->", veh, 1.0)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
     vise.log("vehicle_sandbox: vehicle repaired and washed")
 end
@@ -162,7 +163,8 @@ vise.on_tick(function(dt: number)
 
     local ok_eh, eh = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", veh)
     if ok_eh then
-        engine_health_pct = clamp((eh / 1000.0) * 100.0, 0.0, 100.0)
+        -- GTA VI 1.0.2.1 returns normalized [0.0..1.0] (1.0 - relativeDamage), NOT 0..1000.0.
+        engine_health_pct = clamp(eh * 100.0, 0.0, 100.0)
     end
 
     -- Smooth Horn/Nitro Boost while holding E

@@ -41,8 +41,37 @@ NEW_LOAD_SCENE_STOP_HASH = "0X0027EED4D15D9B32"
 SET_NEW_WAYPOINT_AT_COORD_HASH = "0X43D5F41AED047FF0"
 SET_CAM_COORD_HASH = "0X611B6219061182BE"
 SET_CAM_ROT_HASH = "0XF52878E69C20597E"
+IS_VEHICLE_EXTRA_TURNED_ON_HASH = "0XDAE82BAE3137EEBD"
+SET_VEHICLE_FORWARD_SPEED_HASH = "0X60ED09180606D50B"
+SET_VEHICLE_ON_GROUND_PROPERLY_HASH = "0XFE1F80AD8D9CCCDA"
+SET_VEHICLE_OUT_OF_CONTROL_HASH = "0X6F3C6EA75E7D4D13"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
+
+# Complete set of 5 binary-verified stubbed no-op VEHICLE:: natives in GTA VI 1.0.2.1.
+# Maps HASH -> (canonical_name, replacement_hint).
+STUBBED_NOOP_VEHICLE_NATIVES: dict[str, tuple[str, str]] = {
+    "0X047290F0CA65715E": (
+        "VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER",
+        "VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED (0x88EA2F09E464074E)",
+    ),
+    "0X56B70723DC7E6882": (
+        "VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS",
+        "VEHICLE::SET_VEHICLE_DOORS_LOCKED (0xF8A2AA2669087595)",
+    ),
+    "0X2A6CF278FD7300BD": (
+        "VEHICLE::DETACH_VEHICLE_FROM_ANY_TOW_TRUCK",
+        "VEHICLE::DETACH_VEHICLE_FROM_TOW_TRUCK",
+    ),
+    "0X178990082BD779FC": (
+        "VEHICLE::SET_DISABLE_RANDOM_TRAINS_THIS_FRAME",
+        "VEHICLE::SET_RANDOM_TRAINS",
+    ),
+    "0X0F6BB7512E461A16": (
+        "VEHICLE::_GET_IS_VEHICLE_STUCK",
+        "VEHICLE::IS_VEHICLE_STUCK_TIMER_UP / VEHICLE::IS_VEHICLE_STUCK_ON_ROOF",
+    ),
+}
 
 # GTA VI 1.0.2.1 PLAYER:: wanted/law natives that changed from GTA V's 32-bit
 # Player index to a 16-byte Ped handle (`h`) in arg0.
@@ -66,12 +95,16 @@ EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
     "0X92E8F3C3EA28A89F": (2, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->i32"),
     SET_CAM_COORD_HASH: (4, "CAMERA::SET_CAM_COORD", "i32,v3,b->"),
     SET_CAM_ROT_HASH: (5, "CAMERA::SET_CAM_ROT", "i32,v3,i32,b->"),
+    SET_VEHICLE_FORWARD_SPEED_HASH: (4, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->"),
+    SET_VEHICLE_ON_GROUND_PROPERLY_HASH: (5, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b"),
+    SET_VEHICLE_OUT_OF_CONTROL_HASH: (6, "VEHICLE::SET_VEHICLE_OUT_OF_CONTROL", "h,b,b,h->"),
 }
 
-# Verified 1.0.2.1 camera setters that gained a mandatory trailing BOOL dirty-flag cell.
-TRAILING_BOOL_CAM_NATIVES: dict[str, tuple[str, str]] = {
+# Verified 1.0.2.1 setters that gained a mandatory trailing BOOL cell.
+TRAILING_BOOL_NATIVES: dict[str, tuple[str, str]] = {
     SET_CAM_COORD_HASH: ("CAMERA::SET_CAM_COORD", "i32,v3,b->"),
     SET_CAM_ROT_HASH: ("CAMERA::SET_CAM_ROT", "i32,v3,i32,b->"),
+    SET_VEHICLE_FORWARD_SPEED_HASH: ("VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->"),
 }
 
 RADIAN_NATIVES: dict[str, str] = {
@@ -555,6 +588,52 @@ def emit_patch_diagnostics(
             )
         return
 
+    # 3b2. Explicit GTA VI 1.0.2.1 warning for misnamed VEHICLE::IS_VEHICLE_EXTRA_TURNED_ON.
+    if hash_key == IS_VEHICLE_EXTRA_TURNED_ON_HASH:
+        key = (line, "misnamed-native-is-vehicle-extra-turned-on", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="misnamed-native-is-vehicle-extra-turned-on",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) is misnamed in GTA VI 1.0.2.1: it resolves "
+                        "CVehicleECS_C0F and queries a CVehicleDoor flag bit (bit 17 / 0x20000), "
+                        "NOT vehicle extras (use CVehicleModComponent shop items instead)."
+                    ),
+                )
+            )
+        return
+
+    # 3b3. Built-in warnings for all 5 binary-verified stubbed no-op VEHICLE:: natives in 1.0.2.1.
+    if hash_key in STUBBED_NOOP_VEHICLE_NATIVES:
+        veh_name, replacement = STUBBED_NOOP_VEHICLE_NATIVES[hash_key]
+        key = (line, "noop-stub", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="noop-stub",
+                    native=veh_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{veh_name} ({norm_hash}) is a stubbed no-op in GTA VI 1.0.2.1 "
+                        f"(lock/unlock immediate return); use {replacement} instead."
+                    ),
+                )
+            )
+        return
+
     # 3c. CRITICAL ABI TRAP: HUD::_SET_NEW_WAYPOINT_AT_COORD takes 3 UNPACKED f32 cells + i32 (NEVER v3!).
     if luau_sig is not None and hash_key == SET_NEW_WAYPOINT_AT_COORD_HASH:
         luau_args = _parse_luau_sig_args(luau_sig)
@@ -636,10 +715,10 @@ def emit_patch_diagnostics(
                         ),
                     )
                 )
-        elif hash_key in TRAILING_BOOL_CAM_NATIVES:
+        elif hash_key in TRAILING_BOOL_NATIVES:
             luau_args = _parse_luau_sig_args(luau_sig)
             if luau_args is not None and (not luau_args or luau_args[-1] not in ("b", "bool")):
-                cam_name, cam_sig = TRAILING_BOOL_CAM_NATIVES[hash_key]
+                tr_name, tr_sig = TRAILING_BOOL_NATIVES[hash_key]
                 key = (line, "abi-cell-count-mismatch", hash_key)
                 if key not in seen_warnings:
                     seen_warnings.add(key)
@@ -650,12 +729,42 @@ def emit_patch_diagnostics(
                             column=col,
                             severity="warning",
                             rule="abi-cell-count-mismatch",
-                            native=cam_name,
+                            native=tr_name,
                             hash=norm_hash,
                             message=(
-                                f"{cam_name} ({norm_hash}) requires a trailing BOOL dirty-flag cell "
-                                f"(`{cam_sig}`) in GTA VI 1.0.2.1, but script signature `{luau_sig}` "
+                                f"{tr_name} ({norm_hash}) requires a trailing BOOL cell "
+                                f"(`{tr_sig}`) in GTA VI 1.0.2.1, but script signature `{luau_sig}` "
                                 f"ends with `{luau_args[-1] if luau_args else '<none>'}`."
+                            ),
+                        )
+                    )
+        elif hash_key == SET_VEHICLE_ON_GROUND_PROPERLY_HASH:
+            luau_args = _parse_luau_sig_args(luau_sig)
+            valid_ground = (
+                luau_args is not None
+                and len(luau_args) == 4
+                and luau_args[0] in ("h", "handle")
+                and luau_args[1] in ("b", "bool")
+                and luau_args[2] in ("i32", "u32")
+                and luau_args[3] in ("b", "bool")
+            )
+            if luau_args is not None and not valid_ground:
+                key = (line, "abi-cell-count-mismatch", hash_key)
+                if key not in seen_warnings:
+                    seen_warnings.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="warning",
+                            rule="abi-cell-count-mismatch",
+                            native="VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY",
+                            hash=norm_hash,
+                            message=(
+                                f"VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY ({norm_hash}) takes "
+                                "`h,b,i32,b->b` in GTA VI 1.0.2.1 (replaced GTA V's float p1), "
+                                f"but script signature `{luau_sig}` does not match."
                             ),
                         )
                     )

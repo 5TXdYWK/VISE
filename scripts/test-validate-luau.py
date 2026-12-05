@@ -372,6 +372,105 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         good_diags, _, _ = self._validate(good_src)
         self.assertEqual(good_diags, [])
 
+    def test_is_vehicle_extra_turned_on_misnamed_door_hazard_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::IS_VEHICLE_EXTRA_TURNED_ON", "h,i32->b", veh, 1)
+            pcall(vise.native.call, "0xDAE82BAE3137EEBD", "h,i32->b", veh, 1)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(
+            rules,
+            [
+                "misnamed-native-is-vehicle-extra-turned-on",
+                "misnamed-native-is-vehicle-extra-turned-on",
+            ],
+        )
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("CVehicleDoor", d.message)
+
+    def test_stubbed_noop_vehicle_natives_flagged_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER", "h,i32,b->", veh, 0, true)
+            pcall(vise.native.call, "0x047290F0CA65715E", "h,i32,b->", veh, 0, true)
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DOORS_LOCKED_FOR_ALL_PLAYERS", "h,b->", veh, true)
+            pcall(vise.native.call, "VEHICLE::DETACH_VEHICLE_FROM_ANY_TOW_TRUCK", "h->b", veh)
+            pcall(vise.native.call, "VEHICLE::SET_DISABLE_RANDOM_TRAINS_THIS_FRAME", "b->", true)
+            pcall(vise.native.call, "VEHICLE::_GET_IS_VEHICLE_STUCK", "h->b", veh)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["noop-stub"] * 6)
+        self.assertIn("_SET_VEHICLE_DOORS_LOCKED_FOR_PED", diags[0].message)
+        self.assertIn("_SET_VEHICLE_DOORS_LOCKED_FOR_PED", diags[1].message)
+        self.assertIn("SET_VEHICLE_DOORS_LOCKED", diags[2].message)
+        self.assertIn("DETACH_VEHICLE_FROM_TOW_TRUCK", diags[3].message)
+        self.assertIn("SET_RANDOM_TRAINS", diags[4].message)
+        self.assertIn("IS_VEHICLE_STUCK_TIMER_UP", diags[5].message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED", "h,h,b->", veh, ped, true)
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DOORS_LOCKED", "h,i32->", veh, 2)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_set_vehicle_forward_speed_requires_third_bool_cell(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32->", veh, 30.0)
+            pcall(vise.native.call, "0x60ED09180606D50B", "h,f32->", veh, 30.0)
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,i32->", veh, 30.0, 0)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["abi-cell-count-mismatch"] * 3)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("h,f32,b->", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FORWARD_SPEED", "h,f32,b->", veh, 30.0, false)
+            pcall(vise.native.call, "0x60ED09180606D50B", "handle,f32,bool->", veh, 45.0, true)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_set_vehicle_on_ground_properly_requires_five_cells_and_bool_p1(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h->b", veh)
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,f32->b", veh, 5.0)
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32->b", veh, true, 0)
+            pcall(vise.native.call, "0xFE1F80AD8D9CCCDA", "h,f32,i32,b->b", veh, 5.0, 0, false)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["abi-cell-count-mismatch"] * 4)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("h,b,i32,b->b", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b", veh, true, 0, false)
+            pcall(vise.native.call, "0xFE1F80AD8D9CCCDA", "handle,bool,i32,bool->b", veh, false, 0, false)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)

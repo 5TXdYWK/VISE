@@ -209,7 +209,8 @@ local function perform_flip_and_repair(veh: string)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_DIRT_LEVEL", "h,f32->", veh, 0.0)
     pcall(vise.native.call, "VEHICLE::_SET_INTERIOR_DIRT_LEVEL", "h,f32->", veh, 0.0)
     pcall(vise.native.call, "VEHICLE::_RESET_ALL_VEHICLE_DIRT", "h->", veh)
-    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1000.0)
+    -- GTA VI 1.0.2.1 vehicle engine/body/tank health uses normalized [0.0..1.0] (NOT 0..1000.0).
+    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_HEALTH", "h,f32->", veh, 1.0)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ENGINE_ON", "h,b,b,b->", veh, true, true, false)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b", veh, true, 0, true)
 

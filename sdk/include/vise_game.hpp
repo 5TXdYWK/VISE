@@ -27,6 +27,12 @@
  *    HUD::_SET_NEW_WAYPOINT_AT_COORD, minimap override), and Streaming
  *    (LOAD_SCENE_START_SPHERE + IS_LOAD_SCENE_LOADED + LOAD_SCENE_STOP, never
  *    misnamed NEW_LOAD_SCENE_STOP, plus IS_PLAYER_SWITCH_IN_PROGRESS guard).
+ *  - Wave 4 verified 1.0.2.1 Vehicle physics & controls: normalized [0.0f..1.0f]
+ *    engine/body/petrol-tank health & dirt scale (NOT GTA V 0..1000 / 0..15),
+ *    SET_VEHICLE_LIGHTS modes 1=Off / 2=On only (rejects 0 and >=3), 4-cell
+ *    SET_VEHICLE_FORWARD_SPEED (+0x18 BOOL), 5-cell SET_VEHICLE_ON_GROUND_PROPERLY
+ *    (Vehicle, BOOL, i32, BOOL), real CVehicleECS_C12 nitrous & multi-tank fuel
+ *    APIs, and expanded 0..20 door lock states + _SET_VEHICLE_DOORS_LOCKED_FOR_PED.
  */
 
 #include "vise.hpp"
@@ -111,6 +117,15 @@ inline constexpr bool kAlwaysFalse = false;
     k *= 0xc4ceb9fe1a85ec53ULL;
     k ^= k >> 33u;
     return k;
+}
+
+[[nodiscard]] constexpr float clamp_f32(float v, float lo, float hi) noexcept
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
 }
 
 } /* namespace detail */
@@ -603,10 +618,48 @@ protected:
     vise::NativeHandle handle_{};
 };
 
-/* Ergonomic vehicle wrapper extending Entity with verified 1.0.2.1 VEHICLE:: natives. */
+/* Ergonomic vehicle wrapper extending Entity with verified 1.0.2.1 VEHICLE:: natives.
+ *
+ * CRITICAL 1.0.2.1 VEHICLE ABI & SCALE NOTES (game_scarlett_master.exe):
+ *  - Engine, body, and petrol-tank health use a NORMALIZED [0.0f..1.0f] scale
+ *    (damage = 1.0f - health on GlobalECS_G15), NOT GTA V's 0..1000.0f!
+ *  - SET_VEHICLE_DIRT_LEVEL uses a NORMALIZED [0.0f..1.0f] scale (NOT 0..15.0f;
+ *    values < 0.0f or > 1.0f are silently rejected by 0x05E8B700).
+ *  - SET_VEHICLE_LIGHTS ONLY accepts mode 1 (Off) and 2 (On); 0 and >= 3 are
+ *    rejected/ignored. Use set_all_lights_on() (_SET_VEHICLE_ALL_LIGHTS_ON) for forced on.
+ *  - SET_VEHICLE_FORWARD_SPEED takes 4 cells: Vehicle(16B), f32 speed, BOOL p2.
+ *  - SET_VEHICLE_ON_GROUND_PROPERLY takes 5 cells: Vehicle(16B), BOOL, i32, BOOL.
+ *  - SET_VEHICLE_DOORS_LOCKED accepts expanded states 0..20 (0x00..0x14);
+ *    SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER / _FOR_ALL_PLAYERS are stubbed no-ops —
+ *    use _SET_VEHICLE_DOORS_LOCKED_FOR_PED (set_doors_locked_for_ped) instead.
+ */
 class Vehicle : public Entity {
 public:
     using Entity::Entity;
+
+    /* Binary-verified 1.0.2.1 SET_VEHICLE_LIGHTS modes (0 and >=3 are rejected by 0x058E0259). */
+    static constexpr int32_t kLightsOff = 1;
+    static constexpr int32_t kLightsOn  = 2;
+
+    /* Binary-verified 1.0.2.1 expanded SET_VEHICLE_DOORS_LOCKED states (0..20). */
+    static constexpr int32_t kDoorLockNone      = 0;
+    static constexpr int32_t kDoorLockUnlocked  = 1;
+    static constexpr int32_t kDoorLockLocked    = 2;
+    static constexpr int32_t kDoorLockPartially = 11;
+    static constexpr int32_t kMaxDoorLockStatus = 20;
+
+    /* Binary-verified 1.0.2.1 script index spaces & physics clamp bounds. */
+    static constexpr int32_t kScriptDoorCount   = 6;   /* 0..5: FL, FR, RL, RR, Bonnet, Boot */
+    static constexpr int32_t kScriptWindowCount = 12;  /* 0..11 via .rdata:0x066CEA70 */
+    static constexpr int32_t kScriptTyreCount   = 8;   /* 0..7 via .rdata:0x066CEA50 */
+    static constexpr float kMinTopSpeedModPct   = -99.0f;
+    static constexpr float kMaxTopSpeedModPct   = 100.0f;
+
+    /* Aggregated multi-tank fuel status from VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL. */
+    struct PetrolStatus {
+        float capacity = 0.0f;
+        float level = 0.0f;
+    };
 
     /* Binary-verified 1.0.2.1 vehicle shop-item (mod part) JOAAT32 hashes. */
     static constexpr uint32_t kModNitrousBasic    = 0x587B20F4u; /* NITROUS_BOOST_BASIC */
@@ -638,11 +691,20 @@ public:
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_FIXED, handle_);
     }
 
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_DIRT_LEVEL (0x116EA2F58A73CB9F, 3 cells):
+     * Uses normalized [0.0f..1.0f] dirt scale (NOT GTA V's 0..15.0f; values outside
+     * [0.0f, 1.0f] are silently discarded by 0x05E8B700). Clamped to [0.0f, 1.0f]. */
     bool set_dirt_level(float level) const noexcept
     {
-        if (!valid())
+        if (!valid() || !std::isfinite(level))
             return false;
-        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_DIRT_LEVEL, handle_, level);
+        const float clamped = detail::clamp_f32(level, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_DIRT_LEVEL, handle_, clamped);
+    }
+
+    static bool set_dirt_level(NativeInvoker inv, vise::NativeHandle veh, float level) noexcept
+    {
+        return Vehicle(inv, veh).set_dirt_level(level);
     }
 
     bool wash() const noexcept { return set_dirt_level(0.0f); }
@@ -655,12 +717,40 @@ public:
                                 handle_, can_burst);
     }
 
+    /* Per-wheel bulletproof toggle via VEHICLE::_SET_VEHICLE_TYRE_BULLETPROOF (0..7). */
+    bool set_tyre_bulletproof(int32_t tyre_index, bool bulletproof) const noexcept
+    {
+        if (!valid() || tyre_index < 0 || tyre_index >= kScriptTyreCount)
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_VEHICLE_TYRE_BULLETPROOF,
+                                handle_, tyre_index, bulletproof);
+    }
+
+    bool set_tyre_fixed(int32_t tyre_index) const noexcept
+    {
+        if (!valid() || tyre_index < 0 || tyre_index >= kScriptTyreCount)
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_TYRE_FIXED,
+                                handle_, tyre_index);
+    }
+
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY (0xFE1F80AD8D9CCCDA, 5 cells):
+     *   +0x00..+0x0F Vehicle (16B)
+     *   +0x10        BOOL p1 (replaces GTA V's float p1=5.0f!)
+     *   +0x18        i32 p2 (placement flags/mode)
+     *   +0x20        BOOL p3 */
     bool set_on_ground_properly(bool p1 = true, int32_t p2 = 0, bool p3 = false) const noexcept
     {
         if (!valid())
             return false;
         return inv_.call<bool>(vise::natives::VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY,
                                handle_, p1, p2, p3);
+    }
+
+    static bool set_on_ground_properly(NativeInvoker inv, vise::NativeHandle veh,
+                                       bool p1 = true, int32_t p2 = 0, bool p3 = false) noexcept
+    {
+        return Vehicle(inv, veh).set_on_ground_properly(p1, p2, p3);
     }
 
     [[nodiscard]] bool is_on_all_wheels() const noexcept
@@ -670,12 +760,22 @@ public:
         return inv_.call<bool>(vise::natives::VEHICLE::IS_VEHICLE_ON_ALL_WHEELS, handle_);
     }
 
-    bool set_forward_speed(float speed_mps, bool unk = false) const noexcept
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_FORWARD_SPEED (0x60ED09180606D50B, 4 cells):
+     *   +0x00..+0x0F Vehicle (16B)
+     *   +0x10        f32 speed_mps
+     *   +0x18        BOOL p2 (new mandatory 3rd cell in 1.0.2.1!) */
+    bool set_forward_speed(float speed_mps, bool p2 = false) const noexcept
     {
-        if (!valid())
+        if (!valid() || !std::isfinite(speed_mps))
             return false;
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_FORWARD_SPEED,
-                                handle_, speed_mps, unk);
+                                handle_, speed_mps, p2);
+    }
+
+    static bool set_forward_speed(NativeInvoker inv, vise::NativeHandle veh,
+                                  float speed_mps, bool p2 = false) noexcept
+    {
+        return Vehicle(inv, veh).set_forward_speed(speed_mps, p2);
     }
 
     bool set_engine_on(bool on, bool instantly = true,
@@ -687,20 +787,168 @@ public:
                                 handle_, on, instantly, disable_auto_start);
     }
 
-    bool set_engine_health(float engine_health) const noexcept
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_ENGINE_HEALTH (0x74B9AB107423A466, 3 cells):
+     * Uses NORMALIZED [0.0f..1.0f] health scale (computes damage = 1.0f - health on
+     * GlobalECS_G15 part group 0xC647B0E0), NOT GTA V's -4000..1000.0f! Clamped [0.0f, 1.0f]. */
+    bool set_engine_health(float normalized_health) const noexcept
+    {
+        if (!valid() || !std::isfinite(normalized_health))
+            return false;
+        const float clamped = detail::clamp_f32(normalized_health, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_ENGINE_HEALTH,
+                                handle_, clamped);
+    }
+
+    static bool set_engine_health(NativeInvoker inv, vise::NativeHandle veh,
+                                  float normalized_health) noexcept
+    {
+        return Vehicle(inv, veh).set_engine_health(normalized_health);
+    }
+
+    /* Returns normalized [0.0f..1.0f] engine health (1.0f - relativeDamage; NOT 0..1000). */
+    [[nodiscard]] float engine_health() const noexcept
+    {
+        if (!valid())
+            return 0.0f;
+        return inv_.call<float>(vise::natives::VEHICLE::GET_VEHICLE_ENGINE_HEALTH, handle_);
+    }
+
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_BODY_HEALTH (0x0D73985FAA33551B, 3 cells):
+     * Uses NORMALIZED [0.0f..1.0f] health scale (damage = 1.0f - health on GlobalECS_G15
+     * part group 0x7570E9F7), NOT GTA V's 0..1000.0f! Clamped [0.0f, 1.0f]. */
+    bool set_body_health(float normalized_health) const noexcept
+    {
+        if (!valid() || !std::isfinite(normalized_health))
+            return false;
+        const float clamped = detail::clamp_f32(normalized_health, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_BODY_HEALTH,
+                                handle_, clamped);
+    }
+
+    static bool set_body_health(NativeInvoker inv, vise::NativeHandle veh,
+                                float normalized_health) noexcept
+    {
+        return Vehicle(inv, veh).set_body_health(normalized_health);
+    }
+
+    /* Returns normalized [0.0f..1.0f] body health adjusted by armor mod factor (NOT 0..1000). */
+    [[nodiscard]] float body_health() const noexcept
+    {
+        if (!valid())
+            return 0.0f;
+        return inv_.call<float>(vise::natives::VEHICLE::GET_VEHICLE_BODY_HEALTH, handle_);
+    }
+
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH (0x1C4136B3954D6E71, 3 cells):
+     * Uses NORMALIZED [0.0f..1.0f] health scale (damage = 1.0f - health on GlobalECS_G15
+     * part group 0x1A5B72CC), NOT GTA V's 0..1000.0f! Clamped [0.0f, 1.0f]. */
+    bool set_petrol_tank_health(float normalized_health) const noexcept
+    {
+        if (!valid() || !std::isfinite(normalized_health))
+            return false;
+        const float clamped = detail::clamp_f32(normalized_health, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_PETROL_TANK_HEALTH,
+                                handle_, clamped);
+    }
+
+    static bool set_petrol_tank_health(NativeInvoker inv, vise::NativeHandle veh,
+                                       float normalized_health) noexcept
+    {
+        return Vehicle(inv, veh).set_petrol_tank_health(normalized_health);
+    }
+
+    /* Returns normalized [0.0f..1.0f] petrol tank health (1.0f - relativeDamage; NOT 0..1000). */
+    [[nodiscard]] float petrol_tank_health() const noexcept
+    {
+        if (!valid())
+            return 0.0f;
+        return inv_.call<float>(vise::natives::VEHICLE::GET_VEHICLE_PETROL_TANK_HEALTH, handle_);
+    }
+
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_LIGHTS (0x6AD351829D60F5F1, 3 cells):
+     * ONLY accepts mode = 1 (kLightsOff) or mode = 2 (kLightsOn); rejects 0 and >= 3
+     * (0x058E0259 ignores 0 and exits on >= 3). Use set_all_lights_on() for forced all-on. */
+    bool set_lights(int32_t mode) const noexcept
+    {
+        if (!valid() || (mode != kLightsOff && mode != kLightsOn))
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_LIGHTS, handle_, mode);
+    }
+
+    static bool set_lights(NativeInvoker inv, vise::NativeHandle veh, int32_t mode) noexcept
+    {
+        return Vehicle(inv, veh).set_lights(mode);
+    }
+
+    /* Forces all vehicle lights on/off via VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON (0x330984446DA4D737). */
+    bool set_all_lights_on(bool on) const noexcept
     {
         if (!valid())
             return false;
-        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_ENGINE_HEALTH,
-                                handle_, engine_health);
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON, handle_, on);
     }
 
-    bool set_doors_locked(int32_t lock_state) const noexcept
+    static bool set_all_lights_on(NativeInvoker inv, vise::NativeHandle veh, bool on) noexcept
+    {
+        return Vehicle(inv, veh).set_all_lights_on(on);
+    }
+
+    bool set_fullbeam(bool on) const noexcept
     {
         if (!valid())
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_FULLBEAM, handle_, on);
+    }
+
+    /* GTA VI 1.0.2.1 VEHICLE::SET_VEHICLE_DOORS_LOCKED (0xF8A2AA2669087595, 3 cells):
+     * Expanded range 0..20 (0x00..0x14; 0=None, 1=Unlocked, 2..20=Locked variants,
+     * 11=Partially). Rejects values outside [0, kMaxDoorLockStatus]. */
+    bool set_doors_locked(int32_t lock_state) const noexcept
+    {
+        if (!valid() || lock_state < 0 || lock_state > kMaxDoorLockStatus)
             return false;
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_DOORS_LOCKED,
                                 handle_, lock_state);
+    }
+
+    static bool set_doors_locked(NativeInvoker inv, vise::NativeHandle veh,
+                                 int32_t lock_state) noexcept
+    {
+        return Vehicle(inv, veh).set_doors_locked(lock_state);
+    }
+
+    [[nodiscard]] int32_t door_lock_status() const noexcept
+    {
+        if (!valid())
+            return 0;
+        return inv_.call<int32_t>(vise::natives::VEHICLE::GET_VEHICLE_DOOR_LOCK_STATUS, handle_);
+    }
+
+    /* Sets individual door lock state on script door index 0..5 (FL, FR, RL, RR, Bonnet, Boot). */
+    bool set_individual_door_locked(int32_t door_index, int32_t lock_state) const noexcept
+    {
+        if (!valid() || door_index < 0 || door_index >= kScriptDoorCount ||
+            lock_state < 0 || lock_state > kMaxDoorLockStatus)
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_INDIVIDUAL_DOORS_LOCKED,
+                                handle_, door_index, lock_state);
+    }
+
+    /* Live 1.0.2.1 per-ped door lock via VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED
+     * (0x88EA2F09E464074E, 5 cells: Vehicle(16B), Ped(16B), BOOL locked).
+     * Replaces stubbed no-op SET_VEHICLE_DOORS_LOCKED_FOR_PLAYER. */
+    bool set_doors_locked_for_ped(vise::NativeHandle ped, bool locked) const noexcept
+    {
+        if (!valid() || !ped.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_VEHICLE_DOORS_LOCKED_FOR_PED,
+                                handle_, ped, locked);
+    }
+
+    static bool set_doors_locked_for_ped(NativeInvoker inv, vise::NativeHandle veh,
+                                         vise::NativeHandle ped, bool locked) noexcept
+    {
+        return Vehicle(inv, veh).set_doors_locked_for_ped(ped, locked);
     }
 
     bool set_gravity(bool enabled) const noexcept
@@ -710,19 +958,112 @@ public:
         return inv_.invoke_void(vise::natives::VEHICLE::SET_VEHICLE_GRAVITY, handle_, enabled);
     }
 
-    bool modify_top_speed(float multiplier) const noexcept
+    /* GTA VI 1.0.2.1 MODIFY_VEHICLE_TOP_SPEED clamps percentage delta to [-99.0f, +100.0f]. */
+    bool modify_top_speed(float pct_delta) const noexcept
     {
-        if (!valid())
+        if (!valid() || !std::isfinite(pct_delta))
             return false;
+        const float clamped = detail::clamp_f32(pct_delta, kMinTopSpeedModPct, kMaxTopSpeedModPct);
         return inv_.invoke_void(vise::natives::VEHICLE::MODIFY_VEHICLE_TOP_SPEED,
-                                handle_, multiplier);
+                                handle_, clamped);
     }
 
-    bool set_nitrous_level(float level) const noexcept
+    /* --- Verified 1.0.2.1 Nitrous & Multi-Tank Fuel APIs (CVehicleECS_C12) --- */
+
+    [[nodiscard]] bool has_nitrous() const noexcept
     {
         if (!valid())
             return false;
-        return inv_.invoke_void(vise::natives::VEHICLE::_SET_NITROUS_LEVEL, handle_, level);
+        return inv_.call<bool>(vise::natives::VEHICLE::_HAS_NITROUS, handle_);
+    }
+
+    [[nodiscard]] bool is_nitrous_active() const noexcept
+    {
+        if (!valid())
+            return false;
+        return inv_.call<bool>(vise::natives::VEHICLE::IS_NITROUS_ACTIVE, handle_);
+    }
+
+    /* Writes CVehicleECS_C12 + 0xA8 (m_nitrousCapacity). Setting > 0.0f enables nitrous
+     * on any vehicle with CVehiclePowertrainComponent. */
+    bool override_nitrous_capacity(float capacity) const noexcept
+    {
+        if (!valid() || !std::isfinite(capacity) || capacity < 0.0f)
+            return false;
+        return inv_.invoke_void(vise::natives::VEHICLE::_OVERRIDE_NITROUS_CAPACITY,
+                                handle_, capacity);
+    }
+
+    static bool override_nitrous_capacity(NativeInvoker inv, vise::NativeHandle veh,
+                                          float capacity) noexcept
+    {
+        return Vehicle(inv, veh).override_nitrous_capacity(capacity);
+    }
+
+    /* Sets normalized [0.0f..1.0f] nitrous level (writes C12+0xA4 = level * C12+0xA8). */
+    bool set_nitrous_level(float normalized_level) const noexcept
+    {
+        if (!valid() || !std::isfinite(normalized_level))
+            return false;
+        const float clamped = detail::clamp_f32(normalized_level, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_NITROUS_LEVEL, handle_, clamped);
+    }
+
+    static bool set_nitrous_level(NativeInvoker inv, vise::NativeHandle veh,
+                                  float normalized_level) noexcept
+    {
+        return Vehicle(inv, veh).set_nitrous_level(normalized_level);
+    }
+
+    /* Sums total capacity & current level across all CFuelTank entries on CVehicleECS_C12
+     * via VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL (0x9D3825FF88C2ACF0, 4 cells). */
+    [[nodiscard]] std::optional<PetrolStatus> petrol_capacity_and_level() const noexcept
+    {
+        if (!valid())
+            return std::nullopt;
+        float capacity = 0.0f;
+        float level = 0.0f;
+        if (!inv_.invoke_void(vise::natives::VEHICLE::_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL,
+                              handle_, &capacity, &level))
+            return std::nullopt;
+        return PetrolStatus{capacity, level};
+    }
+
+    /* Sets every fuel tank level = fraction * capacity (clamped [0.0f, 1.0f]). */
+    bool set_petrol_level_fraction(float fraction) const noexcept
+    {
+        if (!valid() || !std::isfinite(fraction))
+            return false;
+        const float clamped = detail::clamp_f32(fraction, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_PETROL_LEVEL_FRACTION,
+                                handle_, clamped);
+    }
+
+    static bool set_petrol_level_fraction(NativeInvoker inv, vise::NativeHandle veh,
+                                          float fraction) noexcept
+    {
+        return Vehicle(inv, veh).set_petrol_level_fraction(fraction);
+    }
+
+    /* Clamps minimum fuel tank fraction [0.0f, 1.0f]; passing 1.0f locks fuel full (infinite fuel). */
+    bool set_min_petrol_level_fraction(float min_fraction) const noexcept
+    {
+        if (!valid() || !std::isfinite(min_fraction))
+            return false;
+        const float clamped = detail::clamp_f32(min_fraction, 0.0f, 1.0f);
+        return inv_.invoke_void(vise::natives::VEHICLE::_SET_MIN_PETROL_LEVEL_FRACTION,
+                                handle_, clamped);
+    }
+
+    static bool set_min_petrol_level_fraction(NativeInvoker inv, vise::NativeHandle veh,
+                                              float min_fraction) noexcept
+    {
+        return Vehicle(inv, veh).set_min_petrol_level_fraction(min_fraction);
+    }
+
+    bool set_infinite_fuel(bool enabled) const noexcept
+    {
+        return set_min_petrol_level_fraction(enabled ? 1.0f : 0.0f);
     }
 
     /* GTA VI 1.0.2.1 hash-addressed Mod Shop APIs (CVehicleModComponent).
