@@ -3253,11 +3253,34 @@ void Trainer::shutdown_restore() {
     if (ext.crimes_no_stars_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.crimes_no_stars_ped)) {
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ext.crimes_no_stars_ped, false);
     }
+    auto clear_story_ignore_flags = [this](vise::NativeHandle p, bool include_everyone) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(7), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(96), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(97), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(113), false);
+        if (include_everyone) {
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(57), false);
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(193), false);
+        }
+    };
+    auto clear_seatbelt_flags = [this](vise::NativeHandle p) {
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
+                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(3), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(21), true);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(37), true);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(90), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p, static_cast<int32_t>(125), false);
+        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, p, static_cast<int32_t>(0));
+    };
+
     if (ext.police_ignore_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.police_ignore_ped)) {
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ext.police_ignore_ped, false);
+        clear_story_ignore_flags(ext.police_ignore_ped, false);
     }
     if (ext.everyone_ignore_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.everyone_ignore_ped)) {
         inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ext.everyone_ignore_ped, false);
+        clear_story_ignore_flags(ext.everyone_ignore_ped, true);
     }
     if (ext.proofs_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.proofs_ped)) {
         inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ext.proofs_ped, static_cast<uint32_t>(0u), false);
@@ -3317,9 +3340,7 @@ void Trainer::shutdown_restore() {
         }
     }
     if (ext.seatbelt_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.seatbelt_ped)) {
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.seatbelt_ped,
-                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
-        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ext.seatbelt_ped, static_cast<int32_t>(0));
+        clear_seatbelt_flags(ext.seatbelt_ped);
     }
     if (ext.prevent_auto_shuffle_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.prevent_auto_shuffle_ped)) {
         inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ext.prevent_auto_shuffle_ped,
@@ -3345,12 +3366,11 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
         inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, false);
+        clear_story_ignore_flags(ped, true);
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, false);
         inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
         apply_outgoing_damage_modifier(inv_, ped, 1.0f);
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
-                        natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN, false);
-        inv_.call<void>(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE, ped, static_cast<int32_t>(0));
+        clear_seatbelt_flags(ped);
         inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
                         natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
 

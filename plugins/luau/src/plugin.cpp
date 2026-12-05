@@ -699,9 +699,10 @@ void open_library(lua_State* vm, const char* name, lua_CFunction loader)
 float check_finite_float(lua_State* vm, int idx, const char* err_msg)
 {
     const double val = luaL_checknumber(vm, idx);
-    if (!std::isfinite(val))
+    const float f = static_cast<float>(val);
+    if (!std::isfinite(val) || !std::isfinite(f))
         luaL_argerror(vm, idx, err_msg);
-    return static_cast<float>(val);
+    return f;
 }
 
 float opt_finite_float(lua_State* vm, int idx, float fallback, const char* err_msg)
@@ -756,9 +757,10 @@ float read_opt_table_float(lua_State* vm, int table_idx, const char* field, floa
     }
     const double val = lua_tonumber(vm, -1);
     lua_pop(vm, 1);
-    if (!std::isfinite(val))
+    const float f = static_cast<float>(val);
+    if (!std::isfinite(val) || !std::isfinite(f))
         luaL_errorL(vm, "window option '%s' must be a finite number", field);
-    return static_cast<float>(val);
+    return f;
 }
 
 bool read_opt_table_bool(lua_State* vm, int table_idx, const char* field)
@@ -799,9 +801,10 @@ bool read_color_channel(lua_State* vm, int table_idx, const char* key, int index
     }
     const double val = lua_tonumber(vm, -1);
     lua_pop(vm, 1);
-    if (!std::isfinite(val))
+    const float f = static_cast<float>(val);
+    if (!std::isfinite(val) || !std::isfinite(f))
         return false;
-    out = static_cast<float>(val);
+    out = f;
     return true;
 }
 
@@ -2021,8 +2024,8 @@ int Script::storage_set(lua_State* vm)
         return 1;
     }
     if (lua_isnoneornil(vm, 2)) {
-        self.storage_->remove(key);
-        lua_pushboolean(vm, 1);
+        const bool ok = (self.storage_->get(key) == nullptr) || self.storage_->remove(key);
+        lua_pushboolean(vm, ok ? 1 : 0);
         return 1;
     }
     vise::luau::DataValue value;
