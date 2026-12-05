@@ -469,11 +469,15 @@ bool LinuxInlineHook::install(void* target,
         reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_page_start));
 
     const int orig_prot = query_original_prot(maps, target_addr);
-    if (mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+    // Prefer RWX briefly so sibling threads executing nearby code on the same page
+    // do not fault during memcpy; fall back to strict W^X (RW -> memcpy -> RX) on
+    // hardened/SELinux kernels that deny PROT_WRITE | PROT_EXEC transitions.
+    if (mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0 &&
+        mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE) != 0) {
         if (out_trampoline != nullptr)
             out_trampoline->store(nullptr, std::memory_order_release);
         (void)munmap(tramp, page_size);
-        set_error(out_error, "mprotect(RWX) failed for inline hook target");
+        set_error(out_error, "mprotect(RWX/RW) failed for inline hook target");
         return false;
     }
 
@@ -514,8 +518,10 @@ bool LinuxInlineHook::uninstall() noexcept
     void* target_page_ptr =
         reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_page_start));
 
-    if (mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+    if (mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0 &&
+        mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE) != 0) {
         return false;
+    }
 
     std::memcpy(target_, original_bytes_.data(), patch_len_);
     const int restore_prot = (original_prot_ != 0) ? original_prot_ : (PROT_READ | PROT_EXEC);

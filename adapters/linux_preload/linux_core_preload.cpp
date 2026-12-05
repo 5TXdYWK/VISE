@@ -39,6 +39,7 @@
 #include <vector>
 
 #if defined(__linux__)
+#  include <cerrno>
 #  include <dlfcn.h>
 #  include <sys/syscall.h>
 #  include <sys/uio.h>
@@ -121,7 +122,10 @@ bool safe_read_self_memory(uint64_t address, void* out, std::size_t length) noex
         remote_iov.iov_base = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
         remote_iov.iov_len = length;
 
-        const ssize_t read_bytes = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+        ssize_t read_bytes = -1;
+        do {
+            read_bytes = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+        } while (read_bytes < 0 && errno == EINTR);
         if (read_bytes == static_cast<ssize_t>(length))
             return true;
     }

@@ -100,6 +100,10 @@ bool verify_mapped_code_region(std::uintptr_t image_base, const Profile& profile
     const auto& hook = *profile.script_tick;
     if (hook.rva == 0u || hook.prologue.empty())
         return true;
+    if (hook.rva >= profile.pe_image_size ||
+        hook.prologue.size() > static_cast<std::size_t>(profile.pe_image_size - hook.rva)) {
+        return false;
+    }
     if (image_base > std::numeric_limits<std::uintptr_t>::max() - hook.rva)
         return false;
 

@@ -94,6 +94,32 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.fault_guard COMMAND vise_fault_guard_tests)
     set_tests_properties(vise.offline.core.fault_guard PROPERTIES TIMEOUT 15)
 
+    if(TARGET vise_linux_preload_portable)
+        add_executable(vise_runtime_stress_tests runtime_stress_tests.cpp)
+        target_link_libraries(vise_runtime_stress_tests PRIVATE
+            vise::offline_core
+            vise::sdk_cpp
+            vise::linux_preload_portable
+        )
+    else()
+        add_executable(vise_runtime_stress_tests
+            runtime_stress_tests.cpp
+            "${PROJECT_SOURCE_DIR}/adapters/linux_preload/proc_maps_parser.cpp"
+            "${PROJECT_SOURCE_DIR}/adapters/linux_preload/linux_pdata_scanner.cpp"
+            "${PROJECT_SOURCE_DIR}/adapters/linux_preload/linux_inline_hook.cpp"
+        )
+        target_include_directories(vise_runtime_stress_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/adapters/linux_preload"
+        )
+        target_link_libraries(vise_runtime_stress_tests PRIVATE
+            vise::offline_core
+            vise::sdk_cpp
+        )
+    endif()
+    vise_offline_warnings(vise_runtime_stress_tests)
+    add_test(NAME vise.offline.core.runtime_stress COMMAND vise_runtime_stress_tests)
+    set_tests_properties(vise.offline.core.runtime_stress PROPERTIES TIMEOUT 20)
+
     add_executable(vise_sdk_game_helpers_tests sdk_game_helpers_tests.cpp)
     target_link_libraries(vise_sdk_game_helpers_tests PRIVATE vise::sdk_cpp)
     if(MSVC)

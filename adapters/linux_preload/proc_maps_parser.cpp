@@ -101,6 +101,8 @@ bool is_kernel_special_mapping(std::string_view pathname) noexcept
            pathname == "[vvar_vclock]" ||
            pathname == "[vdso]" ||
            pathname == "[vsyscall]" ||
+           pathname == "[uprobes]" ||
+           pathname == "[vectors]" ||
            pathname == "[stack]" ||
            pathname.starts_with("[stack:");
 }
@@ -159,7 +161,10 @@ bool linux_safe_read_memory(uint64_t address,
     remote_iov.iov_base = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
     remote_iov.iov_len = length;
 
-    const ssize_t bytes_read = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+    ssize_t bytes_read = -1;
+    do {
+        bytes_read = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+    } while (bytes_read < 0 && errno == EINTR);
     return bytes_read == static_cast<ssize_t>(length);
 }
 #endif
@@ -170,7 +175,7 @@ std::optional<ProcMapEntry> parse_proc_maps_line(std::string_view line)
 {
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
         line.remove_suffix(1u);
-    if (line.empty())
+    if (line.empty() || line.find('\0') != std::string_view::npos)
         return std::nullopt;
 
     std::string_view rest = line;

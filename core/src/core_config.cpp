@@ -188,6 +188,17 @@ CoreConfigResult make_error(std::size_t line_number, std::string_view message)
 
 CoreConfigResult parse_core_config(std::string_view ini_text)
 {
+    if (ini_text.size() > max_config_file_bytes) {
+        CoreConfigResult result{};
+        result.ok = false;
+        result.file_found = false;
+        result.error = "config text exceeds maximum allowed size";
+        return result;
+    }
+
+    if (ini_text.find('\0') != std::string_view::npos)
+        return make_error(1u, "unexpected NUL byte in config");
+
     // Strip optional UTF-8 BOM.
     if (ini_text.size() >= 3u &&
         static_cast<unsigned char>(ini_text[0]) == 0xEFu &&
