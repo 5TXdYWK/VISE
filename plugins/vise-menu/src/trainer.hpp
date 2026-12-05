@@ -225,10 +225,11 @@ private:
     };
 
     struct PopulationState {
-        float traffic_density = 1.0f;
-        float parked_density = 1.0f;
-        float ped_density = 1.0f;
-        float scenario_ped_density = 1.0f;
+        bool ghost_town = false;
+        float traffic_density = 1.0f;      // [0.0f..3.0f]
+        float parked_density = 1.0f;       // [0.0f..3.0f]
+        float ped_density = 1.0f;          // [0.0f..3.0f] (unclamped via SET_PED_DENSITY_MULT_FRAME)
+        float scenario_ped_density = 1.0f; // [0.0f..1.0f] (reduction-only vminss in 1.0.2.1)
         bool disable_road_pop = false;
         bool random_boats = true;
         bool random_trains = true;
@@ -475,6 +476,7 @@ private:
     bool prev_space_down_ = false;
     uint32_t last_proofs_mask_ = 0u;
     float last_fast_run_mult_ = 1.0f;
+    float last_veh_density_cap_ = 1.0f;
     std::optional<int32_t> orig_ms_per_game_minute_;
     std::optional<OriginalWeatherState> orig_weather_;
 

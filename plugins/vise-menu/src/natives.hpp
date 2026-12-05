@@ -251,8 +251,8 @@ inline constexpr uint64_t CLEAR_WETNESS_OVERRIDE             = 0xA117AF47CF2C2E1
 inline constexpr uint64_t SET_WIND_SPEED                     = 0x23FB56602FF3D27DULL; // (f32) -> void (1 -> 0, min floor; < 0.0f clears)
 inline constexpr uint64_t SET_TIME_SCALE                     = 0xAF7AB7A9697D509FULL; // (f32) -> void (1 -> 0)
 inline constexpr uint64_t SET_GAME_PAUSED                    = 0xD74E21B50513F772ULL; // (b) -> void (1 -> 0)
-inline constexpr uint64_t CLEAR_AREA                         = 0x15882A4EC477D569ULL; // (Vec3, f32, u32) -> void (4 -> 0)
-inline constexpr uint64_t CLEAR_AREA_OF_PEDS                 = 0x13EF4B1E67AE2185ULL; // (Vec3, f32, b, b, b) -> void (6 -> 0)
+inline constexpr uint64_t CLEAR_AREA                         = 0x15882A4EC477D569ULL; // (Vec3, f32, u64 clearFlagsMask) -> void (4 -> 0)
+inline constexpr uint64_t CLEAR_AREA_OF_PEDS                 = 0x13EF4B1E67AE2185ULL; // (Vec3, f32, b, b, i32) -> void (6 -> 0)
 inline constexpr uint64_t DISABLE_FAR_ARTIFICIAL_LIGHTS      = 0x953D811632D7B1D0ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t CLEAR_TIMECYCLE_MODIFIER           = 0x29CB6E04F1C0B50DULL; // () -> void (0 -> 0)
 inline constexpr uint64_t SET_TIMECYCLE_MODIFIER_STRENGTH    = 0x3AB3C0C80248B363ULL; // (f32) -> void (1 -> 0)
@@ -276,11 +276,17 @@ inline constexpr uint64_t GET_RADIO_STATION_NAME             = 0xFB9357464D7135E
 inline constexpr uint64_t TURN_ENTITY_RADIO_OFF              = 0xE762788D92177600ULL; // (Entity, b) -> b (3 -> 1)
 
 // Population & Traffic (binary-verified 1.0.2.1 POPULATION:: / VEHICLE:: / PED:: natives)
-inline constexpr uint64_t SET_VEHICLE_DENSITY_MULT_FRAME     = 0x03D84ECC9F9C8B14ULL; // (f32) -> void (1 -> 0)
-inline constexpr uint64_t SET_RANDOM_VEH_DENSITY_MULT_FRAME  = 0x6F1E15F3E06E2BBBULL; // (f32) -> void (1 -> 0)
-inline constexpr uint64_t SET_PARKED_VEH_DENSITY_MULT_FRAME  = 0xC729E2B501205689ULL; // (f32) -> void (1 -> 0)
-inline constexpr uint64_t SET_PED_DENSITY_MULT_FRAME         = 0x20E10293D13ADD21ULL; // (f32) -> void (1 -> 0)
-inline constexpr uint64_t SET_SCENARIO_PED_DENSITY_FRAME     = 0x5E3FC76785AA9EBCULL; // (f32) -> void (1 -> 0)
+// NOTE: VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME & SET_RANDOM/PARKED are clamped by persistent
+// caps 0x0A4A7D1C & 0x0A4A7D24; call SET_VEHICLE_DENSITY_MULTIPLIER_CAP (> 1.0f) for 3x Rush Hour Chaos.
+// Legacy CLEAR_AREA_OF_VEHICLES/OBJECTS/COPS/PROJECTILES and PED::SET_PED_POPULATION_BUDGET are REMOVED.
+inline constexpr uint64_t SET_VEHICLE_DENSITY_MULT_FRAME     = 0x03D84ECC9F9C8B14ULL; // (f32) -> void (1 -> 0, sets 0x0A4A7D14 & 0x0A4A7D20)
+inline constexpr uint64_t SET_RANDOM_VEH_DENSITY_MULT_FRAME  = 0x6F1E15F3E06E2BBBULL; // (f32) -> void (1 -> 0, sets 0x0A4A7D14)
+inline constexpr uint64_t SET_PARKED_VEH_DENSITY_MULT_FRAME  = 0xC729E2B501205689ULL; // (f32) -> void (1 -> 0, sets 0x0A4A7D20)
+inline constexpr uint64_t SET_VEHICLE_DENSITY_ON_ROADS_FRAME = 0x48E24B3273B0167DULL; // (f32) -> void (1 -> 0, unclamped 0x0A4A7D18)
+inline constexpr uint64_t SET_VEHICLE_DENSITY_MULTIPLIER_CAP = 0x5500241FDEFFE663ULL; // (f32) -> void (1 -> 0, PERSISTENT caps 0x0A4A7D1C & 0x0A4A7D24)
+inline constexpr uint64_t SET_PED_DENSITY_MULT_FRAME         = 0x20E10293D13ADD21ULL; // (f32) -> void (1 -> 0, unclamped 0x06DD5880)
+inline constexpr uint64_t SET_SCENARIO_PED_DENSITY_FRAME     = 0x5E3FC76785AA9EBCULL; // (f32) -> void (1 -> 0, vminss reduction-only [0..1] 0x06DD588C)
+inline constexpr uint64_t SET_WANDERING_PED_DENSITY_FRAME    = 0x1DF591DA54F2AAC0ULL; // (f32) -> void (1 -> 0, vminss reduction-only [0..1] 0x06DD5888)
 inline constexpr uint64_t DISABLE_AMBIENT_ROAD_POPULATION    = 0x577DA37A39233D5CULL; // (b, b) -> void (2 -> 0)
 inline constexpr uint64_t ENABLE_AMBIENT_ROAD_POPULATION     = 0x1ADD715E436F420BULL; // () -> void (0 -> 0)
 inline constexpr uint64_t CLEAR_AMBIENT_ROAD_POPULATION      = 0xAA022C2DAAC91D0EULL; // () -> void (0 -> 0)
