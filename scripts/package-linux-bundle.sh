@@ -228,6 +228,9 @@ HELPERS_LUAU="${REPO_ROOT}/scripts/lib/vise_helpers.luau"
 EXAMPLES_DIR="${REPO_ROOT}/scripts/examples"
 GUIDE_MD="${REPO_ROOT}/docs/linux-runner-guide.md"
 LICENSE_FILE="${REPO_ROOT}/LICENSE"
+MANAGE_PY="${REPO_ROOT}/scripts/vise-manage.py"
+MANAGE_SH="${REPO_ROOT}/scripts/vise-manage.sh"
+MANAGE_PS1="${REPO_ROOT}/scripts/vise-manage.ps1"
 
 # plugins/hello-asi/CMakeLists.txt builds hello.asi on all platforms (PREFIX "", OUTPUT_NAME "hello", SUFFIX ".asi"),
 # producing an ELF64 x86-64 shared object on Linux; also check .so variants in case the target suffix changes.
@@ -281,6 +284,9 @@ fi
 [ "${#EXAMPLE_FILES[@]}" -gt 0 ] || MISSING+=("scripts/examples/*.luau (none found in '${EXAMPLES_DIR}')")
 [ -f "$GUIDE_MD" ] || MISSING+=("README.md (expected at '${GUIDE_MD}')")
 [ -f "$LICENSE_FILE" ] || MISSING+=("LICENSE (expected at '${LICENSE_FILE}')")
+[ -f "$MANAGE_PY" ] || MISSING+=("tools/vise-manage.py (expected at '${MANAGE_PY}')")
+[ -f "$MANAGE_SH" ] || MISSING+=("tools/vise-manage.sh (expected at '${MANAGE_SH}')")
+[ -f "$MANAGE_PS1" ] || MISSING+=("tools/vise-manage.ps1 (expected at '${MANAGE_PS1}')")
 
 if [ "${#MISSING[@]}" -gt 0 ]; then
     printf 'Error: Missing build or repository artifact(s) for build_dir=%s:\n' "$BUILD_ROOT" >&2
@@ -362,6 +368,11 @@ chmod 0644 "${BUNDLE_ROOT}/vise.ini"
 
 copy_data "$GUIDE_MD" "README.md"
 copy_data "$LICENSE_FILE" "LICENSE"
+copy_data "$MANAGE_PY" "tools/vise-manage.py"
+chmod 0755 "${BUNDLE_ROOT}/tools/vise-manage.py"
+copy_data "$MANAGE_SH" "tools/vise-manage.sh"
+chmod 0755 "${BUNDLE_ROOT}/tools/vise-manage.sh"
+copy_data "$MANAGE_PS1" "tools/vise-manage.ps1"
 
 if [ -n "$LUAU_LICENSE" ]; then
     copy_data "$LUAU_LICENSE" "licenses/Luau.txt"
