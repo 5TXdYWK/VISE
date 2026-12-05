@@ -756,6 +756,131 @@ def validate_document(
         prev_sort_key = sort_key
 
 
+DEFAULT_VI_NATIVES_PATH = Path(r"F:\temp\gta6_re\vi-natives.json")
+DEFAULT_HANDLERS_PATH = Path(r"F:\temp\gta6_re\handlers.tsv")
+DEFAULT_SHARDS_DIR = Path(r"F:\temp\gta6_re\shards")
+
+
+def verify_committed_patch_catalog(
+    out_path: Path,
+    diff_report_path: Path,
+    natives_map_path: Path,
+) -> tuple[int, int, dict[str, int]]:
+    """Standalone CI verification when external RE inputs are absent."""
+    if not out_path.is_file():
+        raise FileNotFoundError(f"Missing output file: {out_path}")
+    if not diff_report_path.is_file():
+        raise FileNotFoundError(f"Missing diff report: {diff_report_path}")
+    if not natives_map_path.is_file():
+        raise FileNotFoundError(f"Missing natives catalog: {natives_map_path}")
+
+    existing = out_path.read_text(encoding="utf-8")
+    doc = json.loads(existing)
+    rendered = serialize_json(doc)
+    if existing != rendered:
+        raise ValueError(f"{out_path} is not canonically serialized")
+
+    if doc.get("schema") != SCHEMA_ID:
+        raise ValueError(f"Unexpected schema: {doc.get('schema')!r}")
+    if doc.get("game_build") != GAME_BUILD:
+        raise ValueError(f"Unexpected game_build: {doc.get('game_build')!r}")
+
+    natives_doc = json.loads(natives_map_path.read_text(encoding="utf-8"))
+    catalog_rvas: dict[str, str] = {}
+    for entry in natives_doc.get("natives", []):
+        catalog_rvas[norm_hash(entry["hash"])] = norm_rva(entry["rva"])
+
+    patches = doc.get("patches")
+    if not isinstance(patches, list) or not patches:
+        raise ValueError("patches must be a non-empty list")
+
+    seen_hashes: set[str] = set()
+    prev_sort_key: tuple[int, str, str, str] | None = None
+    hashes_by_category: dict[str, set[str]] = collections.defaultdict(set)
+    ns_structural: collections.Counter[str] = collections.Counter()
+    ns_pure_any: collections.Counter[str] = collections.Counter()
+    severity_counts: dict[str, int] = {sev: 0 for sev in SEVERITY_ORDER}
+
+    for p in patches:
+        h = p["hash"]
+        if h in seen_hashes:
+            raise ValueError(f"Duplicate hash in patches: {h}")
+        seen_hashes.add(h)
+        if h not in catalog_rvas:
+            raise ValueError(f"Patch hash {h} not found in {natives_map_path.name}")
+        if p["rva"] != catalog_rvas[h]:
+            raise ValueError(
+                f"Patch RVA mismatch for {h}: {p['rva']} != {catalog_rvas[h]}"
+            )
+        sev = p["severity"]
+        if sev not in SEVERITY_RANK:
+            raise ValueError(f"Unknown severity {sev!r} for {h}")
+        severity_counts[sev] += 1
+
+        sort_key = (SEVERITY_RANK[sev], p["namespace"], p["name"], h)
+        if prev_sort_key is not None and sort_key < prev_sort_key:
+            raise ValueError(f"Patches are not deterministically sorted at {h}")
+        prev_sort_key = sort_key
+
+        cats = p.get("categories", [])
+        if not cats:
+            raise ValueError(f"Patch {h} has empty categories")
+        for cat in cats:
+            if cat not in CATEGORY_RANK:
+                raise ValueError(f"Unknown category {cat!r} for {h}")
+            hashes_by_category[cat].add(h)
+        if cats == ["any_concrete_type_upgrade"]:
+            ns_pure_any[p["namespace"]] += 1
+        else:
+            ns_structural[p["namespace"]] += 1
+
+    summary = doc["summary"]
+    if summary["total_patches"] != len(patches):
+        raise ValueError("summary.total_patches does not match len(patches)")
+    if summary["by_severity"] != severity_counts:
+        raise ValueError("summary.by_severity does not match patches")
+    expected_cat_counts = {cat: len(hashes_by_category.get(cat, set())) for cat in CATEGORY_ORDER}
+    if summary["by_category"] != expected_cat_counts:
+        raise ValueError("summary.by_category does not match patches")
+    if summary["structural_discrepancies"] != sum(ns_structural.values()):
+        raise ValueError("summary.structural_discrepancies mismatch")
+    if summary["pure_any_upgrades"] != sum(ns_pure_any.values()):
+        raise ValueError("summary.pure_any_upgrades mismatch")
+
+    # Cross-validate against committed docs/ragetools-diff-report.md.
+    md_sections, md_ns_counts = parse_diff_report_sections(diff_report_path)
+    for sec_id, cat in REPORT_SECTION_TO_CATEGORY.items():
+        md_set = set(md_sections.get(sec_id, set()))
+        if sec_id == "2.3":
+            md_set -= {norm_hash(h) for h in BASELINE_SIGNATURE_DIFFERS_HASHES}
+        got_set = hashes_by_category.get(cat, set())
+        if md_set != got_set:
+            raise ValueError(
+                f"Diff-report mismatch in Section {sec_id} ({cat}): "
+                f"report={len(md_set)} vs committed={len(got_set)}"
+            )
+
+    md_alias_hashes = md_sections.get("2.2", set())
+    export_alias_hashes = {
+        n["hash"] for grp in doc.get("impl_aliases", []) for n in grp.get("natives", [])
+    }
+    if md_alias_hashes != export_alias_hashes:
+        raise ValueError(
+            f"Diff-report mismatch in Section 2.2 (impl_aliases): "
+            f"report={len(md_alias_hashes)} vs committed={len(export_alias_hashes)}"
+        )
+
+    for ns, ns_info in summary.get("by_namespace", {}).items():
+        want_pair = md_ns_counts.get(ns)
+        got_pair = (ns_info["structural"], ns_info["pure_any"])
+        if want_pair != got_pair:
+            raise ValueError(
+                f"Diff-report namespace mismatch for {ns}: report={want_pair} vs committed={got_pair}"
+            )
+
+    return len(patches), len(rendered.encode("utf-8")), severity_counts
+
+
 def main(argv: list[str]) -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
@@ -767,19 +892,19 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--vi-natives",
         type=Path,
-        default=Path(r"F:\temp\gta6_re\vi-natives.json"),
+        default=DEFAULT_VI_NATIVES_PATH,
         help="Path to ragetools/vi-natives vi-natives.json",
     )
     parser.add_argument(
         "--handlers",
         type=Path,
-        default=Path(r"F:\temp\gta6_re\handlers.tsv"),
+        default=DEFAULT_HANDLERS_PATH,
         help="Path to 1.0.2.1 handlers.tsv",
     )
     parser.add_argument(
         "--shards-dir",
         type=Path,
-        default=Path(r"F:\temp\gta6_re\shards"),
+        default=DEFAULT_SHARDS_DIR,
         help="Directory containing all 15 disassembly audit shard JSON files",
     )
     parser.add_argument(
@@ -799,7 +924,35 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="Verify existing output matches regenerated JSON without modifying disk.",
     )
+    parser.add_argument(
+        "--standalone",
+        action="store_true",
+        help="Verify committed patch catalog against repo natives & diff report without external RE inputs (requires --check).",
+    )
     args = parser.parse_args(argv)
+
+    using_default_inputs = (
+        args.vi_natives == DEFAULT_VI_NATIVES_PATH
+        and args.handlers == DEFAULT_HANDLERS_PATH
+        and args.shards_dir == DEFAULT_SHARDS_DIR
+    )
+    inputs_present = (
+        args.vi_natives.is_file() and args.handlers.is_file() and args.shards_dir.is_dir()
+    )
+
+    if args.check and (args.standalone or (using_default_inputs and not inputs_present)):
+        total_patches, byte_len, sev = verify_committed_patch_catalog(
+            args.out,
+            args.diff_report,
+            repo_root / "profiles" / "natives.1.0.2.1.json",
+        )
+        print(
+            f"OK: {args.out} verified (standalone CI check; {total_patches} patches, "
+            f"{byte_len:,} bytes; critical={sev['critical_crash_hazard']}, "
+            f"high={sev['high_abi_mismatch']}, medium={sev['medium_behavior_stub']}, "
+            f"info={sev['info_any_upgrade']})."
+        )
+        return 0
 
     handlers = load_handlers_tsv(args.handlers)
     vn_by_hash, _ = load_vi_natives(args.vi_natives)

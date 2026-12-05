@@ -19,6 +19,8 @@ param(
 
     [string]$OutDir = 'build/luau-x64/dist',
 
+    [string]$Version = '',
+
     [switch]$IncludeLuau = $true,
 
     [switch]$IncludeMenu = $true
@@ -30,7 +32,28 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$BundleName = 'VISE-Runner-Bundle-0.1.0-windows-x64'
+$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $cmakeFile = Join-Path $RepoRoot 'CMakeLists.txt'
+    if (Test-Path -LiteralPath $cmakeFile -PathType Leaf) {
+        $cmakeText = Get-Content -LiteralPath $cmakeFile -Raw
+        if ($cmakeText -match '(?m)^\s*project\(\s*VISE\s+VERSION\s+([0-9]+(?:\.[0-9]+)*)') {
+            $Version = $Matches[1]
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = '0.1.0'
+    }
+}
+if ($Version -match '^v([0-9].*)$') {
+    $Version = $Matches[1]
+}
+if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$') {
+    throw "Invalid -Version '$Version': expected 1-64 characters from [0-9A-Za-z._-]."
+}
+
+$BundleName = "VISE-Runner-Bundle-$Version-windows-x64"
 $BundlePrefix = $BundleName + '/'
 $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
@@ -103,7 +126,6 @@ function Read-ZipEntryBytes {
     }
 }
 
-$RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $BuildRoot = if ([System.IO.Path]::IsPathRooted($BuildDir)) {
     [System.IO.Path]::GetFullPath($BuildDir)
 } else {
@@ -197,6 +219,24 @@ if ($includeMenuBool) {
         Write-Warning "vise-menu.asi not found at '$menuPluginPath'; omitting from runner bundle."
     }
 }
+$items.Add([PSCustomObject]@{
+    RelPath    = 'tools/vise-manage.py'
+    SourcePath = Join-Path $RepoRoot 'scripts/vise-manage.py'
+    Bytes      = $null
+    IsPeX64    = $false
+})
+$items.Add([PSCustomObject]@{
+    RelPath    = 'tools/vise-manage.ps1'
+    SourcePath = Join-Path $RepoRoot 'scripts/vise-manage.ps1'
+    Bytes      = $null
+    IsPeX64    = $false
+})
+$items.Add([PSCustomObject]@{
+    RelPath    = 'tools/vise-manage.sh'
+    SourcePath = Join-Path $RepoRoot 'scripts/vise-manage.sh'
+    Bytes      = $null
+    IsPeX64    = $false
+})
 $items.Add([PSCustomObject]@{
     RelPath    = 'vise.ini'
     SourcePath = $null

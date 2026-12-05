@@ -49,6 +49,33 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.natives COMMAND vise_native_registry_tests)
     set_tests_properties(vise.offline.core.natives PROPERTIES TIMEOUT 15)
 
+    if(TARGET vise_linux_preload_portable)
+        add_executable(vise_native_abi_regression_tests native_abi_regression_tests.cpp)
+        target_link_libraries(vise_native_abi_regression_tests PRIVATE
+            vise::offline_core
+            vise::sdk_cpp
+            vise::linux_preload_portable
+        )
+    else()
+        add_executable(vise_native_abi_regression_tests
+            native_abi_regression_tests.cpp
+            "${PROJECT_SOURCE_DIR}/adapters/linux_preload/linux_pdata_scanner.cpp"
+        )
+        target_include_directories(vise_native_abi_regression_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/adapters/linux_preload"
+        )
+        target_link_libraries(vise_native_abi_regression_tests PRIVATE
+            vise::offline_core
+            vise::sdk_cpp
+        )
+    endif()
+    target_include_directories(vise_native_abi_regression_tests PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+    )
+    vise_offline_warnings(vise_native_abi_regression_tests)
+    add_test(NAME vise.offline.core.native_abi_regression COMMAND vise_native_abi_regression_tests)
+    set_tests_properties(vise.offline.core.native_abi_regression PROPERTIES TIMEOUT 20)
+
     add_executable(vise_inline_hook_tests inline_hook_tests.cpp)
     target_link_libraries(vise_inline_hook_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_inline_hook_tests)

@@ -37,11 +37,37 @@ jobs:
           ./scripts/smoke-offline-sdk-consumer.ps1 -Archive $offlinePackages[0].FullName -ExtractionParent (Split-Path -Parent $env:GITHUB_WORKSPACE)
           ./scripts/smoke-offline-luau-starter.ps1 -Archive $offlinePackages[0].FullName -ExtractionParent build/dist
 
-          ./scripts/package-runner-bundle.ps1 -BuildDir build -Config Release -OutDir build/dist -IncludeLuau -IncludeMenu
+          ./scripts/package-runner-bundle.ps1 -BuildDir build -Config Release -OutDir build/dist -Version $version -IncludeLuau -IncludeMenu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $runnerPackages = @(Get-ChildItem -LiteralPath 'build/dist' -Filter 'VISE-Runner-Bundle-*-windows-x64.zip' -File)
           if ($runnerPackages.Count -ne 1) { throw 'Expected one Windows x64 runner bundle ZIP' }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $runnerZip = [System.IO.Compression.ZipFile]::OpenRead($runnerPackages[0].FullName)
+          try {
+            $prefix = "VISE-Runner-Bundle-$version-windows-x64/"
+            $requiredRunnerEntries = @(
+              'xinput1_4.dll'
+              'vise_core.dll'
+              'plugins/vise-menu.asi'
+              'plugins/vise-luau.asi'
+              'plugins/hello.asi'
+              'profiles/1.0.2.1.json'
+              'profiles/natives.1.0.2.1.json'
+              'tools/vise-manage.py'
+              'tools/vise-manage.ps1'
+              'tools/vise-manage.sh'
+              'SHA256SUMS.txt'
+            )
+            foreach ($rel in $requiredRunnerEntries) {
+              if ($null -eq $runnerZip.GetEntry($prefix + $rel)) {
+                throw "Missing required runner bundle entry '$prefix$rel'"
+              }
+            }
+          } finally {
+            $runnerZip.Dispose()
+          }
 
           $assetsDir = 'build/release-assets'
           New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
@@ -79,11 +105,36 @@ jobs:
           nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_watch_directory
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
-      - name: Package Linux runner bundle
+      - name: Verify Python tooling and Luau scripts
+        run: |
+          set -euo pipefail
+          python3 scripts/sync-vi-natives.py --check
+          python3 scripts/export-vi-natives-patch.py --check
+          python3 scripts/test-vise-manage.py
+          python3 scripts/test-validate-luau.py
+          python3 scripts/validate-luau-scripts.py scripts/ --strict --check
+      - name: Package and verify Linux runner bundle
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           ./scripts/package-linux-bundle.sh --build-dir build --out-dir build/release-assets --version "$version"
+          archive="build/release-assets/VISE-Linux-Runner-Bundle-${version}-linux-x64.tar.gz"
+          test -f "$archive"
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf "$verify_dir"' EXIT
+          tar -xzf "$archive" -C "$verify_dir"
+          bundle_root="${verify_dir}/VISE-Linux-Runner-Bundle-${version}-linux-x64"
+          test -d "$bundle_root"
+          test -f "$bundle_root/libvise_core.so"
+          test -f "$bundle_root/plugins/libvise-luau.so"
+          test -f "$bundle_root/plugins/hello.so"
+          test -f "$bundle_root/profiles/1.0.2.1.json"
+          test -f "$bundle_root/profiles/natives.1.0.2.1.json"
+          test -f "$bundle_root/tools/vise-manage.py"
+          test -f "$bundle_root/tools/vise-manage.sh"
+          test -f "$bundle_root/tools/vise-manage.ps1"
+          test -f "$bundle_root/SHA256SUMS.txt"
+          (cd "$bundle_root" && sha256sum -c SHA256SUMS.txt)
       - name: Upload Linux release assets
         uses: actions/upload-artifact@v4
         with:

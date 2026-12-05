@@ -718,6 +718,143 @@ def write_text_lf(path: Path, content: str) -> None:
         handle.write(content)
 
 
+DEFAULT_VI_NATIVES_PATH = Path(r"F:\temp\gta6_re\vi-natives.json")
+DEFAULT_HANDLERS_PATH = Path(r"F:\temp\gta6_re\handlers.tsv")
+
+CPP_CONST_RE = re.compile(
+    r"^\s*inline\s+constexpr\s+std::uint64_t\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(0x[0-9A-Fa-f]{16})ULL;"
+)
+CPP_NS_OPEN_RE = re.compile(r"^\s*namespace\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+CPP_NS_CLOSE_RE = re.compile(r"^\s*\}\s*//\s*namespace\s+([A-Za-z_][A-Za-z0-9_]*)")
+LUAU_NATIVE_NAME_RE = re.compile(r'"([A-Z][A-Z0-9_]*::[A-Z0-9_]+)"')
+
+
+def verify_committed_outputs(
+    out_json: Path,
+    out_hpp: Path,
+    out_luau: Path,
+) -> tuple[int, int, int]:
+    """Standalone CI verification when external RE inputs are absent."""
+    for path in (out_json, out_hpp, out_luau):
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing committed native artifact: {path}")
+
+    json_text = out_json.read_text(encoding="utf-8")
+    if len(json_text.encode("utf-8")) > MAX_NATIVE_MAP_JSON_BYTES:
+        raise ValueError(f"{out_json} exceeds {MAX_NATIVE_MAP_JSON_BYTES} bytes")
+
+    doc = json.loads(json_text)
+    if doc.get("schema") != SCHEMA_ID:
+        raise ValueError(f"{out_json}: unexpected schema {doc.get('schema')!r}")
+    if doc.get("build") != BUILD_ID:
+        raise ValueError(f"{out_json}: unexpected build {doc.get('build')!r}")
+
+    raw_natives = doc.get("natives")
+    if not isinstance(raw_natives, list) or len(raw_natives) < 6829:
+        raise ValueError(
+            f"{out_json}: expected >= 6829 natives, found {len(raw_natives) if isinstance(raw_natives, list) else type(raw_natives).__name__}"
+        )
+
+    entries: list[SyncedNative] = []
+    json_names: set[str] = set()
+    for item in raw_natives:
+        if not isinstance(item, dict):
+            raise ValueError(f"{out_json}: native entry must be an object")
+        h = parse_hex_int(str(item.get("hash", "")), 64, "natives JSON hash")
+        rva = parse_hex_int(str(item.get("rva", "")), 32, "natives JSON rva")
+        full_name = str(item.get("name", ""))
+        if "::" not in full_name:
+            raise ValueError(f"{out_json}: invalid canonical name {full_name!r}")
+        ns, name = full_name.split("::", 1)
+        if not ns or not name:
+            raise ValueError(f"{out_json}: invalid canonical name {full_name!r}")
+        json_names.add(full_name)
+        entries.append(
+            SyncedNative(
+                hash_val=h,
+                rva_val=rva,
+                upstream_ns=ns,
+                upstream_name=name,
+                json_ns=ns,
+                json_name=name,
+                confidence="",
+            )
+        )
+
+    validate_catalog(entries)
+
+    # Verify deterministic JSON serialization matches the committed file.
+    if json_text != build_native_map_json(entries):
+        raise ValueError(f"{out_json} is not canonically formatted/sorted")
+
+    # Verify sdk/include/vise_natives.hpp contains every hash and compat alias.
+    hpp_text = out_hpp.read_text(encoding="utf-8")
+    if f'inline constexpr const char* kBuild = "{BUILD_ID}";' not in hpp_text:
+        raise ValueError(f"{out_hpp}: missing or mismatched kBuild")
+    if f"inline constexpr std::size_t kNativeCount = {len(entries)}u;" not in hpp_text:
+        raise ValueError(f"{out_hpp}: missing or mismatched kNativeCount ({len(entries)}u)")
+
+    hpp_hashes: set[int] = set()
+    hpp_by_ns_name: dict[tuple[str, str], int] = {}
+    current_ns: str | None = None
+    const_count = 0
+    for line in hpp_text.splitlines():
+        m_open = CPP_NS_OPEN_RE.match(line)
+        if m_open:
+            current_ns = m_open.group(1)
+            continue
+        if CPP_NS_CLOSE_RE.match(line):
+            current_ns = None
+            continue
+        m_const = CPP_CONST_RE.match(line)
+        if m_const:
+            ident = m_const.group(1)
+            h_val = int(m_const.group(2), 16)
+            hpp_hashes.add(h_val)
+            const_count += 1
+            if current_ns is not None:
+                hpp_by_ns_name[(current_ns, ident)] = h_val
+
+    json_hashes = {e.hash_val for e in entries}
+    missing_in_hpp = json_hashes - hpp_hashes
+    if missing_in_hpp:
+        sample = [f"0x{h:016X}" for h in sorted(missing_in_hpp)[:5]]
+        raise ValueError(f"{out_hpp}: missing {len(missing_in_hpp)} hashes from JSON (e.g. {sample})")
+    extra_in_hpp = hpp_hashes - json_hashes
+    if extra_in_hpp:
+        sample = [f"0x{h:016X}" for h in sorted(extra_in_hpp)[:5]]
+        raise ValueError(f"{out_hpp}: contains {len(extra_in_hpp)} hashes absent from JSON (e.g. {sample})")
+
+    for compat_hash, (c_ns, c_name) in COMPAT_JSON_NAME_OVERRIDES.items():
+        if compat_hash in json_hashes:
+            key = (sanitize_cpp_identifier(c_ns), sanitize_cpp_identifier(c_name))
+            if hpp_by_ns_name.get(key) != compat_hash:
+                raise ValueError(f"{out_hpp}: missing compat alias {key[0]}::{key[1]} -> 0x{compat_hash:016X}")
+
+    # Verify sdk/luau/vise.d.luau declarations and native autocomplete names.
+    luau_text = out_luau.read_text(encoding="utf-8")
+    for marker in (
+        "declare vise: ViseApi",
+        "declare function WAIT(ms: number): ()",
+        "type ViseNativeSignature =",
+        "type ViseNative_PLAYER =",
+    ):
+        if marker not in luau_text:
+            raise ValueError(f"{out_luau}: missing required declaration marker {marker!r}")
+
+    luau_names = set(LUAU_NATIVE_NAME_RE.findall(luau_text))
+    if not luau_names:
+        raise ValueError(f"{out_luau}: no native names found in autocomplete union")
+    unknown_luau_names = luau_names - json_names
+    if unknown_luau_names:
+        sample = sorted(unknown_luau_names)[:5]
+        raise ValueError(
+            f"{out_luau}: contains {len(unknown_luau_names)} names absent from {out_json.name} (e.g. {sample})"
+        )
+
+    return len(entries), const_count, len(luau_names)
+
+
 def main(argv: list[str]) -> int:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
@@ -726,13 +863,13 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--vi-natives",
         type=Path,
-        default=Path(r"F:\temp\gta6_re\vi-natives.json"),
+        default=DEFAULT_VI_NATIVES_PATH,
         help="Path to ragetools/vi-natives vi-natives.json",
     )
     parser.add_argument(
         "--handlers",
         type=Path,
-        default=Path(r"F:\temp\gta6_re\handlers.tsv"),
+        default=DEFAULT_HANDLERS_PATH,
         help="Path to 1.0.2.1 handlers.tsv with verified handler RVAs",
     )
     parser.add_argument(
@@ -758,7 +895,27 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="Verify existing output files match generated output without writing.",
     )
+    parser.add_argument(
+        "--standalone",
+        action="store_true",
+        help="Verify committed repo outputs against each other without external RE inputs (requires --check).",
+    )
     args = parser.parse_args(argv)
+
+    using_default_inputs = (
+        args.vi_natives == DEFAULT_VI_NATIVES_PATH and args.handlers == DEFAULT_HANDLERS_PATH
+    )
+    inputs_present = args.vi_natives.is_file() and args.handlers.is_file()
+
+    if args.check and (args.standalone or (using_default_inputs and not inputs_present)):
+        n_natives, n_consts, n_luau = verify_committed_outputs(
+            args.out_json, args.out_hpp, args.out_luau
+        )
+        print(
+            f"OK: All 3 committed native artifacts verified (standalone CI check; "
+            f"{n_natives} natives, {n_consts} C++ constants, {n_luau} Luau names)."
+        )
+        return 0
 
     handlers = load_handlers_tsv(args.handlers)
     entries, stats = load_and_crossref(args.vi_natives, handlers)
