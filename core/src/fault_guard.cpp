@@ -348,21 +348,27 @@ void install_signal_guard_handlers() noexcept
     });
 }
 
-// Keep sigsetjmp isolated in a zero-argument leaf frame with no locals live
-// across setjmp/longjmp (eliminates both GCC -Wclobbered and C++20 -Wvolatile).
-__attribute__((noinline)) bool invoke_posix_trampoline() noexcept
+#if defined(__GNUC__) && !defined(__clang__)
+#  define VISE_POSIX_NOIPA __attribute__((noinline, noipa))
+#else
+#  define VISE_POSIX_NOIPA __attribute__((noinline))
+#endif
+
+// Keep sigsetjmp isolated in a zero-argument, zero-local leaf frame with noipa
+// so GCC -O3 cannot hoist locals or perform IPA across sigsetjmp/siglongjmp
+// (eliminates both GCC -Wclobbered and C++20 -Wvolatile).
+VISE_POSIX_NOIPA bool invoke_posix_trampoline() noexcept
 {
     if (sigsetjmp(tl_signal_guard->env, 1) == 0) {
-        SignalGuardFrame* const current = tl_signal_guard;
-        current->fn(current->user);
+        tl_signal_guard->fn(tl_signal_guard->user);
         return false;
     }
     return true;
 }
 
-__attribute__((noinline)) bool invoke_posix_raw(GuardedFn fn,
-                                                void* user,
-                                                CapturedFault* out) noexcept
+VISE_POSIX_NOIPA bool invoke_posix_raw(GuardedFn fn,
+                                       void* user,
+                                       CapturedFault* out) noexcept
 {
     install_signal_guard_handlers();
 

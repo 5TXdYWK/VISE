@@ -1,6 +1,7 @@
 #include <vise/fault_guard.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -9,6 +10,8 @@
 
 #if defined(_MSC_VER)
 #  define VISE_TEST_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) && !defined(__clang__)
+#  define VISE_TEST_NOINLINE __attribute__((noinline, noipa))
 #else
 #  define VISE_TEST_NOINLINE __attribute__((noinline))
 #endif
