@@ -45,6 +45,7 @@ constexpr uintptr_t kRvaVehicleModPartGet    = 0x01244DC0u;
 constexpr uintptr_t kRvaWeatherCount         = 0x0AB45E80u;
 constexpr uintptr_t kRvaWeatherTable         = 0x0AB45EB8u;
 constexpr uintptr_t kRvaWeatherFrozen        = 0x0AB461D0u;
+constexpr uintptr_t kRvaPlayerSwitchInProg   = 0x0A9515A0u;
 
 constexpr uint32_t kCashItemDefHash  = 0x96F2DE61u;
 constexpr uint32_t kCurrencyCashHash = 0x7C407083u;
@@ -756,6 +757,19 @@ bool set_entity_visibility_safe(const natives::Invoker& inv,
     }
     inv.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, entity, visible, preserve_neighbor);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Protagonist Switch In-Progress Flag (g_bPlayerSwitchInProgress @ 0x0A9515A0)
+// ---------------------------------------------------------------------------
+
+bool read_player_switch_in_progress(uint8_t& out_in_progress) noexcept {
+    out_in_progress = 0u;
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return false;
+    }
+    return safe_read(base + kRvaPlayerSwitchInProg, out_in_progress);
 }
 
 // ---------------------------------------------------------------------------

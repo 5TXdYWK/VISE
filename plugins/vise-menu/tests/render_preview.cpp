@@ -463,6 +463,7 @@ int main(int argc, char** argv) {
     vise_menu::MenuUi ui{};
     vise_menu::MenuSettings settings = ui.settings();
     settings.theme = theme_index;
+    settings.show_telemetry_hud = true;
     ui.set_settings(settings);
     ui.set_page_builder([theme_index](const std::string& id) {
         return build_sample_page(id, theme_index);
@@ -481,6 +482,14 @@ int main(int argc, char** argv) {
     hud.use_mph = false;
     hud.in_vehicle = true;
     hud.speed_kmh = 186.0f;
+    hud.player_x = -2275.6f;
+    hud.player_y = -5709.0f;
+    hud.player_z = 4.3f;
+    hud.clock_hour = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? 19 : 14;
+    hud.clock_min = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? 45 : 20;
+    hud.wanted_level = 2;
+    hud.fps = 60.0f;
+    hud.protagonist_name = (theme_index == static_cast<int>(vise_menu::ThemeId::ViceDusk)) ? "Lucia" : "Jason";
     hud.natives_ready = true;
 
     const float clear_col[4] = {0.06f, 0.08f, 0.13f, 1.0f};

@@ -2,8 +2,10 @@
 
 #include "natives.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace vise_menu::scarlett {
@@ -81,14 +83,91 @@ void unlock_and_clear_hotwire(const natives::Invoker& inv,
                                               bool visible) noexcept;
 
 // ---------------------------------------------------------------------------
-// Vehicle Mod / Nitrous Part Query (category 0xCF237743, nitrous 0x587B20F4)
+// Protagonist Switcher (GTA VI 1.0.2.1 Jason <-> Lucia PersChar constants)
 // ---------------------------------------------------------------------------
-inline constexpr uint32_t kNitrousCategoryHash = 0xCF237743u;
-inline constexpr uint32_t kNitrousPartHash     = 0x587B20F4u;
+inline constexpr uint32_t kPersCharJason = 0x072B3FF4u; // joaat32("player_jason")
+inline constexpr uint32_t kPersCharLucia = 0xD058819Fu; // joaat32("player_lucia")
+
+[[nodiscard]] constexpr const char* protagonist_name_from_hash(uint32_t perschar_hash) noexcept {
+    if (perschar_hash == kPersCharJason) {
+        return "Jason";
+    }
+    if (perschar_hash == kPersCharLucia) {
+        return "Lucia";
+    }
+    return "";
+}
+
+// SEH-guarded read of g_bPlayerSwitchInProgress (game_scarlett_master.exe + 0x0A9515A0).
+// Returns false if the game image is not mapped or address is unreadable.
+[[nodiscard]] bool read_player_switch_in_progress(uint8_t& out_in_progress) noexcept;
+
+// ---------------------------------------------------------------------------
+// Vehicle Mod Parts (GTA VI 1.0.2.1 binary-verified slot & item JOAAT32 hashes)
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t kNitrousCategoryHash = 0xCF237743u; // joaat32("BOOST")
+inline constexpr uint32_t kNitrousPartHash     = 0x587B20F4u; // joaat32("NITROUS_BOOST_BASIC")
+inline constexpr uint32_t kTrackerSlotHash     = 0x8C570222u; // joaat32("TRACKER")
+inline constexpr uint32_t kBasicTrackerHash    = 0x8BC8BE8Du; // joaat32("BASIC_TRACKER")
+inline constexpr uint32_t kTrackerTier2Hash    = 0x3A402C7Eu; // binary-verified TRACKER tier 2
+inline constexpr uint32_t kAdvancedTrackerHash = 0xBCD8A25Fu; // joaat32("ADVANCED_TRACKER")
+inline constexpr uint32_t kTrackerTier4Hash    = 0x2147F71Cu; // binary-verified TRACKER tier 4
+inline constexpr uint32_t kMilitaryTrackerHash = 0x6CFDDD3Eu; // joaat32("MILITARY_TRACKER")
+
+struct VerifiedModPart {
+    uint32_t hash;
+    uint32_t slot_hash;
+    const char* internal_name;
+    const char* display_name;
+    const char* description;
+};
+
+inline constexpr std::array<VerifiedModPart, 6> kVerifiedModParts = {{
+    {kNitrousPartHash,     kNitrousCategoryHash, "NITROUS_BOOST_BASIC", "Nitrous Boost (Basic)", "Installs binary-verified 1.0.2.1 nitrous boost part in BOOST slot."},
+    {kBasicTrackerHash,    kTrackerSlotHash,     "BASIC_TRACKER",       "Basic Tracker (Tier 1)", "Installs binary-verified 1.0.2.1 Tier 1 tracker (flag 0x2000)."},
+    {kTrackerTier2Hash,    kTrackerSlotHash,     "TRACKER_TIER_2",      "Tracker Tier 2 (0x3A402C7E)", "Installs binary-verified 1.0.2.1 Tier 2 tracker (flag 0x4000)."},
+    {kAdvancedTrackerHash, kTrackerSlotHash,     "ADVANCED_TRACKER",    "Advanced Tracker (Tier 3)", "Installs binary-verified 1.0.2.1 Tier 3 tracker (flag 0x8000)."},
+    {kTrackerTier4Hash,    kTrackerSlotHash,     "TRACKER_TIER_4",      "Tracker Tier 4 (0x2147F71C)", "Installs binary-verified 1.0.2.1 Tier 4 tracker (flag 0x10000)."},
+    {kMilitaryTrackerHash, kTrackerSlotHash,     "MILITARY_TRACKER",    "Military Tracker (Tier 5)", "Installs binary-verified 1.0.2.1 Tier 5 tracker (flag 0x20000)."},
+}};
+
+[[nodiscard]] constexpr const char* mod_part_name_from_hash(uint32_t part_hash) noexcept {
+    for (const auto& part : kVerifiedModParts) {
+        if (part.hash == part_hash) {
+            return part.display_name;
+        }
+    }
+    return "";
+}
 
 [[nodiscard]] bool read_vehicle_mod_part(vise::NativeHandle vehicle,
                                          uint32_t category_hash,
                                          uint32_t& out_part_hash) noexcept;
+
+// ---------------------------------------------------------------------------
+// Verified 1.0.2.1 Radio & AnimPostFX Hashes
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t kRadioStationOffHash     = 0x077E9145u; // joaat32("OFF")
+inline constexpr uint32_t kPostFxNightVision       = 0xBA6F5E18u; // NightVision stack hash
+inline constexpr uint32_t kPostFxThermalVision     = 0x26B87DACu; // ThermalVision stack hash
+inline constexpr uint32_t kPostFxCamPushInNeutral  = 0x15B714F1u; // joaat32("CamPushInNeutral")
+inline constexpr uint32_t kPostFxPlayerImpactFall  = 0x4C70DCAAu; // joaat32("PlayerImpactFall")
+inline constexpr uint32_t kPostFxSwitchHudIn       = 0xB2895E1Bu; // joaat32("SwitchHUDIn")
+
+struct VerifiedPostFxEntry {
+    uint32_t stack_hash;
+    const char* name;
+    const char* display_name;
+    const char* description;
+};
+
+inline constexpr std::array<VerifiedPostFxEntry, 5> kVerifiedPostFxPresets = {{
+    {kPostFxNightVision,      "NightVision",      "NightVision",      "Binary-verified 1.0.2.1 NightVision AnimPostFX stack (0xBA6F5E18)."},
+    {kPostFxThermalVision,    "ThermalVision",    "ThermalVision",    "Binary-verified 1.0.2.1 ThermalVision AnimPostFX stack (0x26B87DAC)."},
+    {kPostFxCamPushInNeutral, "CamPushInNeutral", "CamPushInNeutral", "Binary-verified 1.0.2.1 camera push-in AnimPostFX stack (0x15B714F1)."},
+    {kPostFxPlayerImpactFall, "PlayerImpactFall", "PlayerImpactFall", "Binary-verified 1.0.2.1 fall impact AnimPostFX stack (0x4C70DCAA)."},
+    {kPostFxSwitchHudIn,      "SwitchHUDIn",      "SwitchHUDIn",      "Binary-verified 1.0.2.1 character-switch HUD AnimPostFX stack (0xB2895E1B)."},
+}};
 
 // ---------------------------------------------------------------------------
 // Loaded Weather Table (reads currently loaded 1.0.2.1 weather hash table)

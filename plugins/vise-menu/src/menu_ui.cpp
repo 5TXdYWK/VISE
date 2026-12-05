@@ -422,6 +422,15 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     char fps_buf[16]{};
     std::snprintf(fps_buf, sizeof(fps_buf), "%d", fps_int);
 
+    const bool has_protag = !hud.protagonist_name.empty();
+    std::string protag_text;
+    if (has_protag) {
+        protag_text = to_upper_ascii(hud.protagonist_name.substr(0, 16u));
+    }
+
+    const ImVec2 protag_lbl_sz = has_protag
+        ? bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, protag_text.c_str())
+        : ImVec2(0.0f, 0.0f);
     const ImVec2 xyz_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "XYZ");
     const ImVec2 xyz_val_sz = body_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, coords_buf);
     const ImVec2 clk_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "TIME");
@@ -433,10 +442,13 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     const float star_r = std::clamp(5.4f * scale, 4.2f, 7.0f);
     const float star_step = star_r * 2.35f;
     const float stars_w = star_step * 4.0f + star_r * 2.0f;
+    const float pill_h = snap_px(18.0f * scale);
+    const float protag_pill_w = has_protag ? snap_px(protag_lbl_sz.x + 12.0f * scale) : 0.0f;
     const float nc_pill_w = snap_px(nc_lbl_sz.x + 12.0f * scale);
-    const float nc_pill_h = snap_px(18.0f * scale);
+    const float nc_pill_h = pill_h;
     const float inner_gap = snap_px(5.0f * scale);
 
+    const float seg0_w = has_protag ? (protag_pill_w + seg_gap * 2.0f) : 0.0f;
     const float seg1_w = xyz_lbl_sz.x + inner_gap + xyz_val_sz.x;
     const float seg2_w = clk_lbl_sz.x + inner_gap + clk_val_sz.x;
     const float seg3_w = stars_w;
@@ -444,7 +456,7 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     const float seg5_w = fps_lbl_sz.x + inner_gap + fps_val_sz.x;
 
     const float total_w = snap_px(
-        pad_x * 2.0f + seg1_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 8.0f);
+        pad_x * 2.0f + seg0_w + seg1_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 8.0f);
 
     float x1 = snap_px(screen_w - margin_x);
     float x0 = snap_px(std::max(8.0f, x1 - total_w));
@@ -480,6 +492,22 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
             IM_COL32(255, 255, 255, 26), 1.0f);
         cx += seg_gap;
     };
+
+    // 0. Optional Protagonist Badge (Jason / Lucia)
+    if (has_protag) {
+        const float p_y0 = snap_px(cy - pill_h * 0.5f);
+        const float p_y1 = p_y0 + pill_h;
+        dl->AddRectFilled(ImVec2(snap_px(cx), p_y0), ImVec2(snap_px(cx + protag_pill_w), p_y1),
+                          scale_alpha(pal.accent, 0.22f), 3.0f);
+        dl->AddRect(ImVec2(snap_px(cx), p_y0), ImVec2(snap_px(cx + protag_pill_w), p_y1),
+                    scale_alpha(pal.accent, 0.90f), 3.0f, ImDrawFlags_None, 1.0f);
+        dl->AddText(bold_font, label_sz,
+                    ImVec2(snap_px(cx + (protag_pill_w - protag_lbl_sz.x) * 0.5f),
+                           snap_px(p_y0 + (pill_h - protag_lbl_sz.y) * 0.5f)),
+                    pal.accent, protag_text.c_str());
+        cx += protag_pill_w;
+        draw_divider();
+    }
 
     // 1. Live Coordinates (X, Y, Z)
     dl->AddText(bold_font, label_sz, ImVec2(snap_px(cx), snap_px(cy - xyz_lbl_sz.y * 0.5f)), pal.accent, "XYZ");

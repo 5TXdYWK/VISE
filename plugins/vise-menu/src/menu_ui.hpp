@@ -105,6 +105,7 @@ struct HudState {
     bool noclip_active = false;
     bool natives_ready = false;
     float fps = 0.0f;
+    std::string protagonist_name; // "Jason" / "Lucia" when known, empty otherwise
 };
 
 // Pure GTAVMenuBase-inspired menu state & ImDrawList canvas renderer.

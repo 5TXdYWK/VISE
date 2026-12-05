@@ -1,5 +1,6 @@
 #pragma once
 
+#include "explosion_catalog.hpp"
 #include "input_nav.hpp"
 #include "luau_script_manager.hpp"
 #include "menu_ui.hpp"
@@ -143,7 +144,7 @@ private:
         bool teleport_gun = false;
         bool explosion_gun = false;
         bool airstrike_gun = false;
-        int explosion_type = 2; // Verified eExplosionTag range 0..67
+        int explosion_type = kExplosionTagDefault; // Verified eExplosionTag range 0..67 (38 = Rocket)
     };
 
     struct TeleportState {
@@ -181,6 +182,7 @@ private:
         bool night_vision = false;
         bool thermal_vision = false;
         bool suspend_postfx = false;
+        std::array<bool, scarlett::kVerifiedPostFxPresets.size()> postfx_active{};
     };
 
     struct PopulationState {
@@ -301,12 +303,15 @@ private:
                                      bool need_ground = true);
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
     bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
+    void try_swap_protagonist_path_a(uint32_t target_perschar_hash);
 
     // Menu page builders.
     MenuPage build_main_page();
     MenuPage build_self_page();
+    MenuPage build_protagonist_page();
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
+    MenuPage build_vehicle_mods_page();
     MenuPage build_vehicle_extras_page();
     MenuPage build_vehicle_spawner_page();
     MenuPage build_vehicle_favorites_page();
@@ -323,6 +328,7 @@ private:
     MenuPage build_saved_positions_page();
     MenuPage build_camera_page();
     MenuPage build_world_page();
+    MenuPage build_world_audio_page();
     MenuPage build_weather_page();
     MenuPage build_water_page();
     MenuPage build_world_fx_page();
@@ -375,6 +381,9 @@ private:
     VehicleSearchFilter vehicle_search_{};
     std::string last_spawned_model_;
     std::vector<uint32_t> cached_weather_hashes_;
+    uint32_t cached_protagonist_hash_ = 0u;
+    uint32_t cached_radio_station_hash_ = 0u;
+    int cached_radio_station_cursor_ = 0;
     LuauScriptManager luau_mgr_{};
     LuauScriptSnapshot luau_snapshot_{};
     bool luau_snapshot_loaded_ = false;

@@ -1464,7 +1464,7 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
                 nitrous_.original_part != scarlett::kNitrousPartHash) {
                 inv_.call<void>(natives::hash::SET_VEHICLE_MOD_REMOVE, nitrous_.vehicle, scarlett::kNitrousPartHash);
                 if (nitrous_.original_part != 0u) {
-                    inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, nitrous_.vehicle, nitrous_.original_part);
+                    inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, nitrous_.vehicle, nitrous_.original_part, false);
                 }
             }
             nitrous_ = {};
@@ -1613,7 +1613,7 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
                     if (orig_part != 0u) {
                         inv_.call<void>(natives::hash::SET_VEHICLE_MOD_REMOVE, veh, orig_part);
                     }
-                    inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, scarlett::kNitrousPartHash);
+                    inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, scarlett::kNitrousPartHash, false);
                 }
             } else {
                 // Fallback direct fill if vehicle already supports nitrous.
@@ -2254,11 +2254,13 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     int clock_h = 12;
     int clock_m = 0;
     int wanted_lvl = 0;
+    std::string protag_name;
     {
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         clock_h = hud_.clock_hour;
         clock_m = hud_.clock_min;
         wanted_lvl = hud_.wanted_level;
+        protag_name = hud_.protagonist_name;
     }
 
     hud_clock_timer_ += 1.0;
@@ -2267,6 +2269,15 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
         clock_h = inv_.call<int32_t>(natives::hash::GET_CLOCK_HOURS);
         clock_m = inv_.call<int32_t>(natives::hash::GET_CLOCK_MINUTES);
         wanted_lvl = inv_.call<int32_t>(natives::hash::GET_PLAYER_WANTED_LEVEL, ped);
+        const uint32_t char_hash = inv_.call<uint32_t>(
+            natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+        const uint32_t radio_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_RADIO_STATION_HASH);
+        protag_name = scarlett::protagonist_name_from_hash(char_hash);
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            cached_protagonist_hash_ = char_hash;
+            cached_radio_station_hash_ = radio_hash;
+        }
     }
 
     std::lock_guard<std::mutex> hlk(hud_mutex_);
@@ -2282,6 +2293,96 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     hud_.wanted_level = wanted_lvl;
     hud_.noclip_active = noclip_active;
     hud_.natives_ready = true;
+    hud_.protagonist_name = std::move(protag_name);
+}
+
+void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
+    if (!inv_.ready()) {
+        notify("Natives unavailable");
+        return;
+    }
+
+    uint8_t switch_in_progress = 0u;
+    if (scarlett::read_player_switch_in_progress(switch_in_progress) && switch_in_progress != 0u) {
+        notify("Protagonist swap already in progress");
+        return;
+    }
+    if (inv_.call<bool>(natives::hash::GET_PLAYER_CHARACTER_SWAP_ACTIVE)) {
+        notify("Protagonist swap already in progress");
+        return;
+    }
+
+    const uint32_t cur_hash = inv_.call<uint32_t>(
+        natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+    const uint32_t partner_hash = inv_.call<uint32_t>(
+        natives::hash::GET_PARTNER_PLAYER_CHARACTER_HASH);
+
+    if (target_perschar_hash == 0u) {
+        if (partner_hash == scarlett::kPersCharJason || partner_hash == scarlett::kPersCharLucia) {
+            target_perschar_hash = partner_hash;
+        } else if (cur_hash == scarlett::kPersCharJason) {
+            target_perschar_hash = scarlett::kPersCharLucia;
+        } else if (cur_hash == scarlett::kPersCharLucia) {
+            target_perschar_hash = scarlett::kPersCharJason;
+        } else {
+            notify("Protagonist identity unavailable right now");
+            return;
+        }
+    }
+
+    const char* raw_name = scarlett::protagonist_name_from_hash(target_perschar_hash);
+    const std::string target_name = (raw_name[0] != '\0') ? std::string(raw_name) : std::string("Partner");
+
+    if (cur_hash == target_perschar_hash) {
+        notify("Already playing as " + target_name);
+        return;
+    }
+
+    // Verified Path A (safe synchronous swap without scrThread TLS handle allocation):
+    // 1) Try live partner ped if target matches current partner.
+    vise::NativeHandle target_ped{};
+    if (partner_hash == target_perschar_hash) {
+        target_ped = inv_.call<vise::NativeHandle>(natives::hash::GET_PARTNER_PED);
+    }
+
+    // 2) Fallback: resolve live PersChar by hash -> Ped handle when entity is ready.
+    if (!target_ped.valid() &&
+        inv_.call<bool>(natives::hash::IS_PERSISTENT_CHARACTER_ENTITY_READY, target_perschar_hash)) {
+        const auto pc = inv_.call<vise::NativeHandle>(
+            natives::hash::QUERY_PERSCHAR_INDEX_FROM_HASH, target_perschar_hash);
+        if (pc.valid()) {
+            target_ped = inv_.call<vise::NativeHandle>(natives::hash::GET_PERSCHAR_PED_INDEX, pc);
+        }
+    }
+
+    if (!target_ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target_ped)) {
+        notify(target_name + " is not spawned nearby (Path A requires live ped)");
+        return;
+    }
+
+    if (!inv_.call<bool>(natives::hash::IS_PROTAGONIST_PED_READY_FOR_SWITCH, target_ped)) {
+        notify(target_name + " is not ready for switch right now");
+        return;
+    }
+
+    // Exact 5-arg (6-cell) ABI for PLAYER::_CHANGE_PLAYER_TO_PED (0x0AB768C90340657C):
+    //   +0x00 playerIndex=0, +0x08..+0x10 Ped (16B), +0x18 bKeepTasks=0, +0x20 p3=0, +0x28 p4=0.
+    const bool swapped = inv_.call<bool>(
+        natives::hash::CHANGE_PLAYER_TO_PED,
+        static_cast<int32_t>(0), target_ped, false, false, false);
+    if (swapped) {
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            cached_protagonist_hash_ = target_perschar_hash;
+        }
+        {
+            std::lock_guard<std::mutex> hlk(hud_mutex_);
+            hud_.protagonist_name = target_name;
+        }
+        notify("Switched protagonist to " + target_name);
+    } else {
+        notify("Protagonist switch to " + target_name + " declined by game");
+    }
 }
 
 HudState Trainer::hud_snapshot() const {
@@ -2334,7 +2435,7 @@ void Trainer::shutdown_restore() {
         nitrous_.original_part != scarlett::kNitrousPartHash) {
         inv_.call<void>(natives::hash::SET_VEHICLE_MOD_REMOVE, nitrous_.vehicle, scarlett::kNitrousPartHash);
         if (nitrous_.original_part != 0u) {
-            inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, nitrous_.vehicle, nitrous_.original_part);
+            inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, nitrous_.vehicle, nitrous_.original_part, false);
         }
     }
     nitrous_ = {};
@@ -2705,8 +2806,10 @@ bool Trainer::save_favorites() const {
 MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "main")            return build_main_page();
     if (menu_id == "self")            return build_self_page();
+    if (menu_id == "self_protagonist") return build_protagonist_page();
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
+    if (menu_id == "veh_mods")        return build_vehicle_mods_page();
     if (menu_id == "veh_extras")      return build_vehicle_extras_page();
     if (menu_id == "veh_spawner")     return build_vehicle_spawner_page();
     if (menu_id == "veh_favorites")   return build_vehicle_favorites_page();
@@ -2722,6 +2825,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "tp_saved")        return build_saved_positions_page();
     if (menu_id == "camera")          return build_camera_page();
     if (menu_id == "world")           return build_world_page();
+    if (menu_id == "world_audio")     return build_world_audio_page();
     if (menu_id == "world_weather")   return build_weather_page();
     if (menu_id == "world_water")     return build_water_page();
     if (menu_id == "world_fx")        return build_world_fx_page();
@@ -2762,14 +2866,28 @@ MenuPage Trainer::build_main_page() {
 
 MenuPage Trainer::build_self_page() {
     SelfState st{};
+    uint32_t cur_protag = 0u;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         st = self_;
+        cur_protag = cached_protagonist_hash_;
     }
 
     MenuPage p{};
     p.id = "self";
     p.subtitle = "SELF MENU";
+
+    {
+        MenuRow protag_row = make_submenu(
+            "Protagonist (Jason <-> Lucia)",
+            "Safe 1.0.2.1 Path A protagonist switcher (_CHANGE_PLAYER_TO_PED) and PersChar status.",
+            "self_protagonist");
+        const char* cur_name = scarlett::protagonist_name_from_hash(cur_protag);
+        if (cur_name[0] != '\0') {
+            protag_row.right_text = cur_name;
+        }
+        p.rows.push_back(std::move(protag_row));
+    }
 
     p.rows.push_back(make_toggle("God Mode", "Applies both player and entity invincibility.", st.god_mode,
         [this](bool v) {
@@ -2934,6 +3052,96 @@ MenuPage Trainer::build_self_page() {
     return p;
 }
 
+MenuPage Trainer::build_protagonist_page() {
+    uint32_t cur_protag = 0u;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cur_protag = cached_protagonist_hash_;
+    }
+
+    const char* cur_name = scarlett::protagonist_name_from_hash(cur_protag);
+    std::string active_label = (cur_name[0] != '\0') ? std::string(cur_name) : std::string("Unknown");
+
+    MenuPage p{};
+    p.id = "self_protagonist";
+    p.subtitle = "PROTAGONIST (JASON <-> LUCIA)";
+
+    p.rows.push_back(make_section("SAFE PATH A SWITCH (_CHANGE_PLAYER_TO_PED)"));
+
+    p.rows.push_back(make_action(
+        "Swap to Partner",
+        "Safely swaps between Jason and Lucia via Path A when the partner ped is spawned and ready.",
+        [this]() {
+            enqueue([this]() { try_swap_protagonist_path_a(0u); });
+        },
+        "Now: " + active_label));
+
+    p.rows.push_back(make_action(
+        "Switch to Jason",
+        "Switches to Jason (player_jason 0x072B3FF4) if his live PersChar ped is spawned and ready.",
+        [this]() {
+            enqueue([this]() { try_swap_protagonist_path_a(scarlett::kPersCharJason); });
+        },
+        "0x072B3FF4"));
+
+    p.rows.push_back(make_action(
+        "Switch to Lucia",
+        "Switches to Lucia (player_lucia 0xD058819F) if her live PersChar ped is spawned and ready.",
+        [this]() {
+            enqueue([this]() { try_swap_protagonist_path_a(scarlett::kPersCharLucia); });
+        },
+        "0xD058819F"));
+
+    p.rows.push_back(make_section("LIVE STATUS"));
+
+    p.rows.push_back(make_action(
+        "Check Protagonist & Partner Status",
+        "Queries current character hash, partner hash, partner ped readiness, and switch lock flag.",
+        [this]() {
+            enqueue([this]() {
+                if (!inv_.ready()) {
+                    notify("Natives unavailable");
+                    return;
+                }
+                const uint32_t cur = inv_.call<uint32_t>(
+                    natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+                const uint32_t partner = inv_.call<uint32_t>(
+                    natives::hash::GET_PARTNER_PLAYER_CHARACTER_HASH);
+                const auto partner_ped = inv_.call<vise::NativeHandle>(natives::hash::GET_PARTNER_PED);
+                const bool partner_exists = partner_ped.valid() &&
+                    inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, partner_ped);
+                const bool partner_ready = partner_exists &&
+                    inv_.call<bool>(natives::hash::IS_PROTAGONIST_PED_READY_FOR_SWITCH, partner_ped);
+
+                uint8_t in_prog = 0u;
+                (void)scarlett::read_player_switch_in_progress(in_prog);
+
+                const char* cname = scarlett::protagonist_name_from_hash(cur);
+                const char* pname = scarlett::protagonist_name_from_hash(partner);
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    cached_protagonist_hash_ = cur;
+                }
+                {
+                    std::lock_guard<std::mutex> hlk(hud_mutex_);
+                    hud_.protagonist_name = (cname[0] != '\0') ? std::string(cname) : std::string{};
+                }
+
+                char buf[160]{};
+                std::snprintf(buf, sizeof(buf),
+                              "Active: %s (0x%08X) | Partner: %s (%s) | Lock: %u",
+                              cname[0] != '\0' ? cname : "Unknown", cur,
+                              pname[0] != '\0' ? pname : "None",
+                              partner_ready ? "Ready" : (partner_exists ? "Spawned" : "Not Spawned"),
+                              static_cast<unsigned>(in_prog));
+                notify(buf);
+            });
+        },
+        active_label));
+
+    return p;
+}
+
 MenuPage Trainer::build_wanted_page() {
     WantedState wst{};
     {
@@ -3030,6 +3238,9 @@ MenuPage Trainer::build_vehicle_page() {
         std::to_string(kVehicleCategories.size()) + " classes.",
         "veh_spawner"));
     p.rows.push_back(make_submenu("Spawn Options",   "Configure spawn-inside, unlock, cleanup, and spawn godmode.", "veh_spawn_opts"));
+    p.rows.push_back(make_submenu("Mod Parts (1.0.2.1)",
+        "Install or remove binary-verified 1.0.2.1 nitrous boost and vehicle tracker mod items.",
+        "veh_mods"));
     p.rows.push_back(make_submenu("Sirens, Lights & Appearance",
         "Verified 1.0.2.1 sirens, fullbeam/all lights, dirt & interior sliders, engine health, nitrous, plate.",
         "veh_extras"));
@@ -3287,6 +3498,117 @@ MenuPage Trainer::build_vehicle_page() {
                 if (handles_equal(veh, last_spawned_veh_)) last_spawned_veh_ = {};
                 if (handles_equal(veh, last_veh_handle_)) last_veh_handle_ = {};
                 notify("Vehicle deleted");
+            });
+        }));
+
+    return p;
+}
+
+MenuPage Trainer::build_vehicle_mods_page() {
+    MenuPage p{};
+    p.id = "veh_mods";
+    p.subtitle = "MOD PARTS (1.0.2.1)";
+
+    auto make_hex = [](uint32_t h) {
+        char buf[16]{};
+        std::snprintf(buf, sizeof(buf), "0x%08X", h);
+        return std::string(buf);
+    };
+
+    p.rows.push_back(make_section("INSTALL VERIFIED MOD PARTS"));
+
+    for (const auto& part : scarlett::kVerifiedModParts) {
+        const uint32_t part_hash = part.hash;
+        const std::string display(part.display_name);
+        p.rows.push_back(make_action(
+            "Install " + display,
+            part.description,
+            [this, part_hash, display]() {
+                enqueue([this, part_hash, display]() {
+                    const auto veh = get_player_vehicle(get_player_ped());
+                    if (!veh.valid()) {
+                        notify("Not in a vehicle");
+                        return;
+                    }
+                    inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, part_hash, false);
+                    notify("Installed mod part: " + display);
+                });
+            },
+            make_hex(part_hash)));
+    }
+
+    p.rows.push_back(make_section("REMOVE VERIFIED MOD PARTS"));
+
+    for (const auto& part : scarlett::kVerifiedModParts) {
+        const uint32_t part_hash = part.hash;
+        const std::string display(part.display_name);
+        p.rows.push_back(make_action(
+            "Remove " + display,
+            std::string("Removes ") + part.internal_name + " via _REMOVE_MOD_ITEM_FROM_VEHICLE.",
+            [this, part_hash, display]() {
+                enqueue([this, part_hash, display]() {
+                    const auto veh = get_player_vehicle(get_player_ped());
+                    if (!veh.valid()) {
+                        notify("Not in a vehicle");
+                        return;
+                    }
+                    inv_.call<void>(natives::hash::SET_VEHICLE_MOD_REMOVE, veh, part_hash);
+                    notify("Removed mod part: " + display);
+                });
+            },
+            make_hex(part_hash)));
+    }
+
+    p.rows.push_back(make_section("SLOT INSPECTION"));
+
+    p.rows.push_back(make_action(
+        "Remove Active Tracker (Any Tier)",
+        "Queries TRACKER slot (0x8C570222) and removes whichever tracker item is installed.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) {
+                    notify("Not in a vehicle");
+                    return;
+                }
+                const uint32_t active = inv_.call<uint32_t>(
+                    natives::hash::GET_CURRENT_MOD_ITEM_IN_SLOT, veh, scarlett::kTrackerSlotHash);
+                if (active == 0u || active == 0xFFFFFFFFu) {
+                    notify("No tracker installed in TRACKER slot");
+                    return;
+                }
+                inv_.call<void>(natives::hash::SET_VEHICLE_MOD_REMOVE, veh, active);
+                const char* known = scarlett::mod_part_name_from_hash(active);
+                char buf[96]{};
+                std::snprintf(buf, sizeof(buf), "Removed tracker: %s (0x%08X)",
+                              known[0] != '\0' ? known : "Custom", active);
+                notify(buf);
+            });
+        }));
+
+    p.rows.push_back(make_action(
+        "Inspect Boost & Tracker Slots",
+        "Reads current BOOST (0xCF237743) and TRACKER (0x8C570222) slot items on your vehicle.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) {
+                    notify("Not in a vehicle");
+                    return;
+                }
+                const uint32_t boost = inv_.call<uint32_t>(
+                    natives::hash::GET_CURRENT_MOD_ITEM_IN_SLOT, veh, scarlett::kNitrousCategoryHash);
+                const uint32_t tracker = inv_.call<uint32_t>(
+                    natives::hash::GET_CURRENT_MOD_ITEM_IN_SLOT, veh, scarlett::kTrackerSlotHash);
+                const char* bname = scarlett::mod_part_name_from_hash(boost);
+                const char* tname = scarlett::mod_part_name_from_hash(tracker);
+                char buf[160]{};
+                std::snprintf(buf, sizeof(buf), "BOOST: %s (0x%08X) | TRACKER: %s (0x%08X)",
+                              bname[0] != '\0' ? bname : (boost == 0u || boost == 0xFFFFFFFFu ? "None" : "Other"),
+                              boost,
+                              tname[0] != '\0' ? tname : (tracker == 0u || tracker == 0xFFFFFFFFu ? "None" : "Other"),
+                              tracker);
+                notify(buf);
             });
         }));
 
@@ -3961,12 +4283,40 @@ MenuPage Trainer::build_weapon_page() {
     p.rows.push_back(make_toggle("Airstrike Gun", "Drops a 5-blast cluster around your weapon impact point.", wst.airstrike_gun,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.airstrike_gun = v; }));
 
-    p.rows.push_back(make_int_slider("Explosion Type", "Verified eExplosionTag ID (0-67) for Explosion Gun and Airstrike Gun.",
-        wst.explosion_type, 0, 67, 1,
+    const int clamped_exp = std::clamp(wst.explosion_type, 0, kExplosionTagMax);
+    const std::string exp_label = format_explosion_tag_label(clamped_exp);
+
+    p.rows.push_back(make_int_slider("Explosion Type",
+        "Verified 1.0.2.1 eExplosionTag (0-67) for Explosion Gun, Airstrike Gun, and World blast.",
+        clamped_exp, 0, kExplosionTagMax, 1,
         [this](int v) {
-            std::lock_guard<std::mutex> lk(state_mutex_);
-            weapon_.explosion_type = std::clamp(v, 0, 67);
-        }));
+            const int next = std::clamp(v, 0, kExplosionTagMax);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                weapon_.explosion_type = next;
+            }
+            notify("Explosion: " + format_explosion_tag_label(next));
+        },
+        {},
+        exp_label));
+
+    p.rows.push_back(make_action("Detonate Explosion Ahead",
+        "Triggers the selected 1.0.2.1 eExplosionTag 12m ahead via 7-cell FIRE::ADD_EXPLOSION.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                int exp_id = kExplosionTagDefault;
+                { std::lock_guard<std::mutex> lk(state_mutex_); exp_id = std::clamp(weapon_.explosion_type, 0, kExplosionTagMax); }
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+                const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+                const vise::Vec3 pt{pos.x + fwd.x * 12.0f, pos.y + fwd.y * 12.0f, pos.z + 0.5f};
+                inv_.call<void>(natives::hash::ADD_EXPLOSION,
+                                pt, static_cast<int32_t>(exp_id), 1.0f, true, false, 0.4f);
+                notify("Detonated: " + format_explosion_tag_label(exp_id));
+            });
+        },
+        exp_label));
 
     p.rows.push_back(make_action("Refill Current Ammo", "Refills ammunition in your equipped weapon.",
         [this]() {
@@ -4427,9 +4777,11 @@ MenuPage Trainer::build_camera_page() {
 
 MenuPage Trainer::build_world_page() {
     WorldState wst{};
+    int exp_tag = kExplosionTagDefault;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         wst = world_;
+        exp_tag = std::clamp(weapon_.explosion_type, 0, kExplosionTagMax);
     }
 
     MenuPage p{};
@@ -4439,7 +4791,8 @@ MenuPage Trainer::build_world_page() {
     p.rows.push_back(make_submenu("Weather",                "Apply live loaded weather types via SET_CURR_WEATHER_STATE.",   "world_weather"));
     p.rows.push_back(make_submenu("Time",                   "Jump to time presets, step hours, pause, or scale clock speed.",  "world_time"));
     p.rows.push_back(make_submenu("Ocean Waves & Water",    "Beaufort wave scale (-1..12), water height offset, wave calm.",   "world_water"));
-    p.rows.push_back(make_submenu("Visual FX & Timecycles", "Night/thermal vision, timecycle strength, presets, screen FX.",   "world_fx"));
+    p.rows.push_back(make_submenu("Audio & Radio",          "Skip radio forward (+5 min), turn vehicle radio off, inspect hash.", "world_audio"));
+    p.rows.push_back(make_submenu("Visual FX / PostFX",     "Verified 1.0.2.1 AnimPostFX stacks, vision modes, and timecycles.", "world_fx"));
     p.rows.push_back(make_submenu("Population & Traffic",   "Traffic/ped density multipliers, ambient toggles, area cleanup.", "world_pop"));
 
     p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.1x to 1.0x (maintained every tick).",
@@ -4489,6 +4842,139 @@ MenuPage Trainer::build_world_page() {
                                    well.x, well.y, well.z,
                                    30.0f, 65.0f, 5.0f, true);
                 notify("Gravity well triggered!");
+            });
+        }));
+
+    p.rows.push_back(make_action("Trigger Explosion Ahead",
+        "Triggers the active verified 1.0.2.1 eExplosionTag 12m ahead via 7-cell FIRE::ADD_EXPLOSION.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                int active_tag = kExplosionTagDefault;
+                { std::lock_guard<std::mutex> lk(state_mutex_); active_tag = std::clamp(weapon_.explosion_type, 0, kExplosionTagMax); }
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+                const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+                const vise::Vec3 pt{pos.x + fwd.x * 12.0f, pos.y + fwd.y * 12.0f, pos.z + 0.5f};
+                inv_.call<void>(natives::hash::ADD_EXPLOSION,
+                                pt, static_cast<int32_t>(active_tag), 1.0f, true, false, 0.4f);
+                notify("Explosion: " + format_explosion_tag_label(active_tag));
+            });
+        },
+        format_explosion_tag_label(exp_tag)));
+
+    return p;
+}
+
+MenuPage Trainer::build_world_audio_page() {
+    uint32_t station_hash = 0u;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        station_hash = cached_radio_station_hash_;
+    }
+
+    auto format_station = [](uint32_t hash) -> std::string {
+        if (hash == 0u || hash == scarlett::kRadioStationOffHash) {
+            return "OFF";
+        }
+        char buf[16]{};
+        std::snprintf(buf, sizeof(buf), "0x%08X", hash);
+        return buf;
+    };
+
+    MenuPage p{};
+    p.id = "world_audio";
+    p.subtitle = "AUDIO & RADIO";
+
+    p.rows.push_back(make_section("RADIO STATUS (1.0.2.1)"));
+
+    p.rows.push_back(make_action(
+        "Current Radio Station Hash",
+        "Queries AUDIO::_GET_PLAYER_RADIO_STATION_HASH (0x0329D4DB2FC4C2D5) and unlocked station count.",
+        [this, format_station]() {
+            enqueue([this, format_station]() {
+                if (!inv_.ready()) {
+                    notify("Natives unavailable");
+                    return;
+                }
+                const uint32_t h = inv_.call<uint32_t>(natives::hash::GET_PLAYER_RADIO_STATION_HASH);
+                const int32_t unlocked = inv_.call<int32_t>(natives::hash::GET_NUM_UNLOCKED_RADIO_STATIONS);
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    cached_radio_station_hash_ = h;
+                }
+                notify("Radio Station: " + format_station(h) +
+                       " | Unlocked: " + std::to_string(std::max(0, unlocked)));
+            });
+        },
+        format_station(station_hash)));
+
+    p.rows.push_back(make_section("RADIO CONTROLS"));
+
+    p.rows.push_back(make_action(
+        "Skip Radio Forward (+5 min)",
+        "Advances active radio playback by 300.0s via AUDIO::SKIP_RADIO_FORWARD (0x71D163DA92244226).",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::SKIP_RADIO_FORWARD);
+                notify("Skipped radio forward (+5 min)");
+            });
+        },
+        "+300s"));
+
+    p.rows.push_back(make_action(
+        "Turn Vehicle Radio Off",
+        "Tunes current vehicle to OFF (0x077E9145) via AUDIO::_CHANGE_ENTITY_RADIO_STATION.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) {
+                    notify("Not in a vehicle");
+                    return;
+                }
+                inv_.call<bool>(natives::hash::CHANGE_ENTITY_RADIO_STATION,
+                                veh, scarlett::kRadioStationOffHash, true, false);
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    cached_radio_station_hash_ = scarlett::kRadioStationOffHash;
+                }
+                notify("Vehicle radio turned OFF (0x077E9145)");
+            });
+        },
+        "0x077E9145"));
+
+    p.rows.push_back(make_action(
+        "Next Unlocked Vehicle Station",
+        "Cycles unlocked runtime stations via GET_RADIO_STATION_NAME + _CHANGE_ENTITY_RADIO_STATION.",
+        [this, format_station]() {
+            enqueue([this, format_station]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) {
+                    notify("Not in a vehicle");
+                    return;
+                }
+                const int32_t count = inv_.call<int32_t>(natives::hash::GET_NUM_UNLOCKED_RADIO_STATIONS);
+                if (count <= 0) {
+                    notify("No unlocked radio stations reported");
+                    return;
+                }
+                int idx = 0;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    idx = cached_radio_station_cursor_ % count;
+                    cached_radio_station_cursor_ = (idx + 1) % count;
+                }
+                const uint32_t next_hash = inv_.call<uint32_t>(natives::hash::GET_RADIO_STATION_NAME, idx);
+                if (next_hash == 0u) {
+                    notify("Station index returned empty hash");
+                    return;
+                }
+                inv_.call<bool>(natives::hash::CHANGE_ENTITY_RADIO_STATION, veh, next_hash, true, false);
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    cached_radio_station_hash_ = next_hash;
+                }
+                notify("Tuned vehicle radio: " + format_station(next_hash));
             });
         }));
 
@@ -4686,22 +5172,30 @@ MenuPage Trainer::build_world_fx_page() {
 
     MenuPage p{};
     p.id = "world_fx";
-    p.subtitle = "VISUAL FX & TIMECYCLES";
+    p.subtitle = "VISUAL FX / POSTFX";
 
     p.rows.push_back(make_section("VISION MODES"));
 
-    p.rows.push_back(make_toggle("Night Vision", "Toggles night vision post-processing.", fxst.night_vision,
+    p.rows.push_back(make_toggle("Night Vision", "Toggles night vision post-processing via GRAPHICS::SET_NIGHTVISION.", fxst.night_vision,
         [this](bool v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); fx_.night_vision = v; }
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.night_vision = v;
+                fx_.postfx_active[0] = v;
+            }
             enqueue([this, v]() {
                 inv_.call<void>(natives::hash::SET_NIGHTVISION, v);
                 notify(v ? "Night Vision ON" : "Night Vision OFF");
             });
         }));
 
-    p.rows.push_back(make_toggle("Thermal Vision", "Toggles thermal vision.", fxst.thermal_vision,
+    p.rows.push_back(make_toggle("Thermal Vision", "Toggles thermal vision via GRAPHICS::_SET_THERMAL_VISION_ACTIVE.", fxst.thermal_vision,
         [this](bool v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); fx_.thermal_vision = v; }
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.thermal_vision = v;
+                fx_.postfx_active[1] = v;
+            }
             enqueue([this, v]() {
                 inv_.call<void>(natives::hash::SET_THERMAL_VISION_ACTIVE, v);
                 notify(v ? "Thermal Vision ON" : "Thermal Vision OFF");
@@ -4714,6 +5208,53 @@ MenuPage Trainer::build_world_fx_page() {
             enqueue([this, v]() { inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, v); });
         }));
 
+    p.rows.push_back(make_section("ANIMPOSTFX STACKS (1.0.2.1)"));
+
+    for (size_t i = 0; i < scarlett::kVerifiedPostFxPresets.size(); ++i) {
+        const auto& fx_entry = scarlett::kVerifiedPostFxPresets[i];
+        const uint32_t stack_hash = fx_entry.stack_hash;
+        const std::string display(fx_entry.display_name);
+        p.rows.push_back(make_toggle(
+            display,
+            fx_entry.description,
+            fxst.postfx_active[i],
+            [this, i, stack_hash, display](bool v) {
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    fx_.postfx_active[i] = v;
+                    if (stack_hash == scarlett::kPostFxNightVision) {
+                        fx_.night_vision = v;
+                    } else if (stack_hash == scarlett::kPostFxThermalVision) {
+                        fx_.thermal_vision = v;
+                    }
+                }
+                enqueue([this, stack_hash, display, v]() {
+                    if (v) {
+                        inv_.call<void>(natives::hash::PLAY_ANIMPOSTFX_STACKHASH, stack_hash);
+                        notify("PostFX ON: " + display);
+                    } else {
+                        inv_.call<void>(natives::hash::STOP_ANIMPOSTFX_STACKHASH, stack_hash);
+                        notify("PostFX OFF: " + display);
+                    }
+                });
+            }));
+    }
+
+    p.rows.push_back(make_action("Stop All PostFX",
+        "Stops all active script-layer AnimPostFX stacks via GRAPHICS::ANIMPOSTFX_STOP_ALL.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                fx_.night_vision = false;
+                fx_.thermal_vision = false;
+                fx_.postfx_active.fill(false);
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::ANIMPOSTFX_STOP_ALL);
+                notify("Stopped all AnimPostFX");
+            });
+        }));
+
     p.rows.push_back(make_section("TIMECYCLE MODIFIER"));
 
     p.rows.push_back(make_float_slider("Timecycle Strength", "Adjusts active timecycle modifier blend weight (0.0 to 2.0).",
@@ -4724,7 +5265,7 @@ MenuPage Trainer::build_world_fx_page() {
             enqueue([this, clamped]() { inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_STRENGTH, clamped); });
         }));
 
-    p.rows.push_back(make_action("Clear Timecycle Modifier", "Clears the active timecycle modifier.",
+    p.rows.push_back(make_action("Clear Timecycle Modifier", "Clears the active timecycle modifier via GRAPHICS::CLEAR_TIMECYCLE_MODIFIER.",
         [this]() {
             enqueue([this]() {
                 inv_.call<void>(natives::hash::CLEAR_TIMECYCLE_MODIFIER);
@@ -4757,6 +5298,7 @@ MenuPage Trainer::build_world_fx_page() {
                 fx_.night_vision = false;
                 fx_.thermal_vision = false;
                 fx_.suspend_postfx = false;
+                fx_.postfx_active.fill(false);
             }
             enqueue([this]() {
                 inv_.call<void>(natives::hash::SET_NIGHTVISION, false);
