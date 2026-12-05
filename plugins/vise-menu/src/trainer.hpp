@@ -3,6 +3,7 @@
 #include "explosion_catalog.hpp"
 #include "input_nav.hpp"
 #include "luau_script_manager.hpp"
+#include "menu_settings.hpp"
 #include "menu_ui.hpp"
 #include "natives.hpp"
 #include "scarlett_runtime.hpp"
@@ -31,6 +32,25 @@ struct SavedLocation {
     float heading = 0.0f;
 };
 
+struct LiveDiagnosticsSnapshot {
+    bool natives_ready = false;
+    uint32_t protagonist_hash = 0u;
+    std::string protagonist_name;
+    float player_x = 0.0f;
+    float player_y = 0.0f;
+    float player_z = 0.0f;
+    float heading_rad = 0.0f;
+    bool in_vehicle = false;
+    uint64_t vehicle_model_hash = 0u;
+    std::string vehicle_display_name;
+    float speed_kmh = 0.0f;
+    float engine_health_pct = 0.0f;
+    float fuel_pct = -1.0f; // [0..100] when valid, < 0 when unavailable
+    int wanted_level = 0;
+    uint32_t radio_station_hash = 0u;
+    std::size_t active_luau_scripts = 0u;
+};
+
 // Clean-room GTA VI 1.0.2.1 trainer engine.
 // All native invocations happen strictly inside on_script_tick() / shutdown_restore()
 // on the game script thread. UI callbacks enqueue actions onto a thread-safe deque.
@@ -57,17 +77,24 @@ public:
     // Thread-safe page builder invoked by MenuUi on the overlay render thread.
     [[nodiscard]] MenuPage build_page(const std::string& menu_id);
 
-    // Thread-safe HUD state snapshot read by MenuUi.
+    // Thread-safe HUD & live diagnostics snapshots read by MenuUi / Misc -> Live Diagnostics.
     [[nodiscard]] HudState hud_snapshot() const;
+    [[nodiscard]] LiveDiagnosticsSnapshot diagnostics_snapshot() const;
 
     // Thread-safe quick action (F6) queuing a safe waypoint teleport.
     void trigger_quick_waypoint();
 
-    // Settings & saved locations persistence (%LOCALAPPDATA%\VISE\).
+    // Persistent trainer settings & custom teleport bookmarks (vise-menu-settings.json next to vise-menu.asi).
+    void set_settings_file_path(std::filesystem::path path);
+    [[nodiscard]] std::filesystem::path settings_file_path() const;
+
     MenuSettings load_settings();
     bool save_settings(const MenuSettings& settings);
+    bool save_profile();
+    void reset_settings_to_defaults();
     void set_menu_settings(const MenuSettings& settings);
     [[nodiscard]] MenuSettings menu_settings() const;
+    [[nodiscard]] std::vector<CustomBookmark> custom_bookmarks() const;
 
     bool load_saved_locations();
     bool save_saved_locations() const;
@@ -315,7 +342,10 @@ private:
     void begin_waypoint_teleport(vise::NativeHandle ped);
     void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
                                      const std::string& label, float fallback_z = 200.0f,
-                                     bool need_ground = true);
+                                     bool need_ground = true,
+                                     std::optional<float> target_heading = std::nullopt);
+    void save_current_position_bookmark(vise::NativeHandle ped);
+    [[nodiscard]] std::string format_telemetry_snapshot_line() const;
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
     bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
     void try_swap_protagonist_path_a(uint32_t target_perschar_hash);
@@ -341,6 +371,7 @@ private:
     MenuPage build_teleport_page();
     MenuPage build_teleport_presets_page();
     MenuPage build_saved_positions_page();
+    MenuPage build_saved_bookmarks_delete_page();
     MenuPage build_camera_page();
     MenuPage build_world_page();
     MenuPage build_world_audio_page();
@@ -352,7 +383,12 @@ private:
     MenuPage build_luau_scripts_page();
     MenuPage build_luau_examples_page();
     MenuPage build_misc_page();
+    MenuPage build_live_diagnostics_page();
     MenuPage build_settings_page();
+
+    // Profile persistence helpers (capture_profile_locked requires state_mutex_).
+    [[nodiscard]] MenuProfileData capture_profile_locked() const;
+    void maybe_auto_save_profile();
 
     // Cached snapshot helper for Luau script discovery.
     LuauScriptSnapshot luau_snapshot(bool force_refresh = false);
@@ -391,7 +427,8 @@ private:
     PopulationState pop_{};
     MiscState misc_{};
     MenuSettings settings_{};
-    std::vector<SavedLocation> saved_locations_;
+    MenuSettingsStore settings_store_{};
+    bool auto_save_enabled_ = false;
     VehicleFavoritesStore favorites_{};
     VehicleSearchFilter vehicle_search_{};
     std::string last_spawned_model_;
@@ -404,9 +441,10 @@ private:
     bool luau_snapshot_loaded_ = false;
     std::chrono::steady_clock::time_point luau_last_scan_{};
 
-    // Thread-safe HUD snapshot.
+    // Thread-safe HUD & live diagnostics snapshots.
     mutable std::mutex hud_mutex_;
     HudState hud_{};
+    LiveDiagnosticsSnapshot diag_{};
 
     // Script-thread-only runtime state.
     bool logged_first_live_tick_ = false;
@@ -464,6 +502,7 @@ private:
 
     vise::NativeHandle last_veh_handle_{};
     vise::NativeHandle last_spawned_veh_{};
+    vise::NativeHandle diag_last_veh_{};
 
     AsyncVehicleSpawn pending_spawn_{};
     AsyncWeaponAcquire pending_weapon_{};

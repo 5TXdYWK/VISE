@@ -18,6 +18,32 @@ inline constexpr float kLeonidaMaxY =  10742.0f;
            y >= kLeonidaMinY && y <= kLeonidaMaxY;
 }
 
+// Classifies an XY world coordinate into a GTA VI 1.0.2.1 Leonida map region
+// aligned with the binary-verified bounds and 27 landmarks below.
+[[nodiscard]] inline const char* classify_leonida_region(float x, float y) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y) || !is_within_leonida_bounds(x, y)) {
+        return "Out of Bounds";
+    }
+    // Vice Keys (southern islands) & Vice Beach / East Bay strip
+    if ((y <= -4500.0f && x >= -4500.0f) || (x >= 0.0f && y >= -4500.0f && y <= 2500.0f)) {
+        return "Vice Beach / Keys";
+    }
+    // South Coast, Beaches & Grassrivers wetlands
+    if (y < -2200.0f) {
+        return "South Coast";
+    }
+    // Port Gellhorn & far western coastal sector
+    if (x <= -5600.0f) {
+        return "Port Gellhorn";
+    }
+    // Northern Leonida Highlands, Ambrosia corridor & Mt. Kalaga
+    if (y >= 2400.0f) {
+        return "Leonida Highlands";
+    }
+    // Central metro & Vice City core
+    return "Vice City";
+}
+
 struct TeleportPreset {
     const char* name;
     const char* description;
