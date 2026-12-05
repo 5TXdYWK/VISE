@@ -544,9 +544,28 @@ bool input_offline_and_invalid_keys()
 struct MockShowcaseState {
     static constexpr uint64_t ped_lo = 0x1020304050607080ULL;
     static constexpr uint64_t ped_hi = 0x90A0B0C0D0E0F001ULL;
+    static constexpr uint64_t veh_lo = 0x2233445566778899ULL;
+    static constexpr uint64_t veh_hi = 0xAABBCCDDEEFF0011ULL;
     bool set_vel_called = false;
     bool teleport_called = false;
     bool heading_called = false;
+    bool focus_called = false;
+    bool clear_focus_called = false;
+    bool weather_state_called = false;
+    bool beaufort_called = false;
+    int32_t last_beaufort = -99;
+    bool last_beaufort_enable = false;
+    bool gravity_well_called = false;
+    bool delete_well_called = false;
+    float well_x = 0.0f;
+    float well_y = 0.0f;
+    float well_z = 0.0f;
+    float last_time_scale = 1.0f;
+    bool entity_gravity_restored = false;
+    bool veh_fixed_called = false;
+    int tyre_fixed_count = 0;
+    bool siren_called = false;
+    bool fullbeam_called = false;
     float vel_x = 0.0f;
     float vel_y = 0.0f;
     float vel_z = 0.0f;
@@ -560,6 +579,112 @@ vise_status_t mock_ped_id(void*, vise::core::NativeCallContext& ctx) noexcept
 {
     ctx.set_return_u64(MockShowcaseState::ped_lo, 0u);
     ctx.set_return_u64(MockShowcaseState::ped_hi, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_veh_handle(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(MockShowcaseState::veh_lo, 0u);
+    ctx.set_return_u64(MockShowcaseState::veh_hi, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_forward_north(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    const uint32_t bx = std::bit_cast<uint32_t>(0.0f);
+    const uint32_t by = std::bit_cast<uint32_t>(1.0f);
+    const uint32_t bz = std::bit_cast<uint32_t>(0.0f);
+    ctx.set_return_u64(static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u), 0u);
+    ctx.set_return_u64(static_cast<uint64_t>(bz), 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_zero_vec3(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(0u, 0u);
+    ctx.set_return_u64(0u, 1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_set_focus(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->focus_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_clear_focus(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->clear_focus_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_weather_state(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->weather_state_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_beaufort(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = *static_cast<MockShowcaseState*>(user);
+    st.beaufort_called = true;
+    st.last_beaufort = ctx.arg_i32(0u);
+    st.last_beaufort_enable = ctx.arg_u64(1u) != 0u;
+    return VISE_OK;
+}
+
+vise_status_t mock_create_gravity_well(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = *static_cast<MockShowcaseState*>(user);
+    // Signature: i32, h (2 slots), f32 x (slot 3), f32 y (slot 4), f32 z (slot 5), ...
+    st.well_x = ctx.arg_f32(3u);
+    st.well_y = ctx.arg_f32(4u);
+    st.well_z = ctx.arg_f32(5u);
+    st.gravity_well_called = true;
+    ctx.set_return_i32(7, 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_delete_gravity_well(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->delete_well_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_time_scale(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->last_time_scale = ctx.arg_f32(0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_set_entity_gravity(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_u64(2u) != 0u)
+        static_cast<MockShowcaseState*>(user)->entity_gravity_restored = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_vehicle_fixed(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->veh_fixed_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_tyre_fixed(void* user, vise::core::NativeCallContext&) noexcept
+{
+    ++static_cast<MockShowcaseState*>(user)->tyre_fixed_count;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_siren(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->siren_called = true;
+    return VISE_OK;
+}
+
+vise_status_t mock_set_fullbeam(void* user, vise::core::NativeCallContext&) noexcept
+{
+    static_cast<MockShowcaseState*>(user)->fullbeam_called = true;
     return VISE_OK;
 }
 
@@ -702,16 +827,28 @@ bool showcases_smoke()
 {
     std::string super_src;
     std::string hud_src;
+    std::string tour_src;
+    std::string stunt_src;
+    std::string storm_src;
+    std::string grav_src;
     const auto examples_dir = std::filesystem::path(luau_examples_dir);
     CHECK(read_file_text(examples_dir / "super_powers.luau", super_src));
     CHECK(read_file_text(examples_dir / "session_logger_hud.luau", hud_src));
+    CHECK(read_file_text(examples_dir / "leonida_tour.luau", tour_src));
+    CHECK(read_file_text(examples_dir / "stunt_vehicle_plus.luau", stunt_src));
+    CHECK(read_file_text(examples_dir / "storm_director.luau", storm_src));
+    CHECK(read_file_text(examples_dir / "gravity_sandbox.luau", grav_src));
 
     TempDir dir("showcases");
     CHECK(!dir.path.empty());
     CHECK(dir.write("super_powers.luau", super_src));
     CHECK(dir.write("session_logger_hud.luau", hud_src));
+    CHECK(dir.write("leonida_tour.luau", tour_src));
+    CHECK(dir.write("stunt_vehicle_plus.luau", stunt_src));
+    CHECK(dir.write("storm_director.luau", storm_src));
+    CHECK(dir.write("gravity_sandbox.luau", grav_src));
 
-    // Part A: offline mode (no natives).
+    // Part A: offline mode (no natives) — all 6 showcase scripts compile, load, and tick cleanly.
     {
         Host host;
         CHECK(host.start());
@@ -729,6 +866,7 @@ bool showcases_smoke()
         MockShowcaseState st{};
         vise::core::NativeRegistry reg;
         CHECK(reg.register_native(0x6471F11FF69D8A77ULL, mock_ped_id, &st, "PLAYER::PLAYER_PED_ID") == VISE_OK);
+        CHECK(reg.register_native(0x2DFE46C8D8A0DAA1ULL, mock_ped_id, &st, "PLAYER::GET_PLAYER_PED") == VISE_OK);
         CHECK(reg.register_native(0xE5D157829F6B52FEULL, mock_null_handle, &st, "PED::GET_VEHICLE_PED_IS_USING") == VISE_OK);
         CHECK(reg.register_native(0xD1F0E9882BD42914ULL, mock_return_true, &st, "ENTITY::DOES_ENTITY_EXIST") == VISE_OK);
         CHECK(reg.register_native(0x6C660BB25792A0F9ULL, mock_coords, &st, "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
@@ -736,7 +874,13 @@ bool showcases_smoke()
         CHECK(reg.register_native(0x5ACC207E04945AEFULL, mock_speed, &st, "ENTITY::GET_ENTITY_SPEED") == VISE_OK);
         CHECK(reg.register_native(0x53E25C7ADC65CCAEULL, mock_set_coords_no_off, &st, "ENTITY::SET_ENTITY_COORDS_NO_OFFSET") == VISE_OK);
         CHECK(reg.register_native(0xBA3B9AE430D463F9ULL, mock_set_heading, &st, "ENTITY::SET_ENTITY_HEADING") == VISE_OK);
+        CHECK(reg.register_native(0x294E68AB82610485ULL, mock_noop, &st, "ENTITY::FREEZE_ENTITY_POSITION") == VISE_OK);
+        CHECK(reg.register_native(0x6188D2D66A786EC4ULL, mock_return_true, &st, "ENTITY::PLACE_ENTITY_ON_GROUND_PROPERLY") == VISE_OK);
+        CHECK(reg.register_native(0xEC63BA54940423B9ULL, mock_return_true, &st, "ENTITY::HAS_COLLISION_LOADED_AROUND_POSITION") == VISE_OK);
         CHECK(reg.register_native(0x9D5FCC36F5C8DF0EULL, mock_noop, &st, "STREAMING::REQUEST_COLLISION_AT_COORD") == VISE_OK);
+        CHECK(reg.register_native(0xAF2E76B07C5728E9ULL, mock_noop, &st, "STREAMING::REQUEST_ADDITIONAL_COLLISION_AT_COORD") == VISE_OK);
+        CHECK(reg.register_native(0x99BABF1DDA091077ULL, mock_set_focus, &st, "STREAMING::SET_FOCUS_POS_AND_VEL") == VISE_OK);
+        CHECK(reg.register_native(0x1B6C104179335083ULL, mock_clear_focus, &st, "STREAMING::CLEAR_FOCUS") == VISE_OK);
         CHECK(reg.register_native(0x3D4E6E6637D30DF7ULL, mock_clock_hour, &st, "CLOCK::GET_CLOCK_HOURS") == VISE_OK);
         CHECK(reg.register_native(0x47DC2440B1E9DDCEULL, mock_clock_min, &st, "CLOCK::GET_CLOCK_MINUTES") == VISE_OK);
         CHECK(reg.register_native(0x4C80A64DFE011982ULL, mock_return_true, &st, "PED::IS_PED_ON_FOOT") == VISE_OK);
@@ -747,8 +891,26 @@ bool showcases_smoke()
         CHECK(reg.register_native(0xFF5F4068312543A6ULL, mock_return_false, &st, "PED::IS_PED_JUMPING") == VISE_OK);
         CHECK(reg.register_native(0x0E3B205C046D5EFDULL, mock_return_false, &st, "PED::IS_PED_FALLING") == VISE_OK);
         CHECK(reg.register_native(0x0667F0282335E6E2ULL, mock_return_false, &st, "PED::IS_PED_PERFORMING_MELEE_ACTION") == VISE_OK);
+        CHECK(reg.register_native(0xF467A691A6ACDFDFULL, mock_coords, &st, "CAMERA::GET_GAMEPLAY_CAM_COORD") == VISE_OK);
         CHECK(reg.register_native(0xA7D6A859FDAD2D4AULL, mock_cam_rot_rad, &st, "CAMERA::GET_GAMEPLAY_CAM_ROT") == VISE_OK);
         CHECK(reg.register_native(0x91692E90E3664484ULL, mock_set_velocity, &st, "ENTITY::SET_ENTITY_VELOCITY") == VISE_OK);
+        CHECK(reg.register_native(0xA44F6468DBED263FULL, mock_forward_north, &st, "ENTITY::GET_ENTITY_FORWARD_VECTOR") == VISE_OK);
+        CHECK(reg.register_native(0x95BE623A0D24F67EULL, mock_zero_vec3, &st, "ENTITY::GET_ENTITY_SPEED_VECTOR") == VISE_OK);
+        CHECK(reg.register_native(0x5EF7C058F31248D7ULL, mock_set_entity_gravity, &st, "ENTITY::SET_ENTITY_HAS_GRAVITY") == VISE_OK);
+        CHECK(reg.register_native(0x588ADBCC60B33179ULL, mock_noop, &st, "VEHICLE::SET_VEHICLE_GRAVITY") == VISE_OK);
+        CHECK(reg.register_native(0xCF8DF71A16CBEA4CULL, mock_create_gravity_well, &st, "PED::CREATE_GRAVITY_WELL") == VISE_OK);
+        CHECK(reg.register_native(0xB43F5E0F3C2A7E5CULL, mock_delete_gravity_well, &st, "PED::_DELETE_GRAVITY_WELL") == VISE_OK);
+        CHECK(reg.register_native(0x3811EA41E678F3BFULL, mock_return_true, &st, "PED::_DOES_GRAVITY_WELL_EXIST") == VISE_OK);
+        CHECK(reg.register_native(0xAF7AB7A9697D509FULL, mock_set_time_scale, &st, "MISC::SET_TIME_SCALE") == VISE_OK);
+        CHECK(reg.register_native(0x5E2192A205C1C357ULL, mock_set_weather_state, &st, "MISC::SET_CURR_WEATHER_STATE") == VISE_OK);
+        CHECK(reg.register_native(0x9001C33C7F5C670EULL, mock_noop, &st, "MISC::CLEAR_OVERRIDE_WEATHER") == VISE_OK);
+        CHECK(reg.register_native(0xECE1B51627A201A3ULL, mock_noop, &st, "MISC::CLEAR_WEATHER_TYPE_PERSIST") == VISE_OK);
+        CHECK(reg.register_native(0x247EEB5028B53208ULL, mock_noop, &st, "MISC::_SET_WEATHER_TYPE_FROZEN") == VISE_OK);
+        CHECK(reg.register_native(0xD97CF029E6C203FAULL, mock_noop, &st, "MISC::SET_RAIN") == VISE_OK);
+        CHECK(reg.register_native(0x23FB56602FF3D27DULL, mock_noop, &st, "MISC::SET_WIND_SPEED") == VISE_OK);
+        CHECK(reg.register_native(0xAEF05F7FC9624A4DULL, mock_noop, &st, "MISC::FORCE_LIGHTNING_FLASH") == VISE_OK);
+        CHECK(reg.register_native(0x077EC09603F21411ULL, mock_beaufort, &st, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE") == VISE_OK);
+        CHECK(reg.register_native(0x72311B09CC69CACFULL, mock_noop, &st, "WATER::SET_CALMED_WAVE_HEIGHT_SCALER") == VISE_OK);
 
         Host host;
         host.core.set_native_registry(&reg);
@@ -762,34 +924,158 @@ bool showcases_smoke()
         CHECK(host.core.dispatch(0.25) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
 
-        // Click "Dash Now (NUMPAD5)" in super_powers menu -> next tick dashes & emits telemetry!
+        // 1. super_powers: Click "Dash Now (NUMPAD5)" -> next tick dashes & emits telemetry!
         ui.click_label = "Dash Now (NUMPAD5)";
         CHECK(host.dispatch_ui(1) == VISE_OK);
         CHECK(host.core.dispatch(0.016) == VISE_OK);
         CHECK(st.set_vel_called);
         CHECK(std::fabs(st.vel_y - 36.0f) < 0.01f); // Radians yaw=0 -> +Y north!
 
-        // Click "Save Current Spot (NUMPAD0)" in session_logger_hud menu -> persists warp spot!
+        // 2. session_logger_hud: Click "Save Current Spot (NUMPAD0)" -> persists warp spot!
         ui.click_label = "Save Current Spot (NUMPAD0)";
         CHECK(host.dispatch_ui(1) == VISE_OK);
         CHECK(host.core.dispatch(0.016) == VISE_OK);
         CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "super_powers.json"));
         CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "session_logger_hud.json"));
 
-        // Verify session_logger_hud HUD received the cross-script dash event from super_powers!
+        // 3. leonida_tour: Click "Next (]) >" -> streams collision, teleports, settles, persists!
+        ui.click_label = "Next (]) >";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        for (int i = 0; i < 6; ++i)
+            CHECK(host.core.dispatch(0.10) == VISE_OK);
+        CHECK(st.focus_called);
+        CHECK(st.teleport_called);
+        CHECK(st.clear_focus_called);
+        CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "leonida_tour.json"));
+
+        // 4. storm_director: Click "Hurricane" -> sets weather state + Beaufort 12, then clean restore!
+        ui.click_label = "Hurricane";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.05) == VISE_OK);
+        CHECK(st.weather_state_called);
+        CHECK(st.beaufort_called);
+        CHECK(st.last_beaufort == 12 && st.last_beaufort_enable);
+        CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "storm_director.json"));
+
+        ui.click_label = "Restore Natural (-)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.05) == VISE_OK);
+        CHECK(st.last_beaufort == -1 && !st.last_beaufort_enable);
+
+        // 5. gravity_sandbox: Spawn Gravity Well ahead of +Y cam aim, toggle Bullet-Time, then Restore All!
+        ui.click_label = "Spawn Gravity Well (Y)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.05) == VISE_OK);
+        CHECK(st.gravity_well_called);
+        CHECK(st.well_y > 210.0f); // cam_y=200 + 14m * +Y (radians yaw=0)!
+        CHECK(std::filesystem::is_regular_file(dir.path / ".data" / "gravity_sandbox.json"));
+
+        ui.click_label = "Bullet-Time: OFF (P)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.05) == VISE_OK);
+        CHECK(std::fabs(st.last_time_scale - 0.35f) < 0.01f);
+
+        ui.click_label = "Restore All (;)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.05) == VISE_OK);
+        CHECK(st.delete_well_called);
+        CHECK(st.entity_gravity_restored);
+        CHECK(std::fabs(st.last_time_scale - 1.0f) < 0.01f);
+
+        // Verify session_logger_hud HUD received cross-script telemetry & heading 90 deg!
         ui.click_label.clear();
         ui.hud_texts.clear();
         CHECK(host.dispatch_ui(0) == VISE_OK);
-        bool saw_dash_event = false;
+        bool saw_telemetry_event = false;
         bool saw_heading_90 = false;
         for (const auto& line : ui.hud_texts) {
-            if (line.find("super_powers.dash") != std::string::npos)
-                saw_dash_event = true;
+            if (line.find("gravity_sandbox.") != std::string::npos ||
+                line.find("storm_director.") != std::string::npos ||
+                line.find("leonida_tour.") != std::string::npos)
+                saw_telemetry_event = true;
             if (line.find("90") != std::string::npos)
                 saw_heading_90 = true;
         }
-        CHECK(saw_dash_event);
+        CHECK(saw_telemetry_event);
         CHECK(saw_heading_90);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.ui_failures == 0 && host.logs.event_failures == 0);
+
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
+    // Part C: stunt_vehicle_plus in-vehicle mock smoke (Rocket Boost, Car Jump, 6-Tyre Repair, Lightshow).
+    {
+        TempDir veh_dir("showcases-veh");
+        CHECK(!veh_dir.path.empty());
+        CHECK(veh_dir.write("stunt_vehicle_plus.luau", stunt_src));
+
+        MockShowcaseState st{};
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x2DFE46C8D8A0DAA1ULL, mock_ped_id, &st, "PLAYER::GET_PLAYER_PED") == VISE_OK);
+        CHECK(reg.register_native(0xE5D157829F6B52FEULL, mock_veh_handle, &st, "PED::GET_VEHICLE_PED_IS_USING") == VISE_OK);
+        CHECK(reg.register_native(0xD1F0E9882BD42914ULL, mock_return_true, &st, "ENTITY::DOES_ENTITY_EXIST") == VISE_OK);
+        CHECK(reg.register_native(0x6C660BB25792A0F9ULL, mock_coords, &st, "ENTITY::GET_ENTITY_COORDS") == VISE_OK);
+        CHECK(reg.register_native(0x5ACC207E04945AEFULL, mock_speed, &st, "ENTITY::GET_ENTITY_SPEED") == VISE_OK);
+        CHECK(reg.register_native(0xA44F6468DBED263FULL, mock_forward_north, &st, "ENTITY::GET_ENTITY_FORWARD_VECTOR") == VISE_OK);
+        CHECK(reg.register_native(0x95BE623A0D24F67EULL, mock_zero_vec3, &st, "ENTITY::GET_ENTITY_SPEED_VECTOR") == VISE_OK);
+        CHECK(reg.register_native(0x91692E90E3664484ULL, mock_set_velocity, &st, "ENTITY::SET_ENTITY_VELOCITY") == VISE_OK);
+        CHECK(reg.register_native(0xF8608BD96BB7A1E7ULL, mock_noop, &st, "VEHICLE::_SET_NITROUS_LEVEL") == VISE_OK);
+        CHECK(reg.register_native(0xD69AB11FF2A2EE6AULL, mock_return_true, &st, "VEHICLE::IS_VEHICLE_ON_ALL_WHEELS") == VISE_OK);
+        CHECK(reg.register_native(0x562E51A9867EED7DULL, mock_set_vehicle_fixed, &st, "VEHICLE::SET_VEHICLE_FIXED") == VISE_OK);
+        CHECK(reg.register_native(0xE96DF8FD94B93678ULL, mock_set_tyre_fixed, &st, "VEHICLE::SET_VEHICLE_TYRE_FIXED") == VISE_OK);
+        CHECK(reg.register_native(0xCAEF901A142F5B16ULL, mock_noop, &st, "VEHICLE::SET_VEHICLE_TYRES_CAN_BURST") == VISE_OK);
+        CHECK(reg.register_native(0x116EA2F58A73CB9FULL, mock_noop, &st, "VEHICLE::SET_VEHICLE_DIRT_LEVEL") == VISE_OK);
+        CHECK(reg.register_native(0x5575CDEB38C8B5A0ULL, mock_noop, &st, "VEHICLE::_SET_INTERIOR_DIRT_LEVEL") == VISE_OK);
+        CHECK(reg.register_native(0x64F3F1110638A77EULL, mock_noop, &st, "VEHICLE::_RESET_ALL_VEHICLE_DIRT") == VISE_OK);
+        CHECK(reg.register_native(0x74B9AB107423A466ULL, mock_noop, &st, "VEHICLE::SET_VEHICLE_ENGINE_HEALTH") == VISE_OK);
+        CHECK(reg.register_native(0x3465D18749B305EBULL, mock_noop, &st, "VEHICLE::SET_VEHICLE_ENGINE_ON") == VISE_OK);
+        CHECK(reg.register_native(0xFE1F80AD8D9CCCDAULL, mock_return_true, &st, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY") == VISE_OK);
+        CHECK(reg.register_native(0xBF8DB1700AE93DC1ULL, mock_set_siren, &st, "VEHICLE::SET_VEHICLE_SIREN") == VISE_OK);
+        CHECK(reg.register_native(0x9408EC238C9C66B2ULL, mock_set_fullbeam, &st, "VEHICLE::SET_VEHICLE_FULLBEAM") == VISE_OK);
+        CHECK(reg.register_native(0x330984446DA4D737ULL, mock_noop, &st, "VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON") == VISE_OK);
+        CHECK(reg.register_native(0x1561A233A564614AULL, mock_noop, &st, "VEHICLE::SET_VEHICLE_INDICATOR_LIGHTS") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        SimpleUiBridge ui;
+        const auto bridge = ui.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+        CHECK(host.watch(veh_dir.path) == VISE_OK);
+
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+
+        // Rocket Burst -> forward +Y velocity
+        ui.click_label = "Rocket Burst (Hold X)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(st.set_vel_called && st.vel_y > 10.0f);
+
+        // Car Jump -> upward +Z velocity
+        ui.click_label = "Car Jump (B)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(st.vel_z >= 11.0f);
+
+        // Flip & 6-Tyre Repair
+        ui.click_label = "Flip & 6-Tyre Repair (V)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(st.veh_fixed_called);
+        CHECK(st.tyre_fixed_count == 6);
+
+        // Siren & Fullbeam Lightshow
+        ui.click_label = "Start Lightshow (H)";
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(st.siren_called && st.fullbeam_called);
+        CHECK(std::filesystem::is_regular_file(veh_dir.path / ".data" / "stunt_vehicle_plus.json"));
+
+        ui.click_label.clear();
+        CHECK(host.dispatch_ui(0) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
               host.logs.ui_failures == 0 && host.logs.event_failures == 0);
 
