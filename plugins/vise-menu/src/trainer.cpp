@@ -52,6 +52,11 @@ constexpr float    kMaxWaterHeightOffset = 100.0f; // WATER::_SET_GLOBAL_WATER_H
 constexpr float    kMinCalmedWaveScaler  = 0.1f;   // WATER::SET_CALMED_WAVE_HEIGHT_SCALER strictly > 0.0f
 constexpr float    kMaxCalmedWaveScaler  = 5.0f;
 constexpr float    kMaxWindSpeed         = 50.0f;
+constexpr float    kMinDensityMult       = 0.0f;   // Ghost Town (0.0x) lower bound
+constexpr float    kMaxDensityMult       = 3.0f;   // Rush Hour Chaos (3.0x) upper bound
+// Binary-verified 1.0.2.1 MISC::CLEAR_AREA 64-bit clearFlagsMask
+// (active AVX mask bits 0,1,2,4,5,8,10,11,12,14..22,24..34 @ .rdata:0x061613C0..0x0616143F).
+constexpr uint64_t kClearAreaAllFlagsMask = 0x00000007FF7FDD37ULL;
 
 [[nodiscard]] float sanitize_time_scale(float value) noexcept {
     if (!std::isfinite(value)) {
@@ -93,6 +98,13 @@ constexpr float    kMaxWindSpeed         = 50.0f;
         return 1.0f;
     }
     return std::clamp(value, kMinDamageMult, kMaxDamageMult);
+}
+
+[[nodiscard]] float sanitize_density_mult(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 1.0f;
+    }
+    return std::clamp(value, kMinDensityMult, kMaxDensityMult);
 }
 
 // Binary-verified 1.0.2.1 outgoing damage modifier across all 19 damage types (0..18).
@@ -746,6 +758,7 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     prev_fire_ammo_ = false;
     prev_damage_mod_ = false;
     longarm_limit_modified_ = false;
+    last_veh_density_cap_ = 1.0f;
     hud_clock_timer_ = 15.0;
     diag_last_veh_ = {};
     reset_runtime_ext(this);
@@ -781,6 +794,7 @@ void Trainer::detach_host() {
     prev_fire_ammo_ = false;
     prev_damage_mod_ = false;
     longarm_limit_modified_ = false;
+    last_veh_density_cap_ = 1.0f;
     reset_runtime_ext(this);
     inv_.bind(nullptr);
     host_ = nullptr;
@@ -1298,18 +1312,57 @@ void Trainer::apply_population_tick() {
         pst = pop_;
     }
 
-    if (std::fabs(pst.traffic_density - 1.0f) > 0.01f) {
-        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME, pst.traffic_density);
-        inv_.call<void>(natives::hash::SET_RANDOM_VEH_DENSITY_MULT_FRAME, pst.traffic_density);
+    if (pst.ghost_town) {
+        if (std::fabs(last_veh_density_cap_ - 0.0f) > 1e-4f) {
+            inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 0.0f);
+            last_veh_density_cap_ = 0.0f;
+        }
+        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME, 0.0f);
+        inv_.call<void>(natives::hash::SET_RANDOM_VEH_DENSITY_MULT_FRAME, 0.0f);
+        inv_.call<void>(natives::hash::SET_PARKED_VEH_DENSITY_MULT_FRAME, 0.0f);
+        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_ON_ROADS_FRAME, 0.0f);
+        inv_.call<void>(natives::hash::SET_PED_DENSITY_MULT_FRAME, 0.0f);
+        inv_.call<void>(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME, 0.0f);
+        inv_.call<void>(natives::hash::SET_WANDERING_PED_DENSITY_FRAME, 0.0f);
+        return;
     }
-    if (std::fabs(pst.parked_density - 1.0f) > 0.01f) {
-        inv_.call<void>(natives::hash::SET_PARKED_VEH_DENSITY_MULT_FRAME, pst.parked_density);
+
+    const float traffic = sanitize_density_mult(pst.traffic_density);
+    const float parked = sanitize_density_mult(pst.parked_density);
+    const float ped = sanitize_density_mult(pst.ped_density);
+    const float scenario_ped = sanitize_unit_float(pst.scenario_ped_density, 1.0f);
+
+    // Binary-verified 1.0.2.1 persistent vehicle density caps (0x0A4A7D1C & 0x0A4A7D24):
+    // Consumers clamp via vminss against the cap, so values > 1.0f MUST raise the cap
+    // via VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP (0x5500241FDEFFE663).
+    const float desired_cap = std::max({1.0f, traffic, parked});
+    if (desired_cap > 1.0f + 1e-4f || std::fabs(desired_cap - last_veh_density_cap_) > 1e-4f) {
+        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, desired_cap);
+        last_veh_density_cap_ = desired_cap;
     }
-    if (std::fabs(pst.ped_density - 1.0f) > 0.01f) {
-        inv_.call<void>(natives::hash::SET_PED_DENSITY_MULT_FRAME, pst.ped_density);
+
+    if (std::fabs(traffic - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME, traffic);
+        inv_.call<void>(natives::hash::SET_RANDOM_VEH_DENSITY_MULT_FRAME, traffic);
+        inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_ON_ROADS_FRAME, traffic);
     }
-    if (std::fabs(pst.scenario_ped_density - 1.0f) > 0.01f) {
-        inv_.call<void>(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME, pst.scenario_ped_density);
+    if (std::fabs(parked - 1.0f) > 0.01f || (traffic > 1.01f && parked < traffic - 0.01f)) {
+        inv_.call<void>(natives::hash::SET_PARKED_VEH_DENSITY_MULT_FRAME, parked);
+    }
+
+    // PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x06DD5880) is unclamped (0..3x works!).
+    // PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x06DD588C) and
+    // PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME (0x06DD5888) are vminss
+    // reduction-only [0.0f..1.0f] in 1.0.2.1.
+    if (std::fabs(ped - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_PED_DENSITY_MULT_FRAME, ped);
+        const float eff_scenario = std::clamp(std::min(ped, scenario_ped), 0.0f, 1.0f);
+        inv_.call<void>(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME, eff_scenario);
+        if (ped < 1.0f - 0.01f) {
+            inv_.call<void>(natives::hash::SET_WANDERING_PED_DENSITY_FRAME, std::clamp(ped, 0.0f, 1.0f));
+        }
+    } else if (std::fabs(scenario_ped - 1.0f) > 0.01f) {
+        inv_.call<void>(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME, scenario_ped);
     }
 }
 
@@ -3208,6 +3261,7 @@ void Trainer::shutdown_restore() {
         world_.beaufort_scale = -1;
         world_.water_height_offset = 0.0f;
         world_.wave_height_scaler = 1.0f;
+        pop_ = PopulationState{};
     }
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
     inv_.call<void>(natives::hash::SET_NIGHTVISION, false);
@@ -3216,6 +3270,8 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::ANIMPOSTFX_STOP_ALL);
     inv_.call<void>(natives::hash::CLEAR_TIMECYCLE_MODIFIER);
     inv_.call<void>(natives::hash::SET_TIMECYCLE_MODIFIER_STRENGTH, 1.0f);
+    inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 1.0f);
+    last_veh_density_cap_ = 1.0f;
     inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
     inv_.call<void>(natives::hash::SET_RANDOM_BOATS, true);
     inv_.call<void>(natives::hash::SET_RANDOM_TRAINS, true);
@@ -5858,7 +5914,7 @@ MenuPage Trainer::build_world_page() {
     p.rows.push_back(make_submenu("Ocean & Water",          "Beaufort waves (-1..12), Flood Leonida (-10..+100m), wave calm.", "world_water"));
     p.rows.push_back(make_submenu("Audio & Radio",          "Skip radio forward (+5 min), turn vehicle radio off, inspect hash.", "world_audio"));
     p.rows.push_back(make_submenu("Visual FX / PostFX",     "Verified 1.0.2.1 AnimPostFX stacks, vision modes, and timecycles.", "world_fx"));
-    p.rows.push_back(make_submenu("Population & Traffic",   "Traffic/ped density multipliers, ambient toggles, area cleanup.", "world_pop"));
+    p.rows.push_back(make_submenu("Traffic & Population",   "Ghost Town 0x, Rush Hour 3x cap bypass, ped crowds, Clear Area.", "world_pop"));
 
     p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.05x to 1.00x (guards against 0.0 lock).",
         sanitize_time_scale(wst.time_scale), kMinSafeTimeScale, kMaxSafeTimeScale, 0.05f, "%.2fx",
@@ -5893,8 +5949,8 @@ MenuPage Trainer::build_world_page() {
                     const auto ped = get_player_ped();
                     if (!ped.valid()) return;
                     const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
-                    inv_.call<void>(natives::hash::CLEAR_AREA, pos, radius, static_cast<uint32_t>(0xFFFFFFFFu));
-                    inv_.call<void>(natives::hash::CLEAR_AREA_OF_PEDS, pos, radius, false, false, false);
+                    inv_.call<void>(natives::hash::CLEAR_AREA, pos, radius, kClearAreaAllFlagsMask);
+                    inv_.call<void>(natives::hash::CLEAR_AREA_OF_PEDS, pos, radius, true, false, static_cast<int32_t>(0));
                     notify(std::string("Done: ") + label);
                 });
             }));
@@ -6434,21 +6490,174 @@ MenuPage Trainer::build_world_pop_page() {
 
     MenuPage p{};
     p.id = "world_pop";
-    p.subtitle = "POPULATION & TRAFFIC";
+    p.subtitle = "TRAFFIC & POPULATION";
+
+    p.rows.push_back(make_section("MODES & QUICK PRESETS"));
+    p.rows.push_back(make_toggle("Ghost Town Mode (0x Traffic & Peds)",
+        "Per-frame sets 0.0x traffic, random/parked vehicles, and peds + sweeps ambient population.",
+        pst.ghost_town,
+        [this](bool v) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.ghost_town = v;
+            }
+            enqueue([this, v]() {
+                if (v) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 0.0f);
+                    last_veh_density_cap_ = 0.0f;
+                    inv_.call<void>(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
+                    inv_.call<void>(natives::hash::CLEAR_ALL_PED_POPULATION, true, true, true);
+                    notify("Ghost Town Mode ON (0x Traffic & Peds)");
+                } else {
+                    float restore_cap = 1.0f;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        restore_cap = std::max({1.0f,
+                                                sanitize_density_mult(pop_.traffic_density),
+                                                sanitize_density_mult(pop_.parked_density)});
+                    }
+                    inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, restore_cap);
+                    last_veh_density_cap_ = restore_cap;
+                    notify("Ghost Town Mode OFF");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action("Quick Preset: Rush Hour Chaos (3x Traffic & Crowds)",
+        "Raises persistent vehicle density cap to 3.0x and maximizes traffic & ped crowds.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.ghost_town = false;
+                pop_.traffic_density = 3.0f;
+                pop_.parked_density = 3.0f;
+                pop_.ped_density = 3.0f;
+                pop_.scenario_ped_density = 1.0f;
+                pop_.disable_road_pop = false;
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
+                inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 3.0f);
+                last_veh_density_cap_ = 3.0f;
+                inv_.call<void>(natives::hash::INSTANTLY_FILL_VEHICLE_POPULATION);
+                inv_.call<void>(natives::hash::INSTANTLY_FILL_PED_POPULATION);
+                notify("Preset: Rush Hour Chaos (3x Traffic & Crowds)");
+            });
+        }));
+
+    p.rows.push_back(make_action("Quick Preset: Normal Population (1x)",
+        "Restores 1.0x traffic & ped density and resets persistent vehicle density cap to 1.0x.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                pop_.ghost_town = false;
+                pop_.traffic_density = 1.0f;
+                pop_.parked_density = 1.0f;
+                pop_.ped_density = 1.0f;
+                pop_.scenario_ped_density = 1.0f;
+                pop_.disable_road_pop = false;
+            }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
+                inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 1.0f);
+                last_veh_density_cap_ = 1.0f;
+                notify("Preset: Normal Population (1x)");
+            });
+        }));
 
     p.rows.push_back(make_section("DENSITY MULTIPLIERS"));
-    p.rows.push_back(make_float_slider("Traffic Density", "Ambient vehicle density multiplier (0.0x to 2.0x).",
-        pst.traffic_density, 0.0f, 2.0f, 0.1f, "%.1fx",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); pop_.traffic_density = std::clamp(v, 0.0f, 2.0f); }));
-    p.rows.push_back(make_float_slider("Parked Vehicle Density", "Parked vehicle density multiplier (0.0x to 2.0x).",
-        pst.parked_density, 0.0f, 2.0f, 0.1f, "%.1fx",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); pop_.parked_density = std::clamp(v, 0.0f, 2.0f); }));
-    p.rows.push_back(make_float_slider("Pedestrian Density", "Ambient pedestrian density multiplier (0.0x to 2.0x).",
-        pst.ped_density, 0.0f, 2.0f, 0.1f, "%.1fx",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); pop_.ped_density = std::clamp(v, 0.0f, 2.0f); }));
-    p.rows.push_back(make_float_slider("Scenario Ped Density", "Sidewalk activity ped density multiplier (0.0x to 2.0x).",
-        pst.scenario_ped_density, 0.0f, 2.0f, 0.1f, "%.1fx",
-        [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); pop_.scenario_ped_density = std::clamp(v, 0.0f, 2.0f); }));
+    p.rows.push_back(make_float_slider("Traffic Density Multiplier",
+        "Ambient traffic density (0.0x..3.0x). Calls _SET_VEHICLE_DENSITY_MULTIPLIER_CAP when > 1.0x.",
+        sanitize_density_mult(pst.traffic_density), kMinDensityMult, kMaxDensityMult, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = sanitize_density_mult(v);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.traffic_density = clamped;
+            if (clamped > 0.0f) {
+                pop_.ghost_town = false;
+            }
+        }));
+    p.rows.push_back(make_float_slider("Parked Vehicle Density",
+        "Parked vehicle density multiplier (0.0x..3.0x). Raises persistent cap when > 1.0x.",
+        sanitize_density_mult(pst.parked_density), kMinDensityMult, kMaxDensityMult, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = sanitize_density_mult(v);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.parked_density = clamped;
+            if (clamped > 0.0f) {
+                pop_.ghost_town = false;
+            }
+        }));
+    p.rows.push_back(make_float_slider("Ped Crowd Density Multiplier",
+        "Ambient ped density (0.0x..3.0x unclamped); scenario ped setter clamped to 0.0x..1.0x.",
+        sanitize_density_mult(pst.ped_density), kMinDensityMult, kMaxDensityMult, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = sanitize_density_mult(v);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.ped_density = clamped;
+            if (clamped > 0.0f) {
+                pop_.ghost_town = false;
+            }
+        }));
+    p.rows.push_back(make_float_slider("Scenario Ped Density",
+        "Sidewalk scenario ped density (0.0x..1.0x; reduction-only vminss in 1.0.2.1).",
+        sanitize_unit_float(pst.scenario_ped_density, 1.0f), 0.0f, 1.0f, 0.1f, "%.1fx",
+        [this](float v) {
+            const float clamped = sanitize_unit_float(v, 1.0f);
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            pop_.scenario_ped_density = clamped;
+        }));
+
+    p.rows.push_back(make_section("AREA CLEANUP"));
+    p.rows.push_back(make_action("Clear Area Around Player (100m)",
+        "Clears vehicles, peds, and debris within 100m via exact 4-cell MISC::CLEAR_AREA (u64 mask).",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+                inv_.call<void>(natives::hash::CLEAR_AREA, pos, 100.0f, kClearAreaAllFlagsMask);
+                inv_.call<void>(natives::hash::CLEAR_AREA_OF_PEDS, pos, 100.0f, true, false, static_cast<int32_t>(0));
+                notify("Cleared area around player (100m)");
+            });
+        }));
+    p.rows.push_back(make_action("Clear Ambient Traffic Now", "Clears ambient road & vehicle population immediately.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
+                inv_.call<void>(natives::hash::CLEAR_AMBIENT_ROAD_POPULATION);
+                notify("Ambient traffic cleared");
+            });
+        }));
+    p.rows.push_back(make_action("Clear All Ambient Peds Now", "Clears all ambient pedestrians.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::CLEAR_ALL_PED_POPULATION, true, true, true);
+                notify("Ambient peds cleared");
+            });
+        }));
+    p.rows.push_back(make_action("Instantly Repopulate World", "Refills vehicle and pedestrian population around you.",
+        [this]() {
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::INSTANTLY_FILL_VEHICLE_POPULATION);
+                inv_.call<void>(natives::hash::INSTANTLY_FILL_PED_POPULATION);
+                notify("Repopulating traffic & peds...");
+            });
+        }));
+    p.rows.push_back(make_action("Reset Population Defaults",
+        "Restores all density sliders & persistent caps to 1.0x and ambient spawners.",
+        [this]() {
+            { std::lock_guard<std::mutex> lk(state_mutex_); pop_ = PopulationState{}; }
+            enqueue([this]() {
+                inv_.call<void>(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP, 1.0f);
+                last_veh_density_cap_ = 1.0f;
+                inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
+                inv_.call<void>(natives::hash::SET_RANDOM_BOATS, true);
+                inv_.call<void>(natives::hash::SET_RANDOM_TRAINS, true);
+                inv_.call<void>(natives::hash::SET_CREATE_RANDOM_COPS, true);
+                notify("Population defaults restored");
+            });
+        }));
 
     p.rows.push_back(make_section("AMBIENT SPAWNERS"));
     p.rows.push_back(make_toggle("Disable Road Population", "Disables ambient road traffic.", pst.disable_road_pop,
@@ -6478,42 +6687,6 @@ MenuPage Trainer::build_world_pop_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); pop_.random_cops = v; }
             enqueue([this, v]() { inv_.call<void>(natives::hash::SET_CREATE_RANDOM_COPS, v); });
-        }));
-
-    p.rows.push_back(make_section("AREA CLEANUP"));
-    p.rows.push_back(make_action("Clear Ambient Traffic Now", "Clears ambient road & vehicle population immediately.",
-        [this]() {
-            enqueue([this]() {
-                inv_.call<void>(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
-                inv_.call<void>(natives::hash::CLEAR_AMBIENT_ROAD_POPULATION);
-                notify("Ambient traffic cleared");
-            });
-        }));
-    p.rows.push_back(make_action("Clear All Ambient Peds Now", "Clears all ambient pedestrians.",
-        [this]() {
-            enqueue([this]() {
-                inv_.call<void>(natives::hash::CLEAR_ALL_PED_POPULATION, false, false, false);
-                notify("Ambient peds cleared");
-            });
-        }));
-    p.rows.push_back(make_action("Instantly Repopulate World", "Refills vehicle and pedestrian population around you.",
-        [this]() {
-            enqueue([this]() {
-                inv_.call<void>(natives::hash::INSTANTLY_FILL_VEHICLE_POPULATION);
-                inv_.call<void>(natives::hash::INSTANTLY_FILL_PED_POPULATION);
-                notify("Repopulating traffic & peds...");
-            });
-        }));
-    p.rows.push_back(make_action("Reset Population Defaults", "Restores all density sliders to 1.0x and ambient spawners.",
-        [this]() {
-            { std::lock_guard<std::mutex> lk(state_mutex_); pop_ = PopulationState{}; }
-            enqueue([this]() {
-                inv_.call<void>(natives::hash::ENABLE_AMBIENT_ROAD_POPULATION);
-                inv_.call<void>(natives::hash::SET_RANDOM_BOATS, true);
-                inv_.call<void>(natives::hash::SET_RANDOM_TRAINS, true);
-                inv_.call<void>(natives::hash::SET_CREATE_RANDOM_COPS, true);
-                notify("Population defaults restored");
-            });
         }));
 
     return p;

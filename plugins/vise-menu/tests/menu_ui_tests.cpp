@@ -3288,6 +3288,156 @@ void test_1021_native_abi_fixes() {
         trainer.on_script_tick(0.016);
     }
 
+    // 6d. Traffic & Population Density Controls (1.0.2.1 binary-verified):
+    //     - Ghost Town Mode (0x Traffic & Peds) emits 0.0f across all traffic & ped density natives
+    //     - Traffic Density Multiplier (3.0x) raises persistent VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP(3.0f)
+    //       alongside SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(3.0f) + SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(3.0f)
+    //     - Ped Crowd Density Multiplier (3.0x) calls unclamped SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(3.0f)
+    //       + clamped SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME(1.0f)
+    //     - Quick Presets (Rush Hour Chaos 3x / Normal Population 1x)
+    //     - Clear Area Around Player (100m) emits exact 4-cell MISC::CLEAR_AREA (packed 16B Vec3, f32 100.0f, u64 clearFlagsMask)
+    {
+        auto unpack_f32_pop = [](uint64_t cell) noexcept -> float {
+            float v = 0.0f;
+            const uint32_t bits = static_cast<uint32_t>(cell);
+            std::memcpy(&v, &bits, sizeof(v));
+            return v;
+        };
+        auto unpack_vec3_pop = [](uint64_t lo, uint64_t hi) noexcept -> vise::Vec3 {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            const uint32_t bx = static_cast<uint32_t>(lo & 0xFFFFFFFFu);
+            const uint32_t by = static_cast<uint32_t>(lo >> 32u);
+            const uint32_t bz = static_cast<uint32_t>(hi & 0xFFFFFFFFu);
+            std::memcpy(&x, &bx, sizeof(x));
+            std::memcpy(&y, &by, sizeof(y));
+            std::memcpy(&z, &bz, sizeof(z));
+            return {x, y, z};
+        };
+
+        const MenuPage world_page = trainer.build_page("world");
+        const MenuRow* pop_sub = find_row(world_page, "Traffic & Population");
+        CHECK(pop_sub != nullptr && pop_sub->kind == RowKind::Submenu && pop_sub->target_menu == "world_pop");
+
+        MenuPage pop_page = trainer.build_page("world_pop");
+        CHECK(pop_page.id == "world_pop");
+        const MenuRow* ghost_row    = find_row(pop_page, "Ghost Town Mode (0x Traffic & Peds)");
+        const MenuRow* rush_row     = find_row(pop_page, "Quick Preset: Rush Hour Chaos (3x Traffic & Crowds)");
+        const MenuRow* normal_row   = find_row(pop_page, "Quick Preset: Normal Population (1x)");
+        const MenuRow* traffic_row  = find_row(pop_page, "Traffic Density Multiplier");
+        const MenuRow* parked_row   = find_row(pop_page, "Parked Vehicle Density");
+        const MenuRow* ped_row      = find_row(pop_page, "Ped Crowd Density Multiplier");
+        const MenuRow* scen_row     = find_row(pop_page, "Scenario Ped Density");
+        const MenuRow* clear100_row = find_row(pop_page, "Clear Area Around Player (100m)");
+        CHECK(ghost_row != nullptr && ghost_row->kind == RowKind::Toggle && ghost_row->on_toggle);
+        CHECK(rush_row != nullptr && rush_row->kind == RowKind::Action && rush_row->on_activate);
+        CHECK(normal_row != nullptr && normal_row->kind == RowKind::Action && normal_row->on_activate);
+        CHECK(traffic_row != nullptr && traffic_row->kind == RowKind::FloatSlider &&
+              approx_eq(traffic_row->float_min, 0.0f) && approx_eq(traffic_row->float_max, 3.0f) &&
+              approx_eq(traffic_row->float_val, 1.0f) && traffic_row->on_float);
+        CHECK(parked_row != nullptr && parked_row->kind == RowKind::FloatSlider &&
+              approx_eq(parked_row->float_min, 0.0f) && approx_eq(parked_row->float_max, 3.0f));
+        CHECK(ped_row != nullptr && ped_row->kind == RowKind::FloatSlider &&
+              approx_eq(ped_row->float_min, 0.0f) && approx_eq(ped_row->float_max, 3.0f) &&
+              approx_eq(ped_row->float_val, 1.0f) && ped_row->on_float);
+        CHECK(scen_row != nullptr && scen_row->kind == RowKind::FloatSlider &&
+              approx_eq(scen_row->float_min, 0.0f) && approx_eq(scen_row->float_max, 1.0f));
+        CHECK(clear100_row != nullptr && clear100_row->kind == RowKind::Action && clear100_row->on_activate);
+
+        // (a) Ghost Town Mode ON -> emits 0.0f across all traffic & ped density natives + sweeps ambient pop.
+        mock.calls.clear();
+        ghost_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+
+        const auto* c_gt_cap = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+        const auto* c_gt_veh = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME);
+        const auto* c_gt_rnd = find_last_call(natives::hash::SET_RANDOM_VEH_DENSITY_MULT_FRAME);
+        const auto* c_gt_prk = find_last_call(natives::hash::SET_PARKED_VEH_DENSITY_MULT_FRAME);
+        const auto* c_gt_rds = find_last_call(natives::hash::SET_VEHICLE_DENSITY_ON_ROADS_FRAME);
+        const auto* c_gt_ped = find_last_call(natives::hash::SET_PED_DENSITY_MULT_FRAME);
+        const auto* c_gt_scn = find_last_call(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME);
+        const auto* c_gt_wnd = find_last_call(natives::hash::SET_WANDERING_PED_DENSITY_FRAME);
+        const auto* c_gt_cv  = find_last_call(natives::hash::CLEAR_AMBIENT_VEHICLE_POPULATION);
+        const auto* c_gt_cp  = find_last_call(natives::hash::CLEAR_ALL_PED_POPULATION);
+        CHECK(c_gt_cap != nullptr && c_gt_cap->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_cap->args[0]), 0.0f));
+        CHECK(c_gt_veh != nullptr && c_gt_veh->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_veh->args[0]), 0.0f));
+        CHECK(c_gt_rnd != nullptr && c_gt_rnd->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_rnd->args[0]), 0.0f));
+        CHECK(c_gt_prk != nullptr && c_gt_prk->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_prk->args[0]), 0.0f));
+        CHECK(c_gt_rds != nullptr && c_gt_rds->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_rds->args[0]), 0.0f));
+        CHECK(c_gt_ped != nullptr && c_gt_ped->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_ped->args[0]), 0.0f));
+        CHECK(c_gt_scn != nullptr && c_gt_scn->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_scn->args[0]), 0.0f));
+        CHECK(c_gt_wnd != nullptr && c_gt_wnd->arg_count == 1u && approx_eq(unpack_f32_pop(c_gt_wnd->args[0]), 0.0f));
+        CHECK(c_gt_cv != nullptr && c_gt_cv->arg_count == 0u);
+        CHECK(c_gt_cp != nullptr && c_gt_cp->arg_count == 3u &&
+              c_gt_cp->args[0] == 1u && c_gt_cp->args[1] == 1u && c_gt_cp->args[2] == 1u);
+
+        // Turn Ghost Town OFF -> restores persistent vehicle cap to 1.0f.
+        mock.calls.clear();
+        ghost_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        const auto* c_gt_off_cap = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+        CHECK(c_gt_off_cap != nullptr && c_gt_off_cap->arg_count == 1u &&
+              approx_eq(unpack_f32_pop(c_gt_off_cap->args[0]), 1.0f));
+
+        // (b) 3.0x Traffic Density Multiplier + 3.0x Ped Crowd Density Multiplier.
+        mock.calls.clear();
+        traffic_row->on_float(5.0f); // Out-of-range clamps cleanly to 3.0f.
+        ped_row->on_float(3.0f);
+        trainer.on_script_tick(0.016);
+
+        const auto* c_3x_cap = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+        const auto* c_3x_veh = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME);
+        const auto* c_3x_rnd = find_last_call(natives::hash::SET_RANDOM_VEH_DENSITY_MULT_FRAME);
+        const auto* c_3x_rds = find_last_call(natives::hash::SET_VEHICLE_DENSITY_ON_ROADS_FRAME);
+        const auto* c_3x_ped = find_last_call(natives::hash::SET_PED_DENSITY_MULT_FRAME);
+        const auto* c_3x_scn = find_last_call(natives::hash::SET_SCENARIO_PED_DENSITY_FRAME);
+        CHECK(c_3x_cap != nullptr && c_3x_cap->arg_count == 1u && approx_eq(unpack_f32_pop(c_3x_cap->args[0]), 3.0f));
+        CHECK(c_3x_veh != nullptr && c_3x_veh->arg_count == 1u && approx_eq(unpack_f32_pop(c_3x_veh->args[0]), 3.0f));
+        CHECK(c_3x_rnd != nullptr && c_3x_rnd->arg_count == 1u && approx_eq(unpack_f32_pop(c_3x_rnd->args[0]), 3.0f));
+        CHECK(c_3x_rds != nullptr && c_3x_rds->arg_count == 1u && approx_eq(unpack_f32_pop(c_3x_rds->args[0]), 3.0f));
+        CHECK(c_3x_ped != nullptr && c_3x_ped->arg_count == 1u && approx_eq(unpack_f32_pop(c_3x_ped->args[0]), 3.0f));
+        // Scenario ped setter is reduction-only in 1.0.2.1 -> must be clamped to [0.0f..1.0f]!
+        CHECK(c_3x_scn != nullptr && c_3x_scn->arg_count == 1u && approx_eq(unpack_f32_pop(c_3x_scn->args[0]), 1.0f));
+
+        // Quick Preset: Normal Population (1x) restores persistent cap to 1.0f.
+        mock.calls.clear();
+        normal_row->on_activate();
+        trainer.on_script_tick(0.016);
+        const auto* c_norm_cap = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+        CHECK(c_norm_cap != nullptr && c_norm_cap->arg_count == 1u &&
+              approx_eq(unpack_f32_pop(c_norm_cap->args[0]), 1.0f));
+
+        // (c) Clear Area Around Player (100m) -> exact 4-cell MISC::CLEAR_AREA with packed 16B Vec3 & u64 mask.
+        mock.calls.clear();
+        clear100_row->on_activate();
+        trainer.on_script_tick(0.016);
+        const auto* c_clr_area = find_last_call(natives::hash::CLEAR_AREA);
+        CHECK(c_clr_area != nullptr && c_clr_area->arg_count == 4u);
+        if (c_clr_area) {
+            const vise::Vec3 pos = unpack_vec3_pop(c_clr_area->args[0], c_clr_area->args[1]);
+            CHECK(approx_eq(pos.x, -100.0f) && approx_eq(pos.y, 200.0f) && approx_eq(pos.z, 25.0f));
+            CHECK(approx_eq(unpack_f32_pop(c_clr_area->args[2]), 100.0f));
+            CHECK(c_clr_area->args[3] == 0x00000007FF7FDD37ULL);
+        }
+        const auto* c_clr_peds = find_last_call(natives::hash::CLEAR_AREA_OF_PEDS);
+        CHECK(c_clr_peds != nullptr && c_clr_peds->arg_count == 6u &&
+              approx_eq(unpack_f32_pop(c_clr_peds->args[2]), 100.0f) &&
+              c_clr_peds->args[3] == 1u && c_clr_peds->args[4] == 0u &&
+              static_cast<int32_t>(c_clr_peds->args[5]) == 0);
+
+        // (d) Activate Rush Hour Chaos (3x) and leave it active so section 7 verifies shutdown_restore() resets cap to 1.0f!
+        mock.calls.clear();
+        rush_row->on_activate();
+        trainer.on_script_tick(0.016);
+        const auto* c_rush_cap = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+        const auto* c_rush_veh = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULT_FRAME);
+        const auto* c_rush_fv  = find_last_call(natives::hash::INSTANTLY_FILL_VEHICLE_POPULATION);
+        const auto* c_rush_fp  = find_last_call(natives::hash::INSTANTLY_FILL_PED_POPULATION);
+        CHECK(c_rush_cap != nullptr && approx_eq(unpack_f32_pop(c_rush_cap->args[0]), 3.0f));
+        CHECK(c_rush_veh != nullptr && approx_eq(unpack_f32_pop(c_rush_veh->args[0]), 3.0f));
+        CHECK(c_rush_fv != nullptr && c_rush_fv->arg_count == 0u);
+        CHECK(c_rush_fp != nullptr && c_rush_fp->arg_count == 0u);
+    }
+
     // 7. shutdown_restore restores max wanted level to 6, stops any active load scene via
     //    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6), restores minimap override, clears
     //    combat cheats / damage modifiers / longarm carry limit, restores weather / wetness /
@@ -3380,6 +3530,14 @@ void test_1021_native_abi_fixes() {
         const auto* c_calmed_rst = find_last_call(natives::hash::SET_CALMED_WAVE_HEIGHT_SCALER);
         CHECK(c_calmed_rst != nullptr && c_calmed_rst->arg_count == 1u &&
               approx_eq(unpack_f32_restore(c_calmed_rst->args[0]), 1.0f));
+        const auto* c_veh_cap_rst = find_last_call(natives::hash::SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+        CHECK(c_veh_cap_rst != nullptr && c_veh_cap_rst->arg_count == 1u &&
+              approx_eq(unpack_f32_restore(c_veh_cap_rst->args[0]), 1.0f));
+        const MenuPage pop_after_rst = trainer.build_page("world_pop");
+        const MenuRow* traffic_after_rst = find_row(pop_after_rst, "Traffic Density Multiplier");
+        const MenuRow* ghost_after_rst = find_row(pop_after_rst, "Ghost Town Mode (0x Traffic & Peds)");
+        CHECK(traffic_after_rst != nullptr && approx_eq(traffic_after_rst->float_val, 1.0f));
+        CHECK(ghost_after_rst != nullptr && ghost_after_rst->bool_val == false);
         const auto* c_mm_restore = find_last_call(natives::hash::SET_SHOW_MINIMAP_OVERRIDE);
         CHECK(c_mm_restore != nullptr && c_mm_restore->arg_count == 1u && c_mm_restore->args[0] == 1u);
         const auto* c_max_w = find_last_call(natives::hash::SET_MAX_WANTED_LEVEL);
