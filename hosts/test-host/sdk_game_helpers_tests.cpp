@@ -229,16 +229,43 @@ static_assert(PedConfigFlag::kMinFlag == 0);
 static_assert(PedConfigFlag::kMaxFlag == 1115);
 static_assert(PedConfigFlag::kCount == 1116);
 static_assert(PedConfigFlag::kDisableExitThroughWindscreen == 6);
+static_assert(PedConfigFlag::kKeepRelationshipGroupAfterCleanUp == 31);
 static_assert(PedConfigFlag::kPreventAutoShuffleToDriversSeat == 51);
 static_assert(PedConfigFlag::kDisableExplosionReactions == 59);
 static_assert(PedConfigFlag::kNoCriticalHits == 209);
 static_assert(PedConfigFlag::kDrownsInWater == 211);
+static_assert(PedConfigFlag::kNeverLeavesGroup == 222);
 static_assert(PedConfigFlag::kInfiniteStamina == 540);
 static_assert(PedConfigFlag::kDisablePlayerLockon == 724);
 static_assert(!PedConfigFlag::is_valid(-1));
 static_assert(PedConfigFlag::is_valid(0));
 static_assert(PedConfigFlag::is_valid(1115));
 static_assert(!PedConfigFlag::is_valid(1116));
+
+// --- Wave 8 compile-time AcquaintanceType, Relationship & Population constants ---
+
+static_assert(static_cast<int32_t>(AcquaintanceType::None) == 0);
+static_assert(static_cast<int32_t>(AcquaintanceType::Respect) == 1);
+static_assert(static_cast<int32_t>(AcquaintanceType::Like) == 2);
+static_assert(static_cast<int32_t>(AcquaintanceType::Ignore) == 3);
+static_assert(static_cast<int32_t>(AcquaintanceType::Dislike) == 4);
+static_assert(static_cast<int32_t>(AcquaintanceType::Hate) == 5);
+
+static_assert(Ped::kRelPlayer == 0x6F0783F5u);
+static_assert(Ped::kRelPlayer == joaat32("PLAYER"));
+static_assert(Ped::kRelCop == 0xA49E591Cu);
+static_assert(Ped::kRelCop == joaat32("COP"));
+static_assert(Ped::kRelMilitary == 0xAD7B8C13u);
+static_assert(Ped::kRelMilitary == joaat32("MILITARY"));
+static_assert(Ped::kRelLaw == 0x11CA4541u);
+static_assert(Ped::kRelLaw == joaat32("LAW"));
+static_assert(Ped::kRelCompanion == 0x880E50D5u);
+static_assert(Ped::kRelCompanion == joaat32("COMPANION"));
+static_assert(Ped::kRelNoRelationship == 0x252FF97Du);
+
+static_assert(Population::kDefaultDensityMultiplier == 1.0f);
+static_assert(Population::kDefaultChaosMultiplier == 3.0f);
+static_assert(Population::kMaxScenarioPedDensity == 1.0f);
 
 static_assert(CombatAttribute::kMinAttribute == 0);
 static_assert(CombatAttribute::kMaxAttribute == 162);
@@ -326,6 +353,7 @@ struct MockHostState {
     vise::NativeHandle partner_ped_handle{0x3333444455556666ULL, 0x777788889999AAAAULL};
     vise::NativeHandle perschar_handle{0x4444555566667777ULL, 0x88889999AAAABBBBULL};
     vise::NativeHandle obj_handle{0x5555666677778888ULL, 0x9999AAAABBBBCCCCULL};
+    vise::NativeHandle ped_group_handle{0x6666777788889999ULL, 0xAAAABBBBCCCCDDDDULL};
 
     std::vector<RecordedCall> calls;
 
@@ -401,6 +429,26 @@ struct MockHostState {
             break;
         case PED::IS_PED_SHOOTING:
             write_return_u64(call_ctx, 1u);
+            break;
+        case PED::GET_PED_GROUP_INDEX:
+            write_return_handle(call_ctx, self->ped_group_handle);
+            break;
+        case PED::ADD_RELATIONSHIP_GROUP:
+            if (call_ctx->arg_count == 2u && call_ctx->args[1] != 0u) {
+                *reinterpret_cast<uint32_t*>(static_cast<std::uintptr_t>(call_ctx->args[1])) =
+                    static_cast<uint32_t>(call_ctx->args[0]);
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PED::DELETE_PED:
+            if (call_ctx->arg_count == 1u && call_ctx->args[0] != 0u) {
+                const auto ptr_addr = static_cast<std::uintptr_t>(call_ctx->args[0]);
+                if ((ptr_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                auto* h = reinterpret_cast<vise::NativeHandle*>(ptr_addr);
+                *h = {}; // Simulates vmovups xmmword ptr [rsi], xmm0 zeroing 16 bytes
+            }
+            call_ctx->return_count = 0u;
             break;
         case ENTITY::DOES_ENTITY_EXIST:
             write_return_u64(call_ctx, 1u);
@@ -3138,6 +3186,259 @@ bool test_clock_weather_and_water_wrappers()
     return true;
 }
 
+bool test_population_and_ped_groups_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const NativeInvoker inv(&api);
+    const Population pop(&api);
+    const Ped ped(&api, mock.ped_handle);
+
+    // --- Population: persistent caps, per-frame traffic & ped density, Ghost Town, Chaos, Clear Area ---
+    CHECK(pop.set_vehicle_density_cap(3.0f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+    CHECK(mock.calls.back().hash == 0x5500241FDEFFE663ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(3.0f));
+
+    CHECK(Population::set_vehicle_density_cap(inv, 1.0f));
+    CHECK(mock.calls.back().args[0] == pack_f32(1.0f));
+
+    CHECK(pop.set_vehicle_density_this_frame(2.5f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls.back().hash == 0x03D84ECC9F9C8B14ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(2.5f));
+
+    CHECK(pop.set_random_vehicle_density_this_frame(1.75f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls.back().hash == 0x6F1E15F3E06E2BBBULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(1.75f));
+
+    CHECK(pop.set_parked_vehicle_density_this_frame(0.5f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls.back().hash == 0xC729E2B501205689ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(0.5f));
+
+    CHECK(pop.set_vehicle_density_on_roads_this_frame(3.0f));
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME);
+    CHECK(mock.calls.back().hash == 0x48E24B3273B0167DULL);
+    CHECK(mock.calls.back().args[0] == pack_f32(3.0f));
+
+    // PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME is unclamped (both 0.0f and 3.0f pass directly)
+    CHECK(pop.set_ped_density_this_frame(3.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls.back().hash == 0x20E10293D13ADD21ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(3.0f));
+
+    // PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME is vminss reduction-only -> clamped [0..1]
+    CHECK(pop.set_scenario_ped_density_this_frame(3.5f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls.back().hash == 0x5E3FC76785AA9EBCULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(1.0f));
+
+    CHECK(pop.set_scenario_ped_density_this_frame(-0.25f));
+    CHECK(mock.calls.back().args[0] == pack_f32(0.0f));
+
+    CHECK(pop.set_scenario_ped_density_this_frame(0.4f));
+    CHECK(mock.calls.back().args[0] == pack_f32(0.4f));
+
+    CHECK(pop.set_wandering_ped_density_this_frame(2.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls.back().args[0] == pack_f32(1.0f));
+
+    // Ghost Town Mode (0x traffic + 0x peds)
+    mock.clear();
+    CHECK(pop.apply_ghost_town_this_frame());
+    CHECK(mock.calls.size() == 5u);
+    CHECK(mock.calls[0].hash == vise::natives::VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls[0].args[0] == pack_f32(0.0f));
+    CHECK(mock.calls[1].hash == vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME);
+    CHECK(mock.calls[1].args[0] == pack_f32(0.0f));
+    CHECK(mock.calls[2].hash == vise::natives::PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls[2].args[0] == pack_f32(0.0f));
+    CHECK(mock.calls[3].hash == vise::natives::PED::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls[3].args[0] == pack_f32(0.0f));
+    CHECK(mock.calls[4].hash == vise::natives::PED::_SET_WANDERING_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls[4].args[0] == pack_f32(0.0f));
+
+    // Chaos Traffic (default 3.0x): MUST raise persistent cap via _SET_VEHICLE_DENSITY_MULTIPLIER_CAP!
+    mock.clear();
+    CHECK(pop.apply_chaos_traffic_this_frame());
+    CHECK(mock.calls.size() == 4u);
+    CHECK(mock.calls[0].hash == vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP);
+    CHECK(mock.calls[0].args[0] == pack_f32(3.0f));
+    CHECK(mock.calls[1].hash == vise::natives::VEHICLE::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls[1].args[0] == pack_f32(3.0f));
+    CHECK(mock.calls[2].hash == vise::natives::VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_ON_ROADS_THIS_FRAME);
+    CHECK(mock.calls[2].args[0] == pack_f32(3.0f));
+    CHECK(mock.calls[3].hash == vise::natives::PED::SET_PED_DENSITY_MULTIPLIER_THIS_FRAME);
+    CHECK(mock.calls[3].args[0] == pack_f32(3.0f));
+
+    CHECK(Population::apply_chaos_traffic_this_frame(inv, 4.5f));
+    CHECK(mock.calls[mock.calls.size() - 4u].args[0] == pack_f32(4.5f));
+
+    // One-shot population sweeps & fills
+    CHECK(pop.clear_ambient_vehicle_population());
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::_CLEAR_AMBIENT_VEHICLE_POPULATION);
+    CHECK(mock.calls.back().arg_count == 0u);
+    CHECK(pop.clear_all_ped_population(true, false, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_CLEAR_ALL_PED_POPULATION);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == 1u && mock.calls.back().args[1] == 0u && mock.calls.back().args[2] == 1u);
+    CHECK(pop.instantly_fill_vehicle_population());
+    CHECK(mock.calls.back().hash == vise::natives::VEHICLE::INSTANTLY_FILL_VEHICLE_POPULATION);
+    CHECK(pop.instantly_fill_ped_population());
+    CHECK(mock.calls.back().hash == vise::natives::PED::INSTANTLY_FILL_PED_POPULATION);
+
+    // Exact 4-cell MISC::CLEAR_AREA (0x15882A4EC477D569)
+    const vise::Vec3 area_pos{-1050.5f, -2400.25f, 14.0f};
+    const uint64_t area_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(area_pos.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(area_pos.y)) << 32u);
+    const uint64_t area_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(area_pos.z));
+    CHECK(pop.clear_area(area_pos, 100.0f, 0x0000000100000007ULL));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::CLEAR_AREA);
+    CHECK(mock.calls.back().hash == 0x15882A4EC477D569ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == area_xy);
+    CHECK(mock.calls.back().args[1] == area_z);
+    CHECK(mock.calls.back().args[2] == pack_f32(100.0f));
+    CHECK(mock.calls.back().args[3] == 0x0000000100000007ULL);
+
+    CHECK(Population::clear_area(inv, area_pos, 50.0f));
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    // --- Ped: PCF_NeverLeavesGroup, 16B PedGroup, 5-cell Leader, Member, u32 RelGroups, 16B Delete ---
+    CHECK(ped.set_never_leaves_group(true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 222u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    // PED::GET_PED_GROUP_INDEX (16B PedGroup scrGuid — NEVER PLAYER::GET_PLAYER_GROUP!)
+    const auto grp = ped.get_ped_group_index(mock.ped_handle);
+    CHECK(handles_equal(grp, mock.ped_group_handle));
+    CHECK(mock.calls.back().hash == vise::natives::PED::GET_PED_GROUP_INDEX);
+    CHECK(mock.calls.back().hash == 0x4B18598A0E9D1ECCULL);
+    CHECK(mock.calls.back().hash != vise::natives::PLAYER::GET_PLAYER_GROUP);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+
+    CHECK(handles_equal(Ped::get_ped_group_index(inv, mock.ped_handle), mock.ped_group_handle));
+
+    // Exact 5-cell PED::SET_PED_AS_GROUP_LEADER (+0x20 BOOL bForceReplaceLeader)
+    CHECK(ped.set_as_group_leader(mock.ped_handle, grp));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_AS_GROUP_LEADER);
+    CHECK(mock.calls.back().hash == 0xAB9A0431D587E69FULL);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == grp.lo);
+    CHECK(mock.calls.back().args[3] == grp.hi);
+    CHECK(mock.calls.back().args[4] == 1u); // force_replace defaults to true
+
+    CHECK(Ped::set_as_group_leader(inv, mock.ped_handle, grp, false));
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[4] == 0u);
+
+    // Exact 4-cell PED::SET_PED_AS_GROUP_MEMBER
+    CHECK(ped.set_as_group_member(mock.partner_ped_handle, grp));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_AS_GROUP_MEMBER);
+    CHECK(mock.calls.back().hash == 0x9A24CE4A60CB7F01ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == mock.partner_ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.partner_ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == grp.lo);
+    CHECK(mock.calls.back().args[3] == grp.hi);
+
+    // Exact 2-cell PED::ADD_RELATIONSHIP_GROUP (u32 JOAAT32 + u32* outHash)
+    uint32_t out_rel_hash = 0u;
+    const uint32_t custom_rel = joaat32("VISE_BODYGUARDS");
+    CHECK(ped.add_relationship_group(custom_rel, &out_rel_hash));
+    CHECK(out_rel_hash == custom_rel);
+    CHECK(mock.calls.back().hash == vise::natives::PED::ADD_RELATIONSHIP_GROUP);
+    CHECK(mock.calls.back().hash == 0xD6A6DBC9C781CF9AULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == custom_rel);
+    CHECK(mock.calls.back().args[1] == static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(&out_rel_hash)));
+
+    CHECK(ped.add_relationship_group("VISE_ALLY_SQUAD"));
+    CHECK(mock.calls.back().args[0] == joaat32("VISE_ALLY_SQUAD"));
+    CHECK(mock.calls.back().args[1] != 0u);
+
+    // Exact 3-cell PED::SET_RELATIONSHIP_BETWEEN_GROUPS (AcquaintanceType 0..5)
+    CHECK(ped.set_relationship_between_groups(AcquaintanceType::Respect, custom_rel, Ped::kRelPlayer));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_RELATIONSHIP_BETWEEN_GROUPS);
+    CHECK(mock.calls.back().hash == 0xC8A5C85240DA1476ULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == 1u); // Respect = 1 (NOT 0!)
+    CHECK(mock.calls.back().args[1] == custom_rel);
+    CHECK(mock.calls.back().args[2] == Ped::kRelPlayer);
+
+    CHECK(Ped::set_relationship_between_groups(inv, AcquaintanceType::None, Ped::kRelCop, Ped::kRelLaw));
+    CHECK(mock.calls.back().args[0] == 0u); // None = 0 resets relationship
+    CHECK(mock.calls.back().args[1] == Ped::kRelCop);
+    CHECK(mock.calls.back().args[2] == Ped::kRelLaw);
+
+    // 16-byte aligned PED::DELETE_PED zeroing (direct & with mission-entity ownership claim)
+    vise::NativeHandle to_delete = mock.partner_ped_handle;
+    CHECK(ped.delete_ped(to_delete));
+    CHECK(!to_delete.valid());
+    CHECK(to_delete.lo == 0u && to_delete.hi == 0u);
+    CHECK(mock.calls.back().hash == vise::natives::PED::DELETE_PED);
+    CHECK(mock.calls.back().hash == 0x066C9A3A33F10EBFULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK((mock.calls.back().args[0] % 16u) == 0u);
+
+    mock.clear();
+    vise::NativeHandle ambient_ped = mock.seat_ped_handle;
+    CHECK(Ped::delete_ped(inv, ambient_ped, true));
+    CHECK(!ambient_ped.valid());
+    CHECK(mock.calls.size() == 2u);
+    CHECK(mock.calls[0].hash == vise::natives::ENTITY::SET_ENTITY_AS_MISSION_ENTITY);
+    CHECK(mock.calls[0].arg_count == 4u);
+    CHECK(mock.calls[0].args[2] == 1u && mock.calls[0].args[3] == 1u);
+    CHECK(mock.calls[1].hash == vise::natives::PED::DELETE_PED);
+    CHECK((mock.calls[1].args[0] % 16u) == 0u);
+
+    // Safety guards: invalid inputs rejected with zero native calls
+    mock.clear();
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+    CHECK(!pop.set_vehicle_density_cap(-1.0f));
+    CHECK(!pop.set_vehicle_density_cap(nan_f));
+    CHECK(!pop.set_vehicle_density_this_frame(-0.1f));
+    CHECK(!pop.set_random_vehicle_density_this_frame(inf_f));
+    CHECK(!pop.set_parked_vehicle_density_this_frame(-2.0f));
+    CHECK(!pop.set_ped_density_this_frame(-0.5f));
+    CHECK(!pop.set_scenario_ped_density_this_frame(nan_f));
+    CHECK(!pop.apply_chaos_traffic_this_frame(-1.0f));
+    CHECK(!pop.apply_chaos_traffic_this_frame(nan_f));
+    CHECK(!pop.clear_area({nan_f, 0.0f, 0.0f}, 100.0f));
+    CHECK(!pop.clear_area(area_pos, 0.0f));
+    CHECK(!pop.clear_area(area_pos, -10.0f));
+    CHECK(!ped.get_ped_group_index({}).valid());
+    CHECK(!ped.set_as_group_leader({}, grp));
+    CHECK(!ped.set_as_group_leader(mock.ped_handle, {}));
+    CHECK(!ped.set_as_group_member({}, grp));
+    CHECK(!ped.set_as_group_member(mock.ped_handle, {}));
+    CHECK(!ped.add_relationship_group(0u));
+    CHECK(!ped.set_relationship_between_groups(AcquaintanceType::Hate, 0u, Ped::kRelPlayer));
+    CHECK(!ped.set_relationship_between_groups(AcquaintanceType::Hate, Ped::kRelNoRelationship, Ped::kRelPlayer));
+    CHECK(!ped.set_relationship_between_groups(static_cast<AcquaintanceType>(6), Ped::kRelCop, Ped::kRelPlayer));
+    vise::NativeHandle empty_ped{};
+    CHECK(!ped.delete_ped(empty_ped));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -3175,6 +3476,8 @@ int main()
     if (!test_inventory_wrapper())
         return 1;
     if (!test_clock_weather_and_water_wrappers())
+        return 1;
+    if (!test_population_and_ped_groups_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

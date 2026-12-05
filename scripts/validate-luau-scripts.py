@@ -59,6 +59,11 @@ GET_WATER_HEIGHT_HASH = "0XD77EC09603574DC0"
 GET_WATER_HEIGHT_NO_WAVES_HASH = "0X5D9D3FC0230C96F5"
 SET_PED_CONFIG_FLAG_HASH = "0X40BE3B9CE6EC01B3"
 GET_PED_CONFIG_FLAG_HASH = "0X376D4AEC811ACEE7"
+GET_PLAYER_GROUP_HASH = "0XCF9B81F4F8A39054"
+ADD_RELATIONSHIP_GROUP_HASH = "0XD6A6DBC9C781CF9A"
+SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME_HASH = "0XFA3FF61B2CBDA50C"
+CLEAR_AREA_HASH = "0X15882A4EC477D569"
+SET_PED_AS_GROUP_LEADER_HASH = "0XAB9A0431D587E69F"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
 
@@ -66,6 +71,33 @@ GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
 # with exact binary-verified 1.0.2.1 replacement hints.
 # Tuple: (canonical_legacy_name, legacy_hash_upper, replacement_hint).
 REMOVED_LEGACY_NATIVES: tuple[tuple[str, str, str], ...] = (
+    (
+        "PED::CREATE_PED",
+        "0XD49F9B0955C367DE",
+        "PED::_CREATE_PED_OUTFIT (0xC3A8018F37C83A00, 64-bit MM3-64 modelHash, heading in RADIANS, +0x30 pad=0) "
+        "or PED::_CREATE_PED_WITH_FLAGS (0x0565F19B487129C6, 32-bit archetypeHash)",
+    ),
+    (
+        "PED::CREATE_RANDOM_PED",
+        "0XB4AC7D0CF06BFE8F",
+        "PED::_CREATE_PED_POPULATION_SET (0x2871A7B6560A108E) "
+        "or PED::_CREATE_PED_OUTFIT (0xC3A8018F37C83A00)",
+    ),
+    (
+        "PED::CLONE_PED",
+        "0XEF29A16337FACADB",
+        "PED::_CLONE_PED_ASYNC (0x8028290CFD9E5C58) or PED::_CLONE_PED_ALT_ASYNC (0xF6BF758C39719D5A)",
+    ),
+    (
+        "PED::GET_PED_TYPE",
+        "0XFF059E1E4C01E63C",
+        "STREAMING::IS_MODEL_A_PED (0x292E82253C0F6216)",
+    ),
+    (
+        "PED::SET_PED_NEVER_LEAVES_GROUP",
+        "0X3DBFC55D5C9BB447",
+        "PED::SET_PED_CONFIG_FLAG(ped, 222 /* PCF_NeverLeavesGroup */, enabled)",
+    ),
     (
         "PED::SET_PED_RESET_FLAG",
         "0XC1E8A365BF3B29F2",
@@ -194,6 +226,8 @@ EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
     GET_WATER_HEIGHT_NO_WAVES_HASH: (3, "WATER::GET_WATER_HEIGHT_NO_WAVES", "v3,ptr->b"),
     SET_PED_CONFIG_FLAG_HASH: (4, "PED::SET_PED_CONFIG_FLAG", "h,i32,b->"),
     GET_PED_CONFIG_FLAG_HASH: (3, "PED::GET_PED_CONFIG_FLAG", "h,i32->b"),
+    CLEAR_AREA_HASH: (4, "MISC::CLEAR_AREA", "v3,f32,u64->"),
+    SET_PED_AS_GROUP_LEADER_HASH: (5, "PED::SET_PED_AS_GROUP_LEADER", "h,h,b->"),
 }
 
 # Verified 1.0.2.1 setters that gained a mandatory trailing BOOL cell.
@@ -204,6 +238,7 @@ TRAILING_BOOL_NATIVES: dict[str, tuple[str, str]] = {
     SET_CLOCK_TIME_HASH: ("CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->"),
     SET_CURR_WEATHER_STATE_HASH: ("MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->"),
     OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH: ("WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->"),
+    SET_PED_AS_GROUP_LEADER_HASH: ("PED::SET_PED_AS_GROUP_LEADER", "h,h,b->"),
 }
 
 RADIAN_NATIVES: dict[str, str] = {
@@ -927,6 +962,79 @@ def emit_patch_diagnostics(
                 )
             )
         return
+
+    # 3b4d2. TRAP: PLAYER::GET_PLAYER_GROUP returns an i32 interaction group, NOT a 16B CPedGroup!
+    if hash_key == GET_PLAYER_GROUP_HASH:
+        key = (line, "trap-native-get-player-group", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="trap-native-get-player-group",
+                    native="PLAYER::GET_PLAYER_GROUP",
+                    hash=norm_hash,
+                    message=(
+                        f"PLAYER::GET_PLAYER_GROUP ({norm_hash}) is a TRAP in GTA VI 1.0.2.1: "
+                        "it returns a 32-bit `i32` interaction-option group, NOT a 16-byte `CPedGroup` "
+                        "handle! Use PED::GET_PED_GROUP_INDEX (0x4B18598A0E9D1ECC, `h->h`) instead."
+                    ),
+                )
+            )
+        return
+
+    # 3b4d3. MISNAMED: VEHICLE::SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME writes persistent cap!
+    if hash_key == SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME_HASH:
+        key = (line, "misnamed-native-set-ambient-vehicle-range", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="misnamed-native-set-ambient-vehicle-range",
+                    native="VEHICLE::SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME",
+                    hash=norm_hash,
+                    message=(
+                        f"VEHICLE::SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME ({norm_hash}) is "
+                        "MISNAMED upstream in GTA VI 1.0.2.1: it writes the PERSISTENT random-vehicle "
+                        "density cap global (0x0A4A7D1C, NOT range and NOT per-frame)! Use "
+                        "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP (0x5500241FDEFFE663) to control "
+                        "both persistent vehicle density caps cleanly."
+                    ),
+                )
+            )
+        return
+
+    # 3b4d4. CRITICAL ABI BREAK: PED::ADD_RELATIONSHIP_GROUP takes u32 JOAAT32 hash, NOT string!
+    if luau_sig is not None and hash_key == ADD_RELATIONSHIP_GROUP_HASH:
+        luau_args = _parse_luau_sig_args(luau_sig)
+        if luau_args is not None and len(luau_args) >= 1 and luau_args[0] in ("s", "str", "string"):
+            key = (line, "rel-group-hash-string-abi", hash_key)
+            if key not in seen_warnings:
+                seen_warnings.add(key)
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="warning",
+                        rule="rel-group-hash-string-abi",
+                        native="PED::ADD_RELATIONSHIP_GROUP",
+                        hash=norm_hash,
+                        message=(
+                            f"PED::ADD_RELATIONSHIP_GROUP ({norm_hash}) takes a 32-bit `u32` JOAAT32 "
+                            "hash (`u32,ptr->b` via `vise.joaat(...)`) as arg0 in GTA VI 1.0.2.1 — "
+                            "NOT a string (`s`/`str`), which truncates the pointer to 32 bits! "
+                            f"Script signature `{luau_sig}` passes `{luau_args[0]}`."
+                        ),
+                    )
+                )
 
     # 3b4e. CRITICAL ABI BREAK: STREAMING::*ANIM_DICT*/*CLIP_SET* & anim task natives take u32 JOAAT32 hashes, NOT strings!
     if luau_sig is not None and hash_key in ANIM_JOAAT32_HASH_NATIVES:

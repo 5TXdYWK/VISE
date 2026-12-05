@@ -703,6 +703,117 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         for d in diags:
             self.assertIn("h,i32->b", d.message)
 
+    def test_removed_ped_spawning_and_group_natives_flagged_with_replacements(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::CREATE_PED", "i32,u64,v3,f32,b,b->h", 4, "0x0", 0, 0, 0, 0.0, false, false)
+            pcall(vise.native.call, "0xD49F9B0955C367DE", "i32,u64->", 4, "0x0")
+            pcall(vise.native.call, "PED::CREATE_RANDOM_PED", "v3->h", 0, 0, 0)
+            pcall(vise.native.call, "0xB4AC7D0CF06BFE8F", "v3->h", 0, 0, 0)
+            pcall(vise.native.call, "PED::CLONE_PED", "h,f32,b,b->h", ped, 0.0, false, false)
+            pcall(vise.native.call, "0xEF29A16337FACADB", "h->", ped)
+            pcall(vise.native.call, "PED::GET_PED_TYPE", "h->i32", ped)
+            pcall(vise.native.call, "0xFF059E1E4C01E63C", "h->i32", ped)
+            pcall(vise.native.call, "PED::SET_PED_NEVER_LEAVES_GROUP", "h,b->", ped, true)
+            pcall(vise.native.call, "0x3DBFC55D5C9BB447", "h,b->", ped, true)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual(len(diags), 10)
+        self.assertEqual([d.rule for d in diags], ["removed-legacy-native"] * 10)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        by_native: dict[str, list[str]] = {}
+        for d in diags:
+            assert d.native is not None
+            by_native.setdefault(d.native, []).append(d.message)
+
+        self.assertTrue(all("_CREATE_PED_OUTFIT" in m for m in by_native["PED::CREATE_PED"]))
+        self.assertTrue(all("_CREATE_PED_POPULATION_SET" in m for m in by_native["PED::CREATE_RANDOM_PED"]))
+        self.assertTrue(all("_CLONE_PED_ASYNC" in m for m in by_native["PED::CLONE_PED"]))
+        self.assertTrue(all("STREAMING::IS_MODEL_A_PED" in m for m in by_native["PED::GET_PED_TYPE"]))
+        self.assertTrue(all("222" in m and "PCF_NeverLeavesGroup" in m for m in by_native["PED::SET_PED_NEVER_LEAVES_GROUP"]))
+
+    def test_get_player_group_trap_flagged_and_ped_group_index_allowed(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PLAYER::GET_PLAYER_GROUP", "i32->i32", 0)
+            pcall(vise.native.call, "0xCF9B81F4F8A39054", "i32->i32", 0)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["trap-native-get-player-group"] * 2)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("PED::GET_PED_GROUP_INDEX", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            local _ok, grp = pcall(vise.native.call, "PED::GET_PED_GROUP_INDEX", "h->h", ped)
+            pcall(vise.native.call, "PED::SET_PED_AS_GROUP_LEADER", "h,h,b->", ped, grp, true)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_add_relationship_group_rejects_string_and_allows_u32_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::ADD_RELATIONSHIP_GROUP", "s,ptr->b", "BODYGUARDS", out_ptr)
+            pcall(vise.native.call, "0xD6A6DBC9C781CF9A", "str,ptr->b", "BODYGUARDS", out_ptr)
+            pcall(vise.native.call, "PED::ADD_RELATIONSHIP_GROUP", "string,u64->b", "BODYGUARDS", "0x0")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["rel-group-hash-string-abi"] * 3)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("JOAAT32", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            local h = vise.joaat("BODYGUARDS")
+            pcall(vise.native.call, "PED::ADD_RELATIONSHIP_GROUP", "u32,ptr->b", h, out_ptr)
+            pcall(vise.native.call, "0xD6A6DBC9C781CF9A", "u32,u64->b", h, "0x0")
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_set_ambient_vehicle_range_multiplier_misnamed_cap_and_clear_area_abi(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::SET_AMBIENT_VEHICLE_RANGE_MULTIPLIER_THIS_FRAME", "f32->", 3.0)
+            pcall(vise.native.call, "0xFA3FF61B2CBDA50C", "f32->", 3.0)
+            pcall(vise.native.call, "MISC::CLEAR_AREA", "v3,f32,b,b,b,b->", 0, 0, 0, 100.0, true, false, false, false)
+            pcall(vise.native.call, "PED::SET_PED_AS_GROUP_LEADER", "h,h->", ped, grp)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual(
+            [d.rule for d in diags],
+            [
+                "misnamed-native-set-ambient-vehicle-range",
+                "misnamed-native-set-ambient-vehicle-range",
+                "abi-cell-count-mismatch",
+                "abi-cell-count-mismatch",
+            ],
+        )
+        self.assertIn("_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", diags[0].message)
+        self.assertIn("0x0A4A7D1C", diags[1].message)
+        self.assertIn("v3,f32,u64->", diags[2].message)
+        self.assertIn("h,h,b->", diags[3].message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", "f32->", 3.0)
+            pcall(vise.native.call, "MISC::CLEAR_AREA", "v3,f32,u64->", 0.0, 0.0, 0.0, 100.0, "0x0000000000000000")
+            pcall(vise.native.call, "PED::SET_PED_AS_GROUP_LEADER", "h,h,b->", ped, grp, true)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
