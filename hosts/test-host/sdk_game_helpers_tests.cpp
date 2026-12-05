@@ -171,6 +171,30 @@ static_assert(Vehicle::kScriptTyreCount == 8);
 static_assert(Vehicle::kMinTopSpeedModPct == -99.0f);
 static_assert(Vehicle::kMaxTopSpeedModPct == 100.0f);
 
+// --- Wave 5 compile-time Inventory, Weapons & Combat constants ---
+
+static_assert(Weapon::kDefaultLongarmCarryLimit == 2u);
+static_assert(Weapon::kDefaultShortarmCarryLimit == 2u);
+static_assert(Weapon::kDefaultClass1CarryLimit == 1u);
+static_assert(Weapon::kMinLongarmCarryLimit == 1u);
+static_assert(Weapon::kMaxLongarmCarryLimit == 50u);
+static_assert(Weapon::kMinDamageType == 0);
+static_assert(Weapon::kMaxDamageType == 18);
+static_assert(Weapon::kDamageTypeCount == 19);
+
+static_assert(Inventory::kCurrencyCash == 0x7C407083u);
+static_assert(Inventory::kCurrencyCash == joaat32("CURRENCY_CASH"));
+static_assert(Inventory::kPathsetWallet == 0x96F2DE61u);
+static_assert(Inventory::kPathsetWallet == joaat32("PATHSET_PLAYER_CURRENCY"));
+static_assert(Inventory::kPathsetBank == 0x545AA73Au);
+static_assert(Inventory::kPathsetBank == joaat32("PATHSET_PLAYER_CURRENCY_BANK"));
+static_assert(Inventory::kPathsetStash == 0xA1768710u);
+static_assert(Inventory::kPathsetStash == joaat32("PATHSET_PLAYER_CURRENCY_STASH"));
+static_assert(Inventory::kSlotNone == 0xA1212100u);
+static_assert(Inventory::kSlotNone == joaat32("SLOTID_NONE"));
+static_assert(Inventory::kSlotTool == 0xC4DE1C03u);
+static_assert(Inventory::kSlotTool == joaat32("SLOTID_TOOL"));
+
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -393,8 +417,32 @@ struct MockHostState {
             write_return_u64(call_ctx, self->weapon_out_ok ? 1u : 0u);
             break;
         case WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON:
+        case WEAPON::_GET_PED_UNLIMITED_AMMO_ALL_WEAPONS:
+        case WEAPON::_GET_PED_UNLIMITED_AMMO_CLIP:
+        case INVENTORY::_SET_LONGARM_CARRY_LIMIT:
+        case INVENTORY::_RESET_LONGARM_CARRY_LIMIT:
             write_return_u64(call_ctx, 1u);
             break;
+        case INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED:
+            write_return_u64(call_ctx, 0xC0000003u); // Jason protagonist inventory ID
+            break;
+        case INVENTORY::_INVENTORY_GET_CHARACTER_INVENTORY_ID:
+            write_return_u64(call_ctx, 0xC0000002u); // Lucia protagonist inventory ID
+            break;
+        case INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET: {
+            const uint32_t pathset =
+                call_ctx->arg_count >= 3u ? static_cast<uint32_t>(call_ctx->args[2]) : 0u;
+            if (pathset == Inventory::kPathsetWallet) {
+                write_return_u64(call_ctx, 25000ULL);
+            } else if (pathset == Inventory::kPathsetBank) {
+                write_return_u64(call_ctx, 5000000000ULL); // > 32-bit int64_t balance
+            } else if (pathset == Inventory::kPathsetStash) {
+                write_return_u64(call_ctx, 750000ULL);
+            } else {
+                write_return_u64(call_ctx, 42ULL);
+            }
+            break;
+        }
         case CAMERA::GET_GAMEPLAY_CAM_COORD:
             write_return_vec3(call_ctx, {100.0f, 200.0f, 30.0f});
             break;
@@ -993,6 +1041,39 @@ bool test_player_wrapper()
     CHECK(mock.calls.back().hash == vise::natives::PED::_RESTORE_PED_STAMINA);
     CHECK(mock.calls.back().arg_count == 3u);
 
+    // Wave 5 persistent Player cheat flags (CPlayerInfo+0x10A bits 0 & 1)
+    CHECK(player.set_explosive_ammo_cheat(true));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT);
+    CHECK(mock.calls.back().hash == 0xFC2FB742A0E6A6F3ULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 0u);
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    CHECK(Player::set_explosive_ammo_cheat(NativeInvoker(&api), 2u, false));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 2u);
+    CHECK(mock.calls.back().args[1] == 0u);
+
+    CHECK(player.set_fire_ammo_cheat(true));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG);
+    CHECK(mock.calls.back().hash == 0x080FFE81EDA3499EULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 0u);
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    CHECK(Player::set_fire_ammo_cheat(NativeInvoker(&api), 1u, false));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 1u);
+    CHECK(mock.calls.back().args[1] == 0u);
+
+    // Out-of-range player index rejected cleanly for u8 playerIdx cheat natives
+    mock.clear();
+    CHECK(!Player(&api, -1).set_explosive_ammo_cheat(true));
+    CHECK(!Player(&api, 256).set_fire_ammo_cheat(true));
+    CHECK(mock.calls.empty());
+
     CHECK(player.is_shooting());
     CHECK(mock.calls.back().hash == vise::natives::PED::IS_PED_SHOOTING);
     CHECK(mock.calls.back().arg_count == 2u);
@@ -1547,10 +1628,119 @@ bool test_weapon_wrapper()
     CHECK(mock.calls.back().hash == vise::natives::WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON);
     CHECK(mock.calls.back().arg_count == 2u);
 
+    CHECK(wpn.set_infinite_ammo_all(mock.ped_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::WEAPON::_SET_PED_INFINITE_AMMO_ALL);
+    CHECK(mock.calls.back().hash == 0xB97496400434A90CULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(Weapon::set_infinite_ammo_all(NativeInvoker(&api), mock.ped_handle, false));
+    CHECK(mock.calls.back().hash == vise::natives::WEAPON::_SET_PED_INFINITE_AMMO_ALL);
+    CHECK(mock.calls.back().args[2] == 0u);
+
+    CHECK(wpn.is_infinite_ammo_all(mock.ped_handle));
+    CHECK(mock.calls.back().hash == vise::natives::WEAPON::_GET_PED_UNLIMITED_AMMO_ALL_WEAPONS);
+    CHECK(mock.calls.back().arg_count == 2u);
+
     CHECK(wpn.set_infinite_ammo_clip(mock.ped_handle, true));
     CHECK(mock.calls.back().hash == vise::natives::WEAPON::_SET_PED_INFINITE_AMMO_CLIP);
+    CHECK(mock.calls.back().hash == 0x494358BE0455E1F9ULL);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
     CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(Weapon::set_infinite_ammo_clip(NativeInvoker(&api), mock.ped_handle, false));
+    CHECK(mock.calls.back().hash == vise::natives::WEAPON::_SET_PED_INFINITE_AMMO_CLIP);
+    CHECK(mock.calls.back().args[2] == 0u);
+
+    CHECK(wpn.is_infinite_ammo_clip(mock.ped_handle));
+    CHECK(mock.calls.back().hash == vise::natives::WEAPON::_GET_PED_UNLIMITED_AMMO_CLIP);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    // Longarm carry limit (clamped [1..50]; protagonist IDs like 0xC0000003 have bit 31 set)
+    const auto jason_inv_id = static_cast<int32_t>(0xC0000003u);
+    CHECK(wpn.set_longarm_carry_limit(jason_inv_id, 12));
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_SET_LONGARM_CARRY_LIMIT);
+    CHECK(mock.calls.back().hash == 0x8534B36C6846E0EFULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(static_cast<uint32_t>(mock.calls.back().args[0]) == 0xC0000003u);
+    CHECK(mock.calls.back().args[1] == 12u);
+
+    // Clamp low (< 1 -> 1) and high (> 50 -> 50)
+    CHECK(wpn.set_longarm_carry_limit(jason_inv_id, 0));
+    CHECK(mock.calls.back().args[1] == 1u);
+    CHECK(wpn.set_longarm_carry_limit(jason_inv_id, -10));
+    CHECK(mock.calls.back().args[1] == 1u);
+    CHECK(wpn.set_longarm_carry_limit(jason_inv_id, 68));
+    CHECK(mock.calls.back().args[1] == 50u);
+    CHECK(Weapon::set_longarm_carry_limit(NativeInvoker(&api), jason_inv_id, 999));
+    CHECK(mock.calls.back().args[1] == 50u);
+
+    // Ped overload resolves _INVENTORY_GET_INVENTORY_ID_FROM_PED then sets limit
+    mock.clear();
+    CHECK(wpn.set_longarm_carry_limit(mock.ped_handle, 8));
+    CHECK(mock.calls.size() == 2u);
+    CHECK(mock.calls[0].hash == vise::natives::INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED);
+    CHECK(mock.calls[0].arg_count == 2u);
+    CHECK(mock.calls[1].hash == vise::natives::INVENTORY::_SET_LONGARM_CARRY_LIMIT);
+    CHECK(mock.calls[1].arg_count == 2u);
+    CHECK(static_cast<uint32_t>(mock.calls[1].args[0]) == 0xC0000003u);
+    CHECK(mock.calls[1].args[1] == 8u);
+
+    CHECK(wpn.reset_longarm_carry_limit(jason_inv_id));
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_RESET_LONGARM_CARRY_LIMIT);
+    CHECK(mock.calls.back().hash == 0xE099B0504524EC04ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(static_cast<uint32_t>(mock.calls.back().args[0]) == 0xC0000003u);
+
+    // Outgoing damage multiplier: loops 0..18 via PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE
+    // and NEVER touches incoming-only PED::_SET_TOTAL_PED_DAMAGE_MODIFIER!
+    mock.clear();
+    CHECK(wpn.set_outgoing_damage_multiplier(mock.ped_handle, 100.0f));
+    CHECK(mock.calls.size() == 19u);
+    for (std::size_t dt = 0u; dt < 19u; ++dt) {
+        CHECK(mock.calls[dt].hash == vise::natives::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE);
+        CHECK(mock.calls[dt].hash == 0x382010F8E2E729CBULL);
+        CHECK(mock.calls[dt].hash != vise::natives::PED::_SET_TOTAL_PED_DAMAGE_MODIFIER);
+        CHECK(mock.calls[dt].arg_count == 4u);
+        CHECK(mock.calls[dt].args[0] == mock.ped_handle.lo);
+        CHECK(mock.calls[dt].args[1] == mock.ped_handle.hi);
+        CHECK(mock.calls[dt].args[2] == static_cast<uint64_t>(dt));
+        CHECK(mock.calls[dt].args[3] == pack_f32(100.0f));
+    }
+
+    // Negative multiplier clamps safely to 0.0f; single-type setter works for 0..18
+    mock.clear();
+    CHECK(Weapon::set_outgoing_damage_multiplier(NativeInvoker(&api), mock.ped_handle, -5.0f));
+    CHECK(mock.calls.size() == 19u);
+    CHECK(mock.calls[0].args[3] == pack_f32(0.0f));
+
+    CHECK(wpn.set_outgoing_damage_multiplier_for_type(mock.ped_handle, 2, 25.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 2u);
+    CHECK(mock.calls.back().args[3] == pack_f32(25.0f));
+
+    // Safety guards: invalid ped, invalid inventory ID (0 / -1), out-of-range damageType, NaN/Inf
+    mock.clear();
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    const float kInf = std::numeric_limits<float>::infinity();
+    CHECK(!wpn.set_infinite_ammo_all({}, true));
+    CHECK(!wpn.set_infinite_ammo_clip({}, true));
+    CHECK(!wpn.set_longarm_carry_limit(0, 10));
+    CHECK(!wpn.set_longarm_carry_limit(-1, 10));
+    CHECK(!wpn.set_longarm_carry_limit(vise::NativeHandle{}, 10));
+    CHECK(!wpn.reset_longarm_carry_limit(0));
+    CHECK(!wpn.reset_longarm_carry_limit(-1));
+    CHECK(!wpn.set_outgoing_damage_multiplier({}, 10.0f));
+    CHECK(!wpn.set_outgoing_damage_multiplier(mock.ped_handle, kNan));
+    CHECK(!wpn.set_outgoing_damage_multiplier(mock.ped_handle, kInf));
+    CHECK(!wpn.set_outgoing_damage_multiplier_for_type(mock.ped_handle, -1, 2.0f));
+    CHECK(!wpn.set_outgoing_damage_multiplier_for_type(mock.ped_handle, 19, 2.0f));
+    CHECK(mock.calls.empty());
     return true;
 }
 
@@ -2411,6 +2601,73 @@ bool test_map_and_streaming_wrappers()
     return true;
 }
 
+bool test_inventory_wrapper()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Inventory inv(&api);
+
+    // Resolve protagonist inventory ID from ped (0xC0000003) and by char index (0xC0000002)
+    const int32_t jason_id = inv.get_inventory_id_from_ped(mock.ped_handle);
+    CHECK(static_cast<uint32_t>(jason_id) == 0xC0000003u);
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED);
+    CHECK(mock.calls.back().hash == 0x5C09919CEC2DCB5DULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+
+    const int32_t lucia_id = inv.get_character_inventory_id(0);
+    CHECK(static_cast<uint32_t>(lucia_id) == 0xC0000002u);
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_INVENTORY_GET_CHARACTER_INVENTORY_ID);
+    CHECK(mock.calls.back().hash == 0x1D700EA3D8997483ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
+
+    // Exact 3-cell layout & 64-bit int64_t return for _INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET
+    CHECK(inv.get_wallet_cash(jason_id) == 25000LL);
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET);
+    CHECK(mock.calls.back().hash == 0xF130826A5222E183ULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(static_cast<uint32_t>(mock.calls.back().args[0]) == 0xC0000003u);
+    CHECK(mock.calls.back().args[1] == Inventory::kCurrencyCash);
+    CHECK(mock.calls.back().args[2] == Inventory::kPathsetWallet);
+
+    // Full 64-bit balance (> UINT32_MAX) for bank pathset
+    CHECK(inv.get_bank_cash(jason_id) == 5000000000LL);
+    CHECK(mock.calls.back().args[1] == Inventory::kCurrencyCash);
+    CHECK(mock.calls.back().args[2] == Inventory::kPathsetBank);
+
+    CHECK(inv.get_stash_cash(lucia_id) == 750000LL);
+    CHECK(static_cast<uint32_t>(mock.calls.back().args[0]) == 0xC0000002u);
+    CHECK(mock.calls.back().args[1] == Inventory::kCurrencyCash);
+    CHECK(mock.calls.back().args[2] == Inventory::kPathsetStash);
+
+    // Static overload with custom pathset
+    CHECK(Inventory::get_item_quantity_in_pathset(NativeInvoker(&api), jason_id,
+                                                  Inventory::kCurrencyCash, 0x3CC9BCDCu) == 42LL);
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 0x3CC9BCDCu);
+
+    // Delegated carry limit helpers on Inventory
+    CHECK(inv.set_longarm_carry_limit(jason_id, 100));
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_SET_LONGARM_CARRY_LIMIT);
+    CHECK(mock.calls.back().args[1] == 50u);
+
+    CHECK(inv.reset_longarm_carry_limit(jason_id));
+    CHECK(mock.calls.back().hash == vise::natives::INVENTORY::_RESET_LONGARM_CARRY_LIMIT);
+
+    // Safety guards: invalid ped / invalid inv_id (0 or -1) / zero item or pathset hash
+    mock.clear();
+    CHECK(inv.get_inventory_id_from_ped({}) == -1);
+    CHECK(inv.get_item_quantity_in_pathset(0, Inventory::kCurrencyCash, Inventory::kPathsetWallet) == 0LL);
+    CHECK(inv.get_item_quantity_in_pathset(-1, Inventory::kCurrencyCash, Inventory::kPathsetWallet) == 0LL);
+    CHECK(inv.get_item_quantity_in_pathset(jason_id, 0u, Inventory::kPathsetWallet) == 0LL);
+    CHECK(inv.get_item_quantity_in_pathset(jason_id, Inventory::kCurrencyCash, 0u) == 0LL);
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -2444,6 +2701,8 @@ int main()
     if (!test_graphics_wrapper())
         return 1;
     if (!test_map_and_streaming_wrappers())
+        return 1;
+    if (!test_inventory_wrapper())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

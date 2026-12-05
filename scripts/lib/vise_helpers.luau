@@ -1009,6 +1009,157 @@ function ViseHelpers.set_vehicle_doors_locked_for_ped(veh: string, ped: string, 
     return ok
 end
 
+-- ============================================================================
+-- Binary-Verified GTA VI 1.0.2.1 Combat, Weapon Ammo, Carry Limits & Currency
+-- ============================================================================
+
+-- Binary-verified 32-bit JOAAT32 currency item & pathset bucket hashes (MONEY:: removed in 1.0.2.1).
+ViseHelpers.CURRENCY_HASHES = {
+    CURRENCY_CASH = 0x7C407083,
+    PATHSET_PLAYER_CURRENCY = 0x96F2DE61,       -- Wallet / on-hand cash
+    PATHSET_PLAYER_CURRENCY_BANK = 0x545AA73A,  -- Bank account cash
+    PATHSET_PLAYER_CURRENCY_STASH = 0xA1768710, -- Safehouse / stash cash
+}
+
+-- Binary-verified 1.0.2.1 CWeaponInventory (+0x234..+0x250) default carry caps & engine clamp.
+ViseHelpers.WEAPON_CARRY_LIMITS = {
+    DEFAULT_LONGARMS = 2,  -- carry class 3
+    DEFAULT_SHORTARMS = 2, -- carry class 2
+    DEFAULT_CLASS1 = 1,    -- carry class 1
+    MIN_LONGARMS = 1,
+    MAX_LONGARMS = 50,     -- hard clamp 0x32 at CWeaponInventory+0x24C
+}
+
+-- Toggles infinite reserve ammo for all weapons (WEAPON::_SET_PED_INFINITE_AMMO_ALL).
+function ViseHelpers.set_infinite_ammo_all(ped: string, enabled: boolean): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local ok = pcall(vise.native.call, "WEAPON::_SET_PED_INFINITE_AMMO_ALL", "h,b->", ped, enabled)
+    return ok
+end
+
+-- Toggles infinite ammo clip / true no-reload (WEAPON::_SET_PED_INFINITE_AMMO_CLIP).
+function ViseHelpers.set_infinite_ammo_clip(ped: string, enabled: boolean): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local ok = pcall(vise.native.call, "WEAPON::_SET_PED_INFINITE_AMMO_CLIP", "h,b->", ped, enabled)
+    return ok
+end
+
+-- Resolves a ped handle to its CInventory inventory_id (e.g. 0xC0000002 / 0xC0000003), or nil.
+function ViseHelpers.get_inventory_id_from_ped(ped: string): number?
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return nil
+    end
+    local ok, inv_id = pcall(vise.native.call, "INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", ped)
+    if not ok or inv_id == nil or inv_id == 0 or inv_id == -1 then
+        return nil
+    end
+    return inv_id
+end
+
+-- Sets the active longarm carry limit (clamped to [1..50]; default 2 longarms / 2 shortarms / 1 class-1).
+function ViseHelpers.set_longarm_carry_limit(inv_id: number, limit: number): boolean
+    if not vise.native.available() or inv_id == 0 or inv_id == -1 then
+        return false
+    end
+    local clamped = math.floor(ViseHelpers.clamp(limit, 1, 50))
+    local ok, applied = pcall(
+        vise.native.call,
+        "INVENTORY::_SET_LONGARM_CARRY_LIMIT",
+        "i32,u32->b",
+        inv_id,
+        clamped
+    )
+    return ok and applied == true
+end
+
+-- Resets the active longarm carry limit back to the default (2) via INVENTORY::_RESET_LONGARM_CARRY_LIMIT.
+function ViseHelpers.reset_longarm_carry_limit(inv_id: number): boolean
+    if not vise.native.available() or inv_id == 0 or inv_id == -1 then
+        return false
+    end
+    local ok, reset_ok = pcall(vise.native.call, "INVENTORY::_RESET_LONGARM_CARRY_LIMIT", "i32->b", inv_id)
+    return ok and reset_ok == true
+end
+
+-- Scales ALL outgoing damage dealt by `ped` across damage types 0..18 via
+-- PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE (use 100.0 for true One-Hit Kill).
+-- Never use PED::_SET_TOTAL_PED_DAMAGE_MODIFIER for outgoing damage: it scales INCOMING damage!
+function ViseHelpers.set_outgoing_damage_multiplier(ped: string, multiplier: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local mult = math.max(0.0, multiplier)
+    local all_ok = true
+    for dmg_type = 0, 18 do
+        local ok = pcall(
+            vise.native.call,
+            "PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE",
+            "h,i32,f32->",
+            ped,
+            dmg_type,
+            mult
+        )
+        if not ok then
+            all_ok = false
+        end
+    end
+    return all_ok
+end
+
+-- Persistently toggles Explosive Ammo cheat (Bit 0 in CPlayerInfo+0x10A; replaces removed MISC::SET_EXPLOSIVE_AMMO_THIS_FRAME).
+function ViseHelpers.set_explosive_ammo_cheat(enabled: boolean, player_idx: number?): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local idx = math.floor(ViseHelpers.clamp(player_idx or 0, 0, 255))
+    local ok = pcall(vise.native.call, "PLAYER::_SET_EXPLOSIVE_AMMO_CHEAT", "u32,b->", idx, enabled)
+    return ok
+end
+
+-- Persistently toggles Fire Ammo cheat (Bit 1 in CPlayerInfo+0x10A via _SET_FORCE_PLAYER_CHEAT_FLAG;
+-- replaces removed MISC::SET_FIRE_AMMO_THIS_FRAME).
+function ViseHelpers.set_fire_ammo_cheat(enabled: boolean, player_idx: number?): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local idx = math.floor(ViseHelpers.clamp(player_idx or 0, 0, 255))
+    local ok = pcall(vise.native.call, "PLAYER::_SET_FORCE_PLAYER_CHEAT_FLAG", "u32,b->", idx, enabled)
+    return ok
+end
+
+-- Queries an inventory item's 64-bit quantity inside a PATHSET_* bucket -> (ok, quantity).
+function ViseHelpers.get_item_quantity_in_pathset(
+    inv_id: number,
+    item_hash: number,
+    pathset_hash: number
+): (boolean, number)
+    if not vise.native.available() or inv_id == 0 or inv_id == -1 or item_hash == 0 or pathset_hash == 0 then
+        return false, 0
+    end
+    local ok, qty = pcall(
+        vise.native.call,
+        "INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET",
+        "i32,u32,u32->i64",
+        inv_id,
+        item_hash,
+        pathset_hash
+    )
+    if not ok then
+        return false, 0
+    end
+    return true, qty
+end
+
+-- Reads player cash balance for a currency pathset (defaults to wallet PATHSET_PLAYER_CURRENCY) -> (ok, amount).
+function ViseHelpers.get_currency_balance(inv_id: number, pathset_hash: number?): (boolean, number)
+    local bucket = pathset_hash or ViseHelpers.CURRENCY_HASHES.PATHSET_PLAYER_CURRENCY
+    return ViseHelpers.get_item_quantity_in_pathset(inv_id, ViseHelpers.CURRENCY_HASHES.CURRENCY_CASH, bucket)
+end
+
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.
 if vise and vise.log then
     if not vise.native.available() then
