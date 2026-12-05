@@ -41,6 +41,7 @@ add_library(vise_menu_asi SHARED
     src/plugin_entry.cpp
     src/menu_ui.cpp
     src/overlay_d3d11.cpp
+    src/scarlett_runtime.cpp
     src/trainer.cpp
 )
 

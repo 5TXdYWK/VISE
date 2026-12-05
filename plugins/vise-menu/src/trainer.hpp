@@ -2,6 +2,7 @@
 
 #include "menu_ui.hpp"
 #include "natives.hpp"
+#include "scarlett_runtime.hpp"
 
 #include <vise.hpp>
 
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -79,13 +81,13 @@ private:
         bool super_jump = false;
         float fast_run_mult = 1.0f;
         bool infinite_stamina = false;
+        bool infinite_breath = false;
         bool noclip = false;
         float noclip_speed = 35.0f;
     };
 
     struct WantedState {
         bool never_wanted = false;
-        bool police_ignore = false;
         bool crimes_no_stars = false;
         int wanted_level = 0;
         int max_wanted_level = 5;
@@ -93,16 +95,24 @@ private:
 
     struct VehicleState {
         bool spawn_inside = true;
+        bool unlock_on_spawn = true;
         bool delete_previous_spawn = true;
         bool spawn_godmode = false;
 
         bool god_mode = false;
+        bool auto_repair = false;
         bool bulletproof_tyres = false;
+        bool seatbelt = false;
         bool auto_clean = false;
         bool auto_flip = false;
         bool no_gravity = false;
         bool horn_boost = false;
         bool infinite_nitrous = false;
+        bool handbrake = false;
+        bool burnout = false;
+        bool hazards = false;
+        bool interior_light = false;
+        int lights_mode = 0; // 0=Auto, 1=Off, 2=On, 3=High Beams
         float boost_speed = 70.0f;
         float top_speed_mult = 1.0f;
         bool engine_on = true;
@@ -112,7 +122,6 @@ private:
 
     struct WeaponState {
         bool infinite_ammo = false;
-        bool no_reload = false;
         bool explosive_ammo = false;
         bool teleport_gun = false;
         bool explosion_gun = false;
@@ -129,11 +138,11 @@ private:
     };
 
     struct WorldState {
-        bool freeze_weather = false;
         float rain_intensity = 0.0f;
         float wind_speed = 0.0f;
         bool freeze_time = false;
         float time_scale = 1.0f;
+        float clock_speed_mult = 1.0f;
         bool blackout = false;
         int beaufort_scale = -1; // -1 = Auto, 0..12 = Glass Calm .. Hurricane
         float water_height_offset = 0.0f;
@@ -174,21 +183,11 @@ private:
         bool game_paused = false;
     };
 
-    struct BodyguardState {
-        bool invincible = false;
-        int active_count = 0;
-    };
-
     enum class SpawnPhase {
         Idle,
         WaitingModel,
-        FindingVehicle,
-    };
-
-    enum class CompanionSpawnPhase {
-        Idle,
-        WaitingModel,
-        FindingPed,
+        WaitingPoolResult,
+        PostProcessing,
     };
 
     struct AsyncVehicleSpawn {
@@ -198,46 +197,54 @@ private:
         uint64_t model_hash = 0;
         vise::Vec3 spawn_pos{};
         float spawn_heading = 0.0f;
-        vise::NativeHandle prev_ped_veh{};
+        vise::NativeHandle owner_ped{};
+        scarlett::VehiclePoolSnapshot pool_before{};
+        vise::NativeHandle result_vehicle{};
+        uint32_t request_id = 0xFFFFFFFFu;
         double elapsed_sec = 0.0;
+        double poll_timer_sec = 0.0;
+        double post_elapsed_sec = 0.0;
+        bool seating_sent = false;
     };
 
-    struct AsyncPedModelSwap {
+    struct AsyncWeaponAcquire {
         bool active = false;
-        std::string model_name;
+        vise::NativeHandle owner_ped{};
+        uint32_t weapon_key = 0u;
         std::string display_name;
-        uint64_t model_hash = 0;
+        bool already_owned = false;
         double elapsed_sec = 0.0;
     };
 
-    struct AsyncCompanionSpawn {
-        CompanionSpawnPhase phase = CompanionSpawnPhase::Idle;
-        std::string model_name;
-        std::string display_name;
-        uint64_t model_hash = 0;
-        bool is_wildlife = false;
-        vise::Vec3 spawn_pos{};
-        float spawn_heading = 0.0f;
-        double elapsed_sec = 0.0;
-    };
-
-    struct CompanionEntry {
-        vise::NativeHandle ped{};
-        uint64_t model_hash = 0;
-        bool is_wildlife = false;
-        std::string display_name;
-    };
-
-    struct AsyncWaypointTeleport {
+    struct AsyncTeleport {
         bool active = false;
         float target_x = 0.0f;
         float target_y = 0.0f;
         float fallback_z = 200.0f;
-        int sweep_index = 0;
-        int settle_ticks = 0;
+        float target_heading = 0.0f;
+        bool need_ground = true;
+        bool moved = false;
+        int ready_samples = 0;
+        double elapsed_sec = 0.0;
+        double settle_sec = 0.0;
+        vise::NativeHandle owner_ped{};
         vise::NativeHandle target_entity{};
-        bool was_noclip = false;
         std::string label = "waypoint";
+    };
+
+    struct OriginalWeatherState {
+        uint32_t prev_hash = 0u;
+        uint32_t next_hash = 0u;
+        float blend = 0.0f;
+        uint8_t frozen = 0u;
+    };
+
+    struct NitrousRuntime {
+        vise::NativeHandle vehicle{};
+        uint32_t original_part = 0u;
+        bool installing = false;
+        bool active = false;
+        double elapsed_sec = 0.0;
     };
 
     // Internal helpers (thread-safe enqueue + logging/toast).
@@ -257,24 +264,18 @@ private:
     void apply_camera_tick(vise::NativeHandle ped, double dt);
     void stop_freecam_unconditionally(vise::NativeHandle ped);
     void apply_population_tick();
+    void apply_world_tick(double dt);
     void apply_wanted_tick(vise::NativeHandle ped);
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
     void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
-    void advance_ped_model_swap(double dt);
-    void advance_companion_spawn(vise::NativeHandle ped, double dt);
-    void apply_companions_tick(vise::NativeHandle ped, double dt);
-    void prune_companions();
-    void delete_all_companions(bool notify_user);
-    void teleport_companions_to_player(vise::NativeHandle ped);
-    void regroup_companions(vise::NativeHandle ped);
-    void advance_waypoint_teleport(vise::NativeHandle ped);
+    void advance_weapon_acquire(vise::NativeHandle ped, double dt);
+    void advance_teleport(vise::NativeHandle ped, double dt);
     void update_hud_snapshot(vise::NativeHandle ped);
 
     void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name);
-    void begin_ped_model_swap(const std::string& model_name, const std::string& display_name);
-    void begin_companion_spawn(const std::string& model_name, const std::string& display_name, bool is_wildlife);
-    void give_weapon_spec(vise::NativeHandle ped, const char* weapon_spec);
+    void begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
+                              const std::string& display_name, uint32_t ammo_qty);
     void begin_waypoint_teleport(vise::NativeHandle ped);
     void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
                                      const std::string& label, float fallback_z = 200.0f);
@@ -284,8 +285,6 @@ private:
     // Menu page builders.
     MenuPage build_main_page();
     MenuPage build_self_page();
-    MenuPage build_self_models_page();
-    MenuPage build_self_bodyguards_page();
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
     MenuPage build_vehicle_spawner_page();
@@ -339,32 +338,41 @@ private:
     VisualFxState fx_{};
     PopulationState pop_{};
     MiscState misc_{};
-    BodyguardState bodyguard_{};
     MenuSettings settings_{};
     std::vector<SavedLocation> saved_locations_;
+    std::vector<uint32_t> cached_weather_hashes_;
 
     // Thread-safe HUD snapshot.
     mutable std::mutex hud_mutex_;
     HudState hud_{};
 
     // Script-thread-only runtime state.
+    bool logged_first_live_tick_ = false;
     bool prev_invisible_ = false;
     bool prev_low_gravity_ = false;
     bool prev_noclip_ = false;
     bool prev_god_mode_ = false;
     bool prev_no_ragdoll_ = false;
     bool prev_inf_stamina_ = false;
+    bool prev_inf_ammo_ = false;
     bool prev_never_wanted_ = false;
     bool prev_veh_god_ = false;
     bool prev_veh_no_grav_ = false;
+    bool prev_veh_burnout_ = false;
+    bool prev_seatbelt_ = false;
     bool prev_space_down_ = false;
     uint32_t last_proofs_mask_ = 0u;
     float last_fast_run_mult_ = 1.0f;
+    std::optional<int32_t> orig_ms_per_game_minute_;
+    std::optional<OriginalWeatherState> orig_weather_;
 
     double super_jump_cooldown_ = 0.0;
     double special_ammo_cooldown_ = 0.0;
     double veh_repair_timer_ = 0.0;
     double veh_flip_timer_ = 0.0;
+    double veh_burnout_timer_ = 0.0;
+    double breath_timer_ = 0.0;
+    double time_scale_timer_ = 0.0;
     double hud_clock_timer_ = 0.0;
 
     vise::NativeHandle noclip_target_{};
@@ -384,11 +392,9 @@ private:
     vise::NativeHandle last_spawned_veh_{};
 
     AsyncVehicleSpawn pending_spawn_{};
-    AsyncPedModelSwap pending_ped_swap_{};
-    AsyncCompanionSpawn pending_companion_{};
-    AsyncWaypointTeleport pending_wp_{};
-    std::vector<CompanionEntry> companions_;
-    double companion_prune_timer_ = 0.0;
+    AsyncWeaponAcquire pending_weapon_{};
+    AsyncTeleport pending_tp_{};
+    NitrousRuntime nitrous_{};
 
     double uptime_seconds_ = 0.0;
     bool crash_guard_active_ = false;
