@@ -51,7 +51,7 @@ inline constexpr std::array<const char*, 28> kVehicleLetterChoices = {{
     "0-9",
 }};
 
-inline constexpr std::array<const char*, 14> kVehicleBrandChoices = {{
+inline constexpr std::array<const char*, 24> kVehicleBrandChoices = {{
     "All Makes",
     "Bravado",
     "Vapid",
@@ -66,6 +66,16 @@ inline constexpr std::array<const char*, 14> kVehicleBrandChoices = {{
     "Maibatsu",
     "Buckingham",
     "Whiffler",
+    "Albany",
+    "Benefactor",
+    "Brute",
+    "Calder",
+    "Dinka",
+    "Interstate",
+    "Nagasaki",
+    "Rugger",
+    "Ubermacht",
+    "Western",
 }};
 
 inline constexpr std::array<const char*, 8> kVehicleDomainChoices = {{
@@ -300,12 +310,19 @@ namespace detail {
                 category != "veh_cat_sports_classics" &&
                 category != "veh_cat_muscle" &&
                 category != "veh_cat_coupes_sedans" &&
-                category != "veh_cat_motorcycles") {
+                category != "veh_cat_coupes" &&
+                category != "veh_cat_sedans" &&
+                category != "veh_cat_compacts" &&
+                category != "veh_cat_motorcycles" &&
+                category != "veh_cat_bicycles") {
                 return false;
             }
             break;
         case 3: // Off-Road & SUV
-            if (category != "veh_cat_offroad" && category != "veh_cat_suvs") {
+            if (category != "veh_cat_offroad" &&
+                category != "veh_cat_suvs" &&
+                category != "veh_cat_pickups" &&
+                category != "veh_cat_vans") {
                 return false;
             }
             break;
@@ -320,7 +337,13 @@ namespace detail {
             }
             break;
         case 6: // Utility & Trains
-            if (category != "veh_cat_utility") {
+            if (category != "veh_cat_utility" &&
+                category != "veh_cat_commercial" &&
+                category != "veh_cat_industrial" &&
+                category != "veh_cat_service" &&
+                category != "veh_cat_trailers" &&
+                category != "veh_cat_trains" &&
+                category != "veh_cat_variants") {
                 return false;
             }
             break;

@@ -1,5 +1,8 @@
 #include "trainer.hpp"
 
+#include "leonida_landmarks.hpp"
+#include "vehicle_catalog.hpp"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -31,141 +34,6 @@ constexpr uint32_t kProofBullet    = 0x01u;
 constexpr uint32_t kProofFire      = 0x02u;
 constexpr uint32_t kProofExplosion = 0x04u;
 constexpr uint32_t kProofMelee     = 0x10u;
-
-struct VehicleEntry {
-    const char* model;
-    const char* display;
-    const char* category;
-};
-
-// Verified GTA VI 1.0.2.1 vehicle models across 14 categories (checked at spawn via
-// IS_MODEL_VALID + IS_MODEL_A_VEHICLE and spawned via Scarlett's async vehicle spawner).
-constexpr std::array<VehicleEntry, 110> kVehicleCatalog = {{
-    // Super (4)
-    {"tempesta",         "Pegassi Tempesta",                    "veh_cat_super"},
-    {"furia",            "Piccia Furia",                        "veh_cat_super"},
-    {"zorrusso",         "Granforma Zorrusso",                  "veh_cat_super"},
-    {"thrax",            "Truffade Thrax",                      "veh_cat_super"},
-    // Sports (10)
-    {"banshee",          "Bravado Banshee",                     "veh_cat_sports"},
-    {"coquette4",        "Invetero Coquette D10",               "veh_cat_sports"},
-    {"comet7",           "Pfister Comet S2",                    "veh_cat_sports"},
-    {"italirsx",         "Grotti Itali RSX",                    "veh_cat_sports"},
-    {"elegy",            "'90 Annis Elegy",                     "veh_cat_sports"},
-    {"sultan",           "Emperor Sultan",                      "veh_cat_sports"},
-    {"futo",             "'85 Karin Futo",                      "veh_cat_sports"},
-    {"growler",          "Pfister Growler",                     "veh_cat_sports"},
-    {"buffalo6",         "'19 Bravado Buffalo",                 "veh_cat_sports"},
-    {"akane",            "Declasse Akane",                      "veh_cat_sports"},
-    // Sports Classics (5)
-    {"cheetah2",         "'95 Grotti Cheetah",                  "veh_cat_sports_classics"},
-    {"infernus2",        "'96 Pegassi Infernus",                "veh_cat_sports_classics"},
-    {"cometretro",       "'88 Pfister Comet",                   "veh_cat_sports_classics"},
-    {"tornado4",         "Declasse Tornado (Variant)",          "veh_cat_sports_classics"},
-    {"moocher",          "'83 Willard Moocher",                 "veh_cat_sports_classics"},
-    // Muscle (7)
-    {"gauntlet",         "Bravado Gauntlet",                    "veh_cat_muscle"},
-    {"gauntlet4",        "Bravado Gauntlet Hellfire",           "veh_cat_muscle"},
-    {"dominator7",       "Vapid Dominator ASP",                 "veh_cat_muscle"},
-    {"peyote2",          "Vapid Peyote Gasser",                 "veh_cat_muscle"},
-    {"picador",          "'72 Declasse Picador",                "veh_cat_muscle"},
-    {"yosemite",         "'67 Declasse Yosemite",               "veh_cat_muscle"},
-    {"blast",            "Mer-Can Blast",                       "veh_cat_muscle"},
-    // SUVs (5)
-    {"baller8",          "Gallivanter Baller ST-D",             "veh_cat_suvs"},
-    {"contender",        "Karin Contender",                     "veh_cat_suvs"},
-    {"hemming",          "Rugger Hemming",                      "veh_cat_suvs"},
-    {"reclaimer",        "Vapid Reclaimer",                     "veh_cat_suvs"},
-    {"reclaimerclassic", "'70 Vapid Reclaimer",                 "veh_cat_suvs"},
-    // Off-Road (15)
-    {"bison",            "Bravado Bison",                       "veh_cat_offroad"},
-    {"bison900",         "'95 Bravado Bison 900",               "veh_cat_offroad"},
-    {"bison1800",        "Bravado Bison 1800",                  "veh_cat_offroad"},
-    {"bobcatxl",         "'84 Declasse Bobcat XL",              "veh_cat_offroad"},
-    {"kamacho",          "Canis Kamacho",                       "veh_cat_offroad"},
-    {"montagnepu",       "Vapid Montagne Pickup",               "veh_cat_offroad"},
-    {"rebel",            "'84 Karin Rebel",                     "veh_cat_offroad"},
-    {"riata",            "Vapid Riata",                         "veh_cat_offroad"},
-    {"sandking_4dr",     "Vapid Sandking XL",                   "veh_cat_offroad"},
-    {"sandkingxt",       "Vapid Sandking XT",                   "veh_cat_offroad"},
-    {"walton",           "'81 Declasse Walton",                 "veh_cat_offroad"},
-    {"swamp",            "Bravado Swamp Blaster",               "veh_cat_offroad"},
-    {"insurgent",        "HVY Insurgent Pick-Up",               "veh_cat_offroad"},
-    {"insurgent2",       "HVY Insurgent",                       "veh_cat_offroad"},
-    {"dzy80",            "DZY 80",                              "veh_cat_offroad"},
-    // Coupes & Sedans (4)
-    {"cognoscenti",      "Enus Cognoscenti",                    "veh_cat_coupes_sedans"},
-    {"stanierg2",        "Vapid Stanier G2",                    "veh_cat_coupes_sedans"},
-    {"fortune",          "Rugger Fortune",                      "veh_cat_coupes_sedans"},
-    {"cretacean",        "Rugger Cretacean",                    "veh_cat_coupes_sedans"},
-    // Motorcycles (5)
-    {"sanchez",          "Maibatsu Sanchez",                    "veh_cat_motorcycles"},
-    {"eboost",           "Shift-E FAN-E",                       "veh_cat_motorcycles"},
-    {"mobilityscooter",  "Boomazoom",                           "veh_cat_motorcycles"},
-    {"double",           "Dinka Double-T",                      "veh_cat_motorcycles"},
-    {"manchez",          "Maibatsu Manchez",                    "veh_cat_motorcycles"},
-    // Boats (7)
-    {"airgator",         "Airgator Airboat 09",                 "veh_cat_boats"},
-    {"coastguard",       "Dingus Garda",                        "veh_cat_boats"},
-    {"jetmax",           "Shitzu Jetmax",                       "veh_cat_boats"},
-    {"kayak",            "Crest Kayak",                         "veh_cat_boats"},
-    {"nepa",             "Dingus Nepa",                         "veh_cat_boats"},
-    {"pontoon",          "Hulls Pontoon",                       "veh_cat_boats"},
-    {"seacab",           "Hulls Seacab",                        "veh_cat_boats"},
-    // Helicopters (4)
-    {"annihilator",      "Western Annihilator",                 "veh_cat_helicopters"},
-    {"buzzard",          "Bottcher Buzzard",                    "veh_cat_helicopters"},
-    {"maverick",         "Buckingham Maverick",                 "veh_cat_helicopters"},
-    {"cargobob",         "Hauners Cargobob",                    "veh_cat_helicopters"},
-    // Planes (9)
-    {"216cstreamer",     "Streamer 216-C",                      "veh_cat_planes"},
-    {"dodo",             "Mammoth Dodo",                        "veh_cat_planes"},
-    {"duster",           "Bottcher Duster",                     "veh_cat_planes"},
-    {"jet",              "Bottcher 020",                        "veh_cat_planes"},
-    {"jet2",             "Bottcher 015A",                       "veh_cat_planes"},
-    {"mammatus",         "Lapwing Mammatus",                    "veh_cat_planes"},
-    {"nimbus",           "Lapwing Nimbus",                      "veh_cat_planes"},
-    {"shamal",           "Buckingham Shamal",                   "veh_cat_planes"},
-    {"sprayer",          "Sprayer",                             "veh_cat_planes"},
-    // Emergency (4)
-    {"ambulance",        "Declasse Ambulance",                  "veh_cat_emergency"},
-    {"fbi",              "FIB Buffalo",                         "veh_cat_emergency"},
-    {"stockade",         "'99 Interstate Stockade",             "veh_cat_emergency"},
-    {"brigade",          "Hauners Brigade",                     "veh_cat_emergency"},
-    // Military (4)
-    {"apc",              "Hauners APC",                         "veh_cat_military"},
-    {"hydra",            "Mammoth Hydra",                       "veh_cat_military"},
-    {"lazer",            "Hauners P-996 LAZER",                 "veh_cat_military"},
-    {"rhino",            "Hauners Rhino Tank",                  "veh_cat_military"},
-    // Utility / Vans / Trains (27)
-    {"airbus",           "Whiffler Airport Bus",                "veh_cat_utility"},
-    {"airmule",          "Airmule",                             "veh_cat_utility"},
-    {"airtug",           "HVY Airtug",                          "veh_cat_utility"},
-    {"bulldozer",        "HVY Bulldozer",                       "veh_cat_utility"},
-    {"bus2",             "Whiffler Bus",                        "veh_cat_utility"},
-    {"bus2_dmg",         "Whiffler Bus (Damaged)",              "veh_cat_utility"},
-    {"bus2_frag",        "Whiffler Bus (Fragment)",             "veh_cat_utility"},
-    {"coach",            "Whiffler Dashound",                   "veh_cat_utility"},
-    {"crane",            "MTL CR5013",                          "veh_cat_utility"},
-    {"dibnah",           "Calder Dibnah",                       "veh_cat_utility"},
-    {"dump",             "Dump",                                "veh_cat_utility"},
-    {"forklift",         "Lifta",                               "veh_cat_utility"},
-    {"freighttrailer",   "Freight Trailer",                     "veh_cat_utility"},
-    {"hauler",           "Cartright Hauler",                    "veh_cat_utility"},
-    {"metromule",        "Metromule",                           "veh_cat_utility"},
-    {"metrotrain2",      "Metrotrain",                          "veh_cat_utility"},
-    {"mower",            "Jacksheepe Lawn Mower",               "veh_cat_utility"},
-    {"packer",           "MTL Packer",                          "veh_cat_utility"},
-    {"phantom3",         "'81 JoBuilt Phantom Custom",          "veh_cat_utility"},
-    {"rentalbus",        "Brute Rental Bus",                    "veh_cat_utility"},
-    {"telehandler",      "TH42 Telehandler",                    "veh_cat_utility"},
-    {"trailergooseneck", "Gooseneck Trailer",                   "veh_cat_utility"},
-    {"trailers",         "Trailers",                            "veh_cat_utility"},
-    {"traileruld1",      "ULD Trailer",                         "veh_cat_utility"},
-    {"train",            "AML 205",                             "veh_cat_utility"},
-    {"traincar2",        "AML C2",                              "veh_cat_utility"},
-    {"yakuruna",         "Calder Yakuruna",                     "veh_cat_utility"},
-}};
 
 struct WeaponKeyEntry {
     uint32_t key;
@@ -293,63 +161,6 @@ constexpr std::array<WeaponKeyEntry, 106> kWeaponCatalog = {{
     {0xC35C9BF1u, "Volleyball",                  "weap_cat_tools_sports",   1u},
     {0x6D3C24F6u, "Wedge",                       "weap_cat_tools_sports",   1u},
     {0x48281305u, "Wheee Disc",                  "weap_cat_tools_sports",   1u},
-}};
-
-struct TeleportPreset {
-    const char* name;
-    const char* description;
-    const char* tag;
-    const char* section;
-    float x;
-    float y;
-    float z;
-    float heading;
-    bool use_ground_sweep;
-};
-
-constexpr std::array<TeleportPreset, 6> kTeleportPresets = {{
-    {
-        "Vice Keys / Waterfront",
-        "Confirmed 1.0.2.1 live coordinates (-2275.58, -5708.98, 4.33) with collision wait.",
-        "GROUND",
-        "verified",
-        -2275.58f, -5708.98f, 4.33f, 0.0f, true
-    },
-    {
-        "South Coast / Beach",
-        "Confirmed 1.0.2.1 live coordinates (-3066.57, -3686.25, 2.28) with collision wait.",
-        "GROUND",
-        "verified",
-        -3066.57f, -3686.25f, 2.28f, 0.0f, true
-    },
-    {
-        "Vice Keys Sky Overlook (350m)",
-        "High-altitude drop at Z = 350m above Vice Keys / Waterfront.",
-        "SKY",
-        "sky",
-        -2275.58f, -5708.98f, 350.0f, 0.0f, false
-    },
-    {
-        "South Coast Sky Overlook (350m)",
-        "High-altitude drop at Z = 350m above South Coast / Beach.",
-        "SKY",
-        "sky",
-        -3066.57f, -3686.25f, 350.0f, 0.0f, false
-    },
-    {
-        "Keys <-> South Coast Midpoint",
-        "Midpoint between verified gameplay sites (-2671, -4697) with ground probe.",
-        "SWEEP",
-        "explore",
-        -2671.0f, -4697.0f, 200.0f, 0.0f, true
-    },
-    {
-        "Map Origin (0, 0)",
-        "World origin (0, 0) with ground probe (200m sky fallback).",
-        "SWEEP",
-        "explore",
-        0.0f, 0.0f, 200.0f, 0.0f, true
-    },
 }};
 
 constexpr std::array<const char*, 14> kBeaufortLabels = {{
@@ -671,33 +482,11 @@ bool read_bounded_text_file(const std::filesystem::path& path, std::string& out_
     return false;
 }
 
-[[nodiscard]] const VehicleEntry* find_catalog_vehicle_by_model(std::string_view model) noexcept {
-    const std::string key = detail::to_lower_trimmed(model);
-    for (const auto& entry : kVehicleCatalog) {
-        if (key == entry.model) {
-            return &entry;
-        }
-    }
-    return nullptr;
-}
-
-[[nodiscard]] const VehicleEntry* find_catalog_vehicle_by_hash(uint64_t hash) noexcept {
-    if (hash == 0u) {
-        return nullptr;
-    }
-    for (const auto& entry : kVehicleCatalog) {
-        if (natives::model_hash64(entry.model) == hash) {
-            return &entry;
-        }
-    }
-    return nullptr;
-}
-
 [[nodiscard]] std::vector<VehiclePreset> built_in_vehicle_presets() {
     return {
-        {"Tempesta Track Spec",   "tempesta",   "Pegassi Tempesta", false, true, true,  1.50f, 3, true},
-        {"Insurgent Armored Spec","insurgent2", "HVY Insurgent",    true,  true, false, 1.25f, 2, true},
-        {"Hydra Air Superiority", "hydra",      "Mammoth Hydra",    true,  true, false, 1.50f, 0, true},
+        {"Tempesta Track Spec",   "tempesta", "Pegassi Tempesta",    false, true, true,  1.50f, 3, true},
+        {"APC Armored Spec",      "apc",      "Hauners APC",         true,  true, false, 1.25f, 2, true},
+        {"Lazer Air Superiority", "lazer",    "Hauners P-996 LAZER", true,  true, false, 1.50f, 0, true},
     };
 }
 
@@ -1732,9 +1521,10 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, veh, false);
     }
 
-    // Auto-clean
+    // Auto-clean (exterior + interior)
     if (vst.auto_clean) {
         inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, 0.0f);
+        inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, veh);
     }
 
     // Auto-flip upright
@@ -2315,7 +2105,8 @@ void Trainer::teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float
 }
 
 void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
-                                          const std::string& label, float fallback_z) {
+                                          const std::string& label, float fallback_z,
+                                          bool need_ground) {
     if (!inv_.ready() || !ped.valid()) {
         return;
     }
@@ -2336,7 +2127,7 @@ void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float
     pending_tp_.target_y = y;
     pending_tp_.fallback_z = fallback_z;
     pending_tp_.target_heading = std::isfinite(cur_h) ? cur_h : 0.0f;
-    pending_tp_.need_ground = true;
+    pending_tp_.need_ground = need_ground;
     pending_tp_.moved = false;
     pending_tp_.ready_samples = 0;
     pending_tp_.elapsed_sec = 0.0;
@@ -2916,6 +2707,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "self")            return build_self_page();
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
+    if (menu_id == "veh_extras")      return build_vehicle_extras_page();
     if (menu_id == "veh_spawner")     return build_vehicle_spawner_page();
     if (menu_id == "veh_favorites")   return build_vehicle_favorites_page();
     if (menu_id == "veh_search")      return build_vehicle_search_page();
@@ -3221,8 +3013,14 @@ MenuPage Trainer::build_vehicle_page() {
     p.id = "vehicle";
     p.subtitle = "VEHICLE MENU";
 
-    p.rows.push_back(make_submenu("Vehicle Spawner", "Spawn 110 verified GTA VI 1.0.2.1 vehicles across 14 classes.", "veh_spawner"));
+    p.rows.push_back(make_submenu("Vehicle Spawner",
+        "Spawn all " + std::to_string(kVehicleCatalog.size()) + " verified GTA VI 1.0.2.1 vehicles across " +
+        std::to_string(kVehicleCategories.size()) + " classes.",
+        "veh_spawner"));
     p.rows.push_back(make_submenu("Spawn Options",   "Configure spawn-inside, unlock, cleanup, and spawn godmode.", "veh_spawn_opts"));
+    p.rows.push_back(make_submenu("Sirens, Lights & Appearance",
+        "Verified 1.0.2.1 sirens, fullbeam/all lights, dirt & interior sliders, engine health, nitrous, plate.",
+        "veh_extras"));
 
     p.rows.push_back(make_action("Warp Into Nearest Vehicle", "Finds the closest empty vehicle within 75m and warps you into driver seat.",
         [this]() {
@@ -3283,8 +3081,14 @@ MenuPage Trainer::build_vehicle_page() {
 
     p.rows.push_back(make_section("BOOST & NITROUS"));
 
-    p.rows.push_back(make_action("Repair & Wash Now", "Repairs chassis, all 6 tyres, engine, and washes dirt.",
+    p.rows.push_back(make_action("Repair & Wash Now", "Repairs chassis, all 6 tyres, engine, and deep-washes exterior & interior dirt.",
         [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.dirt_level = 0.0f;
+                vehicle_.interior_dirt_level = 0.0f;
+                vehicle_.engine_health = 1000.0f;
+            }
             enqueue([this]() {
                 const auto veh = get_player_vehicle(get_player_ped());
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
@@ -3293,6 +3097,8 @@ MenuPage Trainer::build_vehicle_page() {
                     inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, veh, tyre);
                 }
                 inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, 0.0f);
+                inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, veh, 0.0f);
+                inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, veh);
                 inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1000.0f);
                 notify("Vehicle repaired & washed");
             });
@@ -3475,6 +3281,269 @@ MenuPage Trainer::build_vehicle_page() {
     return p;
 }
 
+MenuPage Trainer::build_vehicle_extras_page() {
+    VehicleState vst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        vst = vehicle_;
+    }
+
+    MenuPage p{};
+    p.id = "veh_extras";
+    p.subtitle = "SIRENS, LIGHTS & EXTRAS";
+
+    p.rows.push_back(make_section("EMERGENCY SIRENS"));
+
+    p.rows.push_back(make_toggle("Emergency Siren",
+        "Toggles emergency vehicle siren via SET_VEHICLE_SIREN.",
+        vst.siren_on,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.siren_on = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_SIREN, veh, v);
+                notify(v ? "Siren ON" : "Siren OFF");
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Mute Siren Audio (Lights Only)",
+        "Mutes siren audio while keeping emergency lightbar active via SET_VEHICLE_HAS_MUTED_SIRENS.",
+        vst.siren_muted,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.siren_muted = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_HAS_MUTED_SIRENS, veh, v);
+                notify(v ? "Siren audio muted" : "Siren audio unmuted");
+            });
+        }));
+
+    p.rows.push_back(make_action("Inspect Siren Status",
+        "Reads live IS_VEHICLE_SIREN_ON and IS_VEHICLE_SIREN_AUDIO_ON state.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                const bool on = inv_.call<bool>(natives::hash::IS_VEHICLE_SIREN_ON, veh);
+                const bool audio = inv_.call<bool>(natives::hash::IS_VEHICLE_SIREN_AUDIO_ON, veh);
+                notify(std::string("Siren: ") + (on ? "ON" : "OFF") +
+                       " | Audio: " + (audio ? "PLAYING" : "MUTED/OFF"));
+            });
+        }));
+
+    p.rows.push_back(make_section("LIGHTING CONTROLS"));
+
+    p.rows.push_back(make_choice("Headlights Mode",
+        "Sets headlight mode via SET_VEHICLE_LIGHTS (Auto / Off / On / Force On).",
+        {"Auto", "Off", "On", "Force On"}, vst.lights_mode,
+        [this](int idx) {
+            const int clamped = std::clamp(idx, 0, 3);
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.lights_mode = clamped; }
+            enqueue([this, clamped]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_LIGHTS, veh, static_cast<int32_t>(clamped));
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle("High Beams / Fullbeam",
+        "Toggles high-beam headlights via SET_VEHICLE_FULLBEAM.",
+        vst.fullbeam,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.fullbeam = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_FULLBEAM, veh, v);
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Force All Lights On",
+        "Forces all vehicle lighting groups on/off via _SET_VEHICLE_ALL_LIGHTS_ON.",
+        vst.all_lights_on,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.all_lights_on = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, veh, v);
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Left Turn Signal",
+        "Toggles left turn indicator via SET_VEHICLE_INDICATOR_LIGHTS.",
+        vst.indicator_left,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.indicator_left = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_INDICATOR_LIGHTS, veh, true, v);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Right Turn Signal",
+        "Toggles right turn indicator via SET_VEHICLE_INDICATOR_LIGHTS.",
+        vst.indicator_right,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.indicator_right = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_INDICATOR_LIGHTS, veh, false, v);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_toggle("Interior Dome Light",
+        "Toggles cabin interior light via SET_VEHICLE_INTERIORLIGHT.",
+        vst.interior_light,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.interior_light = v; }
+            enqueue([this, v]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_INTERIOR_LIGHT, veh, v);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_float_slider("Interior Light Intensity",
+        "Modulates cabin interior light intensity (0.0 to 5.0) via _SHIFT_VEHICLE_INTERIOR_LIGHT_INTENSITY.",
+        vst.interior_light_intensity, 0.0f, 5.0f, 0.25f, "%.2fx",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 5.0f);
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.interior_light_intensity = clamped; }
+            enqueue([this, clamped]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SHIFT_VEHICLE_INTERIOR_LIGHT_INTENSITY, veh, clamped);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_section("DIRT, ENGINE, NITROUS & EXTRAS"));
+
+    p.rows.push_back(make_float_slider("Exterior Dirt Level",
+        "Sets exterior dirt accumulation (0.0 spotless to 15.0 max) via SET_VEHICLE_DIRT_LEVEL.",
+        vst.dirt_level, 0.0f, 15.0f, 1.0f, "%.1f",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 15.0f);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.dirt_level = clamped;
+                if (clamped > 0.01f) {
+                    vehicle_.auto_clean = false;
+                }
+            }
+            enqueue([this, clamped]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, clamped);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_float_slider("Interior Dirt Level",
+        "Sets cabin interior dirt level (0.0 to 15.0) via _SET_INTERIOR_DIRT_LEVEL.",
+        vst.interior_dirt_level, 0.0f, 15.0f, 1.0f, "%.1f",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 15.0f);
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.interior_dirt_level = clamped;
+                if (clamped > 0.01f) {
+                    vehicle_.auto_clean = false;
+                }
+            }
+            enqueue([this, clamped]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, veh, clamped);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action("Deep Wash (Exterior + Interior)",
+        "Clears both exterior and interior dirt/mud via _RESET_ALL_VEHICLE_DIRT.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.dirt_level = 0.0f;
+                vehicle_.interior_dirt_level = 0.0f;
+            }
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, veh);
+                inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, veh, 0.0f);
+                inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, veh, 0.0f);
+                notify("Deep washed exterior & interior");
+            });
+        }));
+
+    p.rows.push_back(make_float_slider("Engine Health",
+        "Sets engine health (0 = failing, 300 = smoking, 1000 = pristine) via SET_VEHICLE_ENGINE_HEALTH.",
+        vst.engine_health, 0.0f, 1000.0f, 100.0f, "%.0f",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 1000.0f);
+            { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.engine_health = clamped; }
+            enqueue([this, clamped]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (veh.valid()) {
+                    inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, clamped);
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action("Enable Nitrous Capacity (Any Vehicle)",
+        "Overrides nitrous tank capacity via _OVERRIDE_NITROUS_CAPACITY and fills to 100%.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::OVERRIDE_NITROUS_CAPACITY, veh, 100.0f);
+                inv_.call<void>(natives::hash::SET_NITROUS_LEVEL, veh, 1.0f);
+                const bool has_nos = inv_.call<bool>(natives::hash::HAS_NITROUS, veh);
+                notify(has_nos ? "Nitrous capacity enabled & filled (100%)" : "Nitrous capacity override sent");
+            });
+        }));
+
+    p.rows.push_back(make_action("Reset License Plate Text",
+        "Regenerates the vehicle's license plate text via _RESET_VEHICLE_NUMBER_PLATE_TEXT.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                inv_.call<void>(natives::hash::RESET_VEHICLE_NUMBER_PLATE_TEXT, veh);
+                notify("License plate text reset");
+            });
+        }));
+
+    p.rows.push_back(make_action("Inspect Active Vehicle Extras",
+        "Queries IS_VEHICLE_EXTRA_TURNED_ON (0..15) for active extra components.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                std::string active;
+                for (int32_t id = 0; id < 16; ++id) {
+                    if (inv_.call<bool>(natives::hash::IS_VEHICLE_EXTRA_TURNED_ON, veh, id)) {
+                        if (!active.empty()) active += ", ";
+                        active += std::to_string(id);
+                    }
+                }
+                notify(active.empty() ? "No active vehicle extras (0..15)" : ("Active extras: " + active));
+            });
+        }));
+
+    return p;
+}
+
 MenuRow Trainer::make_vehicle_spawn_row(const std::string& model, const std::string& display, bool is_fav) {
     MenuRow r = make_action(
         display,
@@ -3509,7 +3578,7 @@ MenuPage Trainer::build_vehicle_spawner_page() {
 
     MenuPage p{};
     p.id = "veh_spawner";
-    p.subtitle = "VEHICLE SPAWNER (110)";
+    p.subtitle = "VEHICLE SPAWNER (" + std::to_string(kVehicleCatalog.size()) + ")";
 
     // Favorites quick-spawn right at the top of the Vehicle Spawner.
     if (!favs.empty()) {
@@ -3535,7 +3604,7 @@ MenuPage Trainer::build_vehicle_spawner_page() {
 
     p.rows.push_back(make_submenu(
         "Quick Search & Filter",
-        "Filter all 110 vehicles by first letter, brand/make, type, or favorites.",
+        "Filter all " + std::to_string(kVehicleCatalog.size()) + " vehicles by first letter, brand/make, type, or favorites.",
         "veh_search"));
 
     p.rows.push_back(make_submenu(
@@ -3543,21 +3612,13 @@ MenuPage Trainer::build_vehicle_spawner_page() {
         "Save and spawn custom vehicle setups (god mode, tyres, nitrous, top speed, lights).",
         "veh_presets"));
 
-    p.rows.push_back(make_section("VEHICLE CLASSES (110)"));
-    p.rows.push_back(make_submenu("Super (4)",              "4 verified supercars.",                           "veh_cat_super"));
-    p.rows.push_back(make_submenu("Sports (10)",            "10 verified sports cars.",                        "veh_cat_sports"));
-    p.rows.push_back(make_submenu("Sports Classics (5)",    "5 verified classic sports cars.",                 "veh_cat_sports_classics"));
-    p.rows.push_back(make_submenu("Muscle (7)",             "7 verified muscle cars.",                         "veh_cat_muscle"));
-    p.rows.push_back(make_submenu("SUVs (5)",               "5 verified SUVs.",                                "veh_cat_suvs"));
-    p.rows.push_back(make_submenu("Off-Road (15)",          "15 verified off-road trucks, pickups, and 4x4s.", "veh_cat_offroad"));
-    p.rows.push_back(make_submenu("Coupes & Sedans (4)",    "4 verified coupes and sedans.",                   "veh_cat_coupes_sedans"));
-    p.rows.push_back(make_submenu("Motorcycles (5)",        "5 verified bikes and scooters.",                  "veh_cat_motorcycles"));
-    p.rows.push_back(make_submenu("Boats (7)",              "7 verified boats, airboats, and kayaks.",         "veh_cat_boats"));
-    p.rows.push_back(make_submenu("Helicopters (4)",        "4 verified helicopters.",                         "veh_cat_helicopters"));
-    p.rows.push_back(make_submenu("Planes (9)",             "9 verified aircraft and jets.",                   "veh_cat_planes"));
-    p.rows.push_back(make_submenu("Emergency (4)",          "4 verified emergency and law vehicles.",          "veh_cat_emergency"));
-    p.rows.push_back(make_submenu("Military (4)",           "4 verified military armor and jets.",             "veh_cat_military"));
-    p.rows.push_back(make_submenu("Utility & Vans (27)",    "27 verified buses, heavy rigs, trailers, trains.","veh_cat_utility"));
+    p.rows.push_back(make_section("VEHICLE CLASSES (" + std::to_string(kVehicleCatalog.size()) + ")"));
+    for (const auto& cat : kVehicleCategories) {
+        p.rows.push_back(make_submenu(
+            std::string(cat.label) + " (" + std::to_string(cat.count) + ")",
+            std::to_string(cat.count) + " " + cat.description,
+            cat.id));
+    }
     return p;
 }
 
@@ -3813,20 +3874,8 @@ MenuPage Trainer::build_vehicle_category_page(const std::string& category_id) {
 
     MenuPage p{};
     p.id = category_id;
-    if      (category_id == "veh_cat_super")           p.subtitle = "SUPER";
-    else if (category_id == "veh_cat_sports")          p.subtitle = "SPORTS";
-    else if (category_id == "veh_cat_sports_classics") p.subtitle = "SPORTS CLASSICS";
-    else if (category_id == "veh_cat_muscle")          p.subtitle = "MUSCLE";
-    else if (category_id == "veh_cat_suvs")            p.subtitle = "SUVS";
-    else if (category_id == "veh_cat_offroad")         p.subtitle = "OFF-ROAD";
-    else if (category_id == "veh_cat_coupes_sedans")   p.subtitle = "COUPES & SEDANS";
-    else if (category_id == "veh_cat_motorcycles")     p.subtitle = "MOTORCYCLES";
-    else if (category_id == "veh_cat_boats")           p.subtitle = "BOATS";
-    else if (category_id == "veh_cat_helicopters")     p.subtitle = "HELICOPTERS";
-    else if (category_id == "veh_cat_planes")          p.subtitle = "PLANES";
-    else if (category_id == "veh_cat_emergency")       p.subtitle = "EMERGENCY";
-    else if (category_id == "veh_cat_military")        p.subtitle = "MILITARY";
-    else                                               p.subtitle = "UTILITY & VANS";
+    const auto* cat = find_vehicle_category(category_id);
+    p.subtitle = cat ? cat->subtitle : "VEHICLES";
 
     for (const auto& entry : kVehicleCatalog) {
         if (category_id == entry.category) {
@@ -4094,7 +4143,7 @@ MenuPage Trainer::build_teleport_page() {
 MenuPage Trainer::build_teleport_presets_page() {
     MenuPage p{};
     p.id = "tp_presets";
-    p.subtitle = "QUICK TELEPORT PRESETS";
+    p.subtitle = "LEONIDA LANDMARKS (" + std::to_string(kTeleportPresets.size()) + ")";
 
     auto add_preset_section = [&](const char* header, const char* section_key) {
         p.rows.push_back(make_section(header));
@@ -4109,21 +4158,21 @@ MenuPage Trainer::build_teleport_presets_page() {
                     enqueue([this, preset]() {
                         const auto ped = get_player_ped();
                         if (!ped.valid()) return;
-                        if (preset.use_ground_sweep) {
-                            begin_ground_sweep_teleport(ped, preset.x, preset.y, preset.name, preset.z);
-                        } else {
-                            teleport_entity_safe(ped, {preset.x, preset.y, preset.z}, preset.heading, true);
-                            notify(std::string("Warped to ") + preset.name);
-                        }
+                        begin_ground_sweep_teleport(
+                            ped, preset.x, preset.y, preset.name,
+                            preset.fallback_z, preset.need_ground);
                     });
                 },
                 preset.tag));
         }
     };
 
-    add_preset_section("VERIFIED LEONIDA LANDMARKS", "verified");
+    add_preset_section("VICE CITY & CENTRAL LEONIDA", "vice_city");
+    add_preset_section("VICE KEYS", "vice_keys");
+    add_preset_section("SOUTH COAST & GRASSRIVERS", "south_coast");
+    add_preset_section("PORT GELLHORN, NW & MOUNTAINS", "north_nw");
+    add_preset_section("OFFSHORE & DEEP OCEAN", "offshore");
     add_preset_section("VERIFIED SKY OVERLOOKS", "sky");
-    add_preset_section("EXPLORE & SAFE GROUND PROBES", "explore");
 
     p.rows.push_back(make_section("LOCAL SKY & CARDINAL EXPLORE"));
 

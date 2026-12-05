@@ -1,5 +1,8 @@
 #include "../src/input_nav.hpp"
+#include "../src/leonida_landmarks.hpp"
 #include "../src/menu_ui.hpp"
+#include "../src/natives.hpp"
+#include "../src/vehicle_catalog.hpp"
 #include "../src/vehicle_favorites.hpp"
 
 #include <imgui.h>
@@ -9,6 +12,8 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -1023,6 +1028,140 @@ void test_vehicle_favorites_search_and_presets() {
     CHECK(!vehicle_matches_filter("banshee", "Bravado Banshee", "veh_cat_sports", false, f));
 }
 
+void test_verified_vehicle_catalog_329() {
+    using namespace vise_menu;
+
+    CHECK(kVehicleCatalog.size() == 329u);
+    CHECK(kVehicleCategories.size() == 25u);
+
+    std::unordered_map<std::string, size_t> expected_counts;
+    std::unordered_map<std::string, size_t> actual_counts;
+    size_t declared_total = 0u;
+    for (const auto& cat : kVehicleCategories) {
+        CHECK(cat.id != nullptr && cat.id[0] != '\0');
+        CHECK(cat.label != nullptr && cat.label[0] != '\0');
+        CHECK(cat.subtitle != nullptr && cat.subtitle[0] != '\0');
+        CHECK(cat.description != nullptr && cat.description[0] != '\0');
+        CHECK(cat.count > 0u);
+        CHECK(expected_counts.emplace(cat.id, cat.count).second);
+        declared_total += cat.count;
+    }
+    CHECK(declared_total == 329u);
+
+    std::unordered_set<std::string> seen_models;
+    std::unordered_set<uint64_t> seen_hashes;
+    seen_models.reserve(kVehicleCatalog.size());
+    seen_hashes.reserve(kVehicleCatalog.size());
+
+    for (const auto& entry : kVehicleCatalog) {
+        CHECK(entry.model != nullptr && entry.model[0] != '\0');
+        CHECK(entry.display != nullptr && entry.display[0] != '\0');
+        CHECK(entry.category != nullptr && entry.category[0] != '\0');
+
+        const std::string model(entry.model);
+        // Every model name must be strictly lowercase ASCII without whitespace.
+        for (char c : model) {
+            const auto uc = static_cast<unsigned char>(c);
+            CHECK(uc >= 0x21u && uc <= 0x7Eu);
+            CHECK(!(uc >= 'A' && uc <= 'Z'));
+        }
+
+        // Unique model names.
+        CHECK(seen_models.insert(model).second);
+
+        // Valid category ID present in kVehicleCategories.
+        CHECK(find_vehicle_category(entry.category) != nullptr);
+        ++actual_counts[entry.category];
+
+        // Non-zero MurmurHash3_x64_128 low64 matching scarlett-1.0.2.1-assets.json.
+        const uint64_t computed_hash = natives::model_hash64(model);
+        CHECK(computed_hash != 0u);
+        CHECK(computed_hash == entry.expected_mm3_lo64);
+        CHECK(seen_hashes.insert(computed_hash).second);
+    }
+
+    CHECK(seen_models.size() == 329u);
+    CHECK(seen_hashes.size() == 329u);
+
+    for (const auto& cat : kVehicleCategories) {
+        CHECK(actual_counts[cat.id] == cat.count);
+    }
+
+    // Spot-check lookup helpers & expanded domain/brand filter integration.
+    const auto* tempesta = find_catalog_vehicle_by_model("TEMPESTA");
+    CHECK(tempesta != nullptr && std::string_view(tempesta->model) == "tempesta");
+    CHECK(find_catalog_vehicle_by_hash(natives::model_hash64("tempesta")) == tempesta);
+
+    const auto* zion2 = find_catalog_vehicle_by_model("zion2");
+    CHECK(zion2 != nullptr && std::string_view(zion2->category) == "veh_cat_coupes");
+
+    VehicleSearchFilter street{};
+    street.domain_index = 2; // Street & Sport
+    CHECK(vehicle_matches_filter(zion2->model, zion2->display, zion2->category, false, street));
+
+    VehicleSearchFilter offroad{};
+    offroad.domain_index = 3; // Off-Road & SUV (includes Pickups & Vans)
+    const auto* bison = find_catalog_vehicle_by_model("bison");
+    CHECK(bison != nullptr);
+    CHECK(vehicle_matches_filter(bison->model, bison->display, bison->category, false, offroad));
+
+    VehicleSearchFilter heavy{};
+    heavy.domain_index = 6; // Utility & Trains (includes Commercial, Industrial, Trailers, Trains)
+    const auto* train = find_catalog_vehicle_by_model("train");
+    CHECK(train != nullptr && std::string_view(train->category) == "veh_cat_trains");
+    CHECK(vehicle_matches_filter(train->model, train->display, train->category, false, heavy));
+}
+
+void test_verified_leonida_landmarks() {
+    using namespace vise_menu;
+
+    CHECK(kTeleportPresets.size() == 27u);
+    CHECK(is_within_leonida_bounds(-10156.0f, -8574.0f));
+    CHECK(is_within_leonida_bounds(4712.0f, 10742.0f));
+    CHECK(!is_within_leonida_bounds(-10157.0f, 0.0f));
+    CHECK(!is_within_leonida_bounds(4713.0f, 0.0f));
+    CHECK(!is_within_leonida_bounds(0.0f, -8575.0f));
+    CHECK(!is_within_leonida_bounds(0.0f, 10743.0f));
+
+    std::unordered_set<std::string> seen_names;
+    bool has_vice_city = false;
+    bool has_vice_keys = false;
+    bool has_south_coast = false;
+    bool has_port_gellhorn = false;
+    bool has_mountains = false;
+    bool has_sky = false;
+
+    for (const auto& lm : kTeleportPresets) {
+        CHECK(lm.name != nullptr && lm.name[0] != '\0');
+        CHECK(lm.description != nullptr && lm.description[0] != '\0');
+        CHECK(lm.tag != nullptr && lm.tag[0] != '\0');
+        CHECK(lm.section != nullptr && lm.section[0] != '\0');
+        CHECK(seen_names.insert(lm.name).second);
+
+        CHECK(std::isfinite(lm.x) && std::isfinite(lm.y) && std::isfinite(lm.fallback_z) && std::isfinite(lm.heading));
+        CHECK(is_within_leonida_bounds(lm.x, lm.y));
+
+        const std::string_view sec(lm.section);
+        if (sec == "vice_city")   has_vice_city = true;
+        if (sec == "vice_keys")   has_vice_keys = true;
+        if (sec == "south_coast") has_south_coast = true;
+        if (sec == "north_nw" && approx_eq(lm.x, -6373.7f, 0.5f)) has_port_gellhorn = true;
+        if (sec == "north_nw" && approx_eq(lm.x, -2868.0f, 0.5f)) has_mountains = true;
+        if (sec == "sky") {
+            has_sky = true;
+            CHECK(!lm.need_ground);
+            CHECK(lm.fallback_z >= 300.0f);
+        }
+    }
+
+    CHECK(has_vice_city);
+    CHECK(has_vice_keys);
+    CHECK(has_south_coast);
+    CHECK(has_port_gellhorn);
+    CHECK(has_mountains);
+    CHECK(has_sky);
+}
+
 } // namespace
 
 int main() {
@@ -1036,6 +1175,8 @@ int main() {
     test_telemetry_hud_and_themes();
     test_gamepad_navigation_and_combos();
     test_vehicle_favorites_search_and_presets();
+    test_verified_vehicle_catalog_329();
+    test_verified_leonida_landmarks();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

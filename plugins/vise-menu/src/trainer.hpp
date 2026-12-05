@@ -117,7 +117,17 @@ private:
         bool burnout = false;
         bool hazards = false;
         bool interior_light = false;
-        int lights_mode = 0; // 0=Auto, 1=Off, 2=On, 3=High Beams
+        bool siren_on = false;
+        bool siren_muted = false;
+        bool fullbeam = false;
+        bool all_lights_on = false;
+        bool indicator_left = false;
+        bool indicator_right = false;
+        float interior_light_intensity = 1.0f;
+        float dirt_level = 0.0f;
+        float interior_dirt_level = 0.0f;
+        float engine_health = 1000.0f;
+        int lights_mode = 0; // 0=Auto, 1=Off, 2=On, 3=Force On
         float boost_speed = 70.0f;
         float top_speed_mult = 1.0f;
         bool engine_on = true;
@@ -285,7 +295,8 @@ private:
                               const std::string& display_name, uint32_t ammo_qty);
     void begin_waypoint_teleport(vise::NativeHandle ped);
     void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
-                                     const std::string& label, float fallback_z = 200.0f);
+                                     const std::string& label, float fallback_z = 200.0f,
+                                     bool need_ground = true);
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
     bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
 
@@ -294,6 +305,7 @@ private:
     MenuPage build_self_page();
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
+    MenuPage build_vehicle_extras_page();
     MenuPage build_vehicle_spawner_page();
     MenuPage build_vehicle_favorites_page();
     MenuPage build_vehicle_search_page();
