@@ -101,7 +101,8 @@ bool is_kernel_special_mapping(std::string_view pathname) noexcept
            pathname == "[vvar_vclock]" ||
            pathname == "[vdso]" ||
            pathname == "[vsyscall]" ||
-           pathname == "[stack]";
+           pathname == "[stack]" ||
+           pathname.starts_with("[stack:");
 }
 
 bool verify_script_tick_region(const std::vector<ProcMapEntry>& maps,
@@ -116,6 +117,10 @@ bool verify_script_tick_region(const std::vector<ProcMapEntry>& maps,
     const auto& hook = *profile.script_tick;
     if (hook.rva == 0u || hook.prologue.empty())
         return true;
+    if (hook.rva >= profile.pe_image_size ||
+        hook.prologue.size() > static_cast<std::size_t>(profile.pe_image_size - hook.rva)) {
+        return false;
+    }
     if (image_base > std::numeric_limits<uint64_t>::max() - hook.rva)
         return false;
 
@@ -141,8 +146,10 @@ bool linux_safe_read_memory(uint64_t address,
                             void* user) noexcept
 {
     (void)user;
-    if (!out || length == 0u || address == 0u)
+    if (!out || length == 0u || address == 0u ||
+        length > static_cast<std::size_t>(std::numeric_limits<ssize_t>::max())) {
         return false;
+    }
 
     struct iovec local_iov{};
     local_iov.iov_base = out;

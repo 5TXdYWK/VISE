@@ -8,6 +8,7 @@
 
 #include <vise/core_config.hpp>
 #include <vise/core_runtime.h>
+#include <vise/fault_guard.hpp>
 #include <vise/native_registry.hpp>
 #include <vise/offline_core.hpp>
 #include <vise/profile.hpp>
@@ -39,8 +40,6 @@
 
 #if defined(__linux__)
 #  include <dlfcn.h>
-#  include <setjmp.h>
-#  include <signal.h>
 #  include <sys/syscall.h>
 #  include <sys/uio.h>
 #  include <unistd.h>
@@ -102,113 +101,9 @@ struct LiveScriptBridge {
 LiveScriptBridge g_script_bridge{};
 
 // -----------------------------------------------------------------------------
-// POSIX signal fault guard (chains cleanly to any runner signal handler)
-// -----------------------------------------------------------------------------
-
-using SignalGuardedFn = void (*)(void* user);
-
-struct SignalGuardFrame {
-    sigjmp_buf env{};
-    SignalGuardFrame* prev = nullptr;
-    volatile int caught_signal = 0;
-};
-
-thread_local SignalGuardFrame* tl_signal_guard = nullptr;
-
-std::once_flag g_signal_handlers_once;
-struct sigaction g_prev_sigsegv{};
-struct sigaction g_prev_sigbus{};
-struct sigaction g_prev_sigill{};
-struct sigaction g_prev_sigfpe{};
-
-const struct sigaction* previous_sigaction_for(int sig) noexcept
-{
-    switch (sig) {
-    case SIGSEGV: return &g_prev_sigsegv;
-    case SIGBUS:  return &g_prev_sigbus;
-    case SIGILL:  return &g_prev_sigill;
-    case SIGFPE:  return &g_prev_sigfpe;
-    default:      return nullptr;
-    }
-}
-
-void vise_signal_guard_handler(int sig, siginfo_t* info, void* uctx)
-{
-    if (tl_signal_guard != nullptr) {
-        tl_signal_guard->caught_signal = sig;
-        siglongjmp(tl_signal_guard->env, 1);
-    }
-
-    // Fault happened outside a VISE guarded block: chain to the runner's handler.
-    const struct sigaction* prev = previous_sigaction_for(sig);
-    if (prev != nullptr) {
-        if ((prev->sa_flags & SA_SIGINFO) != 0 && prev->sa_sigaction != nullptr) {
-            prev->sa_sigaction(sig, info, uctx);
-            return;
-        }
-        if (prev->sa_handler == SIG_IGN)
-            return;
-        if (prev->sa_handler != SIG_DFL && prev->sa_handler != nullptr) {
-            prev->sa_handler(sig);
-            return;
-        }
-    }
-
-    struct sigaction dfl{};
-    dfl.sa_handler = SIG_DFL;
-    sigemptyset(&dfl.sa_mask);
-    (void)sigaction(sig, &dfl, nullptr);
-    (void)raise(sig);
-}
-
-void install_signal_guard_handlers() noexcept
-{
-    std::call_once(g_signal_handlers_once, []() noexcept {
-        struct sigaction sa{};
-        sa.sa_sigaction = &vise_signal_guard_handler;
-        sa.sa_flags = SA_SIGINFO | SA_NODEFER;
-        sigemptyset(&sa.sa_mask);
-
-        (void)sigaction(SIGSEGV, &sa, &g_prev_sigsegv);
-        (void)sigaction(SIGBUS, &sa, &g_prev_sigbus);
-        (void)sigaction(SIGILL, &sa, &g_prev_sigill);
-        (void)sigaction(SIGFPE, &sa, &g_prev_sigfpe);
-    });
-}
-
-__attribute__((noinline)) bool invoke_signal_guarded(SignalGuardedFn fn,
-                                                     void* user,
-                                                     int* out_signal = nullptr) noexcept
-{
-    if (!fn)
-        return true;
-
-    install_signal_guard_handlers();
-
-    SignalGuardedFn const volatile guarded_fn = fn;
-    void* const volatile guarded_user = user;
-    int* const volatile guarded_out = out_signal;
-
-    SignalGuardFrame frame{};
-    frame.prev = tl_signal_guard;
-    tl_signal_guard = &frame;
-
-    if (sigsetjmp(frame.env, 1) == 0) {
-        guarded_fn(guarded_user);
-        tl_signal_guard = frame.prev;
-        if (guarded_out != nullptr)
-            *guarded_out = 0;
-        return true;
-    }
-
-    tl_signal_guard = frame.prev;
-    if (guarded_out != nullptr)
-        *guarded_out = frame.caught_signal;
-    return false;
-}
-
-// -----------------------------------------------------------------------------
 // Safe process memory reads & title TEB/TLS probe
+// (uses shared vise::core::invoke_guarded POSIX signal guard stack so nested
+//  plugin ticks + native trampolines unwind cleanly without clobbering frames)
 // -----------------------------------------------------------------------------
 
 bool safe_read_self_memory(uint64_t address, void* out, std::size_t length) noexcept
@@ -217,17 +112,19 @@ bool safe_read_self_memory(uint64_t address, void* out, std::size_t length) noex
         return false;
 
 #if defined(__linux__)
-    struct iovec local_iov{};
-    local_iov.iov_base = out;
-    local_iov.iov_len = length;
+    if (length <= static_cast<std::size_t>(std::numeric_limits<ssize_t>::max())) {
+        struct iovec local_iov{};
+        local_iov.iov_base = out;
+        local_iov.iov_len = length;
 
-    struct iovec remote_iov{};
-    remote_iov.iov_base = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
-    remote_iov.iov_len = length;
+        struct iovec remote_iov{};
+        remote_iov.iov_base = reinterpret_cast<void*>(static_cast<std::uintptr_t>(address));
+        remote_iov.iov_len = length;
 
-    const ssize_t read_bytes = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
-    if (read_bytes == static_cast<ssize_t>(length))
-        return true;
+        const ssize_t read_bytes = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
+        if (read_bytes == static_cast<ssize_t>(length))
+            return true;
+    }
 #endif
 
     struct CopyCtx {
@@ -236,7 +133,7 @@ bool safe_read_self_memory(uint64_t address, void* out, std::size_t length) noex
         std::size_t len;
     } ctx{address, out, length};
 
-    return invoke_signal_guarded(
+    const auto report = vise::core::invoke_guarded(
         [](void* raw) {
             const auto& c = *static_cast<const CopyCtx*>(raw);
             std::memcpy(c.dst,
@@ -244,6 +141,7 @@ bool safe_read_self_memory(uint64_t address, void* out, std::size_t length) noex
                         c.len);
         },
         &ctx);
+    return !report.faulted;
 }
 
 bool has_valid_title_thread_tls() noexcept
@@ -289,6 +187,8 @@ bool verify_live_gta6_native_handler(uint64_t handler_addr,
 {
     if (handler_addr < image_base || image_size == 0u || expected_hash == 0u)
         return false;
+    if (image_base > std::numeric_limits<uint64_t>::max() - image_size)
+        return false;
     const uint64_t rva = handler_addr - image_base;
     if (rva >= image_size)
         return false;
@@ -311,7 +211,7 @@ bool verify_live_gta6_native_handler(uint64_t handler_addr,
         false,
     };
 
-    const bool ok = invoke_signal_guarded(
+    const auto report = vise::core::invoke_guarded(
         [](void* raw) {
             auto& c = *static_cast<VerifyCtx*>(raw);
             uint64_t extracted = 0u;
@@ -319,7 +219,7 @@ bool verify_live_gta6_native_handler(uint64_t handler_addr,
                 c.entry, c.image_begin, c.image_end, c.expected_hash, extracted);
         },
         &ctx);
-    return ok && ctx.matched;
+    return !report.faulted && ctx.matched;
 }
 
 struct DiscoveredLiveHandler {
@@ -331,8 +231,10 @@ std::vector<DiscoveredLiveHandler> discover_live_pdata_natives(uint64_t image_ba
                                                                uint32_t image_size)
 {
     std::vector<DiscoveredLiveHandler> discovered;
-    if (image_base == 0u || image_size < 4096u)
+    if (image_base == 0u || image_size < 4096u ||
+        image_base > std::numeric_limits<uint64_t>::max() - image_size) {
         return discovered;
+    }
 
     std::array<uint8_t, 4096> header_buf{};
     if (!safe_read_self_memory(image_base, header_buf.data(), header_buf.size()))
@@ -390,7 +292,7 @@ std::vector<DiscoveredLiveHandler> discover_live_pdata_natives(uint64_t image_ba
         scan_ctx.out_capacity = batch.size();
         scan_ctx.out_count.store(0u, std::memory_order_relaxed);
 
-        const bool ok = invoke_signal_guarded(
+        const auto report = vise::core::invoke_guarded(
             [](void* raw) {
                 auto& c = *static_cast<BatchCtx*>(raw);
                 std::size_t idx_cur = c.cursor.load(std::memory_order_relaxed);
@@ -425,7 +327,7 @@ std::vector<DiscoveredLiveHandler> discover_live_pdata_natives(uint64_t image_ba
             discovered.push_back(batch[i]);
 
         const std::size_t next_cursor = scan_ctx.cursor.load(std::memory_order_relaxed);
-        if (!ok) {
+        if (report.faulted) {
             ++faults;
             cursor = (next_cursor > cursor) ? next_cursor : (cursor + 1u);
         } else {
@@ -527,7 +429,8 @@ vise_status_t live_gta6_native_trampoline(void* user,
         0,
     };
     LiveNativeInvokeCtx invoke_ctx{handler, &native_ctx};
-    if (!invoke_signal_guarded(&invoke_gta6_native_thunk, &invoke_ctx))
+    const auto report = vise::core::invoke_guarded(&invoke_gta6_native_thunk, &invoke_ctx);
+    if (report.faulted)
         return VISE_ERR_INTERNAL;
 
     ctx.return_count = static_cast<uint32_t>(vise::core::NativeCallContext::max_native_returns);
@@ -830,13 +733,19 @@ public:
             auto session = std::make_unique<vise::offline::Core::Plugin>(core_);
             const vise_status_t st = session->start(init_fn, shutdown_fn);
             if (st != VISE_OK) {
+                std::string detail = "plugin '" + display + "' initialization failed (status=" +
+                                     std::string(vise_status_name(st)) + ")";
+                const auto& diag = session->start_diagnostic();
+                if (diag.failure == vise::offline::Core::StartFailure::plugin_faulted &&
+                    diag.fault.faulted) {
+                    detail += ": " + vise::core::format_fault_report(diag.fault);
+                }
                 session->stop();
                 session.reset();
                 dlclose(handle);
                 report.failures.push_back(LoadFailure{
                     display,
-                    "plugin '" + display + "' initialization failed (status=" +
-                        std::string(vise_status_name(st)) + ")",
+                    std::move(detail),
                 });
                 continue;
             }
