@@ -246,6 +246,9 @@ private:
         float target_heading = 0.0f;
         bool need_ground = true;
         bool moved = false;
+        bool load_scene_started = false;
+        bool load_scene_ready = false;
+        bool froze_entity = false;
         int ready_samples = 0;
         double elapsed_sec = 0.0;
         double settle_sec = 0.0;
