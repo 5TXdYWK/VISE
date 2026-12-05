@@ -74,3 +74,32 @@ jobs:
           nm -D --defined-only build/plugins/luau/libvise-luau.so | grep -qw vise_luau_dispatch_ui
       - name: Test
         run: ctest --test-dir build --output-on-failure --no-tests=error
+      - name: Package and verify Linux runner bundle
+        run: |
+          set -euo pipefail
+          ./scripts/package-linux-bundle.sh --build-dir build --out-dir build/dist
+          shopt -s nullglob
+          archives=(build/dist/VISE-Linux-Runner-Bundle-*-linux-x64.tar.gz)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "Expected one Linux x64 runner bundle tarball, found ${#archives[@]}" >&2
+            exit 1
+          fi
+          archive="${archives[0]}"
+          tar -tzf "$archive"
+          verify_dir="$(mktemp -d)"
+          trap 'rm -rf "$verify_dir"' EXIT
+          tar -xzf "$archive" -C "$verify_dir"
+          bundle_root="$(find "$verify_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -d "$bundle_root"
+          test -f "$bundle_root/libvise_core.so"
+          test -f "$bundle_root/plugins/libvise-luau.so"
+          test -f "$bundle_root/plugins/hello.so"
+          test -f "$bundle_root/profiles/1.0.2.1.json"
+          test -f "$bundle_root/profiles/natives.1.0.2.1.json"
+          test -f "$bundle_root/scripts/lib/vise_helpers.luau"
+          test -f "$bundle_root/vise.ini"
+          test -f "$bundle_root/README.md"
+          test -f "$bundle_root/LICENSE"
+          test -f "$bundle_root/SHA256SUMS.txt"
+          ls "$bundle_root/scripts/examples/"*.luau >/dev/null
+          (cd "$bundle_root" && sha256sum -c SHA256SUMS.txt)

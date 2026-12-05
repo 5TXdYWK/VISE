@@ -95,6 +95,29 @@ Artifacts produced:
 
 > **Note:** The portable library (`vise_linux_preload_portable`) and `vise.adapter.linux_portability` test suite also build and run on Windows x64 so regressions are caught on both platforms.
 
+### Packaging the Linux Runner Bundle
+
+To package a self-contained drop-in tarball from your Linux Release build directory, run `scripts/package-linux-bundle.sh`:
+
+```bash
+./scripts/package-linux-bundle.sh --build-dir build-linux --out-dir build-linux/dist
+```
+
+This creates `build-linux/dist/VISE-Linux-Runner-Bundle-<version>-linux-x64.tar.gz` containing `libvise_core.so`, `plugins/libvise-luau.so`, `plugins/hello.so` (if `hello-asi` was built with `-DVISE_BUILD_PLUGINS=ON`), `profiles/1.0.2.1.json`, `profiles/natives.1.0.2.1.json`, `scripts/lib/vise_helpers.luau`, `scripts/examples/*.luau`, a default `vise.ini`, this guide as `README.md`, `LICENSE`, and `SHA256SUMS.txt`.
+
+Optional flags:
+- `--version <ver>` — override the version embedded in the archive filename (defaults to `CMakeLists.txt`; a leading `v` is stripped).
+- `--no-luau` — omit `plugins/libvise-luau.so`.
+- `--no-hello` — omit optional `plugins/hello.so` even if built.
+
+The packager verifies ELF64 x86-64 shared-object headers via `readelf`/`file`, checks the extracted archive inventory, and validates `SHA256SUMS.txt` and the final archive SHA-256 before finishing. To verify an extracted bundle on a target machine:
+
+```bash
+tar -xzf VISE-Linux-Runner-Bundle-0.1.0-linux-x64.tar.gz
+cd VISE-Linux-Runner-Bundle-0.1.0-linux-x64
+sha256sum -c SHA256SUMS.txt
+```
+
 ---
 
 ## 4. Launching With `LD_PRELOAD`
