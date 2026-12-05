@@ -311,6 +311,13 @@ EOF
 //   - ABI 1.1 lifecycle via <vise_game.hpp> (VISE_PLUGIN_ENTRY / VISE_PLUGIN_SHUTDOWN)
 //   - High-level GTA VI 1.0.2.1 SDK wrappers:
 //       vise::game::NativeInvoker, vise::game::Player, vise::game::World
+//   - Wave 2 <vise_game.hpp> helpers ready to use:
+//       vise::game::Protagonist (Jason/Lucia PersChar swap)
+//       vise::game::Vehicle     (Mod Shop hash-addressed items, e.g. NITROUS_BOOST_BASIC)
+//       vise::game::Fire        (7-cell packed-Vec3 ADD_EXPLOSION & renumbered ExplosionTag)
+//       vise::game::Audio       (JOAAT32 radio control & RadioGenre helpers)
+//       vise::game::Object      (CREATE_OBJECT +0x28 padding & 16B DELETE_OBJECT buffer)
+//       vise::game::Graphics    (AnimPostFX & JOAAT32 timecycle modifiers)
 //   - Safe offline guard when the host does not expose the "natives" capability
 //
 // Hotkey (live runtime):
@@ -493,9 +500,10 @@ ABI: **VISE C ABI 1.1** (\`<vise_game.hpp>\` + \`<vise.hpp>\` + \`<vise_natives.
 ## What It Includes
 
 - Clean ABI 1.1 plugin entry (\`VISE_PLUGIN_ENTRY\`) and teardown (\`VISE_PLUGIN_SHUTDOWN\`).
-- Flagship C++20 high-level GTA VI 1.0.2.1 SDK (\`<vise_game.hpp>\`): \`vise::game::NativeInvoker\`, \`vise::game::Player\`, \`vise::game::World\` (plus \`Entity\`, \`Vehicle\`, \`Camera\`, and \`Weapon\`).
+- Flagship C++20 high-level GTA VI 1.0.2.1 SDK (\`<vise_game.hpp>\`): \`vise::game::NativeInvoker\`, \`vise::game::Player\`, \`vise::game::World\`, plus Wave 2 helpers (\`Protagonist\`, \`Fire\`, \`Audio\`, \`Object\`, \`Vehicle\` Mod Shop, \`Graphics\`, \`Entity\`, \`Camera\`, and \`Weapon\`).
 - Safe offline mode (\`inv.ready()\` guard) so it runs cleanly in \`vise-sdk-host.exe\`.
 - Live hotkey (\`F4\`) using dynamic \`user32.dll\` resolution (no static \`user32.dll\` import).
+- Terminal asset & hash lookup via \`vise-manage lookup <query>\` (\`--kind native|vehicle|weapon|explosion|radio|mod\`).
 
 ## Build
 
@@ -816,6 +824,14 @@ else
 --   - Rising-edge hotkey detection (F4) via vise.input.just_pressed
 --   - Screen-space HUD (vise.ui.on_hud) and floating menu (vise.ui.on_menu)
 --
+-- GTA VI 1.0.2.1 ABI & CLI tips:
+--   - Look up verified 1.0.2.1 hashes & IDs offline:
+--       vise-manage lookup <query> --kind native|vehicle|weapon|explosion|radio|mod
+--   - Validate this script strictly before running:
+--       vise-manage validate ${SLUG}.luau --strict
+--   - Entity/Ped/Vehicle handles are 16-byte ("h"), model hashes are 64-bit MM3 ("u64"),
+--     and GET_ENTITY_HEADING / GET_GAMEPLAY_CAM_ROT return RADIANS.
+--
 -- Threading rule:
 --   Never call vise.native.* inside vise.ui.on_hud or vise.ui.on_menu.
 --   Read cached state in UI callbacks and queue action flags for vise.on_tick.
@@ -1034,6 +1050,13 @@ Entry script: \`${SLUG}.luau\`
 \`\`\`
 
 Press **Enter** at the \`watch>\` prompt to advance host ticks (\`500 ms\` per press), edit \`${SLUG}.luau\` to test live hot reload, and type \`quit\` to exit cleanly.
+
+## Static Validation & Offline Lookup
+
+\`\`\`bash
+python3 path/to/scripts/vise-manage.py validate ./${SLUG}.luau --strict
+python3 path/to/scripts/vise-manage.py lookup rocket --kind explosion
+\`\`\`
 EOF
 
     CREATED_FILES+=("${TARGET_DIR}/${SLUG}.luau" "${TARGET_DIR}/.luaurc" "${TARGET_DIR}/.vscode/settings.json" "${TARGET_DIR}/README.md")
