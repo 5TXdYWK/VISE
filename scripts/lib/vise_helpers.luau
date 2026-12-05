@@ -545,6 +545,248 @@ function ViseHelpers.set_time_scale(scale: number): boolean
     return ok
 end
 
+-- ============================================================================
+-- Binary-Verified GTA VI 1.0.2.1 Camera, Waypoint / Map & Streaming Helpers
+-- ============================================================================
+
+-- Binary-verified 32-bit JOAAT32 camera type & shake hashes (game_scarlett_master.exe 1.0.2.1).
+ViseHelpers.CAMERA_HASHES = {
+    DEFAULT_ANIMATED_CAMERA = 0x397ED48C,
+    DRUNK_SHAKE = 0x38208C89,
+    HAND_SHAKE = 0xEC6AA82D,
+}
+
+-- Binary-verified 32-bit JOAAT32 HUD colour & blip style hashes.
+ViseHelpers.HUD_COLORS = {
+    COLOR_WHITE = 0x41DD2EAF,
+    COLOR_YELLOW = 0x96085F9C,
+    COLOR_RED = 0x333FC632,
+}
+
+-- Creates a scripted camera (4-byte i32 handle) using a 32-bit JOAAT32 cam hash.
+function ViseHelpers.create_camera(cam_hash: number?, active: boolean?): number?
+    if not vise.native.available() then
+        return nil
+    end
+    local hash = cam_hash or ViseHelpers.CAMERA_HASHES.DEFAULT_ANIMATED_CAMERA
+    local activate = if active == nil then true else active
+    local ok, cam = pcall(vise.native.call, "CAMERA::CREATE_CAMERA", "u32,b->i32", hash, activate)
+    if not ok or cam == 0 then
+        return nil
+    end
+    return cam
+end
+
+-- Moves a scripted camera using the exact 4-cell 1.0.2.1 ABI (`i32,v3,b->` with trailing BOOL).
+function ViseHelpers.set_cam_coord(
+    cam: number,
+    x: number,
+    y: number,
+    z: number,
+    dirty_flag: boolean?
+): boolean
+    if not vise.native.available() or cam == 0 then
+        return false
+    end
+    local flag = if dirty_flag == nil then true else dirty_flag
+    local ok = pcall(vise.native.call, "CAMERA::SET_CAM_COORD", "i32,v3,b->", cam, x, y, z, flag)
+    return ok
+end
+
+-- Sets a scripted camera's Euler rotation in RADIANS using the exact 5-cell 1.0.2.1 ABI
+-- (`i32,v3,i32,b->` with trailing BOOL; rot_order 2 = YXZ fast-path).
+function ViseHelpers.set_cam_rot(
+    cam: number,
+    rx_rad: number,
+    ry_rad: number,
+    rz_rad: number,
+    rot_order: number?,
+    dirty_flag: boolean?
+): boolean
+    if not vise.native.available() or cam == 0 then
+        return false
+    end
+    local order = if rot_order == nil then 2 else math.floor(rot_order)
+    if order < 0 or order > 5 then
+        return false
+    end
+    local flag = if dirty_flag == nil then true else dirty_flag
+    local ok = pcall(
+        vise.native.call,
+        "CAMERA::SET_CAM_ROT",
+        "i32,v3,i32,b->",
+        cam,
+        rx_rad,
+        ry_rad,
+        rz_rad,
+        order,
+        flag
+    )
+    return ok
+end
+
+-- Sets a scripted camera's FOV in DEGREES (clamped to binary-verified [1.0, 130.0]).
+function ViseHelpers.set_cam_fov(cam: number, fov_deg: number): boolean
+    if not vise.native.available() or cam == 0 then
+        return false
+    end
+    local clamped = ViseHelpers.clamp(fov_deg, 1.0, 130.0)
+    local ok = pcall(vise.native.call, "CAMERA::SET_CAM_FOV", "i32,f32->", cam, clamped)
+    return ok
+end
+
+-- Enables or disables scripted camera rendering (exact 6-cell 1.0.2.1 ABI).
+function ViseHelpers.render_script_cams(
+    render: boolean,
+    ease: boolean?,
+    ease_time_ms: number?,
+    force_relative_if_paused: boolean?,
+    use_blend_out_struct: boolean?,
+    rendering_options: number?
+): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "CAMERA::RENDER_SCRIPT_CAMS",
+        "b,b,i32,b,b,i32->",
+        render,
+        ease == true,
+        math.floor(ease_time_ms or 0),
+        if force_relative_if_paused == nil then true else force_relative_if_paused,
+        use_blend_out_struct == true,
+        math.floor(rendering_options or 0)
+    )
+    return ok
+end
+
+-- Destroys a 4-byte scripted camera handle cleanly.
+function ViseHelpers.destroy_cam(cam: number, destroy_all_threads: boolean?): boolean
+    if not vise.native.available() or cam == 0 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "CAMERA::DESTROY_CAM", "i32,b->", cam, destroy_all_threads == true)
+    return ok
+end
+
+-- Returns true if the player currently has an active map waypoint.
+function ViseHelpers.is_waypoint_active(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok, active = pcall(vise.native.call, "MAP::IS_WAYPOINT_ACTIVE", "->b")
+    return ok and active == true
+end
+
+-- Reads the active player map waypoint coordinates -> (ok, x, y, z).
+function ViseHelpers.get_waypoint_coords(): (boolean, number, number, number)
+    if not ViseHelpers.is_waypoint_active() then
+        return false, 0.0, 0.0, 0.0
+    end
+    local ok, wx, wy, wz = pcall(vise.native.call, "MAP::_GET_WAYPOINT_COORDS", "->v3")
+    if not ok then
+        return false, 0.0, 0.0, 0.0
+    end
+    return true, wx, wy, wz
+end
+
+-- Sets a new map waypoint using the CRITICAL 1.0.2.1 UNPACKED f32 ABI (`f32,f32,f32,i32->`).
+-- Never pass packed `v3` to HUD::_SET_NEW_WAYPOINT_AT_COORD!
+function ViseHelpers.set_new_waypoint_at_coord(
+    x: number,
+    y: number,
+    z: number,
+    flags: number?
+): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "HUD::_SET_NEW_WAYPOINT_AT_COORD",
+        "f32,f32,f32,i32->",
+        x,
+        y,
+        z,
+        math.floor(flags or 0)
+    )
+    return ok
+end
+
+-- Shows or hides the minimap via MAP::_SET_SHOW_MINIMAP_OVERRIDE (1.0.2.1 DISPLAY_RADAR replacement).
+function ViseHelpers.set_show_minimap_override(show: boolean): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "MAP::_SET_SHOW_MINIMAP_OVERRIDE", "b->", show)
+    return ok
+end
+
+-- Starts a spherical world load scene around (x, y, z) with radius (default 60m).
+function ViseHelpers.load_scene_start_sphere(
+    x: number,
+    y: number,
+    z: number,
+    radius: number?,
+    flags: number?
+): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local r = radius or 60.0
+    if r <= 0.0 then
+        return false
+    end
+    local ok, started = pcall(
+        vise.native.call,
+        "STREAMING::LOAD_SCENE_START_SPHERE",
+        "v3,f32,i32->b",
+        x,
+        y,
+        z,
+        r,
+        math.floor(flags or 0)
+    )
+    return ok and started == true
+end
+
+-- Returns true if a world load scene is currently active.
+function ViseHelpers.is_load_scene_active(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok, active = pcall(vise.native.call, "STREAMING::IS_LOAD_SCENE_ACTIVE", "->b")
+    return ok and active == true
+end
+
+-- Returns true when the active spherical/frustum load scene has finished streaming.
+function ViseHelpers.is_load_scene_loaded(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok, loaded = pcall(vise.native.call, "STREAMING::IS_LOAD_SCENE_LOADED", "->b")
+    return ok and loaded == true
+end
+
+-- Stops the active world load scene via STREAMING::LOAD_SCENE_STOP (NEVER misnamed NEW_LOAD_SCENE_STOP!).
+function ViseHelpers.load_scene_stop(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok = pcall(vise.native.call, "STREAMING::LOAD_SCENE_STOP", "->")
+    return ok
+end
+
+-- Returns true while a player switch is active (blocks SET_FOCUS_* and LOAD_SCENE_START_*).
+function ViseHelpers.is_player_switch_in_progress(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok, active = pcall(vise.native.call, "STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS", "->b")
+    return ok and active == true
+end
+
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.
 if vise and vise.log then
     if not vise.native.available() then

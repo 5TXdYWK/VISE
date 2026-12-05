@@ -21,6 +21,12 @@
  *    ADD_EXPLOSION & renumbered ExplosionTag enum), Audio (JOAAT32 radio),
  *    Object (CREATE_OBJECT +0x28 padding cell & 16B DELETE_OBJECT buffer),
  *    and Graphics (AnimPostFX stack hashes & JOAAT32 timecycle modifiers).
+ *  - Wave 3 verified 1.0.2.1 subsystems: Camera (4B i32 handles, JOAAT32 camera
+ *    & shake hashes, 100% radians rot, [1..130] deg FOV, trailing BOOL dirty
+ *    flags on SET_CAM_COORD/ROT), Map (MAP:: waypoint queries, unpacked-f32
+ *    HUD::_SET_NEW_WAYPOINT_AT_COORD, minimap override), and Streaming
+ *    (LOAD_SCENE_START_SPHERE + IS_LOAD_SCENE_LOADED + LOAD_SCENE_STOP, never
+ *    misnamed NEW_LOAD_SCENE_STOP, plus IS_PLAYER_SWITCH_IN_PROGRESS guard).
  */
 
 #include "vise.hpp"
@@ -1293,9 +1299,26 @@ private:
     int32_t player_index_ = 0;
 };
 
-/* Ergonomic gameplay camera helpers (GTA VI 1.0.2.1 returns Euler angles in radians). */
+/* Ergonomic gameplay & scripted camera helpers (GTA VI 1.0.2.1).
+ *
+ * CRITICAL 1.0.2.1 ABI NOTES:
+ *  - Camera handles are 4-byte i32 (script resource type 0x12), NOT 16B handles.
+ *  - Camera types & shake names are 32-bit JOAAT32 hashes (NOT strings).
+ *  - ALL rotations, headings, and pitches are 100% RADIANS.
+ *  - ALL FOV values are 100% DEGREES, clamped to [1.0, 130.0].
+ *  - SET_CAM_COORD (4 cells) and SET_CAM_ROT (5 cells) gained trailing BOOL
+ *    dirty-flag cells (+0x18 and +0x20 respectively).
+ */
 class Camera {
 public:
+    /* Binary-verified 1.0.2.1 camera type & shake JOAAT32 hashes. */
+    static constexpr uint32_t kCamDefaultAnimated = 0x397ED48Cu; /* joaat32("DEFAULT_ANIMATED_CAMERA") */
+    static constexpr uint32_t kShakeDrunk         = 0x38208C89u; /* joaat32("DRUNK_SHAKE") */
+    static constexpr uint32_t kShakeHand          = 0xEC6AA82Du; /* joaat32("HAND_SHAKE") */
+
+    static constexpr float kMinFovDeg = 1.0f;
+    static constexpr float kMaxFovDeg = 130.0f;
+
     Camera() noexcept = default;
     explicit Camera(NativeInvoker inv) noexcept : inv_(inv) {}
     explicit Camera(vise::Host host) noexcept : inv_(host) {}
@@ -1331,6 +1354,139 @@ public:
     bool set_shake_amplitude(float amplitude) const noexcept
     {
         return inv_.invoke_void(vise::natives::CAMERA::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, amplitude);
+    }
+
+    /* CAMERA::CREATE_CAMERA (0x15B993B9A8320786, 2 cells -> 4B i32 handle).
+     * Replaces removed string-based CREATE_CAM with a 32-bit JOAAT32 camHash. */
+    [[nodiscard]] int32_t create_camera(uint32_t cam_hash = kCamDefaultAnimated,
+                                        bool active = true) const noexcept
+    {
+        if (cam_hash == 0u)
+            return 0;
+        return inv_.call<int32_t>(vise::natives::CAMERA::CREATE_CAMERA, cam_hash, active);
+    }
+
+    [[nodiscard]] int32_t create_camera(std::string_view cam_name,
+                                        bool active = true) const noexcept
+    {
+        return create_camera(joaat32(cam_name), active);
+    }
+
+    /* CAMERA::CREATE_CAMERA_WITH_PARAMS (0xD81D29F467466460, 8 cells -> 4B i32 handle):
+     *   +0x00 u32 camHash, +0x08..+0x17 Vec3 pos, +0x18..+0x27 Vec3 rotRadians,
+     *   +0x28 f32 fovDegrees ([1.0..130.0]), +0x30 BOOL active, +0x38 i32 rotOrder (0..5). */
+    [[nodiscard]] int32_t create_camera_with_params(uint32_t cam_hash, vise::Vec3 pos,
+                                                    vise::Vec3 rot_rad, float fov_deg = 50.0f,
+                                                    bool active = true,
+                                                    int32_t rot_order = 2) const noexcept
+    {
+        if (cam_hash == 0u || !is_finite(pos) || !is_finite(rot_rad) || !std::isfinite(fov_deg))
+            return 0;
+        if (rot_order < 0 || rot_order > 5)
+            return 0;
+        const float clamped_fov =
+            fov_deg < kMinFovDeg ? kMinFovDeg : (fov_deg > kMaxFovDeg ? kMaxFovDeg : fov_deg);
+        return inv_.call<int32_t>(vise::natives::CAMERA::CREATE_CAMERA_WITH_PARAMS,
+                                  cam_hash, pos, rot_rad, clamped_fov, active, rot_order);
+    }
+
+    [[nodiscard]] bool does_cam_exist(int32_t cam) const noexcept
+    {
+        if (cam == 0)
+            return false;
+        return inv_.call<bool>(vise::natives::CAMERA::DOES_CAM_EXIST, cam);
+    }
+
+    bool set_active(int32_t cam, bool active) const noexcept
+    {
+        if (cam == 0)
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::SET_CAM_ACTIVE, cam, active);
+    }
+
+    /* Exact 4-cell layout (0x20B) for CAMERA::SET_CAM_COORD (0x611B6219061182BE):
+     *   +0x00 i32 cam, +0x08..+0x17 packed Vec3 pos, +0x18 BOOL p2 (sets [cam+0xC4] |= 0x04). */
+    bool set_coord(int32_t cam, vise::Vec3 pos, bool p2 = true) const noexcept
+    {
+        if (cam == 0 || !is_finite(pos))
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::SET_CAM_COORD, cam, pos, p2);
+    }
+
+    /* Exact 5-cell layout (0x28B) for CAMERA::SET_CAM_ROT (0xF52878E69C20597E):
+     *   +0x00 i32 cam, +0x08..+0x17 packed Vec3 rot_rad (100% RADIANS),
+     *   +0x18 i32 rot_order (0..5; 2=YXZ), +0x20 BOOL p3 (sets [cam+0xC4] |= 0x08). */
+    bool set_rot(int32_t cam, vise::Vec3 rot_rad, int32_t rot_order = 2,
+                 bool p3 = true) const noexcept
+    {
+        if (cam == 0 || !is_finite(rot_rad) || rot_order < 0 || rot_order > 5)
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::SET_CAM_ROT, cam, rot_rad, rot_order, p3);
+    }
+
+    /* Exact 2-cell layout (0x10B) for CAMERA::SET_CAM_FOV (0x77262BD6D89991A6):
+     *   +0x00 i32 cam, +0x08 f32 fov_deg (100% DEGREES, clamped to [1.0f, 130.0f]). */
+    bool set_fov(int32_t cam, float fov_deg) const noexcept
+    {
+        if (cam == 0 || !std::isfinite(fov_deg))
+            return false;
+        const float clamped =
+            fov_deg < kMinFovDeg ? kMinFovDeg : (fov_deg > kMaxFovDeg ? kMaxFovDeg : fov_deg);
+        return inv_.invoke_void(vise::natives::CAMERA::SET_CAM_FOV, cam, clamped);
+    }
+
+    [[nodiscard]] vise::Vec3 get_coord(int32_t cam) const noexcept
+    {
+        if (cam == 0)
+            return {};
+        return inv_.call<vise::Vec3>(vise::natives::CAMERA::GET_CAM_COORD, cam);
+    }
+
+    [[nodiscard]] vise::Vec3 get_rot_rad(int32_t cam, int32_t rot_order = 2) const noexcept
+    {
+        if (cam == 0 || rot_order < 0 || rot_order > 5)
+            return {};
+        return inv_.call<vise::Vec3>(vise::natives::CAMERA::GET_CAM_ROT, cam, rot_order);
+    }
+
+    [[nodiscard]] float get_fov(int32_t cam) const noexcept
+    {
+        if (cam == 0)
+            return 0.0f;
+        return inv_.call<float>(vise::natives::CAMERA::GET_CAM_FOV, cam);
+    }
+
+    /* Exact 6-cell layout (0x30B) for CAMERA::RENDER_SCRIPT_CAMS (0x1B6BD1B0CCD7EE98). */
+    bool render_script_cams(bool render, bool ease = false, int32_t ease_time_ms = 0,
+                            bool force_relative_if_paused = true,
+                            bool use_blend_out_struct = false,
+                            int32_t rendering_options = 0) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::CAMERA::RENDER_SCRIPT_CAMS,
+                                render, ease, ease_time_ms, force_relative_if_paused,
+                                use_blend_out_struct, rendering_options);
+    }
+
+    /* Exact 2-cell layout (0x10B) for CAMERA::DESTROY_CAM (0x2802AEBAB1981F49). */
+    bool destroy_cam(int32_t cam, bool p1 = false) const noexcept
+    {
+        if (cam == 0)
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::DESTROY_CAM, cam, p1);
+    }
+
+    bool shake_gameplay(uint32_t shake_hash, float amplitude = 1.0f) const noexcept
+    {
+        if (shake_hash == 0u || !std::isfinite(amplitude))
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::SHAKE_GAMEPLAY_CAM, shake_hash, amplitude);
+    }
+
+    bool shake_cam(int32_t cam, uint32_t shake_hash, float amplitude = 1.0f) const noexcept
+    {
+        if (cam == 0 || shake_hash == 0u || !std::isfinite(amplitude))
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::SHAKE_CAM, cam, shake_hash, amplitude);
     }
 
 private:
@@ -2226,6 +2382,206 @@ public:
     bool set_thermal_vision(bool enabled) const noexcept
     {
         return inv_.invoke_void(vise::natives::GRAPHICS::_SET_THERMAL_VISION_ACTIVE, enabled);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 MAP:: / HUD:: waypoint & minimap helpers.
+ *
+ * CRITICAL 1.0.2.1 ABI NOTES:
+ *  - Classic GTA V GET_FIRST_BLIP_INFO_ID(8) / DISPLAY_RADAR DO NOT EXIST.
+ *    Query waypoints via MAP::IS_WAYPOINT_ACTIVE() + MAP::_GET_WAYPOINT_COORDS().
+ *  - CRITICAL ABI TRAP: HUD::_SET_NEW_WAYPOINT_AT_COORD (0x43D5F41AED047FF0)
+ *    reads 3 UNPACKED f32 cells (+0x00 x, +0x08 y, +0x10 z) + i32 (+0x18) —
+ *    NEVER pass a packed 16-byte Vec3!
+ *  - Blip handles are 4-byte i32 (resource type 0x10); styles/sprites/colors
+ *    are 32-bit JOAAT32 hashes.
+ */
+class Map {
+public:
+    /* Binary-verified 1.0.2.1 HUD colour & blip style JOAAT32 hashes. */
+    static constexpr uint32_t kColorWhite         = 0x41DD2EAFu; /* joaat32("COLOR_WHITE") */
+    static constexpr uint32_t kColorYellow        = 0x96085F9Cu; /* joaat32("COLOR_YELLOW") */
+    static constexpr uint32_t kColorRed           = 0x333FC632u; /* joaat32("COLOR_RED") */
+    static constexpr uint32_t kBlipStyleDebugPink = 0x9A7FB0BFu; /* joaat32("BLIP_STYLE_DEBUG_PINK") */
+    static constexpr uint32_t kBlipStyleNorth     = 0xA41C8E01u; /* joaat32("BLIP_STYLE_NORTH") */
+
+    Map() noexcept = default;
+    explicit Map(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Map(vise::Host host) noexcept : inv_(host) {}
+    explicit Map(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    [[nodiscard]] bool is_waypoint_active() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::MAP::IS_WAYPOINT_ACTIVE);
+    }
+
+    [[nodiscard]] std::optional<vise::Vec3> get_waypoint_coords() const noexcept
+    {
+        if (!is_waypoint_active())
+            return std::nullopt;
+        return inv_.try_call<vise::Vec3>(vise::natives::MAP::_GET_WAYPOINT_COORDS);
+    }
+
+    /* Exact 4-cell UNPACKED layout (0x20B) for HUD::_SET_NEW_WAYPOINT_AT_COORD
+     * (0x43D5F41AED047FF0): +0x00 f32 x, +0x08 f32 y, +0x10 f32 z, +0x18 i32 p3.
+     * NEVER pass a packed 16-byte Vec3 here! */
+    bool set_new_waypoint_at_coord(float x, float y, float z, int32_t p3 = 0) const noexcept
+    {
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+            return false;
+        return inv_.invoke_void(vise::natives::HUD::_SET_NEW_WAYPOINT_AT_COORD, x, y, z, p3);
+    }
+
+    bool set_new_waypoint_at_coord(vise::Vec3 pos, int32_t p3 = 0) const noexcept
+    {
+        return set_new_waypoint_at_coord(pos.x, pos.y, pos.z, p3);
+    }
+
+    bool set_waypoint_off() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MAP::SET_WAYPOINT_OFF);
+    }
+
+    bool clear_gps_player_waypoint() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MAP::CLEAR_GPS_PLAYER_WAYPOINT);
+    }
+
+    /* Closest 1.0.2.1 replacement for DISPLAY_RADAR: MAP::_SET_SHOW_MINIMAP_OVERRIDE
+     * (0xA1EA197B49682366, 1 cell -> writes [g_minimapMgr + 0x488]). */
+    bool set_show_minimap_override(bool show) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MAP::_SET_SHOW_MINIMAP_OVERRIDE, show);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 STREAMING:: world-scene, focus & model helpers.
+ *
+ * CRITICAL 1.0.2.1 ABI NOTES:
+ *  - Classic blocking STREAMING::LOAD_SCENE(x,y,z) DOES NOT EXIST. Use
+ *    load_scene_start_sphere() + poll is_load_scene_loaded() + load_scene_stop().
+ *  - CRITICAL UPSTREAM MISNAMING: STREAMING::NEW_LOAD_SCENE_STOP (0x0027EED4D15D9B32)
+ *    does NOT stop the load scene (only clears a timer). ALWAYS use
+ *    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6)!
+ *  - LOAD_SCENE_START_SPHERE and SET_FOCUS_* early-exit while PlayerSwitch is active;
+ *    check !is_player_switch_in_progress() before starting a streaming teleport.
+ *  - All coordinate-taking STREAMING:: natives take packed 16-byte Vec3 (2 cells).
+ *  - All model streaming natives take full 64-bit MM3-64 hashes (vise::game::model_hash64).
+ */
+class Streaming {
+public:
+    Streaming() noexcept = default;
+    explicit Streaming(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Streaming(vise::Host host) noexcept : inv_(host) {}
+    explicit Streaming(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Exact 4-cell layout (0x20B) for STREAMING::LOAD_SCENE_START_SPHERE
+     * (0x40D0E830AEC0755A): +0x00..+0x0F packed Vec3 pos, +0x10 f32 radius, +0x18 i32 flags. */
+    [[nodiscard]] bool load_scene_start_sphere(vise::Vec3 pos, float radius,
+                                               int32_t flags = 0) const noexcept
+    {
+        if (!is_finite(pos) || !std::isfinite(radius) || radius <= 0.0f)
+            return false;
+        return inv_.call<bool>(vise::natives::STREAMING::LOAD_SCENE_START_SPHERE,
+                               pos, radius, flags);
+    }
+
+    [[nodiscard]] bool is_load_scene_active() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::STREAMING::IS_LOAD_SCENE_ACTIVE);
+    }
+
+    [[nodiscard]] bool is_load_scene_loaded() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::STREAMING::IS_LOAD_SCENE_LOADED);
+    }
+
+    /* Calls STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6) — NEVER misnamed NEW_LOAD_SCENE_STOP! */
+    bool load_scene_stop() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::STREAMING::LOAD_SCENE_STOP);
+    }
+
+    [[nodiscard]] bool is_player_switch_in_progress() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS);
+    }
+
+    bool request_collision_at_coord(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos))
+            return false;
+        return inv_.invoke_void(vise::natives::STREAMING::REQUEST_COLLISION_AT_COORD, pos);
+    }
+
+    bool set_focus_pos_and_vel(vise::Vec3 pos, vise::Vec3 vel = {}) const noexcept
+    {
+        if (!is_finite(pos) || !is_finite(vel))
+            return false;
+        return inv_.invoke_void(vise::natives::STREAMING::SET_FOCUS_POS_AND_VEL, pos, vel);
+    }
+
+    bool set_focus_entity(vise::NativeHandle entity) const noexcept
+    {
+        if (!entity.valid())
+            return false;
+        return inv_.invoke_void(vise::natives::STREAMING::SET_FOCUS_ENTITY, entity);
+    }
+
+    bool clear_focus() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::STREAMING::CLEAR_FOCUS);
+    }
+
+    [[nodiscard]] bool is_focus_set() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::STREAMING::_IS_FOCUS_SET);
+    }
+
+    [[nodiscard]] bool is_model_valid(uint64_t hash64) const noexcept
+    {
+        return inv_.call<bool>(vise::natives::STREAMING::IS_MODEL_VALID, hash64);
+    }
+
+    [[nodiscard]] bool is_model_valid(std::string_view model_name) const noexcept
+    {
+        return is_model_valid(model_hash64(model_name));
+    }
+
+    bool request_model(uint64_t hash64) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::STREAMING::REQUEST_MODEL, hash64);
+    }
+
+    bool request_model(std::string_view model_name) const noexcept
+    {
+        return request_model(model_hash64(model_name));
+    }
+
+    [[nodiscard]] bool has_model_loaded(uint64_t hash64) const noexcept
+    {
+        return inv_.call<bool>(vise::natives::STREAMING::HAS_MODEL_LOADED, hash64);
+    }
+
+    [[nodiscard]] bool has_model_loaded(std::string_view model_name) const noexcept
+    {
+        return has_model_loaded(model_hash64(model_name));
+    }
+
+    bool release_model(uint64_t hash64) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED, hash64);
+    }
+
+    bool release_model(std::string_view model_name) const noexcept
+    {
+        return release_model(model_hash64(model_name));
     }
 
 private:

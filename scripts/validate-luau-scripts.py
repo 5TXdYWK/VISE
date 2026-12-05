@@ -37,6 +37,10 @@ DEFAULT_PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
 SET_PLAYER_MODEL_HASH = "0X895CEAF912BFC7FF"
 CHANGE_PLAYER_PED_HASH = "0XF4F8302A9720DDC6"
 SET_PED_ARMOUR_HASH = "0X344739AAF8F29535"
+NEW_LOAD_SCENE_STOP_HASH = "0X0027EED4D15D9B32"
+SET_NEW_WAYPOINT_AT_COORD_HASH = "0X43D5F41AED047FF0"
+SET_CAM_COORD_HASH = "0X611B6219061182BE"
+SET_CAM_ROT_HASH = "0XF52878E69C20597E"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
 
@@ -60,6 +64,14 @@ EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
     "0X27306B56B7FA2D4E": (3, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3"),
     "0X742054EA53D89812": (7, "ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->"),
     "0X92E8F3C3EA28A89F": (2, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->i32"),
+    SET_CAM_COORD_HASH: (4, "CAMERA::SET_CAM_COORD", "i32,v3,b->"),
+    SET_CAM_ROT_HASH: (5, "CAMERA::SET_CAM_ROT", "i32,v3,i32,b->"),
+}
+
+# Verified 1.0.2.1 camera setters that gained a mandatory trailing BOOL dirty-flag cell.
+TRAILING_BOOL_CAM_NATIVES: dict[str, tuple[str, str]] = {
+    SET_CAM_COORD_HASH: ("CAMERA::SET_CAM_COORD", "i32,v3,b->"),
+    SET_CAM_ROT_HASH: ("CAMERA::SET_CAM_ROT", "i32,v3,i32,b->"),
 }
 
 RADIAN_NATIVES: dict[str, str] = {
@@ -520,6 +532,60 @@ def emit_patch_diagnostics(
             )
         return
 
+    # 3b. Explicit GTA VI 1.0.2.1 warning for misnamed STREAMING::NEW_LOAD_SCENE_STOP.
+    if hash_key == NEW_LOAD_SCENE_STOP_HASH:
+        key = (line, "misnamed-native-new-load-scene-stop", hash_key)
+        if key not in seen_warnings:
+            seen_warnings.add(key)
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="misnamed-native-new-load-scene-stop",
+                    native=native_name,
+                    hash=norm_hash,
+                    message=(
+                        f"{native_name} ({norm_hash}) is misnamed upstream in GTA VI 1.0.2.1 "
+                        "(only zeroes a timer counter and does NOT stop the load scene); "
+                        "use STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6) instead."
+                    ),
+                )
+            )
+        return
+
+    # 3c. CRITICAL ABI TRAP: HUD::_SET_NEW_WAYPOINT_AT_COORD takes 3 UNPACKED f32 cells + i32 (NEVER v3!).
+    if luau_sig is not None and hash_key == SET_NEW_WAYPOINT_AT_COORD_HASH:
+        luau_args = _parse_luau_sig_args(luau_sig)
+        if luau_args is not None:
+            uses_packed_vec3 = any(tok in ("v3", "vec3") for tok in luau_args)
+            valid_unpacked = (
+                len(luau_args) == 4
+                and luau_args[:3] == ["f32", "f32", "f32"]
+                and luau_args[3] in ("i32", "u32")
+            )
+            if uses_packed_vec3 or not valid_unpacked:
+                key = (line, "unpacked-waypoint-coord-abi", hash_key)
+                if key not in seen_warnings:
+                    seen_warnings.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="warning",
+                            rule="unpacked-waypoint-coord-abi",
+                            native="HUD::_SET_NEW_WAYPOINT_AT_COORD",
+                            hash=norm_hash,
+                            message=(
+                                f"HUD::_SET_NEW_WAYPOINT_AT_COORD ({norm_hash}) takes 3 UNPACKED "
+                                "f32 cells + i32 (`f32,f32,f32,i32->`) in GTA VI 1.0.2.1 — NEVER "
+                                f"packed `v3`! Script signature `{luau_sig}` is invalid."
+                            ),
+                        )
+                    )
+
     # 4. GTA VI 1.0.2.1 PLAYER:: wanted natives require a 16-byte Ped handle (`h`), NOT i32/u32.
     if luau_sig is not None and hash_key in PED_HANDLE_WANTED_NATIVES:
         luau_args = _parse_luau_sig_args(luau_sig)
@@ -546,7 +612,7 @@ def emit_patch_diagnostics(
                         )
                     )
 
-    # 5. Verified 1.0.2.1 exact arg cell count checks (TASK/ENTITY ABI shifts from GTA V).
+    # 5. Verified 1.0.2.1 exact arg cell count checks (TASK/ENTITY/CAMERA ABI shifts from GTA V).
     if luau_sig is not None and hash_key in EXACT_CELL_COUNT_NATIVES:
         expected_cells, canonical, example_sig = EXACT_CELL_COUNT_NATIVES[hash_key]
         actual_cells = _luau_sig_arg_cells(luau_sig)
@@ -570,6 +636,29 @@ def emit_patch_diagnostics(
                         ),
                     )
                 )
+        elif hash_key in TRAILING_BOOL_CAM_NATIVES:
+            luau_args = _parse_luau_sig_args(luau_sig)
+            if luau_args is not None and (not luau_args or luau_args[-1] not in ("b", "bool")):
+                cam_name, cam_sig = TRAILING_BOOL_CAM_NATIVES[hash_key]
+                key = (line, "abi-cell-count-mismatch", hash_key)
+                if key not in seen_warnings:
+                    seen_warnings.add(key)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="warning",
+                            rule="abi-cell-count-mismatch",
+                            native=cam_name,
+                            hash=norm_hash,
+                            message=(
+                                f"{cam_name} ({norm_hash}) requires a trailing BOOL dirty-flag cell "
+                                f"(`{cam_sig}`) in GTA VI 1.0.2.1, but script signature `{luau_sig}` "
+                                f"ends with `{luau_args[-1] if luau_args else '<none>'}`."
+                            ),
+                        )
+                    )
 
     patch = catalog.patches_by_hash.get(hash_key)
     if not patch:

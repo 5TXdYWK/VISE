@@ -128,6 +128,28 @@ static_assert(Graphics::kPostFxPlayerImpactFall == joaat32("PlayerImpactFall"));
 static_assert(Graphics::kPostFxSwitchHudIn == joaat32("SwitchHUDIn"));
 static_assert(Graphics::kPostFxHudPauseMenu == joaat32("HUD_PauseMenu"));
 
+// --- Wave 3 compile-time Camera / Map / Streaming verification ---
+
+static_assert(Camera::kCamDefaultAnimated == 0x397ED48Cu);
+static_assert(Camera::kCamDefaultAnimated == joaat32("DEFAULT_ANIMATED_CAMERA"));
+static_assert(Camera::kShakeDrunk == 0x38208C89u);
+static_assert(Camera::kShakeDrunk == joaat32("DRUNK_SHAKE"));
+static_assert(Camera::kShakeHand == 0xEC6AA82Du);
+static_assert(Camera::kShakeHand == joaat32("HAND_SHAKE"));
+static_assert(Camera::kMinFovDeg == 1.0f);
+static_assert(Camera::kMaxFovDeg == 130.0f);
+
+static_assert(Map::kColorWhite == 0x41DD2EAFu);
+static_assert(Map::kColorWhite == joaat32("COLOR_WHITE"));
+static_assert(Map::kColorYellow == 0x96085F9Cu);
+static_assert(Map::kColorYellow == joaat32("COLOR_YELLOW"));
+static_assert(Map::kColorRed == 0x333FC632u);
+static_assert(Map::kColorRed == joaat32("COLOR_RED"));
+static_assert(Map::kBlipStyleDebugPink == 0x9A7FB0BFu);
+static_assert(Map::kBlipStyleDebugPink == joaat32("BLIP_STYLE_DEBUG_PINK"));
+static_assert(Map::kBlipStyleNorth == 0xA41C8E01u);
+static_assert(Map::kBlipStyleNorth == joaat32("BLIP_STYLE_NORTH"));
+
 static_assert(kMaxWantedLevel == 6);
 static_assert(Player::kMaxWantedLevel == 6);
 static_assert(Ped::kArmourZoneCount == 6);
@@ -344,6 +366,24 @@ struct MockHostState {
         case CAMERA::GET_GAMEPLAY_CAM_FOV:
             write_return_f32(call_ctx, 55.0f);
             break;
+        case CAMERA::CREATE_CAMERA:
+            write_return_u64(call_ctx, 0x00001201u); // 4B i32 cam handle
+            break;
+        case CAMERA::CREATE_CAMERA_WITH_PARAMS:
+            write_return_u64(call_ctx, 0x00001202u); // 4B i32 cam handle
+            break;
+        case CAMERA::DOES_CAM_EXIST:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case CAMERA::GET_CAM_COORD:
+            write_return_vec3(call_ctx, {10.0f, 20.0f, 30.0f});
+            break;
+        case CAMERA::GET_CAM_ROT:
+            write_return_vec3(call_ctx, {0.25f, 0.0f, -0.5f});
+            break;
+        case CAMERA::GET_CAM_FOV:
+            write_return_f32(call_ctx, 62.5f);
+            break;
         case CLOCK::GET_CLOCK_HOURS:
             write_return_u64(call_ctx, 18u);
             break;
@@ -409,7 +449,14 @@ struct MockHostState {
         case STREAMING::IS_MODEL_VALID:
         case STREAMING::IS_MODEL_A_VEHICLE:
         case STREAMING::HAS_MODEL_LOADED:
+        case STREAMING::LOAD_SCENE_START_SPHERE:
+        case STREAMING::IS_LOAD_SCENE_ACTIVE:
+        case STREAMING::IS_LOAD_SCENE_LOADED:
+        case STREAMING::_IS_FOCUS_SET:
             write_return_u64(call_ctx, 1u);
+            break;
+        case STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS:
+            write_return_u64(call_ctx, 0u);
             break;
         // --- Wave 2 mock handlers ---
         case PLAYER::_GET_PLAYER_CHARACTER_HASH:
@@ -1080,6 +1127,165 @@ bool test_camera_wrapper()
     CHECK(cam.set_shake_amplitude(0.5f));
     CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE);
     CHECK(mock.calls.back().arg_count == 1u);
+
+    // Wave 3 scripted Camera ABI verification
+    // CAMERA::CREATE_CAMERA (0x15B993B9A8320786, 2 cells -> 4B i32 handle)
+    const int32_t h1 = cam.create_camera();
+    CHECK(h1 == 0x00001201);
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::CREATE_CAMERA);
+    CHECK(mock.calls.back().hash == 0x15B993B9A8320786ULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == Camera::kCamDefaultAnimated);
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    const int32_t h_named = cam.create_camera("DEFAULT_ANIMATED_CAMERA", false);
+    CHECK(h_named == 0x00001201);
+    CHECK(mock.calls.back().args[0] == Camera::kCamDefaultAnimated);
+    CHECK(mock.calls.back().args[1] == 0u);
+
+    // CAMERA::CREATE_CAMERA_WITH_PARAMS (0xD81D29F467466460, 8 cells -> 4B i32 handle)
+    const vise::Vec3 pos{12.5f, -34.25f, 5.75f};
+    const vise::Vec3 rot{0.15f, 0.0f, 1.5707963f};
+    const uint64_t expected_pos_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.y)) << 32u);
+    const uint64_t expected_pos_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(pos.z));
+    const uint64_t expected_rot_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(rot.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(rot.y)) << 32u);
+    const uint64_t expected_rot_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(rot.z));
+
+    const int32_t h2 = cam.create_camera_with_params(Camera::kCamDefaultAnimated, pos, rot, 75.0f, true, 2);
+    CHECK(h2 == 0x00001202);
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::CREATE_CAMERA_WITH_PARAMS);
+    CHECK(mock.calls.back().arg_count == 8u);
+    CHECK(mock.calls.back().args[0] == Camera::kCamDefaultAnimated);
+    CHECK(mock.calls.back().args[1] == expected_pos_xy);
+    CHECK(mock.calls.back().args[2] == expected_pos_z);
+    CHECK(mock.calls.back().args[3] == expected_rot_xy);
+    CHECK(mock.calls.back().args[4] == expected_rot_z);
+    CHECK(mock.calls.back().args[5] == pack_f32(75.0f));
+    CHECK(mock.calls.back().args[6] == 1u);
+    CHECK(mock.calls.back().args[7] == 2u);
+
+    CHECK(cam.does_cam_exist(h1));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::DOES_CAM_EXIST);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+
+    CHECK(cam.set_active(h1, true));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_ACTIVE);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    // Exact 4-cell layout for CAMERA::SET_CAM_COORD (0x611B6219061182BE) with +0x18 BOOL!
+    CHECK(cam.set_coord(h1, pos));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_COORD);
+    CHECK(mock.calls.back().hash == 0x611B6219061182BEULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+    CHECK(mock.calls.back().args[1] == expected_pos_xy);
+    CHECK(mock.calls.back().args[2] == expected_pos_z);
+    CHECK(mock.calls.back().args[3] == 1u); // default p2 = true
+
+    CHECK(cam.set_coord(h1, pos, false));
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    // Exact 5-cell layout for CAMERA::SET_CAM_ROT (0xF52878E69C20597E) with RADIANS & +0x20 BOOL!
+    CHECK(cam.set_rot(h1, rot));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_ROT);
+    CHECK(mock.calls.back().hash == 0xF52878E69C20597EULL);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+    CHECK(mock.calls.back().args[1] == expected_rot_xy);
+    CHECK(mock.calls.back().args[2] == expected_rot_z);
+    CHECK(mock.calls.back().args[3] == 2u); // default rot_order = 2 (YXZ)
+    CHECK(mock.calls.back().args[4] == 1u); // default p3 = true
+
+    CHECK(cam.set_rot(h1, rot, 0, false));
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[3] == 0u);
+    CHECK(mock.calls.back().args[4] == 0u);
+
+    // Exact 2-cell layout for CAMERA::SET_CAM_FOV (0x77262BD6D89991A6) clamped [1.0f, 130.0f] deg!
+    CHECK(cam.set_fov(h1, 65.0f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_FOV);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+    CHECK(mock.calls.back().args[1] == pack_f32(65.0f));
+
+    CHECK(cam.set_fov(h1, -10.0f));
+    CHECK(mock.calls.back().args[1] == pack_f32(1.0f));
+
+    CHECK(cam.set_fov(h1, 180.0f));
+    CHECK(mock.calls.back().args[1] == pack_f32(130.0f));
+
+    // Script camera getters
+    const auto gpos = cam.get_coord(h1);
+    CHECK(approx(gpos.x, 10.0f) && approx(gpos.y, 20.0f) && approx(gpos.z, 30.0f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::GET_CAM_COORD);
+    CHECK(mock.calls.back().arg_count == 1u);
+
+    const auto grot = cam.get_rot_rad(h1, 2);
+    CHECK(approx(grot.x, 0.25f) && approx(grot.z, -0.5f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::GET_CAM_ROT);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(approx(cam.get_fov(h1), 62.5f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::GET_CAM_FOV);
+    CHECK(mock.calls.back().arg_count == 1u);
+
+    // Exact 6-cell layout for CAMERA::RENDER_SCRIPT_CAMS (0x1B6BD1B0CCD7EE98)
+    CHECK(cam.render_script_cams(true, true, 250, true, false, 0));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::RENDER_SCRIPT_CAMS);
+    CHECK(mock.calls.back().arg_count == 6u);
+    CHECK(mock.calls.back().args[0] == 1u);
+    CHECK(mock.calls.back().args[1] == 1u);
+    CHECK(mock.calls.back().args[2] == 250u);
+    CHECK(mock.calls.back().args[3] == 1u);
+    CHECK(mock.calls.back().args[4] == 0u);
+    CHECK(mock.calls.back().args[5] == 0u);
+
+    // Exact 2-cell layout for CAMERA::DESTROY_CAM (0x2802AEBAB1981F49)
+    CHECK(cam.destroy_cam(h1));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::DESTROY_CAM);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+    CHECK(mock.calls.back().args[1] == 0u);
+
+    CHECK(cam.destroy_cam(h2, true));
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    // JOAAT32 camera shakes
+    CHECK(cam.shake_gameplay(Camera::kShakeDrunk, 0.75f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SHAKE_GAMEPLAY_CAM);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == Camera::kShakeDrunk);
+    CHECK(mock.calls.back().args[1] == pack_f32(0.75f));
+
+    CHECK(cam.shake_cam(h1, Camera::kShakeHand, 0.5f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SHAKE_CAM);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(h1));
+    CHECK(mock.calls.back().args[1] == Camera::kShakeHand);
+    CHECK(mock.calls.back().args[2] == pack_f32(0.5f));
+
+    // Safety guards reject zero cam handle / zero hash / invalid rot_order / NaN
+    mock.clear();
+    CHECK(cam.create_camera(0u) == 0);
+    CHECK(!cam.does_cam_exist(0));
+    CHECK(!cam.set_active(0, true));
+    CHECK(!cam.set_coord(0, pos));
+    CHECK(!cam.set_coord(h1, {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}));
+    CHECK(!cam.set_rot(0, rot));
+    CHECK(!cam.set_rot(h1, rot, 6));
+    CHECK(!cam.set_fov(0, 50.0f));
+    CHECK(!cam.set_fov(h1, std::numeric_limits<float>::quiet_NaN()));
+    CHECK(!cam.destroy_cam(0));
+    CHECK(!cam.shake_gameplay(0u, 1.0f));
+    CHECK(mock.calls.empty());
     return true;
 }
 
@@ -1818,6 +2024,167 @@ bool test_ped_and_task_wrappers()
     return true;
 }
 
+bool test_map_and_streaming_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Map map(&api);
+    const Streaming streaming(&api);
+
+    // --- Map / Waypoint / Minimap ABI verification ---
+    CHECK(map.is_waypoint_active());
+    CHECK(mock.calls.back().hash == vise::natives::MAP::IS_WAYPOINT_ACTIVE);
+    CHECK(mock.calls.back().hash == 0x3954A11BDFD4E440ULL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    const auto wp = map.get_waypoint_coords();
+    CHECK(wp.has_value() && approx(wp->x, -3066.5f) && approx(wp->y, -3686.25f) && approx(wp->z, 2.25f));
+    CHECK(mock.calls.back().hash == vise::natives::MAP::_GET_WAYPOINT_COORDS);
+    CHECK(mock.calls.back().hash == 0x3C0878C4D64CF2F8ULL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    mock.waypoint_active = false;
+    CHECK(!map.get_waypoint_coords().has_value());
+    mock.waypoint_active = true;
+
+    // CRITICAL ABI: HUD::_SET_NEW_WAYPOINT_AT_COORD (0x43D5F41AED047FF0) MUST push
+    // 3 UNPACKED f32 cells (+0x00 x, +0x08 y, +0x10 z) + i32 (+0x18) — NEVER packed Vec3!
+    CHECK(map.set_new_waypoint_at_coord(-1102.25f, 789.5f, 5.75f, 1));
+    CHECK(mock.calls.back().hash == vise::natives::HUD::_SET_NEW_WAYPOINT_AT_COORD);
+    CHECK(mock.calls.back().hash == 0x43D5F41AED047FF0ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == pack_f32(-1102.25f));
+    CHECK(mock.calls.back().args[1] == pack_f32(789.5f));
+    CHECK(mock.calls.back().args[2] == pack_f32(5.75f));
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    // Vec3 overload MUST also unpack into 4 separate cells
+    CHECK(map.set_new_waypoint_at_coord(vise::Vec3{10.5f, -20.25f, 3.5f}));
+    CHECK(mock.calls.back().hash == vise::natives::HUD::_SET_NEW_WAYPOINT_AT_COORD);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == pack_f32(10.5f));
+    CHECK(mock.calls.back().args[1] == pack_f32(-20.25f));
+    CHECK(mock.calls.back().args[2] == pack_f32(3.5f));
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(map.set_waypoint_off());
+    CHECK(mock.calls.back().hash == vise::natives::MAP::SET_WAYPOINT_OFF);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(map.clear_gps_player_waypoint());
+    CHECK(mock.calls.back().hash == vise::natives::MAP::CLEAR_GPS_PLAYER_WAYPOINT);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(map.set_show_minimap_override(false));
+    CHECK(mock.calls.back().hash == vise::natives::MAP::_SET_SHOW_MINIMAP_OVERRIDE);
+    CHECK(mock.calls.back().hash == 0xA1EA197B49682366ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
+
+    CHECK(map.set_show_minimap_override(true));
+    CHECK(mock.calls.back().args[0] == 1u);
+
+    // Non-finite waypoint coords rejected cleanly
+    mock.clear();
+    CHECK(!map.set_new_waypoint_at_coord(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f));
+    CHECK(mock.calls.empty());
+
+    // --- Streaming Load-Scene / Focus / PlayerSwitch ABI verification ---
+    const vise::Vec3 dest{-2275.5f, -5708.25f, 4.5f};
+    const vise::Vec3 vel{1.0f, -2.0f, 0.5f};
+    const uint64_t expected_dest_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(dest.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(dest.y)) << 32u);
+    const uint64_t expected_dest_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(dest.z));
+    const uint64_t expected_vel_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(vel.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(vel.y)) << 32u);
+    const uint64_t expected_vel_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(vel.z));
+
+    // Exact 4-cell layout for STREAMING::LOAD_SCENE_START_SPHERE (0x40D0E830AEC0755A)
+    CHECK(streaming.load_scene_start_sphere(dest, 60.0f, 0));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::LOAD_SCENE_START_SPHERE);
+    CHECK(mock.calls.back().hash == 0x40D0E830AEC0755AULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == expected_dest_xy);
+    CHECK(mock.calls.back().args[1] == expected_dest_z);
+    CHECK(mock.calls.back().args[2] == pack_f32(60.0f));
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(streaming.is_load_scene_active());
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::IS_LOAD_SCENE_ACTIVE);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(streaming.is_load_scene_loaded());
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::IS_LOAD_SCENE_LOADED);
+    CHECK(mock.calls.back().hash == 0xA3F8F868F6F608E4ULL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    // MUST invoke STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6) — NEVER NEW_LOAD_SCENE_STOP!
+    CHECK(streaming.load_scene_stop());
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::LOAD_SCENE_STOP);
+    CHECK(mock.calls.back().hash == 0x63C1863CA574FEE6ULL);
+    CHECK(mock.calls.back().hash != vise::natives::STREAMING::NEW_LOAD_SCENE_STOP);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(!streaming.is_player_switch_in_progress());
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS);
+    CHECK(mock.calls.back().hash == 0xAD6886E212DF34E0ULL);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(streaming.request_collision_at_coord(dest));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::REQUEST_COLLISION_AT_COORD);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == expected_dest_xy);
+    CHECK(mock.calls.back().args[1] == expected_dest_z);
+
+    CHECK(streaming.set_focus_pos_and_vel(dest, vel));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::SET_FOCUS_POS_AND_VEL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == expected_dest_xy);
+    CHECK(mock.calls.back().args[1] == expected_dest_z);
+    CHECK(mock.calls.back().args[2] == expected_vel_xy);
+    CHECK(mock.calls.back().args[3] == expected_vel_z);
+
+    CHECK(streaming.set_focus_entity(mock.ped_handle));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::SET_FOCUS_ENTITY);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+
+    CHECK(streaming.is_focus_set());
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::_IS_FOCUS_SET);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    CHECK(streaming.clear_focus());
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::CLEAR_FOCUS);
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    // 64-bit MM3-64 model streaming helpers on Streaming
+    CHECK(streaming.is_model_valid("banshee"));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::IS_MODEL_VALID);
+    CHECK(mock.calls.back().args[0] == model_hash64("banshee"));
+
+    CHECK(streaming.request_model("banshee"));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::REQUEST_MODEL);
+    CHECK(mock.calls.back().args[0] == model_hash64("banshee"));
+
+    CHECK(streaming.has_model_loaded("banshee"));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::HAS_MODEL_LOADED);
+
+    CHECK(streaming.release_model("banshee"));
+    CHECK(mock.calls.back().hash == vise::natives::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED);
+
+    // Safety guards: invalid radius / NaN / invalid entity
+    mock.clear();
+    CHECK(!streaming.load_scene_start_sphere(dest, 0.0f));
+    CHECK(!streaming.load_scene_start_sphere(dest, -5.0f));
+    CHECK(!streaming.load_scene_start_sphere({std::numeric_limits<float>::infinity(), 0.0f, 0.0f}, 60.0f));
+    CHECK(!streaming.set_focus_entity({}));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -1849,6 +2216,8 @@ int main()
     if (!test_object_wrapper())
         return 1;
     if (!test_graphics_wrapper())
+        return 1;
+    if (!test_map_and_streaming_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");
