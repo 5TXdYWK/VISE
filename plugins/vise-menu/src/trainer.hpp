@@ -44,8 +44,10 @@ struct LiveDiagnosticsSnapshot {
     uint64_t vehicle_model_hash = 0u;
     std::string vehicle_display_name;
     float speed_kmh = 0.0f;
+    float engine_rpm = -1.0f; // >= 0.0f when valid (GET_VEHICLE_ENVEFF_SCALE avg RPM, -1.0f unavailable)
     float engine_health_pct = 0.0f;
     float fuel_pct = -1.0f; // [0..100] when valid, < 0 when unavailable
+    std::string license_plate_text; // Live CPlateData decoded text (empty when unavailable)
     int wanted_level = 0;
     uint32_t radio_station_hash = 0u;
     std::size_t active_luau_scripts = 0u;
@@ -152,14 +154,14 @@ private:
         bool infinite_fuel = false;
         bool handbrake = false;
         bool burnout = false;
-        bool hazards = false;
+        bool hazards = false; // VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON (0x330984446DA4D737)
         bool interior_light = false;
         bool siren_on = false;
         bool siren_muted = false;
         bool fullbeam = false;
-        bool all_lights_on = false;
         bool indicator_left = false;
         bool indicator_right = false;
+        std::array<bool, scarlett::kVerifiedLightGroups.size()> light_group_overrides{};
         float interior_light_intensity = 1.0f;
         float dirt_level = 0.0f;          // Normalized [0.0f..1.0f]
         float interior_dirt_level = 0.0f; // Normalized [0.0f..1.0f]

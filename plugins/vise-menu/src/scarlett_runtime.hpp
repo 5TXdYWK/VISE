@@ -208,6 +208,69 @@ inline constexpr std::array<VerifiedPostFxEntry, 5> kVerifiedPostFxPresets = {{
 }};
 
 // ---------------------------------------------------------------------------
+// Verified 1.0.2.1 Vehicle Light-Group Hashes (CVehicleECS_C1C / _SET_LIGHTS_STATE)
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t kLightGroupHeadlights     = 0xC6A2C4F2u; // .rdata:0x06700B88 Headlights / low beams
+inline constexpr uint32_t kLightGroupFullbeam       = 0xE3A0BAC9u; // .rdata:0x06700B8C Fullbeam / high beams
+inline constexpr uint32_t kLightGroupAuxDrl         = 0x3EDD8F5Cu; // .rdata:0x066CEA34 Aux / DRL / parking lights
+inline constexpr uint32_t kLightGroupBrake          = 0x6D5BC0DCu; // .rdata:0x06700B7C Brake lights
+inline constexpr uint32_t kLightGroupIndicatorLeft  = 0xE91D4563u; // .rdata:0x06700B84 Left turn indicator
+inline constexpr uint32_t kLightGroupIndicatorRight = 0xF9C8D7FCu; // .rdata:0x066CEA30 Right turn indicator
+inline constexpr uint32_t kLightGroupInterior       = 0xBD3F844Bu; // .rdata:0x06700B78 Interior cabin light
+inline constexpr uint32_t kLightGroupTaxi           = 0x5D24F2B3u; // .rdata:0x066CEA00 Taxi roof light
+
+struct VerifiedLightGroup {
+    uint32_t hash;
+    const char* display_name;
+    const char* description;
+};
+
+inline constexpr std::array<VerifiedLightGroup, 8> kVerifiedLightGroups = {{
+    {kLightGroupHeadlights,     "Light Group: Headlights",      "Overrides verified Headlights / Low Beams group (0xC6A2C4F2) via _SET_LIGHTS_STATE."},
+    {kLightGroupFullbeam,       "Light Group: High Beams",      "Overrides verified Fullbeam / High Beams group (0xE3A0BAC9) via _SET_LIGHTS_STATE."},
+    {kLightGroupAuxDrl,         "Light Group: DRL / Parking",   "Overrides verified DRL / Parking Lights group (0x3EDD8F5C) via _SET_LIGHTS_STATE."},
+    {kLightGroupBrake,          "Light Group: Brake Lights",    "Overrides verified Brake Lights group (0x6D5BC0DC) via _SET_LIGHTS_STATE."},
+    {kLightGroupIndicatorLeft,  "Light Group: Left Indicator",  "Overrides verified Left Turn Indicator group (0xE91D4563) via _SET_LIGHTS_STATE."},
+    {kLightGroupIndicatorRight, "Light Group: Right Indicator", "Overrides verified Right Turn Indicator group (0xF9C8D7FC) via _SET_LIGHTS_STATE."},
+    {kLightGroupInterior,       "Light Group: Interior Cabin",  "Overrides verified Interior Cabin Light group (0xBD3F844B) via _SET_LIGHTS_STATE."},
+    {kLightGroupTaxi,           "Light Group: Taxi Roof Light", "Overrides verified Taxi Roof Light group (0x5D24F2B3) via _SET_LIGHTS_STATE."},
+}};
+
+// ---------------------------------------------------------------------------
+// Custom License Plate Text Pipeline (GTA VI 1.0.2.1 CPlateData, max 8 chars)
+// ---------------------------------------------------------------------------
+inline constexpr std::size_t kMaxPlateTextLen = 8u;
+
+inline constexpr std::array<const char*, 6> kPlatePresets = {{
+    "VISE",
+    "LEONIDA",
+    "VICE6",
+    "JASON",
+    "LUCIA",
+    "OUTLAW",
+}};
+
+// Sanitizes arbitrary text into valid 1.0.2.1 CPlateData uppercase ASCII
+// ('A'-'Z', '0'-'9', internal spaces trimmed at edges), capped at 8 characters.
+[[nodiscard]] std::string sanitize_plate_text(std::string_view raw);
+
+// Returns true iff the mapped GTA VI 1.0.2.1 image exposes the verified
+// CPlateData pipeline (0x00D35050, 0x04EC8C40, 0x0037D880, 0x038A34C0, 0x03D3B2B0, 0x012941F0).
+[[nodiscard]] bool plate_writer_ready() noexcept;
+
+// SEH + VirtualQuery guarded reader for live CPlateData text via 0x012941F0.
+// Safely returns false when offline or on non-matching binaries.
+[[nodiscard]] bool read_vehicle_plate_text(vise::NativeHandle vehicle,
+                                           std::string& out_text) noexcept;
+
+// SEH + VirtualQuery guarded writer for custom 1..8 char license plate text
+// via CPlateData::SetPlateText (0x038A34C0) + ApplyPlateShader (0x03D3B2B0)
+// + CVehicleModComponent+0x508 mirror. Safely no-ops when offline.
+[[nodiscard]] bool set_vehicle_plate_text(vise::NativeHandle vehicle,
+                                          std::string_view raw_text,
+                                          std::string* out_applied = nullptr) noexcept;
+
+// ---------------------------------------------------------------------------
 // Loaded Weather Table (reads currently loaded 1.0.2.1 weather hash table)
 // ---------------------------------------------------------------------------
 [[nodiscard]] std::vector<uint32_t> read_loaded_weather_hashes() noexcept;

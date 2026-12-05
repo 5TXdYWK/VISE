@@ -161,20 +161,26 @@ inline constexpr uint64_t OVERRIDE_NITROUS_CAPACITY          = 0x20040CD6E8318D6
 inline constexpr uint64_t GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL = 0x9D3825FF88C2ACF0ULL; // (Vehicle, f32*, f32*) -> void (4 -> 0)
 inline constexpr uint64_t SET_PETROL_LEVEL_FRACTION          = 0x27AF2B2CB362AC7BULL; // (Vehicle, f32 [0.0..1.0]) -> void (3 -> 0)
 inline constexpr uint64_t SET_MIN_PETROL_LEVEL_FRACTION      = 0x6B5AE56CDDA2D72AULL; // (Vehicle, f32 [0.0..1.0]) -> void (3 -> 0)
-// Binary-verified 1.0.2.1 Vehicle Siren, Lighting, Dirt, Plate & Tyres
+// Binary-verified 1.0.2.1 Vehicle Siren, Lighting, Dirt, Plate, RPM & Tyres
 // NOTE: IS_VEHICLE_EXTRA_TURNED_ON (0xDAE82BAE3137EEBD) is MISNAMED in 1.0.2.1 (queries CVehicleDoor bit 17, NOT extras) — never call it as an extras check.
+// NOTE: IS_VEHICLE_WHEEL_DESTROYED (0xD1B461FC37233075) takes (Vehicle, i32* outReason) — NEVER pass an integer wheel index (0 dereferences NULL!).
 inline constexpr uint64_t SET_VEHICLE_SIREN                  = 0xBF8DB1700AE93DC1ULL; // (Vehicle, b) -> void (3 -> 0)
 inline constexpr uint64_t IS_VEHICLE_SIREN_ON                = 0x2BD8340A7E0612F6ULL; // (Vehicle) -> b (2 -> 1)
 inline constexpr uint64_t IS_VEHICLE_SIREN_AUDIO_ON          = 0xC32047AEEAF9E21BULL; // (Vehicle) -> b (2 -> 1)
 inline constexpr uint64_t SET_VEHICLE_HAS_MUTED_SIRENS       = 0xA8F21F3C1960BF50ULL; // (Vehicle, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_VEHICLE_FULLBEAM               = 0x9408EC238C9C66B2ULL; // (Vehicle, b) -> void (3 -> 0)
-inline constexpr uint64_t SET_VEHICLE_ALL_LIGHTS_ON          = 0x330984446DA4D737ULL; // (Vehicle, b) -> void (3 -> 0)
+inline constexpr uint64_t SET_VEHICLE_ALL_LIGHTS_ON          = 0x330984446DA4D737ULL; // (Vehicle, b) -> void (3 -> 0, HAZARD LIGHTS: toggles left 0xE91D4563 + right 0xF9C8D7FC indicators)
+inline constexpr uint64_t GET_LIGHTS_STATE                   = 0x67AB7A0838693A63ULL; // (Vehicle, u32 lightGroupHash) -> b (3 -> 1)
+inline constexpr uint64_t SET_LIGHTS_STATE                   = 0x322DBCF7D628E999ULL; // (Vehicle, u32 lightGroupHash, b on, i32 mode 0..2, i32 p4) -> void (6 -> 0)
+inline constexpr uint64_t SET_LIGHTS_TO_CONTROL_INPUT_STATE  = 0xE4DD7ADCA161102BULL; // (Vehicle, u32 lightGroupHash, b on, i32 mode 0..2, i32 p4) -> void (6 -> 0, releases override)
 inline constexpr uint64_t SHIFT_VEHICLE_INTERIOR_LIGHT_INTENSITY = 0xAB0EAE71BC5183FCULL; // (Vehicle, f32) -> void (3 -> 0)
 inline constexpr uint64_t GET_VEHICLE_DIRT_LEVEL             = 0x08DEC77710F86AAAULL; // (Vehicle) -> f32 [0.0..1.0] (2 -> 1)
 inline constexpr uint64_t SET_INTERIOR_DIRT_LEVEL            = 0x5575CDEB38C8B5A0ULL; // (Vehicle, f32 [0.0..1.0]) -> void (3 -> 0)
 inline constexpr uint64_t GET_INTERIOR_DIRT_LEVEL            = 0x5F025CB9FDEB6D7DULL; // (Vehicle) -> f32 [0.0..1.0] (2 -> 1)
 inline constexpr uint64_t RESET_ALL_VEHICLE_DIRT             = 0x64F3F1110638A77EULL; // (Vehicle) -> void (2 -> 0)
-inline constexpr uint64_t RESET_VEHICLE_NUMBER_PLATE_TEXT    = 0x627BE048D91DF1C7ULL; // (Vehicle) -> void (2 -> 0)
+inline constexpr uint64_t GET_VEHICLE_ENVEFF_SCALE           = 0xC69FD0AC27EBDCDCULL; // (Vehicle) -> f32 (2 -> 1, MISNAMED in 1.0.2.1: returns CVehicleECS_C12 avg engine RPM = rad/s * 9.549296f, -1.0f invalid)
+inline constexpr uint64_t GET_VEHICLE_PLATE_TYPE             = 0x326D86CE4371B078ULL; // (Vehicle) -> i32 (2 -> 1, 0=FRONT_AND_BACK, 2=BACK, 3=NONE)
+inline constexpr uint64_t RESET_VEHICLE_NUMBER_PLATE_TEXT    = 0x627BE048D91DF1C7ULL; // (Vehicle) -> void (2 -> 0, core 0x03D45840)
 inline constexpr uint64_t SET_VEHICLE_TYRE_BULLETPROOF       = 0x066BB7701A1F08A3ULL; // (Vehicle, i32 0..7, b) -> void (4 -> 0)
 
 // Weapons & Fire
