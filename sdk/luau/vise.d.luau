@@ -22,31 +22,19 @@ type ViseNativeSignature =
     | "->v3"
     | "b->"
     | "i32->"
-    | "u32->"
-    | "u32->b"
-    | "u32->u32"
-    | "u32,i32->"
-    | "u32,f32->"
-    | "u32,h,b,b,b->b"
     | "f32->"
     | "h->"
     | "h->b"
     | "h->i32"
-    | "h->u32"
     | "h->f32"
     | "h->v3"
     | "h,b->"
     | "h,b->h"
     | "h,b->v3"
     | "h,i32->"
-    | "h,u32->"
-    | "h,u32,b->"
-    | "h,u32,b,b->b"
     | "h,f32->"
     | "h,f32,b->"
     | "h,v3,b,b,b,f32->"
-    | "v3,i32,f32,b,b,f32->"
-    | "u64,v3,b,b,u64,b,u32,u64,i32->u64"
     | "i32,i32,i32,b->"
     | string
 
@@ -108,8 +96,6 @@ type ViseNative_PLAYER =
     | "PLAYER::_ALTER_PLAYER_ACTION_CLEAR_FLAG"
     | "PLAYER::_ALTER_PLAYER_ACTION_CLEAR_LABEL"
     | "PLAYER::_ALTER_PLAYER_ACTION_CLEAR_LINKED_ENTITY"
-    | "PLAYER::_CHANGE_PLAYER_PERSCHAR_ASYNC"
-    | "PLAYER::_CHANGE_PLAYER_TO_PED"
     | "PLAYER::_CLEAR_PLAYER_ACTION_ICON"
     | "PLAYER::_CLEAR_PLAYER_ACTION_LABEL_FOR_HASH"
     | "PLAYER::_CLEAR_PLAYER_ACTION_PROMPT_LABEL"
@@ -120,10 +106,7 @@ type ViseNative_PLAYER =
     | "PLAYER::_DOES_LOCAL_PLAYER_HAVE_RECENT_EVENT_B"
     | "PLAYER::_GET_DISCOVERABLE_LINKED_NAME_HASH"
     | "PLAYER::_GET_LOCAL_PLAYER_AIM_ASSIST_MODE"
-    | "PLAYER::_GET_PARTNER_PED"
-    | "PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH"
     | "PLAYER::_GET_PLAYER_CHARACTER_HASH"
-    | "PLAYER::_GET_PLAYER_CHARACTER_SWAP_ACTIVE"
     | "PLAYER::_GET_PLAYER_CURRENT_FOCUS_ENTITY"
     | "PLAYER::_GET_PLAYER_CURRENT_FOCUS_INFO"
     | "PLAYER::_GET_PLAYER_ID_FROM_PLAYER_CHARACTER_HASH"
@@ -141,7 +124,6 @@ type ViseNative_PLAYER =
     | "PLAYER::_INHIBIT_INTERACTION"
     | "PLAYER::_INHIBIT_INTERACTION_GROUP"
     | "PLAYER::_IS_PLAYER_AIMING_AT_PED"
-    | "PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH"
     | "PLAYER::_IS_PROTAGONIST_RELATIONSHIP_BELOW_GOOD"
     | "PLAYER::_IS_PROTAGONIST_RELATIONSHIP_HIGH"
     | "PLAYER::_IS_PROTAGONIST_RELATIONSHIP_LEVEL_LOCKED"
@@ -1002,7 +984,6 @@ type ViseNative_VEHICLE =
     | "VEHICLE::SET_VEHICLE_LOD_MULTIPLIER"
     | "VEHICLE::SET_VEHICLE_MAX_SPEED"
     | "VEHICLE::SET_VEHICLE_MODEL_IS_SUPPRESSED"
-    | "VEHICLE::SET_VEHICLE_MOD_KIT"
     | "VEHICLE::SET_VEHICLE_NOT_STEALABLE_AMBIENTLY"
     | "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY"
     | "VEHICLE::SET_VEHICLE_OUT_OF_CONTROL"
@@ -1024,7 +1005,6 @@ type ViseNative_VEHICLE =
     | "VEHICLE::SMASH_VEHICLE_WINDOW"
     | "VEHICLE::STOP_BRINGING_VEHICLE_TO_HALT"
     | "VEHICLE::TRIGGER_TRAIN_WHISTLE"
-    | "VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE"
     | "VEHICLE::_ADD_PART_DAMAGE_CALLBACK_TO_VEHICLE"
     | "VEHICLE::_ADD_VEHICLE_CONTROL_INPUT_MODIFIER"
     | "VEHICLE::_ADD_VEHICLE_TO_STORED_STATES"
@@ -2081,7 +2061,6 @@ type ViseNative_GRAPHICS =
     | "GRAPHICS::_GET_MANAGED_LIGHT_COUNT"
     | "GRAPHICS::_GET_RENDERTARGET_NUM_OF_MODEL"
     | "GRAPHICS::_MODIFY_MARKER"
-    | "GRAPHICS::_PLAY_ANIMPOSTFX_STACKHASH"
     | "GRAPHICS::_PLAY_ANIMPOSTFX_STACKHASH_TIMED"
     | "GRAPHICS::_RELEASE_ANIMPOSTFX_STACKHASH"
     | "GRAPHICS::_REMOVE_MARKER"
@@ -2103,8 +2082,6 @@ type ViseNative_GRAPHICS =
     | "GRAPHICS::_SET_LIGHT_SHADOWS_ENABLED"
     | "GRAPHICS::_SET_LIGHT_TANGENT"
     | "GRAPHICS::_SET_LIGHT_VISIBLE"
-    | "GRAPHICS::_SET_THERMAL_VISION_ACTIVE"
-    | "GRAPHICS::_SET_TIMECYCLE_MODIFIER_BY_HASH"
     | "GRAPHICS::_SET_TRIGGERED_PARTICLE_FX_NON_LOOPED_EVOLUTION"
     | "GRAPHICS::_START_BLOOD_DECALS"
     | "GRAPHICS::_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY"
@@ -2193,13 +2170,9 @@ type ViseNative_AUDIO =
     | "AUDIO::_AUDIO_SOUND_SET_SOUND_SET_TRACKED_ENTITY"
     | "AUDIO::_AUDIO_SOUND_SET_SOUND_SET_VARIABLE_FLOAT"
     | "AUDIO::_AUDIO_SOUND_SET_SOUND_SET_VARIABLE_INT"
-    | "AUDIO::_CHANGE_ENTITY_RADIO_STATION"
     | "AUDIO::_GET_ENTITY_RADIO_GENRE"
     | "AUDIO::_GET_ENTITY_RADIO_IS_ON"
-    | "AUDIO::_GET_ENTITY_RADIO_STATION"
     | "AUDIO::_GET_ENTITY_TUNED_RADIO_STATION"
-    | "AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON"
-    | "AUDIO::_GET_PLAYER_RADIO_STATION_HASH"
     | "AUDIO::_GET_PLAYER_RADIO_STATION_HAS_STARTED"
     | "AUDIO::_GET_SCRIPTED_CONVERSATION_IS_NEAR_END"
     | "AUDIO::_GET_SCRIPTED_CONVERSATION_LOADED_LINE_COUNT"
@@ -2298,8 +2271,6 @@ type ViseNative_LAW =
 type ViseNative_OBJECT =
     | "OBJECT::BLOCK_PICKUP_FROM_PLAYER_COLLECTION"
     | "OBJECT::BREAK_ALL_OBJECT_FRAGMENT_BONES"
-    | "OBJECT::CREATE_OBJECT"
-    | "OBJECT::CREATE_OBJECT_NO_OFFSET"
     | "OBJECT::CREATE_PICKUP"
     | "OBJECT::CREATE_PICKUP_ROTATE"
     | "OBJECT::DELETE_OBJECT"
@@ -2458,11 +2429,6 @@ type ViseNativeApi = {
     handle_valid: (handle: any) -> boolean,
     -- Invokes a native by canonical name or 64-bit hex hash on an active script tick.
     -- Disallowed during script init or UI callbacks (raises a pcall-catchable error).
-    -- Key GTA VI 1.0.2.1 ABI notes:
-    --   * FIRE::ADD_EXPLOSION uses 7 cells ("v3,i32,f32,b,b,f32->"; Rocket=38, Flashbang=53).
-    --   * OBJECT::CREATE_OBJECT requires a 0 padding cell at +0x28 ("u64,v3,b,b,u64,b,u32,u64,i32->u64").
-    --   * PLAYER::_CHANGE_PLAYER_TO_PED is the safe sync swap ("u32,h,b,b,b->b"); never pass -1 to _CHANGE_PLAYER_PERSCHAR_ASYNC.
-    --   * Radio stations (OFF = 0x077E9145), vehicle mod items, AnimPostFX stacks, and timecycles use 32-bit JOAAT hashes.
     call: (target: ViseNativeTarget, sig: ViseNativeSignature, ...any) -> ...any,
     -- Invokes a typed interface virtual slot through the ABI 1.1 marshaler.
     interface_call: (
