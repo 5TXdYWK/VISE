@@ -1,5 +1,6 @@
 #include "../src/input_nav.hpp"
 #include "../src/leonida_landmarks.hpp"
+#include "../src/luau_script_manager.hpp"
 #include "../src/menu_ui.hpp"
 #include "../src/natives.hpp"
 #include "../src/vehicle_catalog.hpp"
@@ -7,9 +8,11 @@
 
 #include <imgui.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -1162,6 +1165,272 @@ void test_verified_leonida_landmarks() {
     CHECK(has_sky);
 }
 
+void test_luau_script_manager() {
+    using namespace vise_menu;
+    namespace fs = std::filesystem;
+
+    // 1. Filename validation & display name formatting.
+    CHECK(is_valid_luau_filename("heartbeat.luau"));
+    CHECK(is_valid_luau_filename("storm_director.luau"));
+    CHECK(is_valid_luau_filename("My-Mod.v2.luau"));
+    CHECK(is_valid_luau_filename("UPPER.LUAU"));
+
+    CHECK(!is_valid_luau_filename(""));
+    CHECK(!is_valid_luau_filename(".luau"));
+    CHECK(!is_valid_luau_filename(".hidden.luau"));
+    CHECK(!is_valid_luau_filename(".disabled"));
+    CHECK(!is_valid_luau_filename("hello.lua"));
+    CHECK(!is_valid_luau_filename("notes.txt"));
+    CHECK(!is_valid_luau_filename("../escape.luau"));
+    CHECK(!is_valid_luau_filename("..\\escape.luau"));
+    CHECK(!is_valid_luau_filename("sub/mod.luau"));
+    CHECK(!is_valid_luau_filename("lib\\helper.luau"));
+    CHECK(!is_valid_luau_filename("a..b.luau"));
+    CHECK(!is_valid_luau_filename("C:drive.luau"));
+    CHECK(!is_valid_luau_filename("bad*name.luau"));
+    CHECK(!is_valid_luau_filename("con.luau"));
+    CHECK(!is_valid_luau_filename("NUL.luau"));
+    CHECK(!is_valid_luau_filename("com1.extra.luau"));
+    CHECK(!is_valid_luau_filename("lpt9.luau"));
+    CHECK(!is_valid_luau_filename("trailspace.luau "));
+    CHECK(!is_valid_luau_filename("bad\nchar.luau"));
+
+    CHECK(format_luau_display_name("storm_director.luau") == "Storm Director");
+    CHECK(format_luau_display_name("stunt-vehicle-plus.luau") == "Stunt Vehicle Plus");
+
+    // Helper to create a unique temp root cleaned up via RAII.
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path temp_root = fs::temp_directory_path() /
+        (L"vise_menu_luau_mgr_test_" + std::to_wstring(stamp));
+    struct ScopedTempCleanup {
+        fs::path root;
+        ~ScopedTempCleanup() {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } cleanup{temp_root};
+
+    auto write_text = [](const fs::path& p, const std::string& body) -> bool {
+        std::error_code ec;
+        if (p.has_parent_path()) {
+            fs::create_directories(p.parent_path(), ec);
+        }
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        if (!ofs) {
+            return false;
+        }
+        ofs << body;
+        return ofs.good();
+    };
+
+    // 2. Scripts path resolution: <asi_dir>/../scripts preferred, fallback to <exe_dir>/scripts.
+    const fs::path runner_root = temp_root / L"runner";
+    const fs::path runner_plugins = runner_root / L"plugins";
+    const fs::path runner_scripts = runner_root / L"scripts";
+    const fs::path game_dir = temp_root / L"game";
+    const fs::path game_scripts = game_dir / L"scripts";
+    std::error_code ec;
+    fs::create_directories(runner_plugins, ec);
+    fs::create_directories(game_scripts, ec);
+    CHECK(!ec);
+
+    // Before runner/scripts exists, fallback picks <exe_dir>/scripts.
+    const fs::path resolved_fallback = resolve_scripts_dir_from_paths(
+        runner_plugins / L"vise-menu.asi", game_dir / L"Scarlett.exe");
+    CHECK(resolved_fallback == game_scripts);
+
+    // Once runner/scripts exists, <asi_dir>/../scripts takes priority.
+    fs::create_directories(runner_scripts, ec);
+    CHECK(!ec);
+    const fs::path resolved_runner = resolve_scripts_dir_from_paths(
+        runner_plugins / L"vise-menu.asi", game_dir / L"Scarlett.exe");
+    CHECK(resolved_runner == runner_scripts);
+
+    // 3. Discovery: active + disabled sorted alphabetically, ignoring lib/, subdirs, non-.luau, dotfiles.
+    const fs::path scripts_dir = temp_root / L"scripts_main";
+    const fs::path disabled_dir = scripts_dir / L".disabled";
+    const fs::path examples_dir = scripts_dir / L"examples";
+    const fs::path lib_dir = scripts_dir / L"lib";
+    const fs::path sub_dir = scripts_dir / L"nested";
+    fs::create_directories(scripts_dir, ec);
+    fs::create_directories(disabled_dir, ec);
+    fs::create_directories(examples_dir, ec);
+    fs::create_directories(lib_dir, ec);
+    fs::create_directories(sub_dir, ec);
+    CHECK(!ec);
+
+    CHECK(write_text(scripts_dir / L"zeta.luau", "return 1\n"));
+    CHECK(write_text(scripts_dir / L"alpha.luau", "return 2\n"));
+    CHECK(write_text(scripts_dir / L"README.md", "ignore\n"));
+    CHECK(write_text(scripts_dir / L"legacy.lua", "ignore\n"));
+    CHECK(write_text(scripts_dir / L".hidden.luau", "ignore\n"));
+    CHECK(write_text(lib_dir / L"shared.luau", "ignore lib\n"));
+    CHECK(write_text(sub_dir / L"deep.luau", "ignore subdir\n"));
+    CHECK(write_text(disabled_dir / L"beta.luau", "return 3\n"));
+    // Duplicate of active alpha.luau in .disabled/ must not produce a duplicate row.
+    CHECK(write_text(disabled_dir / L"alpha.luau", "return 99\n"));
+    // Bundled examples (with non-.luau files ignored).
+    CHECK(write_text(examples_dir / L"freecam.luau", "print('freecam')\n"));
+    CHECK(write_text(examples_dir / L"chaos_guns.luau", "print('chaos')\n"));
+    CHECK(write_text(examples_dir / L"hello.lua", "print('ignore')\n"));
+    CHECK(write_text(examples_dir / L"README.md", "docs\n"));
+
+    LuauScriptManager mgr(scripts_dir);
+    auto snap = mgr.scan();
+    CHECK(snap.scripts_dir_exists);
+    CHECK(!snap.scripts_dir_rejected);
+    CHECK(snap.active_count == 2u);
+    CHECK(snap.disabled_count == 1u);
+    CHECK(snap.scripts.size() == 3u);
+    if (snap.scripts.size() == 3u) {
+        CHECK(snap.scripts[0].filename == "alpha.luau" && snap.scripts[0].active);
+        CHECK(snap.scripts[1].filename == "beta.luau" && !snap.scripts[1].active);
+        CHECK(snap.scripts[2].filename == "zeta.luau" && snap.scripts[2].active);
+    }
+    CHECK(snap.examples.size() == 2u);
+    if (snap.examples.size() == 2u) {
+        CHECK(snap.examples[0].filename == "chaos_guns.luau" && !snap.examples[0].already_installed);
+        CHECK(snap.examples[1].filename == "freecam.luau" && !snap.examples[1].already_installed);
+    }
+
+    // Conflict protection: disabling alpha.luau fails because .disabled/alpha.luau already exists.
+    CHECK(!mgr.disable_script("alpha.luau").ok);
+    CHECK(fs::exists(scripts_dir / L"alpha.luau", ec));
+    // Remove stale duplicate so alpha.luau can be toggled cleanly.
+    fs::remove(disabled_dir / L"alpha.luau", ec);
+
+    // 4. Enable / disable moves.
+    const auto dis_res = mgr.disable_script("zeta.luau");
+    CHECK(dis_res.ok);
+    CHECK(!fs::exists(scripts_dir / L"zeta.luau", ec));
+    CHECK(fs::exists(disabled_dir / L"zeta.luau", ec));
+
+    snap = mgr.scan();
+    CHECK(snap.active_count == 1u);
+    CHECK(snap.disabled_count == 2u);
+
+    const auto en_res = mgr.enable_script("beta.luau");
+    CHECK(en_res.ok);
+    CHECK(fs::exists(scripts_dir / L"beta.luau", ec));
+    CHECK(!fs::exists(disabled_dir / L"beta.luau", ec));
+
+    // Toggle helper round-trip.
+    CHECK(mgr.toggle_script("beta.luau", false).ok);
+    CHECK(fs::exists(disabled_dir / L"beta.luau", ec));
+    CHECK(mgr.toggle_script("beta.luau", true).ok);
+    CHECK(fs::exists(scripts_dir / L"beta.luau", ec));
+
+    // 5. Hot-reload timestamp touch (strictly advances last_write_time).
+    const fs::path alpha_path = scripts_dir / L"alpha.luau";
+    const auto t0 = fs::last_write_time(alpha_path, ec);
+    CHECK(!ec);
+    CHECK(mgr.reload_script("alpha.luau").ok);
+    const auto t1 = fs::last_write_time(alpha_path, ec);
+    CHECK(!ec);
+    CHECK(t1 > t0);
+    // Calling reload immediately again still strictly advances the timestamp.
+    CHECK(mgr.reload_script("alpha.luau").ok);
+    const auto t2 = fs::last_write_time(alpha_path, ec);
+    CHECK(!ec);
+    CHECK(t2 > t1);
+
+    // Reloading a disabled or missing script fails cleanly.
+    CHECK(!mgr.reload_script("zeta.luau").ok);
+    CHECK(!mgr.reload_script("nonexistent.luau").ok);
+
+    // Reload All Active touches both active scripts (alpha.luau + beta.luau) and leaves zeta.luau disabled.
+    const auto b_before = fs::last_write_time(scripts_dir / L"beta.luau", ec);
+    const auto z_before = fs::last_write_time(disabled_dir / L"zeta.luau", ec);
+    CHECK(mgr.reload_all_active().ok);
+    CHECK(fs::last_write_time(alpha_path, ec) > t2);
+    CHECK(fs::last_write_time(scripts_dir / L"beta.luau", ec) > b_before);
+    CHECK(fs::last_write_time(disabled_dir / L"zeta.luau", ec) == z_before);
+
+    // 6. Example activation & duplicate/oversize guards.
+    CHECK(mgr.install_example("freecam.luau").ok);
+    CHECK(fs::exists(scripts_dir / L"freecam.luau", ec));
+    CHECK(fs::exists(examples_dir / L"freecam.luau", ec)); // Original example preserved.
+
+    snap = mgr.scan();
+    CHECK(snap.active_count == 3u);
+    bool found_installed_example = false;
+    for (const auto& ex : snap.examples) {
+        if (ex.filename == "freecam.luau") {
+            found_installed_example = true;
+            CHECK(ex.already_installed);
+            CHECK(ex.active_installed);
+        }
+    }
+    CHECK(found_installed_example);
+
+    // Second install without overwrite refuses to clobber active copy.
+    CHECK(!mgr.install_example("freecam.luau", false).ok);
+    // Disabling freecam.luau and re-installing without overwrite refuses because disabled copy exists.
+    CHECK(mgr.disable_script("freecam.luau").ok);
+    CHECK(!mgr.install_example("freecam.luau", false).ok);
+
+    // Oversized example (> 64 KB) is rejected.
+    CHECK(write_text(examples_dir / L"huge.luau", std::string(kLuauMaxScriptBytes + 16u, ' ')));
+    CHECK(!mgr.install_example("huge.luau").ok);
+    CHECK(!fs::exists(scripts_dir / L"huge.luau", ec));
+
+    // 7. Path-traversal & non-directory .disabled safety.
+    CHECK(write_text(temp_root / L"outside.luau", "secret\n"));
+    CHECK(!mgr.enable_script("../outside.luau").ok);
+    CHECK(!mgr.disable_script("../outside.luau").ok);
+    CHECK(!mgr.reload_script("../outside.luau").ok);
+    CHECK(!mgr.install_example("../outside.luau").ok);
+    CHECK(!mgr.disable_script("lib/shared.luau").ok);
+    CHECK(!mgr.reload_script("nested\\deep.luau").ok);
+    CHECK(fs::exists(temp_root / L"outside.luau", ec));
+
+    // Regular file named ".disabled" must be rejected by disable_script.
+    const fs::path bad_dis_root = temp_root / L"bad_disabled";
+    CHECK(write_text(bad_dis_root / L"one.luau", "return 1\n"));
+    CHECK(write_text(bad_dis_root / L".disabled", "not a directory\n"));
+    LuauScriptManager bad_dis_mgr(bad_dis_root);
+    CHECK(!bad_dis_mgr.disable_script("one.luau").ok);
+    CHECK(fs::exists(bad_dis_root / L"one.luau", ec));
+
+    // Active script cap (8/8): enabling a 9th active script is blocked cleanly.
+    const fs::path cap_dir = temp_root / L"cap_scripts";
+    for (int i = 1; i <= static_cast<int>(kLuauActiveScriptLimit); ++i) {
+        CHECK(write_text(cap_dir / (L"mod_" + std::to_wstring(i) + L".luau"), "return 0\n"));
+    }
+    CHECK(write_text(cap_dir / L".disabled" / L"ninth.luau", "return 9\n"));
+    CHECK(write_text(cap_dir / L"examples" / L"extra.luau", "return 10\n"));
+    LuauScriptManager cap_mgr(cap_dir);
+    CHECK(cap_mgr.scan().active_count == kLuauActiveScriptLimit);
+    CHECK(!cap_mgr.enable_script("ninth.luau").ok);
+    CHECK(!cap_mgr.install_example("extra.luau").ok);
+
+    // 8. Symlink safety (exercised whenever the OS allows symlink creation).
+    std::error_code sym_ec;
+    const fs::path sym_file = scripts_dir / L"sym_escape.luau";
+    fs::create_symlink(temp_root / L"outside.luau", sym_file, sym_ec);
+    if (!sym_ec) {
+        const auto sym_snap = mgr.scan();
+        for (const auto& s : sym_snap.scripts) {
+            CHECK(s.filename != "sym_escape.luau");
+        }
+        CHECK(!mgr.reload_script("sym_escape.luau").ok);
+        CHECK(!mgr.disable_script("sym_escape.luau").ok);
+    }
+
+    std::error_code dir_sym_ec;
+    const fs::path sym_dir = temp_root / L"sym_scripts_dir";
+    fs::create_directory_symlink(scripts_dir, sym_dir, dir_sym_ec);
+    if (!dir_sym_ec) {
+        LuauScriptManager sym_mgr(sym_dir);
+        const auto sym_root_snap = sym_mgr.scan();
+        CHECK(sym_root_snap.scripts_dir_rejected);
+        CHECK(!sym_root_snap.scripts_dir_exists);
+        CHECK(sym_root_snap.scripts.empty());
+        CHECK(!sym_mgr.reload_script("alpha.luau").ok);
+        CHECK(!sym_mgr.disable_script("alpha.luau").ok);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1177,6 +1446,7 @@ int main() {
     test_vehicle_favorites_search_and_presets();
     test_verified_vehicle_catalog_329();
     test_verified_leonida_landmarks();
+    test_luau_script_manager();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);
