@@ -18,10 +18,13 @@
 -- GTA VI 1.0.2.1 notes:
 --   * PLAYER::GET_PLAYER_PED(0) (0x2DFE46C8D8A0DAA1) resolves the local player Ped.
 --   * ENTITY::GET_ENTITY_HEADING / SET_ENTITY_HEADING use RADIANS (never multiply by pi/180).
---   * Collision-streaming uses SET_FOCUS_POS_AND_VEL + REQUEST_ADDITIONAL_COLLISION_AT_COORD
---     + HAS_COLLISION_LOADED_AROUND_POSITION, then snaps cleanly to loaded ground via
---     PLACE_ENTITY_ON_GROUND_PROPERLY / SET_VEHICLE_ON_GROUND_PROPERLY (sandboxed Luau
---     avoids raw C++ out-pointers required by MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD).
+--   * Streaming warp guards against STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS(), uses
+--     STREAMING::SET_FOCUS_POS_AND_VEL + STREAMING::REQUEST_COLLISION_AT_COORD +
+--     STREAMING::LOAD_SCENE_START_SPHERE + STREAMING::IS_LOAD_SCENE_LOADED +
+--     ENTITY::HAS_COLLISION_LOADED_AROUND_POSITION, always cleans up with
+--     STREAMING::LOAD_SCENE_STOP (never misnamed NEW_LOAD_SCENE_STOP) + CLEAR_FOCUS,
+--     and snaps cleanly to loaded ground via PLACE_ENTITY_ON_GROUND_PROPERLY /
+--     SET_VEHICLE_ON_GROUND_PROPERLY.
 
 -- Binary-verified Leonida playable map XY clamp bounds (game_scarlett_master.exe 1.0.2.1)
 local LEONIDA_MIN_X = -10156.0
@@ -192,6 +195,7 @@ local warp_is_vehicle = false
 local warp_x, warp_y, warp_z = 0.0, 0.0, 0.0
 local warp_heading_rad = 0.0
 local warp_snap_ground = true
+local warp_load_scene_active = false
 
 local auto_tour_timer_s = 0.0
 local pending_stop_index: number? = nil
@@ -279,6 +283,10 @@ local function cancel_warp(reason: string)
             pcall(vise.native.call, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", warp_target_handle, false)
         end
     end
+    if warp_load_scene_active then
+        pcall(vise.native.call, "STREAMING::LOAD_SCENE_STOP", "->")
+        warp_load_scene_active = false
+    end
     pcall(vise.native.call, "STREAMING::CLEAR_FOCUS", "->")
     warp_phase = "idle"
     warp_target_handle = nil
@@ -292,6 +300,12 @@ local function begin_tour_warp(stop_idx: number)
     local ped = get_player_ped()
     if not ped then
         status_text = "Player ped unavailable"
+        return
+    end
+
+    local ok_sw, switching = pcall(vise.native.call, "STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS", "->b")
+    if ok_sw and switching == true then
+        status_text = "Player switch in progress"
         return
     end
 
@@ -329,11 +343,25 @@ local function begin_tour_warp(stop_idx: number)
         0.0,
         0.0
     )
-    pcall(vise.native.call, "STREAMING::REQUEST_ADDITIONAL_COLLISION_AT_COORD", "v3->", warp_x, warp_y, warp_z)
+    local ok_act, ls_active = pcall(vise.native.call, "STREAMING::IS_LOAD_SCENE_ACTIVE", "->b")
+    if ok_act and ls_active == true then
+        pcall(vise.native.call, "STREAMING::LOAD_SCENE_STOP", "->")
+    end
+    local ok_ls, ls_started = pcall(
+        vise.native.call,
+        "STREAMING::LOAD_SCENE_START_SPHERE",
+        "v3,f32,i32->b",
+        warp_x,
+        warp_y,
+        warp_z,
+        60.0,
+        0
+    )
+    warp_load_scene_active = ok_ls and ls_started == true
     pcall(vise.native.call, "STREAMING::REQUEST_COLLISION_AT_COORD", "v3->", warp_x, warp_y, warp_z)
 
     status_text = "Streaming: " .. stop.name
-    vise.log(string.format("leonida_tour: streaming collision for %s...", stop.name))
+    vise.log(string.format("leonida_tour: streaming scene & collision for %s...", stop.name))
 end
 
 local function place_target_at_landmark(target: string, fallback_used: boolean)
@@ -468,11 +496,17 @@ vise.on_tick(function(dt: number)
             return
         end
 
-        pcall(vise.native.call, "STREAMING::REQUEST_ADDITIONAL_COLLISION_AT_COORD", "v3->", warp_x, warp_y, warp_z)
+        pcall(vise.native.call, "STREAMING::REQUEST_COLLISION_AT_COORD", "v3->", warp_x, warp_y, warp_z)
 
         if warp_elapsed_s >= STREAM_TIMEOUT_S then
             place_target_at_landmark(target, true)
             return
+        end
+
+        local scene_ready = not warp_load_scene_active
+        if warp_load_scene_active then
+            local ok_lsl, lsl = pcall(vise.native.call, "STREAMING::IS_LOAD_SCENE_LOADED", "->b")
+            scene_ready = ok_lsl and lsl == true
         end
 
         local ok_col, loaded = pcall(
@@ -483,7 +517,7 @@ vise.on_tick(function(dt: number)
             warp_y,
             warp_z
         )
-        if ok_col and loaded == true then
+        if scene_ready and ok_col and loaded == true then
             warp_ready_samples += 1
         else
             warp_ready_samples = 0
@@ -496,6 +530,10 @@ vise.on_tick(function(dt: number)
     elseif warp_phase == "settling" then
         warp_settle_s += step_dt
         if warp_settle_s >= SETTLE_DURATION_S then
+            if warp_load_scene_active then
+                pcall(vise.native.call, "STREAMING::LOAD_SCENE_STOP", "->")
+                warp_load_scene_active = false
+            end
             pcall(vise.native.call, "STREAMING::CLEAR_FOCUS", "->")
             local arrived_idx = warp_stop_index
             warp_phase = "idle"

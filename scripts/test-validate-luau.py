@@ -296,6 +296,82 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         good_diags, _, _ = self._validate(good_src)
         self.assertEqual(good_diags, [])
 
+    def test_new_load_scene_stop_misnamed_hazard_by_name_and_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "STREAMING::NEW_LOAD_SCENE_STOP", "->")
+            pcall(vise.native.call, "0x0027EED4D15D9B32", "->")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(
+            rules,
+            ["misnamed-native-new-load-scene-stop", "misnamed-native-new-load-scene-stop"],
+        )
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("STREAMING::LOAD_SCENE_STOP", d.message)
+            self.assertIn("0x63C1863CA574FEE6", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "STREAMING::LOAD_SCENE_STOP", "->")
+            pcall(vise.native.call, "0x63C1863CA574FEE6", "->")
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_set_new_waypoint_at_coord_flags_packed_v3_and_allows_unpacked_f32(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "HUD::_SET_NEW_WAYPOINT_AT_COORD", "v3,i32->", 1.0, 2.0, 3.0, 0)
+            pcall(vise.native.call, "HUD::_SET_NEW_WAYPOINT_AT_COORD", "vec3->", 1.0, 2.0, 3.0)
+            pcall(vise.native.call, "0x43D5F41AED047FF0", "v3,i32->", 1.0, 2.0, 3.0, 0)
+            pcall(vise.native.call, "HUD::_SET_NEW_WAYPOINT_AT_COORD", "f32,f32,f32->", 1.0, 2.0, 3.0)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["unpacked-waypoint-coord-abi"] * 4)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("f32,f32,f32,i32->", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "HUD::_SET_NEW_WAYPOINT_AT_COORD", "f32,f32,f32,i32->", 1.0, 2.0, 3.0, 0)
+            pcall(vise.native.call, "0x43D5F41AED047FF0", "f32,f32,f32,u32->", 1.0, 2.0, 3.0, 0)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_set_cam_coord_and_set_cam_rot_require_trailing_bool_cell(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "CAMERA::SET_CAM_COORD", "i32,v3->", cam, 1.0, 2.0, 3.0)
+            pcall(vise.native.call, "0x611B6219061182BE", "i32,v3,f32->", cam, 1.0, 2.0, 3.0, 0.0)
+            pcall(vise.native.call, "CAMERA::SET_CAM_ROT", "i32,v3,i32->", cam, 0.1, 0.2, 0.3, 2)
+            pcall(vise.native.call, "0xF52878E69C20597E", "i32,v3,i32,i32->", cam, 0.1, 0.2, 0.3, 2, 0)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["abi-cell-count-mismatch"] * 4)
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "CAMERA::SET_CAM_COORD", "i32,v3,b->", cam, 1.0, 2.0, 3.0, true)
+            pcall(vise.native.call, "CAMERA::SET_CAM_ROT", "i32,v3,i32,b->", cam, 0.1, 0.2, 0.3, 2, false)
+            pcall(vise.native.call, "0x611B6219061182BE", "i32,v3,bool->", cam, 1.0, 2.0, 3.0, false)
+            pcall(vise.native.call, "0xF52878E69C20597E", "i32,v3,i32,bool->", cam, 0.1, 0.2, 0.3, 2, true)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
