@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/validate-luau-scripts.py (pure Python stdlib unittest)."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+VALIDATOR_PATH = REPO_ROOT / "scripts" / "validate-luau-scripts.py"
+
+
+def load_validator_module():
+    spec = importlib.util.spec_from_file_location("validate_luau_scripts", VALIDATOR_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    import sys
+
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+validator = load_validator_module()
+
+
+class ValidateLuauScriptsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.catalog = validator.load_catalog(
+            validator.DEFAULT_NATIVES_PATH,
+            validator.DEFAULT_PATCHES_PATH,
+        )
+
+    def _validate(self, source: str, label: str = "test.luau"):
+        return validator.validate_source(source, label, self.catalog)
+
+    def test_valid_names_and_verified_hashes_pass_cleanly(self) -> None:
+        src = """
+        -- Valid 1.0.2.1 script using both canonical names and verified 64-bit hashes.
+        local HASH_CLOCK_HOURS = "0x3D4E6E6637D30DF7"
+        local KNOWN_MODEL_HASHES = {
+            banshee = "0x4892BE1F9E76DE37",
+            cheetah2 = "0xA7F6AF9F0637077C",
+        }
+        vise.on_tick(function()
+            if not vise.native.available() then return end
+            local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+            if ok and vise.native.handle_valid(ped) then
+                local _ok2, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+                pcall(vise.native.call, "STREAMING::REQUEST_MODEL", "u64->", "0x4892BE1F9E76DE37")
+                pcall(vise.native.call, HASH_CLOCK_HOURS, "->i32")
+            end
+        end)
+        """
+        diags, hashes_checked, names_checked = self._validate(src)
+        self.assertEqual(diags, [])
+        self.assertEqual(hashes_checked, 1)
+        self.assertEqual(names_checked, 3)
+
+    def test_unknown_64bit_native_hash_is_error(self) -> None:
+        src = """
+        local BAD_NATIVE = "0xDEADBEEF12345678"
+        vise.on_tick(function()
+            pcall(vise.native.call, "0xCAFEBABE00112233", "->")
+        end)
+        """
+        diags, hashes_checked, _ = self._validate(src)
+        self.assertEqual(hashes_checked, 2)
+        errors = [d for d in diags if d.severity == "error" and d.rule == "unknown-native-hash"]
+        self.assertEqual(len(errors), 2)
+        self.assertEqual({d.hash for d in errors}, {"0xDEADBEEF12345678", "0xCAFEBABE00112233"})
+
+    def test_unknown_canonical_native_name_is_error_with_suggestion(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_IN", "h,b->h", ped, false)
+        end)
+        """
+        diags, _, names_checked = self._validate(src)
+        self.assertEqual(names_checked, 1)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(diags[0].severity, "error")
+        self.assertEqual(diags[0].rule, "unknown-native-name")
+        self.assertIn("PED::GET_VEHICLE_PED_IS_USING", diags[0].message)
+
+    def test_comments_do_not_trigger_false_positives(self) -> None:
+        src = """
+        -- Bogus hash in comment: 0xDEADBEEFDEADBEEF and PLAYER::SET_PLAYER_MODEL
+        --[[
+            Block comment with 0x1122334455667788 and 0x895CEAF912BFC7FF
+        ]]
+        local ok = true
+        """
+        diags, hashes_checked, names_checked = self._validate(src)
+        self.assertEqual(diags, [])
+        self.assertEqual(hashes_checked, 0)
+        self.assertEqual(names_checked, 0)
+
+    def test_set_player_model_dead_queue_warning_by_name_and_hash(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PLAYER::SET_PLAYER_MODEL", "i32,u64,b->", 0, "0xC2EF4E3028B7EF11", false)
+            pcall(vise.native.call, "0x895CEAF912BFC7FF", "i32,u64,b->", 0, "0xC2EF4E3028B7EF11", false)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules, ["dead-native-set-player-model", "dead-native-set-player-model"])
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("dead write-only queue", d.message)
+
+    def test_noop_stub_warning_by_hash_and_name(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "0xBEA94C66007C50AC", "h,b->", ped, true)
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_CAN_ONLY_BE_DAMAGED_BY_SCRIPT_PARTICIPANTS", "h,b->", ped, true)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        noop_diags = [d for d in diags if d.rule == "noop-stub"]
+        self.assertEqual(len(noop_diags), 2)
+        self.assertTrue(all(d.severity == "warning" for d in noop_diags))
+
+    def test_crash_hazard_avx2_and_multi_cell_struct_warnings(self) -> None:
+        src = """
+        vise.on_tick(function()
+            -- AVX2 48-byte struct param/return crash hazard
+            pcall(vise.native.call, "0xB58652BD3DB0AEAE", "->")
+            -- 24-byte multi-cell struct return crash hazard
+            pcall(vise.native.call, "ITEMDATABASE::_GET_MODEL_PART_OFFSET", "u64,i32->u64", "0x0", 0)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        hazards = [d for d in diags if d.rule == "crash-hazard"]
+        self.assertEqual(len(hazards), 2)
+        self.assertTrue(all(d.severity == "warning" for d in hazards))
+        self.assertIn("s48B,s48B->s48B", hazards[0].message)
+        self.assertIn("struct(24B)", hazards[1].message)
+
+    def test_u64_width_mismatch_flags_u32_but_allows_u64(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "STREAMING::REQUEST_MODEL", "u32->", 12345)
+        end)
+        """
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "STREAMING::REQUEST_MODEL", "u64->", "0x4892BE1F9E76DE37")
+        end)
+        """
+        bad_diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in bad_diags], ["u64-width-mismatch"])
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_radian_pitfall_on_cam_rot_and_heading(self) -> None:
+        src = """
+        local function bad_cam()
+            local ok, rx, _ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+            local pitch = rx * math.pi / 180
+            local yaw = math.rad(rz)
+            return pitch, yaw
+        end
+
+        local function bad_heading(ped)
+            local ok, hdg = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", ped)
+            local rad = hdg * (math.pi / 180.0)
+            return rad
+        end
+
+        local function bad_clamp()
+            local ok, rx, ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+            local pitch = clamp(rx, -89.0, 89.0)
+            return pitch, ry, rz
+        end
+        """
+        diags, _, _ = self._validate(src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules.count("radians-treated-as-degrees"), 3)
+        self.assertEqual(rules.count("radians-clamped-as-degrees"), 1)
+
+    def test_radian_correct_usage_has_no_warnings(self) -> None:
+        src = """
+        local function good_cam()
+            local ok, rx, _ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+            local cos_p = math.cos(rx)
+            local fx = -math.sin(rz) * cos_p
+            local pitch_deg = clamp(math.deg(rx), -89.0, 89.0)
+            return fx, pitch_deg
+        end
+        """
+        diags, _, _ = self._validate(src)
+        self.assertEqual(diags, [])
+
+    def test_cli_json_strict_and_check_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            warn_file = tmp_path / "warn_mod.luau"
+            warn_file.write_text(
+                'vise.on_tick(function() pcall(vise.native.call, "0x895CEAF912BFC7FF", "i32,u64,b->", 0, "0x0", false) end)\n',
+                encoding="utf-8",
+            )
+            err_file = tmp_path / "err_mod.luau"
+            err_file.write_text(
+                'vise.on_tick(function() pcall(vise.native.call, "0x0123456789ABCDEF", "->") end)\n',
+                encoding="utf-8",
+            )
+            ok_file = tmp_path / "ok_mod.luau"
+            ok_file.write_text(
+                'vise.on_tick(function() pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32") end)\n',
+                encoding="utf-8",
+            )
+
+            # Warnings alone pass without --strict, fail with --strict.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_non_strict = validator.main([str(warn_file), "--json"])
+            self.assertEqual(rc_non_strict, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertTrue(parsed["passed"])
+            self.assertEqual(parsed["summary"]["warnings"], 1)
+            self.assertEqual(parsed["summary"]["errors"], 0)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_strict = validator.main([str(warn_file), "--strict", "--json"])
+            self.assertEqual(rc_strict, 1)
+            parsed_strict = json.loads(buf.getvalue())
+            self.assertFalse(parsed_strict["passed"])
+
+            # Errors fail even without --strict.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_err = validator.main([str(err_file), "--check"])
+            self.assertEqual(rc_err, 1)
+            self.assertIn("unknown-native-hash", buf.getvalue())
+
+            # Clean file passes with --strict --check.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc_ok = validator.main([str(ok_file), "--strict", "--check"])
+            self.assertEqual(rc_ok, 0)
+            self.assertIn("OK:", buf.getvalue())
+
+            # Missing path returns exit code 2.
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                rc_missing = validator.main([str(tmp_path / "does_not_exist.luau")])
+            self.assertEqual(rc_missing, 2)
+
+    def test_repo_scripts_directory_passes_strict(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = validator.main([str(REPO_ROOT / "scripts"), "--strict", "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(
+            rc,
+            0,
+            msg=f"Repo scripts/ failed strict validation: {json.dumps(payload['diagnostics'], indent=2)}",
+        )
+        self.assertGreaterEqual(payload["summary"]["files_scanned"], 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

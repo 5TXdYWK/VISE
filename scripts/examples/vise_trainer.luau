@@ -118,7 +118,7 @@ local function repair_vehicle()
         vise.log("vise_trainer: vehicle repair skipped (" .. tostring(err) .. ")")
         return
     end
-    local ok_veh, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_IN", "h,b->h", ped, false)
+    local ok_veh, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
     if not ok_veh then
         vise.log("vise_trainer: vehicle lookup failed (" .. tostring(veh) .. ")")
         return
@@ -210,7 +210,7 @@ local function teleport_to_waypoint()
     end
     local target_z = if wz > 1.0 then wz + 1.5 else 35.0
     local entity = ped
-    local ok_veh, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_IN", "h,b->h", ped, false)
+    local ok_veh, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
     if ok_veh and vise.native.handle_valid(veh) then
         entity = veh
     end
@@ -244,7 +244,7 @@ local function boost_vehicle()
     if not ped then
         return
     end
-    local ok_veh, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_IN", "h,b->h", ped, false)
+    local ok_veh, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
     if not ok_veh or not vise.native.handle_valid(veh) then
         vise.log("vise_trainer: boost requires being in a vehicle")
         return

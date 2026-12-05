@@ -240,7 +240,7 @@ project(${PROJECT_NAME} LANGUAGES CXX)
 set(VISE_ROOT "${VISE_ROOT_CMAKE}" CACHE PATH
     "Path to the VISE repository or extracted SDK root")
 set(VISE_SDK_INCLUDE_DIR "" CACHE PATH
-    "Optional direct path to VISE sdk/include containing vise.hpp and vise_natives.hpp")
+    "Optional direct path to VISE sdk/include containing vise.hpp, vise_natives.hpp, and vise_game.hpp")
 
 # Prefer an installed VISE CMake package when CMAKE_PREFIX_PATH is provided;
 # fall back to VISE_ROOT/sdk/include (or VISE_SDK_INCLUDE_DIR).
@@ -248,16 +248,22 @@ find_package(VISE 0.1 CONFIG QUIET)
 
 if(NOT TARGET vise::sdk_cpp)
     if(VISE_SDK_INCLUDE_DIR STREQUAL "" AND NOT VISE_ROOT STREQUAL "")
-        if(EXISTS "\${VISE_ROOT}/sdk/include/vise.hpp" AND EXISTS "\${VISE_ROOT}/sdk/include/vise_natives.hpp")
+        if(EXISTS "\${VISE_ROOT}/sdk/include/vise.hpp"
+           AND EXISTS "\${VISE_ROOT}/sdk/include/vise_natives.hpp"
+           AND EXISTS "\${VISE_ROOT}/sdk/include/vise_game.hpp")
             set(VISE_SDK_INCLUDE_DIR "\${VISE_ROOT}/sdk/include")
-        elseif(EXISTS "\${VISE_ROOT}/include/vise.hpp" AND EXISTS "\${VISE_ROOT}/include/vise_natives.hpp")
+        elseif(EXISTS "\${VISE_ROOT}/include/vise.hpp"
+               AND EXISTS "\${VISE_ROOT}/include/vise_natives.hpp"
+               AND EXISTS "\${VISE_ROOT}/include/vise_game.hpp")
             set(VISE_SDK_INCLUDE_DIR "\${VISE_ROOT}/include")
         endif()
     endif()
 
-    if(NOT EXISTS "\${VISE_SDK_INCLUDE_DIR}/vise.hpp" OR NOT EXISTS "\${VISE_SDK_INCLUDE_DIR}/vise_natives.hpp")
+    if(NOT EXISTS "\${VISE_SDK_INCLUDE_DIR}/vise.hpp"
+       OR NOT EXISTS "\${VISE_SDK_INCLUDE_DIR}/vise_natives.hpp"
+       OR NOT EXISTS "\${VISE_SDK_INCLUDE_DIR}/vise_game.hpp")
         message(FATAL_ERROR
-            "Could not locate VISE SDK headers (vise.hpp + vise_natives.hpp). "
+            "Could not locate VISE SDK headers (vise.hpp + vise_natives.hpp + vise_game.hpp). "
             "Pass -DCMAKE_PREFIX_PATH=<sdk-prefix>, -DVISE_ROOT=<vise-root>, "
             "or -DVISE_SDK_INCLUDE_DIR=<path/to/sdk/include>.")
     endif()
@@ -276,7 +282,7 @@ endif()
 
 add_library(${SLUG} MODULE src/plugin.cpp)
 target_link_libraries(${SLUG} PRIVATE vise::sdk_cpp)
-if(NOT VISE_ROOT STREQUAL "" AND EXISTS "\${VISE_ROOT}/sdk/include/vise_natives.hpp")
+if(NOT VISE_ROOT STREQUAL "" AND EXISTS "\${VISE_ROOT}/sdk/include/vise_game.hpp")
     target_include_directories(${SLUG} AFTER PRIVATE "\${VISE_ROOT}/sdk/include")
 endif()
 target_compile_features(${SLUG} PRIVATE cxx_std_20)
@@ -302,17 +308,15 @@ EOF
 // Author: ${AUTHOR}
 //
 // Demonstrates:
-//   - ABI 1.1 lifecycle via <vise.hpp> (VISE_PLUGIN_ENTRY / VISE_PLUGIN_SHUTDOWN)
-//   - Compile-time native hashes via <vise_natives.hpp>:
-//       PLAYER::GET_PLAYER_PED, ENTITY::GET_ENTITY_COORDS,
-//       CLOCK::GET_CLOCK_HOURS, CLOCK::GET_CLOCK_MINUTES
+//   - ABI 1.1 lifecycle via <vise_game.hpp> (VISE_PLUGIN_ENTRY / VISE_PLUGIN_SHUTDOWN)
+//   - High-level GTA VI 1.0.2.1 SDK wrappers:
+//       vise::game::NativeInvoker, vise::game::Player, vise::game::World
 //   - Safe offline guard when the host does not expose the "natives" capability
 //
 // Hotkey (live runtime):
-//   F4 : Log current game clock and local player coordinates
+//   F4 : Log current game clock, player coordinates, heading, and vehicle status
 
-#include <vise.hpp>
-#include <vise_natives.hpp>
+#include <vise_game.hpp>
 
 #include <array>
 #include <cstdint>
@@ -335,6 +339,7 @@ constexpr int kVkF4 = 0x73;
 
 struct ModState {
     vise::Host host{nullptr};
+    vise::game::NativeInvoker inv{};
     vise_handle_t tick_handle{};
     bool logged_initial_status = false;
     bool f4_was_down = false;
@@ -366,69 +371,38 @@ bool key_just_pressed(int vk, bool& was_down) noexcept
     return edge;
 }
 
-vise::NativeHandle get_local_player_ped(const vise::Host& host) noexcept
+void log_live_snapshot(const vise::game::NativeInvoker& inv) noexcept
 {
-    vise::NativeCall call{};
-    call.push_i32(0);
-    if (host.invoke_native(vise::natives::PLAYER::GET_PLAYER_PED, call) != VISE_OK)
-        return {};
-    return call.return_handle();
-}
+    const vise::game::World world(inv);
+    const auto player = vise::game::Player::local(inv);
 
-bool get_entity_coords(const vise::Host& host, vise::NativeHandle entity, vise::Vec3& out_pos) noexcept
-{
-    vise::NativeCall call{};
-    call.push_handle(entity);
-    call.push_bool(true);
-    if (host.invoke_native(vise::natives::ENTITY::GET_ENTITY_COORDS, call) != VISE_OK)
-        return false;
-    out_pos = call.return_vec3();
-    return true;
-}
+    const auto clock = world.clock_time();
+    const auto ped = player.ped();
+    const bool has_ped = ped.exists();
 
-bool get_clock_hm(const vise::Host& host, int32_t& out_hours, int32_t& out_minutes) noexcept
-{
-    vise::NativeCall hours_call{};
-    vise::NativeCall minutes_call{};
-    if (host.invoke_native(vise::natives::CLOCK::GET_CLOCK_HOURS, hours_call) != VISE_OK)
-        return false;
-    if (host.invoke_native(vise::natives::CLOCK::GET_CLOCK_MINUTES, minutes_call) != VISE_OK)
-        return false;
-    out_hours = hours_call.return_i32();
-    out_minutes = minutes_call.return_i32();
-    return true;
-}
-
-void log_live_snapshot(const vise::Host& host) noexcept
-{
-    int32_t hours = 0;
-    int32_t minutes = 0;
-    const bool has_clock = get_clock_hm(host, hours, minutes);
-
-    const vise::NativeHandle ped = get_local_player_ped(host);
-    vise::Vec3 pos{};
-    const bool has_pos = ped.valid() && get_entity_coords(host, ped, pos);
-
-    std::array<char, 192> buf{};
+    std::array<char, 224> buf{};
     int written = 0;
-    if (has_clock && has_pos) {
-        written = std::snprintf(buf.data(), buf.size(),
-                                "${MOD_NAME_ESC}: clock=%02d:%02d | pos=(%.2f, %.2f, %.2f)",
-                                hours, minutes, pos.x, pos.y, pos.z);
-    } else if (has_clock) {
-        written = std::snprintf(buf.data(), buf.size(),
-                                "${MOD_NAME_ESC}: clock=%02d:%02d | player ped not ready",
-                                hours, minutes);
+    if (has_ped) {
+        const vise::Vec3 pos = ped.coords();
+        const float hdg_deg = ped.heading_deg();
+        const bool in_vehicle = player.current_vehicle().exists();
+        written = std::snprintf(
+            buf.data(), buf.size(),
+            "${MOD_NAME_ESC}: clock=%02d:%02d | pos=(%.2f, %.2f, %.2f) | hdg=%.0f deg%s",
+            clock.hours, clock.minutes, pos.x, pos.y, pos.z, hdg_deg,
+            in_vehicle ? " [vehicle]" : "");
     } else {
-        written = std::snprintf(buf.data(), buf.size(),
-                                "${MOD_NAME_ESC}: natives active (waiting for world state)");
+        written = std::snprintf(
+            buf.data(), buf.size(),
+            "${MOD_NAME_ESC}: clock=%02d:%02d | player ped not ready",
+            clock.hours, clock.minutes);
     }
 
     if (written > 0) {
         const auto len = static_cast<std::size_t>(written) < buf.size()
                              ? static_cast<std::size_t>(written)
                              : buf.size() - 1u;
-        host.log(VISE_LOG_INFO, std::string_view(buf.data(), len));
+        inv.host().log(VISE_LOG_INFO, std::string_view(buf.data(), len));
     }
 }
 
@@ -437,7 +411,7 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
     if (dt_seconds <= 0.0)
         return;
 
-    if (!g_state.host.has_natives()) {
+    if (!g_state.inv.ready()) {
         if (!g_state.logged_initial_status) {
             g_state.logged_initial_status = true;
             g_state.host.log(VISE_LOG_INFO,
@@ -448,11 +422,11 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 
     if (!g_state.logged_initial_status) {
         g_state.logged_initial_status = true;
-        log_live_snapshot(g_state.host);
+        log_live_snapshot(g_state.inv);
     }
 
     if (key_just_pressed(kVkF4, g_state.f4_was_down))
-        log_live_snapshot(g_state.host);
+        log_live_snapshot(g_state.inv);
 }
 
 } // namespace
@@ -476,6 +450,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
 
     g_state.host = api;
+    g_state.inv.bind(api);
     g_state.tick_handle = handle;
     g_state.logged_initial_status = false;
     g_state.f4_was_down = false;
@@ -513,13 +488,13 @@ EOF
 
 Author: **${AUTHOR}**  
 Plugin target: \`${SLUG}.asi\` (Windows x64) / \`${SLUG}.so\` (Linux x86_64)  
-ABI: **VISE C ABI 1.1** (\`<vise.hpp>\` + \`<vise_natives.hpp>\`)
+ABI: **VISE C ABI 1.1** (\`<vise_game.hpp>\` + \`<vise.hpp>\` + \`<vise_natives.hpp>\`)
 
 ## What It Includes
 
 - Clean ABI 1.1 plugin entry (\`VISE_PLUGIN_ENTRY\`) and teardown (\`VISE_PLUGIN_SHUTDOWN\`).
-- Compile-time verified native calls (\`PLAYER::GET_PLAYER_PED\`, \`ENTITY::GET_ENTITY_COORDS\`, \`CLOCK::GET_CLOCK_HOURS\`, \`CLOCK::GET_CLOCK_MINUTES\`).
-- Safe offline mode (\`host.has_natives()\` guard) so it runs cleanly in \`vise-sdk-host.exe\`.
+- Flagship C++20 high-level GTA VI 1.0.2.1 SDK (\`<vise_game.hpp>\`): \`vise::game::NativeInvoker\`, \`vise::game::Player\`, \`vise::game::World\` (plus \`Entity\`, \`Vehicle\`, \`Camera\`, and \`Weapon\`).
+- Safe offline mode (\`inv.ready()\` guard) so it runs cleanly in \`vise-sdk-host.exe\`.
 - Live hotkey (\`F4\`) using dynamic \`user32.dll\` resolution (no static \`user32.dll\` import).
 
 ## Build
@@ -836,19 +811,28 @@ else
 --
 -- Features:
 --   - Offline-safe guard via vise.native.available()
---   - Coroutine-safe tick handler via vise.on_tick
---   - Rising-edge hotkey detection (F4) via vise.input.is_key_down
+--   - Persistent settings via vise.storage.get / vise.storage.set
+--   - Cross-script event bus via vise.events.on / vise.events.emit
+--   - Rising-edge hotkey detection (F4) via vise.input.just_pressed
 --   - Screen-space HUD (vise.ui.on_hud) and floating menu (vise.ui.on_menu)
 --
 -- Threading rule:
 --   Never call vise.native.* inside vise.ui.on_hud or vise.ui.on_menu.
 --   Read cached state in UI callbacks and queue action flags for vise.on_tick.
 
-local VK_F4 = 0x73
+local show_hud: boolean = true
+local hud_opacity: number = 0.85
+do
+    local saved_hud = vise.storage.get("show_hud")
+    if type(saved_hud) == "boolean" then
+        show_hud = saved_hud
+    end
+    local saved_opacity = vise.storage.get("hud_opacity")
+    if type(saved_opacity) == "number" and saved_opacity >= 0.20 and saved_opacity <= 1.00 then
+        hud_opacity = saved_opacity
+    end
+end
 
-local show_hud = true
-local hud_opacity = 0.85
-local f4_was_down = false
 local pending_log_snapshot = false
 
 local ticks = 0
@@ -861,6 +845,21 @@ local pos_x = 0.0
 local pos_y = 0.0
 local pos_z = 0.0
 local has_coords = false
+
+local function set_hud_visible(visible: boolean)
+    show_hud = visible
+    vise.storage.set("show_hud", show_hud)
+    vise.events.emit("${SLUG}.hud_changed", { visible = show_hud })
+end
+
+-- Allow other VISE Luau scripts to toggle this mod's HUD via vise.events.emit("${SLUG}.toggle_hud").
+vise.events.on("${SLUG}.toggle_hud", function(payload)
+    if type(payload) == "boolean" then
+        set_hud_visible(payload)
+    else
+        set_hud_visible(not show_hud)
+    end
+end)
 
 vise.log("${MOD_NAME_ESC} loaded (author: ${AUTHOR_ESC}, natives=" .. tostring(natives_ready) .. ")")
 
@@ -887,7 +886,7 @@ local function refresh_live_state()
     end
 end
 
-vise.on_tick(function(dt)
+vise.on_tick(function(dt: number)
     ticks += 1
     elapsed_seconds += dt
 
@@ -900,16 +899,15 @@ vise.on_tick(function(dt)
         end
     end
 
-    local f4_down = vise.input.is_key_down(VK_F4)
-    if f4_down and not f4_was_down then
-        show_hud = not show_hud
+    if vise.input.just_pressed("F4") then
+        set_hud_visible(not show_hud)
         vise.log("${MOD_NAME_ESC}: HUD " .. (if show_hud then "shown" else "hidden"))
     end
-    f4_was_down = f4_down
 
     if not vise.native.available() then
         if pending_log_snapshot then
             pending_log_snapshot = false
+            vise.events.emit("${SLUG}.snapshot", { online = false, ticks = ticks, elapsed = elapsed_seconds })
             vise.log(string.format("${MOD_NAME_ESC}: offline snapshot (ticks=%d, time=%.2fs)", ticks, elapsed_seconds))
         end
         return
@@ -919,6 +917,13 @@ vise.on_tick(function(dt)
 
     if pending_log_snapshot then
         pending_log_snapshot = false
+        vise.events.emit("${SLUG}.snapshot", {
+            online = true,
+            clock = clock_text,
+            x = pos_x,
+            y = pos_y,
+            z = pos_z,
+        })
         if has_coords then
             vise.log(string.format("${MOD_NAME_ESC}: clock=%s pos=(%.2f, %.2f, %.2f)", clock_text, pos_x, pos_y, pos_z))
         else
@@ -933,8 +938,16 @@ vise.ui.on_menu(function()
         vise.ui.text(string.format("Coords: %.2f, %.2f, %.2f", pos_x, pos_y, pos_z))
         vise.ui.separator()
 
-        show_hud = vise.ui.checkbox("Show HUD (F4)", show_hud)
-        hud_opacity = vise.ui.slider_float("HUD Opacity", hud_opacity, 0.20, 1.00)
+        local next_hud, hud_changed = vise.ui.checkbox("Show HUD (F4)", show_hud)
+        if hud_changed then
+            set_hud_visible(next_hud)
+        end
+
+        local next_opacity, opacity_changed = vise.ui.slider_float("HUD Opacity", hud_opacity, 0.20, 1.00)
+        if opacity_changed then
+            hud_opacity = next_opacity
+            vise.storage.set("hud_opacity", hud_opacity)
+        end
 
         if vise.ui.button("Log Snapshot") then
             pending_log_snapshot = true
@@ -976,7 +989,7 @@ EOF
 
     cat <<'EOF' > "${TARGET_DIR}/.luaurc"
 {
-  "languageMode": "nonstrict",
+  "languageMode": "strict",
   "lint": {
     "*": true
   }
@@ -985,9 +998,18 @@ EOF
 
     cat <<EOF > "${TARGET_DIR}/.vscode/settings.json"
 {
+  "files.associations": {
+    "*.luau": "luau"
+  },
+  "luau-lsp.platform.type": "standard",
   "luau-lsp.types.definitionFiles": [
     "${DEFS_PATH}"
-  ]
+  ],
+  "luau-lsp.diagnostics.workspace": true,
+  "luau-lsp.completion.enabled": true,
+  "luau-lsp.completion.autocompleteEnd": true,
+  "luau-lsp.completion.suggestImports": false,
+  "luau-lsp.hover.enabled": true
 }
 EOF
 
@@ -1000,7 +1022,8 @@ Entry script: \`${SLUG}.luau\`
 ## Features
 
 - Offline-safe execution (\`vise.native.available()\` guard) so it hot-reloads cleanly in \`vise-offline-demo.exe --watch\`.
-- Rising-edge hotkey toggle (\`F4\`) via \`vise.input.is_key_down\`.
+- Persistent per-script JSON settings (\`vise.storage.get\` / \`vise.storage.set\`) and cross-script pub/sub (\`vise.events.on\` / \`vise.events.emit\`).
+- Rising-edge hotkey toggle (\`F4\`) via \`vise.input.just_pressed("F4")\`.
 - Floating overlay menu (\`vise.ui.on_menu\`) and screen-space HUD (\`vise.ui.on_hud\`).
 - Pre-configured VS Code IntelliSense for [\`luau-lsp\`](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp) in \`.vscode/settings.json\` and \`.luaurc\`.
 

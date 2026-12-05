@@ -153,9 +153,10 @@ local function enable_freecam()
         cam_x, cam_y, cam_z = px, py, pz + 1.5
     end
 
+    -- GTA VI 1.0.2.1 CAMERA::GET_GAMEPLAY_CAM_ROT returns Euler angles in RADIANS.
     local ok_r, rx, ry, rz = pcall(vise.native.call, "CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", ROT_ORDER_ZYX)
     if ok_r then
-        pitch, roll, yaw = clamp(rx, -89.0, 89.0), ry, rz
+        pitch, roll, yaw = clamp(math.deg(rx), -89.0, 89.0), math.deg(ry), math.deg(rz)
     else
         pitch, roll, yaw = 0.0, 0.0, 0.0
     end
@@ -171,9 +172,9 @@ local function enable_freecam()
         cam_x,
         cam_y,
         cam_z,
-        pitch,
-        roll,
-        yaw,
+        math.rad(pitch),
+        math.rad(roll),
+        math.rad(yaw),
         fov,
         true,
         ROT_ORDER_ZYX
@@ -229,7 +230,7 @@ local function teleport_player_to_cam()
         0.0
     )
     if ok_tp then
-        pcall(vise.native.call, "ENTITY::SET_ENTITY_HEADING", "h,f32->", target, yaw)
+        pcall(vise.native.call, "ENTITY::SET_ENTITY_HEADING", "h,f32->", target, math.rad(yaw))
         destroy_freecam("teleported")
         vise.log(string.format("freecam: teleported to (%.1f, %.1f, %.1f)", cam_x, cam_y, cam_z))
     else
@@ -377,7 +378,17 @@ vise.on_tick(function(dt: number)
 
     local cam = cam_handle :: number
     pcall(vise.native.call, "CAMERA::SET_CAM_COORD", "i32,v3,b->", cam, cam_x, cam_y, cam_z, false)
-    pcall(vise.native.call, "CAMERA::SET_CAM_ROT", "i32,v3,i32,b->", cam, pitch, roll, yaw, ROT_ORDER_ZYX, false)
+    pcall(
+        vise.native.call,
+        "CAMERA::SET_CAM_ROT",
+        "i32,v3,i32,b->",
+        cam,
+        math.rad(pitch),
+        math.rad(roll),
+        math.rad(yaw),
+        ROT_ORDER_ZYX,
+        false
+    )
     pcall(vise.native.call, "CAMERA::SET_CAM_FOV", "i32,f32->", cam, fov)
     pcall(vise.native.call, "STREAMING::SET_FOCUS_POS_AND_VEL", "v3,v3->", cam_x, cam_y, cam_z, vel_x, vel_y, vel_z)
 end)

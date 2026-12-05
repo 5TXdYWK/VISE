@@ -296,7 +296,7 @@ function ViseHelpers.entity_coords(entity: string, alive: boolean?): (boolean, n
     return true, x, y, z
 end
 
--- Safely queries an entity's heading in degrees -> (ok, heading).
+-- Safely queries an entity's heading in radians (GTA VI 1.0.2.1 ABI) -> (ok, heading_rad).
 function ViseHelpers.entity_heading(entity: string): (boolean, number)
     if not vise.native.available() or not vise.native.handle_valid(entity) then
         return false, 0.0
