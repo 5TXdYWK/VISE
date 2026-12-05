@@ -57,8 +57,72 @@ SET_WEATHER_TYPE_HASH = "0X01F6A4A5A6E8B0E5"
 OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH = "0X077EC09603F21411"
 GET_WATER_HEIGHT_HASH = "0XD77EC09603574DC0"
 GET_WATER_HEIGHT_NO_WAVES_HASH = "0X5D9D3FC0230C96F5"
+SET_PED_CONFIG_FLAG_HASH = "0X40BE3B9CE6EC01B3"
+GET_PED_CONFIG_FLAG_HASH = "0X376D4AEC811ACEE7"
 GET_ENTITY_HEADING_HASH = "0X91D0AAF83DCF226A"
 GET_GAMEPLAY_CAM_ROT_HASH = "0XA7D6A859FDAD2D4A"
+
+# Legacy GTA V natives proven REMOVED from GTA VI 1.0.2.1 (game_scarlett_master.exe),
+# with exact binary-verified 1.0.2.1 replacement hints.
+# Tuple: (canonical_legacy_name, legacy_hash_upper, replacement_hint).
+REMOVED_LEGACY_NATIVES: tuple[tuple[str, str, str], ...] = (
+    (
+        "PED::SET_PED_RESET_FLAG",
+        "0XC1E8A365BF3B29F2",
+        "PED::SET_PED_CONFIG_FLAG (0x40BE3B9CE6EC01B3, ePedScriptConfigFlags 0..1115) "
+        "or PED::_SET_PED_GAMEPLAY_FLAG (0x1EA21DD31BB8EA95)",
+    ),
+    (
+        "PED::GET_PED_RESET_FLAG",
+        "0XAF9E59B1B1FBF2A0",
+        "PED::GET_PED_CONFIG_FLAG (0x376D4AEC811ACEE7, ePedScriptConfigFlags 0..1115) "
+        "or PED::_GET_PED_FLAG (0x25561F473062A7F5)",
+    ),
+    (
+        "PED::SET_PED_SUFFERS_CRITICAL_HITS",
+        "0XEBD76F2359F190AC",
+        "PED::SET_PED_CONFIG_FLAG(ped, 209 /* PCF_NoCriticalHits */, not enable)",
+    ),
+    (
+        "PED::SET_PED_TO_RAGDOLL",
+        "0XAE99FB955581844A",
+        "PED::_REQUEST_RAGDOLL_FOR_PED (0x54B629567F80CD9A)",
+    ),
+    (
+        "TASK::TASK_PLAY_ANIM",
+        "0XEA47FE3719165B94",
+        "TASK::PLAY_ENTITY_SCRIPTED_ANIM (0xB818030E885E113A)",
+    ),
+    (
+        "TASK::TASK_PLAY_ANIM_ADVANCED",
+        "0X83CDB10EA29B370B",
+        "TASK::PLAY_ENTITY_SCRIPTED_ANIM (0xB818030E885E113A, ScriptedAnimParams +0x58 pos / +0x68 rot)",
+    ),
+)
+REMOVED_LEGACY_BY_NAME: dict[str, tuple[str, str]] = {
+    name: (h_key, hint) for name, h_key, hint in REMOVED_LEGACY_NATIVES
+}
+REMOVED_LEGACY_BY_HASH: dict[str, tuple[str, str]] = {
+    h_key: (name, hint) for name, h_key, hint in REMOVED_LEGACY_NATIVES
+}
+
+# Verified 1.0.2.1 animation & clip-set natives that switched from GTA V `const char*`
+# string args (`s`/`str`/`string`) to 32-bit `u32` JOAAT32 hashes (passing a string
+# pointer truncates the pointer to 32 bits and silently fails!).
+# Maps HASH -> (canonical_name, hash_arg_indices, example_luau_sig).
+ANIM_JOAAT32_HASH_NATIVES: dict[str, tuple[str, tuple[int, ...], str]] = {
+    "0XCDE06B4B579D5D52": ("STREAMING::REQUEST_ANIM_DICT", (0,), "u32->"),
+    "0XFF64BF35D8009017": ("STREAMING::HAS_ANIM_DICT_LOADED", (0,), "u32->b"),
+    "0XAC5CC2B9B89CEBAF": ("STREAMING::REMOVE_ANIM_DICT", (0,), "u32->"),
+    "0XF280EAF2AC80BB34": ("STREAMING::DOES_ANIM_DICT_EXIST", (0,), "u32->b"),
+    "0X857DFED91089EE4A": ("STREAMING::REQUEST_CLIP_SET", (0,), "u32->"),
+    "0X25E33C4DE0DC2949": ("STREAMING::HAS_CLIP_SET_LOADED", (0,), "u32->b"),
+    "0X1183290F7E805E4E": ("STREAMING::REMOVE_CLIP_SET", (0,), "u32->"),
+    "0X2BF15FF56800C95E": ("TASK::STOP_ANIM_TASK", (1, 2), "h,u32,u32,f32->"),
+    "0X593B6EB7211B62A3": ("ENTITY::IS_ENTITY_PLAYING_ANIM", (1, 2), "h,u32,u32,i32->b"),
+    "0X61D7758C9D8ADFC7": ("ENTITY::GET_ENTITY_ANIM_CURRENT_TIME", (1, 2), "h,u32,u32->f32"),
+    "0X79216EA6879A6E26": ("ENTITY::STOP_ENTITY_ANIM", (1, 2), "h,u32,u32,f32->"),
+}
 
 # Complete set of 2 binary-verified stubbed no-op weather MISC:: natives in GTA VI 1.0.2.1.
 STUBBED_NOOP_WEATHER_NATIVES: dict[str, tuple[str, str]] = {
@@ -128,6 +192,8 @@ EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
     OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH: (2, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->"),
     GET_WATER_HEIGHT_HASH: (3, "WATER::GET_WATER_HEIGHT", "v3,ptr->b"),
     GET_WATER_HEIGHT_NO_WAVES_HASH: (3, "WATER::GET_WATER_HEIGHT_NO_WAVES", "v3,ptr->b"),
+    SET_PED_CONFIG_FLAG_HASH: (4, "PED::SET_PED_CONFIG_FLAG", "h,i32,b->"),
+    GET_PED_CONFIG_FLAG_HASH: (3, "PED::GET_PED_CONFIG_FLAG", "h,i32->b"),
 }
 
 # Verified 1.0.2.1 setters that gained a mandatory trailing BOOL cell.
@@ -595,7 +661,7 @@ def _luau_sig_arg_cells(luau_sig: str) -> Optional[int]:
     for tok in args:
         if tok in ("h", "handle", "v3", "vec3"):
             cells += 2
-        elif tok in ("i32", "u32", "b", "bool", "f32", "i64", "u64", "str", "ptr"):
+        elif tok in ("i32", "u32", "b", "bool", "f32", "i64", "u64", "s", "str", "string", "ptr"):
             cells += 1
         else:
             return None
@@ -861,6 +927,36 @@ def emit_patch_diagnostics(
                 )
             )
         return
+
+    # 3b4e. CRITICAL ABI BREAK: STREAMING::*ANIM_DICT*/*CLIP_SET* & anim task natives take u32 JOAAT32 hashes, NOT strings!
+    if luau_sig is not None and hash_key in ANIM_JOAAT32_HASH_NATIVES:
+        anim_name, hash_arg_indices, example_sig = ANIM_JOAAT32_HASH_NATIVES[hash_key]
+        luau_args = _parse_luau_sig_args(luau_sig)
+        if luau_args is not None:
+            for arg_idx in hash_arg_indices:
+                if arg_idx < len(luau_args) and luau_args[arg_idx] in ("s", "str", "string"):
+                    bad_tok = luau_args[arg_idx]
+                    key = (line, "anim-hash-string-abi", hash_key)
+                    if key not in seen_warnings:
+                        seen_warnings.add(key)
+                        diagnostics.append(
+                            Diagnostic(
+                                file=file_label,
+                                line=line,
+                                column=col,
+                                severity="warning",
+                                rule="anim-hash-string-abi",
+                                native=anim_name,
+                                hash=norm_hash,
+                                message=(
+                                    f"{anim_name} ({norm_hash}) takes a 32-bit `u32` JOAAT32 hash "
+                                    f"(e.g. `{example_sig}` via `vise.joaat(...)`) in GTA VI 1.0.2.1 "
+                                    "— NOT a string (`s`/`str`), which truncates the pointer to 32 bits "
+                                    f"and silently fails! Script signature `{luau_sig}` passes `{bad_tok}`."
+                                ),
+                            )
+                        )
+                    break
 
     # 3b5. CRITICAL ABI BREAK: WEAPON::SET_AMMO_IN_CLIP takes Guid* (ptr/u64) as arg2, NOT u32/i32!
     if luau_sig is not None and hash_key == SET_AMMO_IN_CLIP_HASH:
@@ -1274,6 +1370,31 @@ def check_radian_pitfalls(
                 active_rad_vars.pop(var, None)
 
 
+def _make_removed_legacy_diagnostic(
+    *,
+    file_label: str,
+    line: int,
+    col: int,
+    legacy_name: str,
+    legacy_hash: str,
+    replacement: str,
+) -> Diagnostic:
+    norm_hash = normalize_hex64(legacy_hash)
+    return Diagnostic(
+        file=file_label,
+        line=line,
+        column=col,
+        severity="error",
+        rule="removed-legacy-native",
+        native=legacy_name,
+        hash=norm_hash,
+        message=(
+            f"{legacy_name} ({norm_hash}) was REMOVED in GTA VI 1.0.2.1; "
+            f"use {replacement} instead."
+        ),
+    )
+
+
 def validate_source(
     source: str,
     file_label: str,
@@ -1316,20 +1437,34 @@ def validate_source(
             h_key = unquoted.upper()
             entry = catalog.by_hash.get(h_key)
             if entry is None:
-                diagnostics.append(
-                    Diagnostic(
-                        file=file_label,
-                        line=line,
-                        column=col,
-                        severity="error",
-                        rule="unknown-native-hash",
-                        hash=normalize_hex64(h_key),
-                        message=(
-                            f"Unknown 64-bit native hash {normalize_hex64(h_key)} is not present "
-                            f"in profiles/natives.{catalog.build}.json."
-                        ),
+                removed = REMOVED_LEGACY_BY_HASH.get(h_key)
+                if removed is not None:
+                    legacy_name, replacement = removed
+                    diagnostics.append(
+                        _make_removed_legacy_diagnostic(
+                            file_label=file_label,
+                            line=line,
+                            col=col,
+                            legacy_name=legacy_name,
+                            legacy_hash=h_key,
+                            replacement=replacement,
+                        )
                     )
-                )
+                else:
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="error",
+                            rule="unknown-native-hash",
+                            hash=normalize_hex64(h_key),
+                            message=(
+                                f"Unknown 64-bit native hash {normalize_hex64(h_key)} is not present "
+                                f"in profiles/natives.{catalog.build}.json."
+                            ),
+                        )
+                    )
             else:
                 emit_patch_diagnostics(
                     file_label=file_label,
@@ -1348,24 +1483,38 @@ def validate_source(
             checked_call_targets.add((m.start("target"), m.end("target")))
             entry = catalog.by_name.get(unquoted)
             if entry is None:
-                ns = unquoted.split("::", 1)[0]
-                candidates = catalog.names_by_ns.get(ns, [])
-                close = difflib.get_close_matches(unquoted, candidates, n=2, cutoff=0.65)
-                hint = f" Did you mean {', '.join(close)}?" if close else ""
-                diagnostics.append(
-                    Diagnostic(
-                        file=file_label,
-                        line=line,
-                        column=col,
-                        severity="error",
-                        rule="unknown-native-name",
-                        native=unquoted,
-                        message=(
-                            f"Unknown native '{unquoted}' is not present in "
-                            f"profiles/natives.{catalog.build}.json.{hint}"
-                        ),
+                removed = REMOVED_LEGACY_BY_NAME.get(unquoted)
+                if removed is not None:
+                    legacy_hash, replacement = removed
+                    diagnostics.append(
+                        _make_removed_legacy_diagnostic(
+                            file_label=file_label,
+                            line=line,
+                            col=col,
+                            legacy_name=unquoted,
+                            legacy_hash=legacy_hash,
+                            replacement=replacement,
+                        )
                     )
-                )
+                else:
+                    ns = unquoted.split("::", 1)[0]
+                    candidates = catalog.names_by_ns.get(ns, [])
+                    close = difflib.get_close_matches(unquoted, candidates, n=2, cutoff=0.65)
+                    hint = f" Did you mean {', '.join(close)}?" if close else ""
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=line,
+                            column=col,
+                            severity="error",
+                            rule="unknown-native-name",
+                            native=unquoted,
+                            message=(
+                                f"Unknown native '{unquoted}' is not present in "
+                                f"profiles/natives.{catalog.build}.json.{hint}"
+                            ),
+                        )
+                    )
             else:
                 emit_patch_diagnostics(
                     file_label=file_label,
@@ -1402,21 +1551,35 @@ def validate_source(
         hashes_checked += 1
         entry = catalog.by_hash.get(h_key)
         if entry is None:
-            diagnostics.append(
-                Diagnostic(
-                    file=file_label,
-                    line=line,
-                    column=col,
-                    severity="error",
-                    rule="unknown-native-hash",
-                    hash=normalize_hex64(h_key),
-                    message=(
-                        f"Unknown 64-bit native hash {normalize_hex64(h_key)} is not present "
-                        f"in profiles/natives.{catalog.build}.json "
-                        "(add `-- vise-validate: model-hash` if this is a 64-bit model hash)."
-                    ),
+            removed = REMOVED_LEGACY_BY_HASH.get(h_key)
+            if removed is not None:
+                legacy_name, replacement = removed
+                diagnostics.append(
+                    _make_removed_legacy_diagnostic(
+                        file_label=file_label,
+                        line=line,
+                        col=col,
+                        legacy_name=legacy_name,
+                        legacy_hash=h_key,
+                        replacement=replacement,
+                    )
                 )
-            )
+            else:
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unknown-native-hash",
+                        hash=normalize_hex64(h_key),
+                        message=(
+                            f"Unknown 64-bit native hash {normalize_hex64(h_key)} is not present "
+                            f"in profiles/natives.{catalog.build}.json "
+                            "(add `-- vise-validate: model-hash` if this is a 64-bit model hash)."
+                        ),
+                    )
+                )
         else:
             emit_patch_diagnostics(
                 file_label=file_label,
@@ -1448,23 +1611,37 @@ def validate_source(
         names_checked += 1
         entry = catalog.by_name.get(name)
         if entry is None:
-            candidates = catalog.names_by_ns.get(ns, [])
-            close = difflib.get_close_matches(name, candidates, n=2, cutoff=0.65)
-            hint = f" Did you mean {', '.join(close)}?" if close else ""
-            diagnostics.append(
-                Diagnostic(
-                    file=file_label,
-                    line=line,
-                    column=col,
-                    severity="error",
-                    rule="unknown-native-name",
-                    native=name,
-                    message=(
-                        f"Unknown native '{name}' is not present in "
-                        f"profiles/natives.{catalog.build}.json.{hint}"
-                    ),
+            removed = REMOVED_LEGACY_BY_NAME.get(name)
+            if removed is not None:
+                legacy_hash, replacement = removed
+                diagnostics.append(
+                    _make_removed_legacy_diagnostic(
+                        file_label=file_label,
+                        line=line,
+                        col=col,
+                        legacy_name=name,
+                        legacy_hash=legacy_hash,
+                        replacement=replacement,
+                    )
                 )
-            )
+            else:
+                candidates = catalog.names_by_ns.get(ns, [])
+                close = difflib.get_close_matches(name, candidates, n=2, cutoff=0.65)
+                hint = f" Did you mean {', '.join(close)}?" if close else ""
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unknown-native-name",
+                        native=name,
+                        message=(
+                            f"Unknown native '{name}' is not present in "
+                            f"profiles/natives.{catalog.build}.json.{hint}"
+                        ),
+                    )
+                )
         else:
             emit_patch_diagnostics(
                 file_label=file_label,

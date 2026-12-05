@@ -223,6 +223,37 @@ static_assert(Water::kBeaufortMax == 12);
 static_assert(Water::kDefaultCalmedWaveScaler == 1.0f);
 static_assert(Water::kDefaultWaterHeightOffset == 0.0f);
 
+// --- Wave 7 compile-time Ped Config Flags & Combat Attributes constants ---
+
+static_assert(PedConfigFlag::kMinFlag == 0);
+static_assert(PedConfigFlag::kMaxFlag == 1115);
+static_assert(PedConfigFlag::kCount == 1116);
+static_assert(PedConfigFlag::kDisableExitThroughWindscreen == 6);
+static_assert(PedConfigFlag::kPreventAutoShuffleToDriversSeat == 51);
+static_assert(PedConfigFlag::kDisableExplosionReactions == 59);
+static_assert(PedConfigFlag::kNoCriticalHits == 209);
+static_assert(PedConfigFlag::kDrownsInWater == 211);
+static_assert(PedConfigFlag::kInfiniteStamina == 540);
+static_assert(PedConfigFlag::kDisablePlayerLockon == 724);
+static_assert(!PedConfigFlag::is_valid(-1));
+static_assert(PedConfigFlag::is_valid(0));
+static_assert(PedConfigFlag::is_valid(1115));
+static_assert(!PedConfigFlag::is_valid(1116));
+
+static_assert(CombatAttribute::kMinAttribute == 0);
+static_assert(CombatAttribute::kMaxAttribute == 162);
+static_assert(CombatAttribute::kCount == 163);
+static_assert(CombatAttribute::kAlwaysFight == 7);
+static_assert(CombatAttribute::kAlwaysFlee == 8);
+static_assert(CombatAttribute::kPerfectAccuracy == 79);
+static_assert(CombatAttribute::kUseCover == 102);
+static_assert(CombatAttribute::kUseInfiniteClips == 107);
+static_assert(CombatAttribute::kUseInfiniteClips == 0x6B);
+static_assert(!CombatAttribute::is_valid(-1));
+static_assert(CombatAttribute::is_valid(0));
+static_assert(CombatAttribute::is_valid(162));
+static_assert(!CombatAttribute::is_valid(163));
+
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -286,6 +317,7 @@ struct MockHostState {
     int32_t shape_status = 2;
     int32_t shape_did_hit = 1;
     bool weapon_out_ok = true;
+    bool ped_config_flag_result = true;
 
     vise::NativeHandle ped_handle{0x1111222233334444ULL, 0x5555666677778888ULL};
     vise::NativeHandle fallback_ped_handle{0xAAAABBBBCCCCDDDDULL, 0x123456789ABCDEF0ULL};
@@ -357,6 +389,9 @@ struct MockHostState {
             break;
         case PED::GET_PED_MAX_HEALTH:
             write_return_u64(call_ctx, 250u);
+            break;
+        case PED::GET_PED_CONFIG_FLAG:
+            write_return_u64(call_ctx, self->ped_config_flag_result ? 1u : 0u);
             break;
         case PED::_GET_PED_TOTAL_ARMOUR:
             write_return_f32(call_ctx, 420.5f);
@@ -2441,21 +2476,168 @@ bool test_ped_and_task_wrappers()
 
     CHECK(ped.set_can_ragdoll(false));
     CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CAN_RAGDOLL);
+    CHECK(mock.calls.back().hash == 0xA95AB1D54ED7C88FULL);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 0u);
+
+    CHECK(Ped::set_can_ragdoll(inv, mock.ped_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CAN_RAGDOLL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(ped.set_can_ragdoll_from_player_impact(false));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT);
+    CHECK(mock.calls.back().hash == 0x16F545DA2066C11AULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 0u);
+
+    CHECK(Ped::set_can_ragdoll_from_player_impact(inv, mock.ped_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    // Wave 7: ePedScriptConfigFlags (0..1115) — exact 4-cell SET & 3-cell GET ABI
+    CHECK(ped.set_config_flag(PedConfigFlag::kDisableExitThroughWindscreen, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().hash == 0x40BE3B9CE6EC01B3ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 6u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(Ped::set_config_flag(inv, mock.ped_handle, PedConfigFlag::kPreventAutoShuffleToDriversSeat, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 51u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(ped.set_config_flag(PedConfigFlag::kDisableExplosionReactions, true));
+    CHECK(mock.calls.back().args[2] == 59u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(ped.set_config_flag(PedConfigFlag::kDisablePlayerLockon, true));
+    CHECK(mock.calls.back().args[2] == 724u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    // Boundary flag IDs 0 and 1115 accepted
+    CHECK(ped.set_config_flag(PedConfigFlag::kMinFlag, false));
+    CHECK(mock.calls.back().args[2] == 0u);
+    CHECK(ped.set_config_flag(PedConfigFlag::kMaxFlag, true));
+    CHECK(mock.calls.back().args[2] == 1115u);
+
+    // GET_PED_CONFIG_FLAG: exact 3-cell ABI (3rd GTA V arg removed!)
+    mock.ped_config_flag_result = true;
+    CHECK(ped.get_config_flag(PedConfigFlag::kInfiniteStamina));
+    CHECK(mock.calls.back().hash == vise::natives::PED::GET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().hash == 0x376D4AEC811ACEE7ULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 540u);
+
+    mock.ped_config_flag_result = false;
+    CHECK(!Ped::get_config_flag(inv, mock.ped_handle, PedConfigFlag::kNoCriticalHits));
+    CHECK(mock.calls.back().hash == vise::natives::PED::GET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 209u);
+    mock.ped_config_flag_result = true;
+
+    // Convenience wrappers: seatbelt, infinite stamina, no critical hits, never drown (inverted!)
+    CHECK(ped.set_seatbelt(true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == static_cast<uint64_t>(PedConfigFlag::kDisableExitThroughWindscreen));
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(Ped::set_seatbelt(inv, mock.ped_handle, false));
+    CHECK(mock.calls.back().args[2] == 6u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(ped.set_infinite_stamina(true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == static_cast<uint64_t>(PedConfigFlag::kInfiniteStamina));
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(Ped::set_infinite_stamina(inv, mock.ped_handle, false));
+    CHECK(mock.calls.back().args[2] == 540u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(ped.set_no_critical_hits(true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == static_cast<uint64_t>(PedConfigFlag::kNoCriticalHits));
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(Ped::set_no_critical_hits(inv, mock.ped_handle, false));
+    CHECK(mock.calls.back().args[2] == 209u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(ped.set_never_drown(true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CONFIG_FLAG);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == static_cast<uint64_t>(PedConfigFlag::kDrownsInWater));
+    CHECK(mock.calls.back().args[3] == 0u); // Inverted: false = never drown
+
+    CHECK(Ped::set_never_drown(inv, mock.ped_handle, false));
+    CHECK(mock.calls.back().args[2] == 211u);
+    CHECK(mock.calls.back().args[3] == 1u); // Restores default drowning
+
+    // eCombatAttributes (0..162): exact 4-cell PED::SET_PED_COMBAT_ATTRIBUTES ABI
+    CHECK(ped.set_combat_attribute(CombatAttribute::kUseInfiniteClips, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_COMBAT_ATTRIBUTES);
+    CHECK(mock.calls.back().hash == 0xF86A1FE660886B8CULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 107u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(Ped::set_combat_attribute(inv, mock.ped_handle, CombatAttribute::kPerfectAccuracy, false));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_COMBAT_ATTRIBUTES);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 79u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    // Boundary combat attributes 0 and 162 accepted
+    CHECK(ped.set_combat_attribute(CombatAttribute::kMinAttribute, false));
+    CHECK(mock.calls.back().args[2] == 0u);
+    CHECK(ped.set_combat_attribute(CombatAttribute::kMaxAttribute, true));
+    CHECK(mock.calls.back().args[2] == 162u);
 
     CHECK(ped.set_gravity(false));
     CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_GRAVITY);
     CHECK(mock.calls.back().arg_count == 3u);
 
-    // Invalid zone / NaN / invalid handle guards
+    // Invalid zone / flag / combat attribute / NaN / invalid handle guards
     mock.clear();
     CHECK(!ped.set_armour_zone(-1, 50.0f));
     CHECK(!ped.set_armour_zone(6, 50.0f));
     CHECK(!ped.set_armour_zone(0, std::numeric_limits<float>::quiet_NaN()));
     CHECK(!ped.set_armour_zone_health(6, 50.0f));
     CHECK(!ped.set_armour_all_zones(std::numeric_limits<float>::infinity()));
+    CHECK(!ped.set_config_flag(-1, true));
+    CHECK(!ped.set_config_flag(1116, true));
+    CHECK(!ped.get_config_flag(-1));
+    CHECK(!ped.get_config_flag(1116));
+    CHECK(!ped.set_combat_attribute(-1, true));
+    CHECK(!ped.set_combat_attribute(163, true));
     CHECK(!Ped(&api, {}).set_armour_all_zones(100.0f));
     CHECK(approx(Ped(&api, {}).get_total_armour(), 0.0f));
+    CHECK(!Ped(&api, {}).set_config_flag(PedConfigFlag::kInfiniteStamina, true));
+    CHECK(!Ped(&api, {}).get_config_flag(PedConfigFlag::kInfiniteStamina));
+    CHECK(!Ped(&api, {}).set_combat_attribute(CombatAttribute::kUseInfiniteClips, true));
+    CHECK(!Ped(&api, {}).set_can_ragdoll(false));
+    CHECK(!Ped(&api, {}).set_can_ragdoll_from_player_impact(false));
+    CHECK(!Ped(&api, {}).set_seatbelt(true));
+    CHECK(!Ped(&api, {}).set_infinite_stamina(true));
+    CHECK(!Ped(&api, {}).set_no_critical_hits(true));
+    CHECK(!Ped(&api, {}).set_never_drown(true));
     CHECK(mock.calls.empty());
 
     // Task helpers: exact 4-cell CLEAR_PED_TASKS_IMMEDIATELY & 3-cell CLEAR_PED_TASKS

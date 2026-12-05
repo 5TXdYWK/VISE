@@ -1326,6 +1326,85 @@ function ViseHelpers.clear_water_effect_areas(): boolean
     return ok
 end
 
+-- ============================================================================
+-- Binary-Verified GTA VI 1.0.2.1 Ped Config Flags (ePedScriptConfigFlags) & Ragdoll
+-- ============================================================================
+
+-- Exact 1.0.2.1 ePedScriptConfigFlags IDs (0..1115; NEVER use GTA V flag numbers!).
+ViseHelpers.PedConfigFlag = {
+    DisableExitThroughWindscreen = 6,     -- true = seatbelt ON (inverted vs GTA V 32)
+    PreventAutoShuffleToDriversSeat = 51, -- was 184 in GTA V
+    DisableExplosionReactions = 59,       -- was 208 in GTA V
+    NoCriticalHits = 209,                 -- replaces removed PED::SET_PED_SUFFERS_CRITICAL_HITS
+    DrownsInWater = 211,                  -- false = never drown (was 3 in GTA V)
+    InfiniteStamina = 540,                -- single-flag infinite stamina
+    DisablePlayerLockon = 724,            -- blocks player auto-aim lockon
+}
+
+-- Sets an ePedScriptConfigFlags bit (0..1115) via PED::SET_PED_CONFIG_FLAG (`h,i32,b->`).
+function ViseHelpers.set_ped_config_flag(ped: string, flag_id: number, value: boolean): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local flag = math.floor(flag_id)
+    if flag < 0 or flag > 1115 then
+        return false
+    end
+    local ok = pcall(vise.native.call, "PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, flag, value)
+    return ok
+end
+
+-- Reads an ePedScriptConfigFlags bit (0..1115) via PED::GET_PED_CONFIG_FLAG (`h,i32->b`;
+-- 3rd GTA V doExitIfDead argument was removed in 1.0.2.1).
+function ViseHelpers.get_ped_config_flag(ped: string, flag_id: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local flag = math.floor(flag_id)
+    if flag < 0 or flag > 1115 then
+        return false
+    end
+    local ok, state = pcall(vise.native.call, "PED::GET_PED_CONFIG_FLAG", "h,i32->b", ped, flag)
+    return ok and state == true
+end
+
+-- Enables/disables seatbelt (no fly-through windscreen) via PCF_DisableExitThroughWindscreen (6).
+function ViseHelpers.set_seatbelt(ped: string, enabled: boolean): boolean
+    return ViseHelpers.set_ped_config_flag(ped, ViseHelpers.PedConfigFlag.DisableExitThroughWindscreen, enabled)
+end
+
+-- Enables/disables single-flag infinite stamina via PCF_InfiniteStamina (540).
+function ViseHelpers.set_infinite_stamina(ped: string, enabled: boolean): boolean
+    return ViseHelpers.set_ped_config_flag(ped, ViseHelpers.PedConfigFlag.InfiniteStamina, enabled)
+end
+
+-- Enables/disables headshot & critical-hit immunity via PCF_NoCriticalHits (209).
+function ViseHelpers.set_no_critical_hits(ped: string, enabled: boolean): boolean
+    return ViseHelpers.set_ped_config_flag(ped, ViseHelpers.PedConfigFlag.NoCriticalHits, enabled)
+end
+
+-- Enables/disables drowning immunity via inverted PCF_DrownsInWater (211).
+function ViseHelpers.set_never_drown(ped: string, enabled: boolean): boolean
+    return ViseHelpers.set_ped_config_flag(ped, ViseHelpers.PedConfigFlag.DrownsInWater, not enabled)
+end
+
+-- Toggles no-ragdoll via PED::SET_PED_CAN_RAGDOLL + PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT.
+function ViseHelpers.set_no_ragdoll(ped: string, enabled: boolean): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local can_ragdoll = not enabled
+    local ok1 = pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", ped, can_ragdoll)
+    local ok2 = pcall(
+        vise.native.call,
+        "PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT",
+        "h,b->",
+        ped,
+        can_ragdoll
+    )
+    return ok1 and ok2
+end
+
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.
 if vise and vise.log then
     if not vise.native.available() then

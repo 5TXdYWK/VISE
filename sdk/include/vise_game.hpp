@@ -47,6 +47,14 @@
  *    (actually surface wetness override @ 0x14AB46410), minimum-floor
  *    MISC::SET_WIND_SPEED, and vise::game::Water (Beaufort [-1..12], global
  *    flood offset, calmed wave scaler > 0, packed 16B Vec3 water height probes).
+ *  - Wave 7 verified 1.0.2.1 Ped Config Flags, Combat Attributes & Ragdoll:
+ *    1,116-entry ePedScriptConfigFlags (0..1115, completely renumbered vs GTA V;
+ *    PCF_DisableExitThroughWindscreen = 6 inverted seatbelt, PCF_NoCriticalHits
+ *    = 209 replacing removed SET_PED_SUFFERS_CRITICAL_HITS, PCF_DrownsInWater =
+ *    211, PCF_InfiniteStamina = 540, PCF_DisablePlayerLockon = 724), 3-cell
+ *    GET_PED_CONFIG_FLAG (3rd GTA V arg removed), 163-entry eCombatAttributes
+ *    (0..162, kUseInfiniteClips = 107 / 0x6B), and SET_PED_CAN_RAGDOLL +
+ *    SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT (inverted CPedECS_C40 flag 194).
  */
 
 #include "vise.hpp"
@@ -1183,15 +1191,64 @@ public:
     }
 };
 
+/* Binary-verified GTA VI 1.0.2.1 ePedScriptConfigFlags (0x8FBDF0C8 @ .data:0x06DD5BB0,
+ * 1,116 entries 0..1115 / 0x45B) used by PED::SET_PED_CONFIG_FLAG / GET_PED_CONFIG_FLAG.
+ *
+ * CRITICAL 1.0.2.1 RENUMBERING NOTE:
+ *  - NEVER pass GTA V ped config flag IDs! High-value flags were renumbered and in some
+ *    cases inverted (e.g. kDisableExitThroughWindscreen = 6 where true enables seatbelt).
+ *  - PED::SET_PED_RESET_FLAG, PED::GET_PED_RESET_FLAG, PED::SET_PED_SUFFERS_CRITICAL_HITS,
+ *    and PED::SET_PED_TO_RAGDOLL are REMOVED in 1.0.2.1. */
+struct PedConfigFlag {
+    static constexpr int32_t kMinFlag = 0;
+    static constexpr int32_t kMaxFlag = 1115; /* 0x45B (cmp edx, 0x45B; ja ret) */
+    static constexpr int32_t kCount   = 1116;
+
+    static constexpr int32_t kDisableExitThroughWindscreen    = 6;   /* 0x006 PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON */
+    static constexpr int32_t kPreventAutoShuffleToDriversSeat = 51;  /* 0x033 PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V) */
+    static constexpr int32_t kDisableExplosionReactions       = 59;  /* 0x03B PCF_DisableExplosionReactions (0x88B9AC1C, was 208 in GTA V) */
+    static constexpr int32_t kNoCriticalHits                  = 209; /* 0x0D1 PCF_NoCriticalHits (0xC897B948, replaces SET_PED_SUFFERS_CRITICAL_HITS) */
+    static constexpr int32_t kDrownsInWater                   = 211; /* 0x0D3 PCF_DrownsInWater (0xBFDE5149, false = never drown) */
+    static constexpr int32_t kInfiniteStamina                 = 540; /* 0x21C PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina) */
+    static constexpr int32_t kDisablePlayerLockon             = 724; /* 0x2D4 PCF_DisablePlayerLockon (0x36556A69) */
+
+    [[nodiscard]] static constexpr bool is_valid(int32_t flag_id) noexcept
+    {
+        return flag_id >= kMinFlag && flag_id <= kMaxFlag;
+    }
+};
+
+/* Binary-verified GTA VI 1.0.2.1 eCombatAttributes (0x11286914 @ .data:0x06DF58F0,
+ * 163 entries 0..162 / 0xA2) used by PED::SET_PED_COMBAT_ATTRIBUTES. */
+struct CombatAttribute {
+    static constexpr int32_t kMinAttribute = 0;
+    static constexpr int32_t kMaxAttribute = 162; /* 0xA2 (cmp edx, 0xA2) */
+    static constexpr int32_t kCount        = 163;
+
+    static constexpr int32_t kAlwaysFight      = 7;   /* 0x07 AlwaysFight (0x937D2130) */
+    static constexpr int32_t kAlwaysFlee       = 8;   /* 0x08 AlwaysFlee (0x31FB21D5) */
+    static constexpr int32_t kPerfectAccuracy  = 79;  /* 0x4F PerfectAccuracy (0xCAC68476) */
+    static constexpr int32_t kUseCover         = 102; /* 0x66 UseCover (0xEE273021) */
+    static constexpr int32_t kUseInfiniteClips = 107; /* 0x6B UseInfiniteClips (0x45269A5B; syncs CWeaponInventory+0x2BE bit 0) */
+
+    [[nodiscard]] static constexpr bool is_valid(int32_t attribute_id) noexcept
+    {
+        return attribute_id >= kMinAttribute && attribute_id <= kMaxAttribute;
+    }
+};
+
 /* Ergonomic ped wrapper extending Entity with verified 1.0.2.1 PED:: natives.
  *
- * CRITICAL 1.0.2.1 ARMOUR ABI NOTE:
+ * CRITICAL 1.0.2.1 ARMOUR & PED FLAG ABI NOTES:
  *  - PED::SET_PED_ARMOUR (0x344739AAF8F29535) does NOT set body armour — it writes
  *    a millisecond expiry timer on CPedECS_C3E!
  *  - Real ped body armour uses the 6-zone body-part API on CPedECS_C4B:
  *      PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (0xD4074D363491668F, 5 cells)
  *      PED::_SET_PED_ARMOUR_ZONE_HEALTH        (0xC3357AF4A6E5DEC9, 4 cells)
  *      PED::_GET_PED_TOTAL_ARMOUR              (0x6FC6758E4241EB7C, 2 cells -> f32)
+ *  - PED::SET_PED_CONFIG_FLAG (4 cells) / GET_PED_CONFIG_FLAG (3 cells; 3rd GTA V arg
+ *    removed!) index ePedScriptConfigFlags (0..1115) in CPedECS_C40.
+ *  - PED::SET_PED_COMBAT_ATTRIBUTES (4 cells) indexes eCombatAttributes (0..162).
  */
 class Ped : public Entity {
 public:
@@ -1283,11 +1340,131 @@ public:
         return inv_.invoke_void(vise::natives::PED::SET_PED_MAX_HEALTH, handle_, max_hp);
     }
 
+    /* Sets an ePedScriptConfigFlags bit (0..1115) in CPedECS_C40 via
+     * PED::SET_PED_CONFIG_FLAG (0x40BE3B9CE6EC01B3, 4 cells: Ped(16B), i32 flagId, BOOL). */
+    bool set_config_flag(int32_t flag_id, bool value) const noexcept
+    {
+        if (!valid() || !PedConfigFlag::is_valid(flag_id))
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_CONFIG_FLAG,
+                                handle_, flag_id, value);
+    }
+
+    static bool set_config_flag(NativeInvoker inv, vise::NativeHandle ped, int32_t flag_id,
+                                bool value) noexcept
+    {
+        return Ped(inv, ped).set_config_flag(flag_id, value);
+    }
+
+    /* Reads an ePedScriptConfigFlags bit (0..1115) from CPedECS_C40 (+0x10 OR +0x9C) via
+     * PED::GET_PED_CONFIG_FLAG (0x376D4AEC811ACEE7, 3 cells: Ped(16B), i32 flagId -> BOOL;
+     * 3rd GTA V doExitIfDead arg removed in 1.0.2.1). */
+    [[nodiscard]] bool get_config_flag(int32_t flag_id) const noexcept
+    {
+        if (!valid() || !PedConfigFlag::is_valid(flag_id))
+            return false;
+        return inv_.call<bool>(vise::natives::PED::GET_PED_CONFIG_FLAG, handle_, flag_id);
+    }
+
+    [[nodiscard]] static bool get_config_flag(NativeInvoker inv, vise::NativeHandle ped,
+                                              int32_t flag_id) noexcept
+    {
+        return Ped(inv, ped).get_config_flag(flag_id);
+    }
+
+    /* Sets an eCombatAttributes bit (0..162) on CPedCombatComponent+0x15C8 via
+     * PED::SET_PED_COMBAT_ATTRIBUTES (0xF86A1FE660886B8C, 4 cells: Ped(16B), i32 attr, BOOL). */
+    bool set_combat_attribute(int32_t attribute_id, bool enabled) const noexcept
+    {
+        if (!valid() || !CombatAttribute::is_valid(attribute_id))
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_COMBAT_ATTRIBUTES,
+                                handle_, attribute_id, enabled);
+    }
+
+    static bool set_combat_attribute(NativeInvoker inv, vise::NativeHandle ped,
+                                     int32_t attribute_id, bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_combat_attribute(attribute_id, enabled);
+    }
+
+    /* Toggles NaturalMotion ragdoll on CPedECS_C38+0x4AC (0=off, 2=on) via
+     * PED::SET_PED_CAN_RAGDOLL (0xA95AB1D54ED7C88F, 3 cells: Ped(16B), BOOL). */
     bool set_can_ragdoll(bool enabled) const noexcept
     {
         if (!valid())
             return false;
         return inv_.invoke_void(vise::natives::PED::SET_PED_CAN_RAGDOLL, handle_, enabled);
+    }
+
+    static bool set_can_ragdoll(NativeInvoker inv, vise::NativeHandle ped, bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_can_ragdoll(enabled);
+    }
+
+    /* Toggles ragdoll from player impacts via PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT
+     * (0x16F545DA2066C11A, 3 cells: Ped(16B), BOOL; writes !enabled into CPedECS_C40 flag 194). */
+    bool set_can_ragdoll_from_player_impact(bool enabled) const noexcept
+    {
+        if (!valid())
+            return false;
+        return inv_.invoke_void(vise::natives::PED::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT,
+                                handle_, enabled);
+    }
+
+    static bool set_can_ragdoll_from_player_impact(NativeInvoker inv, vise::NativeHandle ped,
+                                                   bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_can_ragdoll_from_player_impact(enabled);
+    }
+
+    /* Seatbelt toggle: sets PCF_DisableExitThroughWindscreen (flag 6; true = seatbelt ON,
+     * inverted vs GTA V flag 32 WillFlyThroughWindscreen). */
+    bool set_seatbelt(bool enabled) const noexcept
+    {
+        return set_config_flag(PedConfigFlag::kDisableExitThroughWindscreen, enabled);
+    }
+
+    static bool set_seatbelt(NativeInvoker inv, vise::NativeHandle ped, bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_seatbelt(enabled);
+    }
+
+    /* Single-flag infinite stamina toggle via PCF_InfiniteStamina (flag 540). */
+    bool set_infinite_stamina(bool enabled) const noexcept
+    {
+        return set_config_flag(PedConfigFlag::kInfiniteStamina, enabled);
+    }
+
+    static bool set_infinite_stamina(NativeInvoker inv, vise::NativeHandle ped,
+                                     bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_infinite_stamina(enabled);
+    }
+
+    /* Headshot / critical-hit immunity via PCF_NoCriticalHits (flag 209; replaces removed
+     * PED::SET_PED_SUFFERS_CRITICAL_HITS). */
+    bool set_no_critical_hits(bool enabled) const noexcept
+    {
+        return set_config_flag(PedConfigFlag::kNoCriticalHits, enabled);
+    }
+
+    static bool set_no_critical_hits(NativeInvoker inv, vise::NativeHandle ped,
+                                     bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_no_critical_hits(enabled);
+    }
+
+    /* Never-drown toggle: clears PCF_DrownsInWater (flag 211) when enabled == true,
+     * and restores normal drowning (true) when enabled == false. */
+    bool set_never_drown(bool enabled) const noexcept
+    {
+        return set_config_flag(PedConfigFlag::kDrownsInWater, !enabled);
+    }
+
+    static bool set_never_drown(NativeInvoker inv, vise::NativeHandle ped, bool enabled) noexcept
+    {
+        return Ped(inv, ped).set_never_drown(enabled);
     }
 
     bool set_gravity(bool enabled) const noexcept

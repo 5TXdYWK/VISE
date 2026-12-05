@@ -621,6 +621,88 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         good_diags, _, _ = self._validate(good_src)
         self.assertEqual(good_diags, [])
 
+    def test_removed_ped_and_anim_natives_flagged_with_exact_replacements(self) -> None:
+        bad_src = """
+        local LEGACY_RESET = "0xC1E8A365BF3B29F2"
+        local LEGACY_NAME = "TASK::TASK_PLAY_ANIM_ADVANCED"
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::SET_PED_RESET_FLAG", "h,i32,b->", ped, 1, true)
+            pcall(vise.native.call, "PED::GET_PED_RESET_FLAG", "h,i32->b", ped, 1)
+            pcall(vise.native.call, "0xAF9E59B1B1FBF2A0", "h,i32->b", ped, 1)
+            pcall(vise.native.call, "PED::SET_PED_SUFFERS_CRITICAL_HITS", "h,b->", ped, false)
+            pcall(vise.native.call, "0xEBD76F2359F190AC", "h,b->", ped, false)
+            pcall(vise.native.call, "PED::SET_PED_TO_RAGDOLL", "h,i32,i32,i32,b,b,b->", ped, 1000, 1000, 0, false, false, false)
+            pcall(vise.native.call, "0xAE99FB955581844A", "h->", ped)
+            pcall(vise.native.call, "TASK::TASK_PLAY_ANIM", "h,s,s,f32->", ped, "dict", "clip", 8.0)
+            pcall(vise.native.call, "0xEA47FE3719165B94", "h,u32,u32->", ped, 1, 2)
+            pcall(vise.native.call, "TASK::TASK_PLAY_ANIM_ADVANCED", "h,u32,u32->", ped, 1, 2)
+            pcall(vise.native.call, "0x83CDB10EA29B370B", "h,u32,u32->", ped, 1, 2)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual(len(diags), 13)
+        self.assertEqual([d.rule for d in diags], ["removed-legacy-native"] * 13)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        by_native: dict[str, list[str]] = {}
+        for d in diags:
+            assert d.native is not None
+            by_native.setdefault(d.native, []).append(d.message)
+
+        self.assertTrue(all("PED::SET_PED_CONFIG_FLAG" in m for m in by_native["PED::SET_PED_RESET_FLAG"]))
+        self.assertTrue(all("PED::GET_PED_CONFIG_FLAG" in m for m in by_native["PED::GET_PED_RESET_FLAG"]))
+        self.assertTrue(all("209" in m and "PCF_NoCriticalHits" in m for m in by_native["PED::SET_PED_SUFFERS_CRITICAL_HITS"]))
+        self.assertTrue(all("PED::_REQUEST_RAGDOLL_FOR_PED" in m for m in by_native["PED::SET_PED_TO_RAGDOLL"]))
+        self.assertTrue(all("TASK::PLAY_ENTITY_SCRIPTED_ANIM" in m for m in by_native["TASK::TASK_PLAY_ANIM"]))
+        self.assertTrue(all("TASK::PLAY_ENTITY_SCRIPTED_ANIM" in m for m in by_native["TASK::TASK_PLAY_ANIM_ADVANCED"]))
+
+    def test_anim_dict_and_stop_anim_task_reject_string_and_allow_u32_hash(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "STREAMING::REQUEST_ANIM_DICT", "s->", "amb@world")
+            pcall(vise.native.call, "0xCDE06B4B579D5D52", "str->", "amb@world")
+            pcall(vise.native.call, "STREAMING::HAS_ANIM_DICT_LOADED", "s->b", "amb@world")
+            pcall(vise.native.call, "0xFF64BF35D8009017", "string->b", "amb@world")
+            pcall(vise.native.call, "TASK::STOP_ANIM_TASK", "h,s,s,f32->", ped, "dict", "clip", -4.0)
+            pcall(vise.native.call, "0x2BF15FF56800C95E", "h,u32,str,f32->", ped, 0x1234, "clip", -4.0)
+            pcall(vise.native.call, "STREAMING::REQUEST_CLIP_SET", "s->", "move_m@drunk")
+            pcall(vise.native.call, "ENTITY::IS_ENTITY_PLAYING_ANIM", "h,s,s,i32->b", ped, "dict", "clip", 3)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["anim-hash-string-abi"] * 8)
+        for d in diags:
+            self.assertEqual(d.severity, "warning")
+            self.assertIn("JOAAT32", d.message)
+
+        good_src = """
+        vise.on_tick(function()
+            local dict_hash = vise.joaat("amb@world")
+            local clip_hash = vise.joaat("idle_a")
+            pcall(vise.native.call, "STREAMING::REQUEST_ANIM_DICT", "u32->", dict_hash)
+            pcall(vise.native.call, "STREAMING::HAS_ANIM_DICT_LOADED", "u32->b", dict_hash)
+            pcall(vise.native.call, "TASK::STOP_ANIM_TASK", "h,u32,u32,f32->", ped, dict_hash, clip_hash, -4.0)
+            pcall(vise.native.call, "STREAMING::REQUEST_CLIP_SET", "u32->", vise.joaat("move_m@drunk"))
+            pcall(vise.native.call, "ENTITY::IS_ENTITY_PLAYING_ANIM", "h,u32,u32,i32->b", ped, dict_hash, clip_hash, 3)
+            pcall(vise.native.call, "PED::SET_PED_CONFIG_FLAG", "h,i32,b->", ped, 540, true)
+            pcall(vise.native.call, "PED::GET_PED_CONFIG_FLAG", "h,i32->b", ped, 540)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_get_ped_config_flag_catches_removed_third_gtav_arg(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "PED::GET_PED_CONFIG_FLAG", "h,i32,b->b", ped, 540, true)
+            pcall(vise.native.call, "0x376D4AEC811ACEE7", "h,i32,b->b", ped, 6, false)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["abi-cell-count-mismatch"] * 2)
+        for d in diags:
+            self.assertIn("h,i32->b", d.message)
+
     def test_cli_json_strict_and_check_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
