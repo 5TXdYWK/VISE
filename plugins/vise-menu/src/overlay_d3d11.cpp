@@ -590,19 +590,68 @@ LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
     }
 }
 
+enum class RenderMode {
+    None,
+    DirectComposition,
+    HwndFallback,
+};
+
+using DCompositionCreateDeviceFn = HRESULT(STDAPICALLTYPE*)(IDXGIDevice*, REFIID, void**);
+
+HWND create_overlay_window(HINSTANCE hinst,
+                           bool use_noredirection_bitmap,
+                           int x, int y, int w, int h) noexcept {
+    // WS_EX_LAYERED | WS_EX_TRANSPARENT is mandatory on Windows 10/11 for cross-thread
+    // top-level mouse click-through; WS_EX_TRANSPARENT alone still intercepts mouse input
+    // from other threads (breaking native mouse capture such as CNF-Larp).
+    DWORD ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    if (use_noredirection_bitmap) {
+        ex_style |= WS_EX_NOREDIRECTIONBITMAP;
+    }
+
+    HWND hwnd = CreateWindowExW(
+        ex_style,
+        kOverlayClassName,
+        L"VISE Menu Overlay",
+        WS_POPUP,
+        x, y, std::max(w, 16), std::max(h, 16),
+        nullptr,
+        nullptr,
+        hinst,
+        nullptr);
+    if (!hwnd) {
+        return nullptr;
+    }
+
+    // Ensure the layered window alpha multiplier is active (255 lets DirectComposition's
+    // per-pixel premultiplied alpha control blending; 244 gives subtle translucency in
+    // HWND-swapchain fallback mode on Wine/DXVK).
+    const BYTE alpha = use_noredirection_bitmap ? 255u : 244u;
+    (void)SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    return hwnd;
+}
+
 struct D3D11State {
+    RenderMode mode = RenderMode::None;
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
     IDXGISwapChain1* swap_chain = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
+    HMODULE dcomp_mod = nullptr;
     IDCompositionDevice* dcomp_device = nullptr;
     IDCompositionTarget* dcomp_target = nullptr;
     IDCompositionVisual* dcomp_visual = nullptr;
     UINT width = 0;
     UINT height = 0;
 
-    bool create(HWND hwnd, UINT init_w, UINT init_h) {
-        if (!hwnd || init_w == 0 || init_h == 0 ||
+    bool create(HINSTANCE hinst,
+                HWND& io_hwnd,
+                std::atomic<std::uintptr_t>& overlay_hwnd_atom,
+                int init_x, int init_y,
+                UINT init_w, UINT init_h) {
+        release();
+        if (init_w == 0 || init_h == 0 ||
             init_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
             init_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
             return false;
@@ -658,41 +707,147 @@ struct D3D11State {
             hr = dxgi_adapter->GetParent(IID_PPV_ARGS(&dxgi_factory));
         }
 
-        if (SUCCEEDED(hr) && dxgi_factory) {
-            DXGI_SWAP_CHAIN_DESC1 sd{};
-            sd.Width = init_w;
-            sd.Height = init_h;
-            sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            sd.Stereo = FALSE;
-            sd.SampleDesc.Count = 1;
-            sd.SampleDesc.Quality = 0;
-            sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-            sd.BufferCount = 2;
-            sd.Scaling = DXGI_SCALING_STRETCH;
-            sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-            sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-            sd.Flags = 0;
-
-            hr = dxgi_factory->CreateSwapChainForComposition(
-                device, &sd, nullptr, &swap_chain);
-        }
-
-        if (SUCCEEDED(hr) && swap_chain && dxgi_device) {
-            hr = DCompositionCreateDevice(dxgi_device, IID_PPV_ARGS(&dcomp_device));
-        }
-        if (SUCCEEDED(hr) && dcomp_device) {
-            hr = dcomp_device->CreateTargetForHwnd(hwnd, TRUE, &dcomp_target);
-        }
-        if (SUCCEEDED(hr) && dcomp_device) {
-            hr = dcomp_device->CreateVisual(&dcomp_visual);
-        }
-        if (SUCCEEDED(hr) && dcomp_visual && dcomp_target) {
-            hr = dcomp_visual->SetContent(swap_chain);
-            if (SUCCEEDED(hr)) {
-                hr = dcomp_target->SetRoot(dcomp_visual);
+        auto destroy_hwnd = [&]() {
+            if (io_hwnd) {
+                overlay_hwnd_atom.store(0, std::memory_order_release);
+                if (IsWindow(io_hwnd)) {
+                    DestroyWindow(io_hwnd);
+                }
+                io_hwnd = nullptr;
             }
-            if (SUCCEEDED(hr)) {
-                hr = dcomp_device->Commit();
+        };
+
+        auto release_dcomp_only = [&]() {
+            if (dcomp_visual) {
+                dcomp_visual->Release();
+                dcomp_visual = nullptr;
+            }
+            if (dcomp_target) {
+                dcomp_target->Release();
+                dcomp_target = nullptr;
+            }
+            if (dcomp_device) {
+                dcomp_device->Release();
+                dcomp_device = nullptr;
+            }
+            if (dcomp_mod) {
+                FreeLibrary(dcomp_mod);
+                dcomp_mod = nullptr;
+            }
+            if (swap_chain) {
+                swap_chain->Release();
+                swap_chain = nullptr;
+            }
+        };
+
+        // Path 1: Native Windows DirectComposition (per-pixel premultiplied alpha).
+        bool created_swapchain = false;
+        if (SUCCEEDED(hr) && dxgi_factory && dxgi_device) {
+            dcomp_mod = LoadLibraryW(L"dcomp.dll");
+            auto dcomp_create = dcomp_mod
+                ? reinterpret_cast<DCompositionCreateDeviceFn>(
+                      GetProcAddress(dcomp_mod, "DCompositionCreateDevice"))
+                : nullptr;
+
+            if (dcomp_create) {
+                if (!io_hwnd || (GetWindowLongPtrW(io_hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) == 0) {
+                    destroy_hwnd();
+                    io_hwnd = create_overlay_window(
+                        hinst, true, init_x, init_y, static_cast<int>(init_w), static_cast<int>(init_h));
+                    overlay_hwnd_atom.store(reinterpret_cast<std::uintptr_t>(io_hwnd), std::memory_order_release);
+                }
+
+                if (io_hwnd) {
+                    DXGI_SWAP_CHAIN_DESC1 sd{};
+                    sd.Width = init_w;
+                    sd.Height = init_h;
+                    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                    sd.Stereo = FALSE;
+                    sd.SampleDesc.Count = 1;
+                    sd.SampleDesc.Quality = 0;
+                    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                    sd.BufferCount = 2;
+                    sd.Scaling = DXGI_SCALING_STRETCH;
+                    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                    sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+                    sd.Flags = 0;
+
+                    HRESULT dc_hr = dxgi_factory->CreateSwapChainForComposition(
+                        device, &sd, nullptr, &swap_chain);
+                    if (SUCCEEDED(dc_hr) && swap_chain) {
+                        dc_hr = dcomp_create(dxgi_device, IID_PPV_ARGS(&dcomp_device));
+                    }
+                    if (SUCCEEDED(dc_hr) && dcomp_device) {
+                        dc_hr = dcomp_device->CreateTargetForHwnd(io_hwnd, TRUE, &dcomp_target);
+                    }
+                    if (SUCCEEDED(dc_hr) && dcomp_device) {
+                        dc_hr = dcomp_device->CreateVisual(&dcomp_visual);
+                    }
+                    if (SUCCEEDED(dc_hr) && dcomp_visual && dcomp_target) {
+                        dc_hr = dcomp_visual->SetContent(swap_chain);
+                        if (SUCCEEDED(dc_hr)) {
+                            dc_hr = dcomp_target->SetRoot(dcomp_visual);
+                        }
+                        if (SUCCEEDED(dc_hr)) {
+                            dc_hr = dcomp_device->Commit();
+                        }
+                    }
+
+                    if (SUCCEEDED(dc_hr) && swap_chain && dcomp_device && dcomp_target && dcomp_visual) {
+                        mode = RenderMode::DirectComposition;
+                        created_swapchain = true;
+                    } else {
+                        release_dcomp_only();
+                    }
+                }
+            } else {
+                release_dcomp_only();
+            }
+        }
+
+        // Path 2: Standard HWND swapchain fallback for Wine / DXVK where
+        // CreateSwapChainForComposition is unimplemented.
+        if (!created_swapchain && SUCCEEDED(hr) && dxgi_factory) {
+            if (!io_hwnd || (GetWindowLongPtrW(io_hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) != 0) {
+                destroy_hwnd();
+                io_hwnd = create_overlay_window(
+                    hinst, false, init_x, init_y, static_cast<int>(init_w), static_cast<int>(init_h));
+                overlay_hwnd_atom.store(reinterpret_cast<std::uintptr_t>(io_hwnd), std::memory_order_release);
+            }
+
+            if (io_hwnd) {
+                const DXGI_SWAP_EFFECT effects[] = {
+                    DXGI_SWAP_EFFECT_DISCARD,
+                    DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                };
+                for (DXGI_SWAP_EFFECT eff : effects) {
+                    DXGI_SWAP_CHAIN_DESC1 sd{};
+                    sd.Width = init_w;
+                    sd.Height = init_h;
+                    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                    sd.Stereo = FALSE;
+                    sd.SampleDesc.Count = 1;
+                    sd.SampleDesc.Quality = 0;
+                    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                    sd.BufferCount = (eff == DXGI_SWAP_EFFECT_FLIP_DISCARD) ? 2u : 1u;
+                    sd.Scaling = DXGI_SCALING_STRETCH;
+                    sd.SwapEffect = eff;
+                    sd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+                    sd.Flags = 0;
+
+                    const HRESULT hw_hr = dxgi_factory->CreateSwapChainForHwnd(
+                        device, io_hwnd, &sd, nullptr, nullptr, &swap_chain);
+                    if (SUCCEEDED(hw_hr) && swap_chain) {
+                        (void)dxgi_factory->MakeWindowAssociation(io_hwnd, DXGI_MWA_NO_ALT_ENTER);
+                        mode = RenderMode::HwndFallback;
+                        created_swapchain = true;
+                        break;
+                    }
+                    if (swap_chain) {
+                        swap_chain->Release();
+                        swap_chain = nullptr;
+                    }
+                }
             }
         }
 
@@ -706,7 +861,7 @@ struct D3D11State {
             dxgi_device->Release();
         }
 
-        if (FAILED(hr) || !swap_chain || !dcomp_device || !dcomp_target || !dcomp_visual) {
+        if (!created_swapchain || !swap_chain || !io_hwnd) {
             release();
             return false;
         }
@@ -789,6 +944,10 @@ struct D3D11State {
             dcomp_device->Release();
             dcomp_device = nullptr;
         }
+        if (dcomp_mod) {
+            FreeLibrary(dcomp_mod);
+            dcomp_mod = nullptr;
+        }
         if (swap_chain) {
             swap_chain->Release();
             swap_chain = nullptr;
@@ -801,6 +960,7 @@ struct D3D11State {
             device->Release();
             device = nullptr;
         }
+        mode = RenderMode::None;
         width = 0;
         height = 0;
     }
@@ -891,97 +1051,92 @@ void OverlayD3D11::thread_main() {
         return;
     }
 
-    // Use WS_EX_NOREDIRECTIONBITMAP for native DirectComposition per-pixel alpha
-    // (DXGI_ALPHA_MODE_PREMULTIPLIED) with zero opaque GDI backing bitmap.
-    const DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
-                           WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-    HWND hwnd = CreateWindowExW(
-        ex_style,
-        kOverlayClassName,
-        L"VISE Menu Overlay",
-        WS_POPUP,
-        0, 0, 1280, 720,
-        nullptr,
-        nullptr,
-        hinst,
-        nullptr);
-
-    if (!hwnd) {
-        if (registered_class) {
-            UnregisterClassW(kOverlayClassName, hinst);
-        }
-        running_.store(false, std::memory_order_release);
-        return;
-    }
-
-    overlay_hwnd_.store(reinterpret_cast<std::uintptr_t>(hwnd), std::memory_order_release);
-
-    if (stop_requested_.load(std::memory_order_acquire)) {
-        overlay_hwnd_.store(0, std::memory_order_release);
-        DestroyWindow(hwnd);
-        if (registered_class) {
-            UnregisterClassW(kOverlayClassName, hinst);
-        }
-        running_.store(false, std::memory_order_release);
-        return;
-    }
-
+    HWND hwnd = nullptr;
     D3D11State d3d{};
-    if (!d3d.create(hwnd, 1280, 720) || stop_requested_.load(std::memory_order_acquire)) {
-        d3d.release();
-        overlay_hwnd_.store(0, std::memory_order_release);
-        DestroyWindow(hwnd);
-        if (registered_class) {
-            UnregisterClassW(kOverlayClassName, hinst);
-        }
-        running_.store(false, std::memory_order_release);
-        return;
-    }
-
-    IMGUI_CHECKVERSION();
-    ImGuiContext* ctx = ImGui::CreateContext();
-    ImGui::SetCurrentContext(ctx);
-    ImGuiIO& io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-    io.LogFilename = nullptr;
-    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-
-    // Load crisp Windows system fonts (never CJK fallback fonts).
-    static constexpr const char* kBodyFonts[] = {
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf",
-    };
-    static constexpr const char* kBoldFonts[] = {
-        "C:\\Windows\\Fonts\\segoeuib.ttf",
-        "C:\\Windows\\Fonts\\arialbd.ttf",
-    };
-    static constexpr const char* kTitleFonts[] = {
-        "C:\\Windows\\Fonts\\georgiaz.ttf",
-        "C:\\Windows\\Fonts\\georgiab.ttf",
-        "C:\\Windows\\Fonts\\timesbi.ttf",
-    };
-
-    ImFont* body_font = load_first_font(io, kBodyFonts, 2, 17.0f);
-    ImFont* bold_font = load_first_font(io, kBoldFonts, 2, 17.0f);
-    ImFont* title_font = load_first_font(io, kTitleFonts, 3, 30.0f);
-    if (!body_font) {
-        body_font = io.Fonts->AddFontDefault();
-    }
-    if (!bold_font) {
-        bold_font = body_font;
-    }
-    if (!title_font) {
-        title_font = bold_font;
-    }
-
+    ImGuiContext* ctx = nullptr;
+    ImFont* body_font = nullptr;
+    ImFont* bold_font = nullptr;
+    ImFont* title_font = nullptr;
     bool imgui_win32_inited = false;
     bool imgui_dx11_inited = false;
-    if (!stop_requested_.load(std::memory_order_acquire)) {
-        imgui_win32_inited = ImGui_ImplWin32_Init(hwnd);
-        if (imgui_win32_inited) {
-            imgui_dx11_inited = ImGui_ImplDX11_Init(d3d.device, d3d.context);
+
+    auto ensure_imgui_context = [&]() -> bool {
+        if (ctx) {
+            return true;
         }
-    }
+        IMGUI_CHECKVERSION();
+        ctx = ImGui::CreateContext();
+        if (!ctx) {
+            return false;
+        }
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+
+        // Load crisp Windows system fonts (never CJK fallback fonts).
+        static constexpr const char* kBodyFonts[] = {
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        };
+        static constexpr const char* kBoldFonts[] = {
+            "C:\\Windows\\Fonts\\segoeuib.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+        };
+        static constexpr const char* kTitleFonts[] = {
+            "C:\\Windows\\Fonts\\georgiaz.ttf",
+            "C:\\Windows\\Fonts\\georgiab.ttf",
+            "C:\\Windows\\Fonts\\timesbi.ttf",
+        };
+
+        body_font = load_first_font(io, kBodyFonts, 2, 17.0f);
+        bold_font = load_first_font(io, kBoldFonts, 2, 17.0f);
+        title_font = load_first_font(io, kTitleFonts, 3, 30.0f);
+        if (!body_font) {
+            body_font = io.Fonts->AddFontDefault();
+        }
+        if (!bold_font) {
+            bold_font = body_font;
+        }
+        if (!title_font) {
+            title_font = bold_font;
+        }
+        return true;
+    };
+
+    auto shutdown_d3d_backends = [&]() {
+        if (imgui_dx11_inited) {
+            ImGui_ImplDX11_Shutdown();
+            imgui_dx11_inited = false;
+        }
+        if (imgui_win32_inited) {
+            ImGui_ImplWin32_Shutdown();
+            imgui_win32_inited = false;
+        }
+        d3d.release();
+    };
+
+    auto init_graphics = [&](int init_x, int init_y, UINT init_w, UINT init_h) -> bool {
+        shutdown_d3d_backends();
+        if (!ensure_imgui_context()) {
+            return false;
+        }
+        if (!d3d.create(hinst, hwnd, overlay_hwnd_, init_x, init_y, init_w, init_h) || !hwnd) {
+            return false;
+        }
+        imgui_win32_inited = ImGui_ImplWin32_Init(hwnd);
+        if (!imgui_win32_inited) {
+            shutdown_d3d_backends();
+            return false;
+        }
+        imgui_dx11_inited = ImGui_ImplDX11_Init(d3d.device, d3d.context);
+        if (!imgui_dx11_inited) {
+            shutdown_d3d_backends();
+            return false;
+        }
+        return true;
+    };
 
     InputPoller input{};
     XInputDynamic xinput{};
@@ -1017,15 +1172,17 @@ void OverlayD3D11::thread_main() {
     });
 
     HWND target_hwnd = nullptr;
-    RECT last_rect{0, 0, 0, 0};
+    RECT last_overlay_rect{0, 0, 0, 0};
     bool overlay_visible = false;
-    bool device_lost = false;
+    bool graphics_ready = false;
+    bool seen_target_ready = false;
     const auto start_time = Clock::now();
+    auto first_target_ready_time = start_time;
     auto last_frame_time = start_time;
     auto last_window_scan = Clock::time_point{};
     auto next_device_retry = Clock::time_point{};
 
-    bool quit = !(imgui_win32_inited && imgui_dx11_inited);
+    bool quit = false;
     while (!quit && !stop_requested_.load(std::memory_order_acquire)) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -1059,7 +1216,7 @@ void OverlayD3D11::thread_main() {
                                   get_client_screen_rect(target_hwnd, target_rect);
 
         if (!target_ready) {
-            if (overlay_visible) {
+            if (overlay_visible && hwnd) {
                 ShowWindow(hwnd, SW_HIDE);
                 overlay_visible = false;
             }
@@ -1069,6 +1226,11 @@ void OverlayD3D11::thread_main() {
             continue;
         }
 
+        if (!seen_target_ready) {
+            seen_target_ready = true;
+            first_target_ready_time = now;
+        }
+
         const int target_x = target_rect.left;
         const int target_y = target_rect.top;
         const std::int64_t raw_w = static_cast<std::int64_t>(target_rect.right) - target_rect.left;
@@ -1076,7 +1238,7 @@ void OverlayD3D11::thread_main() {
         if (raw_w <= 0 || raw_h <= 0 ||
             raw_w > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
             raw_h > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
-            if (overlay_visible) {
+            if (overlay_visible && hwnd) {
                 ShowWindow(hwnd, SW_HIDE);
                 overlay_visible = false;
             }
@@ -1089,62 +1251,106 @@ void OverlayD3D11::thread_main() {
         const UINT target_w = static_cast<UINT>(raw_w);
         const UINT target_h = static_cast<UINT>(raw_h);
 
-        const bool rect_changed = (target_rect.left != last_rect.left) ||
-                                  (target_rect.top != last_rect.top) ||
-                                  (target_rect.right != last_rect.right) ||
-                                  (target_rect.bottom != last_rect.bottom);
+        // Poll keyboard/gamepad input and drain queued toasts/settings BEFORE touching
+        // any overlay HWND or D3D11 device so idle gameplay stays completely untouched.
+        input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
+        const HudState hud = hud_provider_ ? hud_provider_() : HudState{};
+
+        const bool any_content = ui_->has_visible_content(hud);
+        const bool should_show = graphics_ready
+            ? ((d3d.mode == RenderMode::HwndFallback) ? ui_->is_open() : any_content)
+            : (ui_->is_open() ||
+               (any_content && (now - first_target_ready_time) >= std::chrono::milliseconds(1500)));
+
+        if (!should_show) {
+            if (overlay_visible && hwnd) {
+                ShowWindow(hwnd, SW_HIDE);
+                overlay_visible = false;
+            }
+            Sleep(16);
+            continue;
+        }
+
+        // Lazy-initialize D3D11 + ImGui only after the game window is live and the user
+        // actually opens the menu or enables visible HUD content (avoids early-boot DXGI
+        // deadlocks under Wine/DXVK and keeps zero overlay HWND during idle gameplay).
+        if (!graphics_ready) {
+            if (now < next_device_retry) {
+                Sleep(16);
+                continue;
+            }
+            if (init_graphics(target_x, target_y, target_w, target_h)) {
+                graphics_ready = true;
+                last_overlay_rect = RECT{0, 0, 0, 0};
+                if (d3d.mode == RenderMode::HwndFallback && !ui_->is_open()) {
+                    // In HWND-fallback mode (Wine/DXVK), only render while the menu is open.
+                    Sleep(16);
+                    continue;
+                }
+            } else {
+                next_device_retry = now + std::chrono::milliseconds(500);
+                Sleep(16);
+                continue;
+            }
+        }
+
+        // Compute desired overlay HWND rectangle:
+        // - DirectComposition (Windows): full game client area with per-pixel alpha.
+        // - HwndFallback (Wine / DXVK): compact popup tightly framing the menu panel so
+        //   the rest of the game viewport remains completely unobstructed.
+        RECT desired_rect = target_rect;
+        MenuPanelBounds panel_bounds{};
+        if (d3d.mode == RenderMode::HwndFallback) {
+            panel_bounds = ui_->menu_panel_bounds(static_cast<float>(target_w), static_cast<float>(target_h));
+            const int px = static_cast<int>(std::floor(panel_bounds.x));
+            const int py = static_cast<int>(std::floor(panel_bounds.y));
+            const int pw = std::clamp(
+                static_cast<int>(std::ceil(panel_bounds.width)),
+                16, static_cast<int>(target_w));
+            const int ph = std::clamp(
+                static_cast<int>(std::ceil(panel_bounds.height)),
+                16, static_cast<int>(target_h));
+            desired_rect.left = target_x + px;
+            desired_rect.top = target_y + py;
+            desired_rect.right = desired_rect.left + pw;
+            desired_rect.bottom = desired_rect.top + ph;
+        }
+
+        const UINT desired_w = static_cast<UINT>(std::max<LONG>(16, desired_rect.right - desired_rect.left));
+        const UINT desired_h = static_cast<UINT>(std::max<LONG>(16, desired_rect.bottom - desired_rect.top));
+
+        const bool rect_changed = (desired_rect.left != last_overlay_rect.left) ||
+                                  (desired_rect.top != last_overlay_rect.top) ||
+                                  (desired_rect.right != last_overlay_rect.right) ||
+                                  (desired_rect.bottom != last_overlay_rect.bottom);
 
         if (rect_changed || !overlay_visible) {
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
-                target_x,
-                target_y,
-                static_cast<int>(target_w),
-                static_cast<int>(target_h),
+                desired_rect.left,
+                desired_rect.top,
+                static_cast<int>(desired_w),
+                static_cast<int>(desired_h),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
             if (!overlay_visible) {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                 overlay_visible = true;
             }
-            last_rect = target_rect;
+            last_overlay_rect = desired_rect;
         }
 
-        // Recover cleanly after DXGI_ERROR_DEVICE_REMOVED / DXGI_ERROR_DEVICE_RESET
-        // (e.g. fullscreen Alt+Tab, display mode switch, or GPU TDR).
-        if (device_lost) {
-            if (now < next_device_retry) {
-                Sleep(16);
-                continue;
-            }
-            if (d3d.create(hwnd, target_w, target_h)) {
-                imgui_dx11_inited = ImGui_ImplDX11_Init(d3d.device, d3d.context);
-                if (imgui_dx11_inited) {
-                    device_lost = false;
-                } else {
-                    d3d.release();
-                    next_device_retry = now + std::chrono::milliseconds(250);
-                    Sleep(16);
-                    continue;
-                }
-            } else {
-                next_device_retry = now + std::chrono::milliseconds(250);
-                Sleep(16);
-                continue;
-            }
-        }
-
-        if (target_w != d3d.width || target_h != d3d.height || d3d.rtv == nullptr) {
+        if (desired_w != d3d.width || desired_h != d3d.height || d3d.rtv == nullptr) {
             bool resize_device_lost = false;
-            if (!d3d.resize(target_w, target_h, resize_device_lost)) {
+            if (!d3d.resize(desired_w, desired_h, resize_device_lost)) {
                 if (resize_device_lost) {
-                    if (imgui_dx11_inited) {
-                        ImGui_ImplDX11_Shutdown();
-                        imgui_dx11_inited = false;
+                    shutdown_d3d_backends();
+                    graphics_ready = false;
+                    if (overlay_visible && hwnd) {
+                        ShowWindow(hwnd, SW_HIDE);
+                        overlay_visible = false;
                     }
-                    d3d.release();
-                    device_lost = true;
-                    next_device_retry = now + std::chrono::milliseconds(100);
+                    next_device_retry = now + std::chrono::milliseconds(150);
                 }
                 Sleep(16);
                 continue;
@@ -1152,26 +1358,27 @@ void OverlayD3D11::thread_main() {
         }
 
         RECT ov_client{};
-        if (!GetClientRect(hwnd, &ov_client) ||
+        if (!hwnd || !GetClientRect(hwnd, &ov_client) ||
             ov_client.right <= ov_client.left || ov_client.bottom <= ov_client.top ||
             d3d.rtv == nullptr || d3d.context == nullptr || d3d.swap_chain == nullptr) {
             Sleep(16);
             continue;
         }
 
-        input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
-
-        const HudState hud = hud_provider_ ? hud_provider_() : HudState{};
-
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        if (d3d.mode == RenderMode::HwndFallback) {
+            // Render menu using full game dimensions so MenuUi layout math is identical,
+            // then crop/project onto the compact HWND swapchain via DisplayPos/DisplaySize.
+            ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(target_w), static_cast<float>(target_h));
+        }
         ImGui::NewFrame();
 
         ImDrawList* dl = ImGui::GetBackgroundDrawList();
         ui_->render(
             dl,
-            static_cast<float>(d3d.width),
-            static_cast<float>(d3d.height),
+            static_cast<float>(target_w),
+            static_cast<float>(target_h),
             title_font,
             body_font,
             bold_font,
@@ -1179,8 +1386,18 @@ void OverlayD3D11::thread_main() {
             dt_sec);
 
         ImGui::Render();
+        ImDrawData* draw_data = ImGui::GetDrawData();
+        if (d3d.mode == RenderMode::HwndFallback && draw_data) {
+            draw_data->DisplayPos = ImVec2(panel_bounds.x, panel_bounds.y);
+            draw_data->DisplaySize = ImVec2(static_cast<float>(d3d.width), static_cast<float>(d3d.height));
+        }
 
-        const float clear_col[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        const float bg_rgba[4] = {
+            d3d.mode == RenderMode::HwndFallback ? 0.045f : 0.0f,
+            d3d.mode == RenderMode::HwndFallback ? 0.065f : 0.0f,
+            d3d.mode == RenderMode::HwndFallback ? 0.105f : 0.0f,
+            d3d.mode == RenderMode::HwndFallback ? 1.0f : 0.0f,
+        };
         d3d.context->OMSetRenderTargets(1, &d3d.rtv, nullptr);
         D3D11_VIEWPORT vp{};
         vp.TopLeftX = 0.0f;
@@ -1190,18 +1407,20 @@ void OverlayD3D11::thread_main() {
         vp.MinDepth = 0.0f;
         vp.MaxDepth = 1.0f;
         d3d.context->RSSetViewports(1, &vp);
-        d3d.context->ClearRenderTargetView(d3d.rtv, clear_col);
-        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        d3d.context->ClearRenderTargetView(d3d.rtv, bg_rgba);
+        if (draw_data) {
+            ImGui_ImplDX11_RenderDrawData(draw_data);
+        }
 
         const HRESULT present_hr = d3d.swap_chain->Present(1, 0);
         if (is_device_lost_hr(present_hr)) {
-            if (imgui_dx11_inited) {
-                ImGui_ImplDX11_Shutdown();
-                imgui_dx11_inited = false;
+            shutdown_d3d_backends();
+            graphics_ready = false;
+            if (overlay_visible && hwnd) {
+                ShowWindow(hwnd, SW_HIDE);
+                overlay_visible = false;
             }
-            d3d.release();
-            device_lost = true;
-            next_device_retry = Clock::now() + std::chrono::milliseconds(100);
+            next_device_retry = Clock::now() + std::chrono::milliseconds(150);
         } else if (present_hr == DXGI_STATUS_OCCLUDED) {
             Sleep(16);
         }
@@ -1210,19 +1429,13 @@ void OverlayD3D11::thread_main() {
     ui_->set_feedback_callback({});
     xinput.stop_vibration();
 
-    if (imgui_dx11_inited) {
-        ImGui_ImplDX11_Shutdown();
-    }
-    if (imgui_win32_inited) {
-        ImGui_ImplWin32_Shutdown();
-    }
+    shutdown_d3d_backends();
     if (ctx) {
         ImGui::DestroyContext(ctx);
     }
-    d3d.release();
 
     overlay_hwnd_.store(0, std::memory_order_release);
-    if (IsWindow(hwnd)) {
+    if (hwnd && IsWindow(hwnd)) {
         DestroyWindow(hwnd);
     }
     if (registered_class) {

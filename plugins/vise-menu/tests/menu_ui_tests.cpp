@@ -4421,6 +4421,80 @@ void test_paints_rpm_hazards_light_groups_and_plates() {
     }
 }
 
+void test_overlay_visibility_and_panel_bounds() {
+    vise_menu::MenuUi ui{};
+    vise_menu::HudState hud{};
+
+    // Closed with no HUD/toasts -> overlay stays hidden (zero interference with mouse/game).
+    CHECK(!ui.has_visible_content(hud));
+
+    // Speedometer only counts when inside a vehicle.
+    hud.show_speedometer = true;
+    hud.in_vehicle = false;
+    CHECK(!ui.has_visible_content(hud));
+    hud.in_vehicle = true;
+    CHECK(ui.has_visible_content(hud));
+    hud.show_speedometer = false;
+    hud.in_vehicle = false;
+    CHECK(!ui.has_visible_content(hud));
+
+    // Telemetry HUD makes overlay active.
+    auto cfg = ui.settings();
+    cfg.show_telemetry_hud = true;
+    ui.set_settings(cfg);
+    CHECK(ui.has_visible_content(hud));
+    cfg.show_telemetry_hud = false;
+    ui.set_settings(cfg);
+    CHECK(!ui.has_visible_content(hud));
+
+    // Toast makes overlay active until expired.
+    ui.push_toast("Hello", 1.0);
+    CHECK(ui.has_visible_content(hud));
+    ui.push_toast("", 0.0);
+    CHECK(!ui.has_visible_content(hud));
+
+    // Open menu makes overlay active and computes valid compact bounds for HWND fallback.
+    ui.set_page_builder([](const std::string& id) {
+        vise_menu::MenuPage p{};
+        p.id = id;
+        p.subtitle = "Main";
+        for (int i = 0; i < 6; ++i) {
+            vise_menu::MenuRow r{};
+            r.kind = vise_menu::RowKind::Action;
+            r.label = "Row " + std::to_string(i);
+            r.description = "Sample description text for bounds check.";
+            p.rows.push_back(std::move(r));
+        }
+        return p;
+    });
+    ui.set_open(true);
+    CHECK(ui.has_visible_content(hud));
+
+    const auto est = ui.menu_panel_bounds(1920.0f, 1080.0f);
+    CHECK(est.x >= 8.0f && est.y >= 8.0f);
+    CHECK(est.width >= 280.0f && est.width <= 480.0f);
+    CHECK(est.height >= 200.0f && est.height <= 1080.0f);
+    CHECK(est.x + est.width <= 1920.0f);
+    CHECK(est.y + est.height <= 1080.0f);
+
+    // After a real headless render, menu_panel_bounds returns exact rendered bounds.
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1920.0f, 1080.0f);
+    unsigned char* tex_px = nullptr;
+    int tex_w = 0, tex_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&tex_px, &tex_w, &tex_h);
+    ImGui::NewFrame();
+    ui.render(ImGui::GetBackgroundDrawList(), 1920.0f, 1080.0f, nullptr, nullptr, nullptr, hud, 0.016f);
+    ImGui::Render();
+    const auto exact = ui.menu_panel_bounds(1920.0f, 1080.0f);
+    CHECK(exact.width == est.width);
+    CHECK(exact.height >= 200.0f && exact.height <= 1080.0f);
+    ImGui::DestroyContext(ctx);
+}
+
 } // namespace
 
 int main() {
@@ -4443,6 +4517,7 @@ int main() {
     test_1021_native_abi_fixes();
     test_menu_settings_and_bookmarks();
     test_paints_rpm_hazards_light_groups_and_plates();
+    test_overlay_visibility_and_panel_bounds();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

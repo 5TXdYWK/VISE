@@ -724,6 +724,52 @@ void MenuUi::push_toast(std::string message, double duration_sec) {
     toast_remaining_sec_ = std::max(0.25, duration_sec);
 }
 
+bool MenuUi::has_visible_content(const HudState& hud) const noexcept {
+    if (open_ || settings_.show_telemetry_hud || (hud.show_speedometer && hud.in_vehicle)) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(g_toast_mutex);
+    return toast_remaining_sec_ > 0.0 && !toast_text_.empty();
+}
+
+MenuPanelBounds MenuUi::menu_panel_bounds(float screen_w, float screen_h) const noexcept {
+    if (!std::isfinite(screen_w) || !std::isfinite(screen_h) || screen_w <= 16.0f || screen_h <= 16.0f) {
+        return {};
+    }
+
+    if (open_ && last_menu_bounds_.width > 0.0f && last_menu_bounds_.height > 0.0f &&
+        std::fabs(last_bounds_screen_w_ - screen_w) < 1.0f &&
+        std::fabs(last_bounds_screen_h_ - screen_h) < 1.0f) {
+        return last_menu_bounds_;
+    }
+
+    const float safe_width = std::isfinite(settings_.width) ? settings_.width : 0.225f;
+    const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
+    const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
+
+    const float menu_w = snap_px(std::clamp(safe_width * screen_w, 280.0f, 480.0f));
+    const float menu_x = snap_px(std::clamp(safe_pos_x * screen_w, 8.0f,
+                                            std::max(8.0f, screen_w - menu_w - 8.0f)));
+    const float menu_y = snap_px(std::clamp(safe_pos_y * screen_h, 8.0f,
+                                            std::max(8.0f, screen_h - 220.0f)));
+
+    const float header_h = snap_px(std::clamp(0.095f * screen_h, 72.0f, 108.0f));
+    const float sub_h = snap_px(std::clamp(0.034f * screen_h, 26.0f, 38.0f));
+    const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f));
+    const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f));
+
+    const int row_count = active_page_.rows.empty()
+        ? kMaxVisibleRows
+        : std::min(static_cast<int>(active_page_.rows.size()), kMaxVisibleRows);
+    const float list_h = static_cast<float>(std::max(row_count, 1)) * row_h;
+    const float est_desc_h = snap_px(std::clamp(0.085f * screen_h, 58.0f, 96.0f));
+    const float total_h = header_h + sub_h + list_h + footer_h + 5.0f + est_desc_h;
+
+    const float clamped_w = std::clamp(menu_w, 16.0f, std::max(16.0f, screen_w - menu_x));
+    const float clamped_h = std::clamp(total_h, 16.0f, std::max(16.0f, screen_h - menu_y));
+    return MenuPanelBounds{menu_x, menu_y, clamped_w, clamped_h};
+}
+
 void MenuUi::set_page_builder(std::function<MenuPage(const std::string& menu_id)> builder) {
     page_builder_ = std::move(builder);
     ensure_page_loaded();
@@ -1604,6 +1650,16 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
         dl->AddText(f_body, hint_font_size, ImVec2(menu_x + pad_x, snap_px(cur_y)),
                     IM_COL32(148, 163, 184, 215), hint_str, nullptr, wrap_w);
+
+        const float exact_h = std::clamp((desc_y + desc_h) - menu_y, 16.0f, std::max(16.0f, screen_h - menu_y));
+        const float exact_w = std::clamp(menu_w, 16.0f, std::max(16.0f, screen_w - menu_x));
+        last_menu_bounds_ = MenuPanelBounds{menu_x, menu_y, exact_w, exact_h};
+        last_bounds_screen_w_ = screen_w;
+        last_bounds_screen_h_ = screen_h;
+    } else {
+        last_menu_bounds_ = {};
+        last_bounds_screen_w_ = 0.0f;
+        last_bounds_screen_h_ = 0.0f;
     }
 
     // Live toast notification pill (bottom-center, smooth fade-out).

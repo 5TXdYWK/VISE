@@ -109,6 +109,13 @@ struct HudState {
     std::string protagonist_name; // "Jason" / "Lucia" when known, empty otherwise
 };
 
+struct MenuPanelBounds {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
 // Pure GTAVMenuBase-inspired menu state & ImDrawList canvas renderer.
 // Zero standard ImGui windows or widgets — every pixel is drawn directly onto
 // the transparent overlay draw list.
@@ -122,6 +129,8 @@ public:
     void set_open(bool open) noexcept;
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     void toggle_open() noexcept { set_open(!open_); }
+    [[nodiscard]] bool has_visible_content(const HudState& hud) const noexcept;
+    [[nodiscard]] MenuPanelBounds menu_panel_bounds(float screen_w, float screen_h) const noexcept;
 
     void push_toast(std::string message, double duration_sec = 2.6);
     void set_feedback_callback(std::function<void(MenuSoundEvent)> cb);
@@ -175,6 +184,9 @@ private:
 
     std::string toast_text_;
     double toast_remaining_sec_ = 0.0;
+    MenuPanelBounds last_menu_bounds_{};
+    float last_bounds_screen_w_ = 0.0f;
+    float last_bounds_screen_h_ = 0.0f;
 };
 
 } // namespace vise_menu
