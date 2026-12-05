@@ -1,6 +1,7 @@
 #pragma once
 
 #include "input_nav.hpp"
+#include "luau_script_manager.hpp"
 #include "menu_ui.hpp"
 #include "natives.hpp"
 #include "scarlett_runtime.hpp"
@@ -9,6 +10,7 @@
 #include <vise.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -326,8 +328,13 @@ private:
     MenuPage build_world_fx_page();
     MenuPage build_world_pop_page();
     MenuPage build_time_page();
+    MenuPage build_luau_scripts_page();
+    MenuPage build_luau_examples_page();
     MenuPage build_misc_page();
     MenuPage build_settings_page();
+
+    // Cached snapshot helper for Luau script discovery.
+    LuauScriptSnapshot luau_snapshot(bool force_refresh = false);
 
     // Persistence path helpers.
     static std::filesystem::path config_dir();
@@ -368,6 +375,10 @@ private:
     VehicleSearchFilter vehicle_search_{};
     std::string last_spawned_model_;
     std::vector<uint32_t> cached_weather_hashes_;
+    LuauScriptManager luau_mgr_{};
+    LuauScriptSnapshot luau_snapshot_{};
+    bool luau_snapshot_loaded_ = false;
+    std::chrono::steady_clock::time_point luau_last_scan_{};
 
     // Thread-safe HUD snapshot.
     mutable std::mutex hud_mutex_;

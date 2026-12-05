@@ -2727,6 +2727,8 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "world_fx")        return build_world_fx_page();
     if (menu_id == "world_pop")       return build_world_pop_page();
     if (menu_id == "world_time")      return build_time_page();
+    if (menu_id == "luau_scripts")    return build_luau_scripts_page();
+    if (menu_id == "luau_examples")   return build_luau_examples_page();
     if (menu_id == "misc")            return build_misc_page();
     if (menu_id == "settings")        return build_settings_page();
     return build_main_page();
@@ -2743,6 +2745,16 @@ MenuPage Trainer::build_main_page() {
     p.rows.push_back(make_submenu("Teleport Menu",   "Waypoint warp (F6), verified landmarks, hops, saved spots.",    "teleport"));
     p.rows.push_back(make_submenu("Camera & Freecam","6-DoF freecam, live FOV, motion blur, and camera warp.",        "camera"));
     p.rows.push_back(make_submenu("World & Time",    "Loaded weather presets, water, visual FX, traffic, clock.",     "world"));
+    {
+        MenuRow luau_row = make_submenu(
+            "Luau Scripts",
+            "Live-enable, disable, hot-reload, and install .luau mods without alt-tabbing.",
+            "luau_scripts");
+        luau_row.on_activate = [this]() {
+            (void)luau_snapshot(true);
+        };
+        p.rows.push_back(std::move(luau_row));
+    }
     p.rows.push_back(make_submenu("Misc & Radio",    "Radio skip, HUD/minimap visibility, and pause controls.",       "misc"));
     p.rows.push_back(make_submenu("Settings",        "Menu theme, layout position, toggle key, and persistence.",     "settings"));
     return p;
@@ -4938,6 +4950,266 @@ MenuPage Trainer::build_time_page() {
                 }
             });
         }));
+
+    return p;
+}
+
+LuauScriptSnapshot Trainer::luau_snapshot(bool force_refresh) {
+    constexpr auto kRefreshInterval = std::chrono::milliseconds(1500);
+    const auto now = std::chrono::steady_clock::now();
+
+    LuauScriptManager mgr_copy;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (!force_refresh && luau_snapshot_loaded_ && (now - luau_last_scan_) < kRefreshInterval) {
+            return luau_snapshot_;
+        }
+        mgr_copy = luau_mgr_;
+    }
+
+    LuauScriptSnapshot fresh = mgr_copy.scan();
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        luau_snapshot_ = fresh;
+        luau_snapshot_loaded_ = true;
+        luau_last_scan_ = now;
+    }
+    return fresh;
+}
+
+MenuPage Trainer::build_luau_scripts_page() {
+    const LuauScriptSnapshot snap = luau_snapshot(false);
+    const auto dir_u8 = snap.scripts_dir.u8string();
+    const std::string dir_str(reinterpret_cast<const char*>(dir_u8.data()), dir_u8.size());
+
+    MenuPage p{};
+    p.id = "luau_scripts";
+    p.subtitle = "LUAU SCRIPTS (" + std::to_string(snap.active_count) + "/" +
+                 std::to_string(kLuauActiveScriptLimit) + ")";
+
+    p.rows.push_back(make_action(
+        "Refresh List",
+        "Rescans " + (dir_str.empty() ? std::string("scripts/") : dir_str) +
+            " for active, disabled, and example .luau mods.",
+        [this]() {
+            const auto fresh = luau_snapshot(true);
+            if (fresh.scripts_dir_rejected) {
+                notify("Scripts folder rejected (symlink)");
+            } else if (!fresh.scripts_dir_exists) {
+                notify("Scripts folder not found");
+            } else {
+                notify("Luau scripts: " + std::to_string(fresh.active_count) + " active, " +
+                       std::to_string(fresh.disabled_count) + " disabled");
+            }
+        },
+        std::to_string(snap.scripts.size()) + " found"));
+
+    p.rows.push_back(make_action(
+        "Reload All Active Scripts",
+        "Touches every active .luau file's timestamp so vise-luau.asi hot-reloads them in place.",
+        [this]() {
+            LuauScriptManager mgr_copy;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                mgr_copy = luau_mgr_;
+            }
+            const auto res = mgr_copy.reload_all_active();
+            (void)luau_snapshot(true);
+            notify(res.message);
+        },
+        std::to_string(snap.active_count) + " active"));
+
+    if (!snap.examples.empty()) {
+        MenuRow ex_row = make_submenu(
+            "Import / Install Example Mod",
+            "Browse " + std::to_string(snap.examples.size()) +
+                " example .luau mod(s) in scripts/examples/ and copy one into scripts/ live.",
+            "luau_examples");
+        ex_row.on_activate = [this]() {
+            (void)luau_snapshot(true);
+        };
+        p.rows.push_back(std::move(ex_row));
+    }
+
+    if (snap.scripts_dir_rejected) {
+        p.rows.push_back(make_section("SCRIPTS FOLDER ERROR"));
+        p.rows.push_back(make_action(
+            "Scripts Folder Rejected",
+            "Refused symlinked or non-directory scripts path: " + dir_str,
+            [this]() {
+                (void)luau_snapshot(true);
+                notify("Scripts path rejected (must be a real directory)");
+            },
+            "SYMLINK"));
+        return p;
+    }
+
+    if (!snap.scripts_dir_exists) {
+        p.rows.push_back(make_section("SCRIPTS FOLDER"));
+        p.rows.push_back(make_action(
+            "Scripts Folder Missing",
+            "Expected folder: " + (dir_str.empty() ? std::string("<unknown>") : dir_str) +
+                ". Create it and choose Refresh List.",
+            [this, dir_str]() {
+                (void)luau_snapshot(true);
+                notify("Missing: " + (dir_str.empty() ? std::string("scripts/") : dir_str));
+            },
+            "MISSING"));
+        return p;
+    }
+
+    p.rows.push_back(make_section(
+        "SCRIPTS (" + std::to_string(snap.active_count) + " ACTIVE / " +
+        std::to_string(snap.disabled_count) + " DISABLED)"));
+
+    if (snap.scripts.empty()) {
+        p.rows.push_back(make_action(
+            "No .luau Scripts Found",
+            "Place .luau files in " + dir_str +
+                (snap.examples.empty() ? "." : " or install one from Import / Install Example Mod."),
+            [this]() {
+                const auto fresh = luau_snapshot(true);
+                notify("Found " + std::to_string(fresh.scripts.size()) + " .luau script(s)");
+            },
+            "EMPTY"));
+        return p;
+    }
+
+    for (const auto& entry : snap.scripts) {
+        std::string desc;
+        if (entry.active) {
+            desc = "[ACTIVE] " + entry.display_name + " (" + format_script_size(entry.size_bytes) +
+                   (entry.oversized ? ", >64 KB limit!" : "") +
+                   ") - Enter/A: Disable | X/F7: Hot-Reload.";
+        } else {
+            desc = "[DISABLED] " + entry.display_name + " (" + format_script_size(entry.size_bytes) +
+                   (entry.oversized ? ", >64 KB limit!" : "") +
+                   ") - Enter/A: Enable & hot-load live.";
+        }
+
+        const std::string fname = entry.filename;
+        const bool was_active = entry.active;
+        MenuRow row = make_toggle(
+            entry.filename,
+            std::move(desc),
+            entry.active,
+            [this, fname](bool enable) {
+                LuauScriptManager mgr_copy;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    mgr_copy = luau_mgr_;
+                }
+                const auto res = mgr_copy.toggle_script(fname, enable);
+                (void)luau_snapshot(true);
+                notify(res.message);
+            });
+        row.on_secondary = [this, fname, was_active]() {
+            if (!was_active) {
+                notify("Enable " + fname + " first to hot-reload");
+                return;
+            }
+            LuauScriptManager mgr_copy;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                mgr_copy = luau_mgr_;
+            }
+            const auto res = mgr_copy.reload_script(fname);
+            (void)luau_snapshot(true);
+            notify(res.message);
+        };
+        p.rows.push_back(std::move(row));
+    }
+
+    if (snap.active_count > 0u) {
+        p.rows.push_back(make_section("HOT-RELOAD ACTIVE"));
+        for (const auto& entry : snap.scripts) {
+            if (!entry.active) {
+                continue;
+            }
+            const std::string fname = entry.filename;
+            p.rows.push_back(make_action(
+                "Reload " + entry.filename,
+                "Touches last-write timestamp of " + entry.filename +
+                    " so vise-luau.asi immediately reloads it in place.",
+                [this, fname]() {
+                    LuauScriptManager mgr_copy;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        mgr_copy = luau_mgr_;
+                    }
+                    const auto res = mgr_copy.reload_script(fname);
+                    (void)luau_snapshot(true);
+                    notify(res.message);
+                },
+                "RELOAD"));
+        }
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_luau_examples_page() {
+    const LuauScriptSnapshot snap = luau_snapshot(false);
+
+    MenuPage p{};
+    p.id = "luau_examples";
+    p.subtitle = "EXAMPLE LUAU MODS (" + std::to_string(snap.examples.size()) + ")";
+
+    p.rows.push_back(make_action(
+        "Refresh Examples",
+        "Rescans scripts/examples/ for installable .luau mods.",
+        [this]() {
+            const auto fresh = luau_snapshot(true);
+            notify("Examples available: " + std::to_string(fresh.examples.size()));
+        },
+        std::to_string(snap.examples.size()) + " found"));
+
+    p.rows.push_back(make_section("SCRIPTS/EXAMPLES"));
+
+    if (snap.examples.empty()) {
+        p.rows.push_back(make_action(
+            "No Example Scripts Found",
+            "Place .luau example mods inside scripts/examples/ and choose Refresh Examples.",
+            [this]() {
+                (void)luau_snapshot(true);
+                notify("No example .luau scripts found");
+            },
+            "EMPTY"));
+        return p;
+    }
+
+    for (const auto& ex : snap.examples) {
+        const std::string size_str = format_script_size(ex.size_bytes);
+        std::string badge = "INSTALL";
+        std::string desc;
+        if (ex.active_installed) {
+            badge = "ACTIVE";
+            desc = ex.display_name + " (" + size_str + ") is already active in scripts/.";
+        } else if (ex.already_installed) {
+            badge = "DISABLED";
+            desc = ex.display_name + " (" + size_str +
+                   ") is already installed in scripts/.disabled/ - toggle it ON in Luau Scripts.";
+        } else {
+            desc = "Copies examples/" + ex.filename + " (" + size_str +
+                   ") into scripts/ to activate it live.";
+        }
+
+        const std::string fname = ex.filename;
+        p.rows.push_back(make_action(
+            ex.filename,
+            std::move(desc),
+            [this, fname]() {
+                LuauScriptManager mgr_copy;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    mgr_copy = luau_mgr_;
+                }
+                const auto res = mgr_copy.install_example(fname, false);
+                (void)luau_snapshot(true);
+                notify(res.message);
+            },
+            std::move(badge)));
+    }
 
     return p;
 }
