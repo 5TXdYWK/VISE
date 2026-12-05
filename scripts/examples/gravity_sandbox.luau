@@ -431,7 +431,7 @@ vise.on_tick(function(dt: number)
     if pending_toggle_bullet_time then
         pending_toggle_bullet_time = false
         bullet_time = not bullet_time
-        current_time_scale = if bullet_time then bullet_time_scale else 1.0
+        current_time_scale = if bullet_time then clamp(bullet_time_scale, 0.05, 1.0) else 1.0
         pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", current_time_scale)
         override_dirty = bullet_time or zero_gravity or (#tracked_wells > 0)
         vise.storage.set("override_dirty", override_dirty)

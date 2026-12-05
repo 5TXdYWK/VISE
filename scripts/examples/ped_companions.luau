@@ -410,7 +410,7 @@ vise.on_tick(function(dt: number)
         has_telemetry = true
     end
 
-    local ok_mhp, max_hp = pcall(vise.native.call, "ENTITY::GET_ENTITY_MAX_HEALTH", "h,b->i32", ped, false)
+    local ok_mhp, max_hp = pcall(vise.native.call, "ENTITY::GET_ENTITY_MAX_HEALTH", "h->i32", ped)
     if ok_mhp and max_hp > 0 then
         player_max_hp = max_hp
     end

@@ -393,6 +393,158 @@ function ViseHelpers.get_clock(): (boolean, number, number)
     return true, hours, minutes
 end
 
+-- Queries an entity's velocity in m/s (GTA VI 1.0.2.1 requires bone_idx = -1 for root velocity).
+function ViseHelpers.entity_velocity(entity: string, bone_idx: number?): (boolean, number, number, number)
+    if not vise.native.available() or not vise.native.handle_valid(entity) then
+        return false, 0.0, 0.0, 0.0
+    end
+    local bone = if bone_idx == nil then -1 else math.floor(bone_idx)
+    local ok, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", entity, bone)
+    if not ok then
+        return false, 0.0, 0.0, 0.0
+    end
+    return true, vx, vy, vz
+end
+
+-- Sets an entity's health using the exact 7-cell 1.0.2.1 ABI (note: NO-OP on Vehicles).
+function ViseHelpers.set_entity_health(
+    entity: string,
+    health: number,
+    respect_invincible: boolean?,
+    p4: boolean?
+): boolean
+    if not vise.native.available() or not vise.native.handle_valid(entity) then
+        return false
+    end
+    local hp = math.max(0, math.floor(health))
+    local ok = pcall(
+        vise.native.call,
+        "ENTITY::SET_ENTITY_HEALTH",
+        "h,i32,u64,u64,b,b->",
+        entity,
+        hp,
+        "0x0000000000000000",
+        "0x0000000000000000",
+        respect_invincible == true,
+        p4 == true
+    )
+    return ok
+end
+
+-- Sets wanted level immediately (0..6 stars) using a 16-byte Ped handle (NOT a player index).
+function ViseHelpers.set_wanted_level(ped: string, level: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local clamped = math.floor(ViseHelpers.clamp(level, 0, 6))
+    local ok = pcall(vise.native.call, "PLAYER::SET_PLAYER_WANTED_LEVEL", "h,i32->", ped, clamped)
+    return ok
+end
+
+-- Reads a ped's wanted level (0..6 stars) using a 16-byte Ped handle.
+function ViseHelpers.get_wanted_level(ped: string): (boolean, number)
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false, 0
+    end
+    local ok, level = pcall(vise.native.call, "PLAYER::GET_PLAYER_WANTED_LEVEL", "h->i32", ped)
+    if not ok then
+        return false, 0
+    end
+    return true, level
+end
+
+-- Clears a ped's wanted level and all active incident slots using a 16-byte Ped handle.
+function ViseHelpers.clear_wanted_level(ped: string): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local ok = pcall(vise.native.call, "PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", ped)
+    return ok
+end
+
+-- Sets armour on one of the 6 body-part zones (0..5) via PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART.
+-- Never uses PED::SET_PED_ARMOUR (repurposed CPedECS_C3E timer native in 1.0.2.1).
+function ViseHelpers.set_ped_armour_zone(
+    ped: string,
+    zone: number,
+    value: number,
+    apply_as_damage: boolean?
+): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local z = math.floor(zone)
+    if z < 0 or z > 5 then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART",
+        "h,f32,i32,b->",
+        ped,
+        math.max(0.0, value),
+        z,
+        apply_as_damage == true
+    )
+    return ok
+end
+
+-- Sets armour across all 6 body-part zones (0..5) on a ped.
+function ViseHelpers.set_ped_armour_all_zones(ped: string, per_zone_value: number): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local all_ok = true
+    for zone = 0, 5 do
+        if not ViseHelpers.set_ped_armour_zone(ped, zone, per_zone_value, false) then
+            all_ok = false
+        end
+    end
+    return all_ok
+end
+
+-- Reads summed armour across all 6 body zones as float via PED::_GET_PED_TOTAL_ARMOUR.
+function ViseHelpers.get_ped_total_armour(ped: string): (boolean, number)
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false, 0.0
+    end
+    local ok, total = pcall(vise.native.call, "PED::_GET_PED_TOTAL_ARMOUR", "h->f32", ped)
+    if not ok then
+        return false, 0.0
+    end
+    return true, total
+end
+
+-- Clears ped tasks immediately using the exact 4-cell 1.0.2.1 ABI (`h,b,b->`).
+function ViseHelpers.clear_ped_tasks_immediately(
+    ped: string,
+    clear_secondary: boolean?,
+    reset_motion_state: boolean?
+): boolean
+    if not vise.native.available() or not vise.native.handle_valid(ped) then
+        return false
+    end
+    local ok = pcall(
+        vise.native.call,
+        "TASK::CLEAR_PED_TASKS_IMMEDIATELY",
+        "h,b,b->",
+        ped,
+        clear_secondary == true,
+        reset_motion_state == true
+    )
+    return ok
+end
+
+-- Sets script time scale clamped to [0.01, 1.0] to avoid the 0.0 g_TimeScaleLocked trap.
+function ViseHelpers.set_time_scale(scale: number): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local safe_scale = ViseHelpers.clamp(scale, 0.01, 1.0)
+    local ok = pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", safe_scale)
+    return ok
+end
+
 -- Lightweight init check when loaded standalone in offline demo/watch hosts.
 if vise and vise.log then
     if not vise.native.available() then

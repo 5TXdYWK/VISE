@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -126,6 +127,12 @@ static_assert(Graphics::kPostFxUiPauseTransition == joaat32("UI_PauseTransition"
 static_assert(Graphics::kPostFxPlayerImpactFall == joaat32("PlayerImpactFall"));
 static_assert(Graphics::kPostFxSwitchHudIn == joaat32("SwitchHUDIn"));
 static_assert(Graphics::kPostFxHudPauseMenu == joaat32("HUD_PauseMenu"));
+
+static_assert(kMaxWantedLevel == 6);
+static_assert(Player::kMaxWantedLevel == 6);
+static_assert(Ped::kArmourZoneCount == 6);
+static_assert(World::kMinSafeTimeScale > 0.0f);
+static_assert(World::kMaxSafeTimeScale == 1.0f);
 
 #define CHECK(...)                                                                \
     do {                                                                          \
@@ -252,11 +259,17 @@ struct MockHostState {
         case PLAYER::GET_PLAYER_WANTED_LEVEL:
             write_return_u64(call_ctx, 4u);
             break;
+        case PLAYER::IS_PLAYER_WANTED_LEVEL_GREATER:
+            write_return_u64(call_ctx, 1u);
+            break;
         case PLAYER::GET_MAX_WANTED_LEVEL:
-            write_return_u64(call_ctx, 5u);
+            write_return_u64(call_ctx, 6u);
             break;
         case PED::GET_PED_MAX_HEALTH:
             write_return_u64(call_ctx, 250u);
+            break;
+        case PED::_GET_PED_TOTAL_ARMOUR:
+            write_return_f32(call_ctx, 420.5f);
             break;
         case PED::GET_VEHICLE_PED_IS_USING:
             write_return_handle(call_ctx, self->veh_handle);
@@ -285,11 +298,17 @@ struct MockHostState {
         case ENTITY::GET_ENTITY_SPEED_VECTOR:
             write_return_vec3(call_ctx, {10.0f, 20.0f, -1.5f});
             break;
+        case ENTITY::GET_ENTITY_VELOCITY:
+            write_return_vec3(call_ctx, {-3.5f, 4.25f, 1.0f});
+            break;
         case ENTITY::GET_ENTITY_MODEL:
             write_return_u64(call_ctx, model_hash64("tempesta"));
             break;
         case ENTITY::GET_ENTITY_HEALTH:
             write_return_u64(call_ctx, 185u);
+            break;
+        case ENTITY::GET_ENTITY_MAX_HEALTH:
+            write_return_u64(call_ctx, 300u);
             break;
         case VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY:
             write_return_u64(call_ctx, 1u);
@@ -353,14 +372,19 @@ struct MockHostState {
         case MAP::_GET_WAYPOINT_COORDS:
             write_return_vec3(call_ctx, {-3066.5f, -3686.25f, 2.25f});
             break;
+        case MISC::_GET_SCRIPT_TIME_SCALE:
+            write_return_f32(call_ctx, 0.5f);
+            break;
         case MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD:
             if (call_ctx->arg_count == 4u) {
                 const auto normal_addr = static_cast<std::uintptr_t>(call_ctx->args[3]);
-                if ((normal_addr % 16u) != 0u)
+                if (normal_addr != 0u && (normal_addr % 16u) != 0u)
                     return VISE_ERR_INVALID_ARG;
                 *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[2])) = 12.75f;
-                auto* out_n = reinterpret_cast<AlignedVec3*>(normal_addr);
-                *out_n = {0.0f, 0.0f, 1.0f, 0.0f};
+                if (normal_addr != 0u) {
+                    auto* out_n = reinterpret_cast<AlignedVec3*>(normal_addr);
+                    *out_n = {0.0f, 0.0f, 1.0f, 0.0f};
+                }
             }
             write_return_u64(call_ctx, self->ground_probe_ok ? 1u : 0u);
             break;
@@ -668,6 +692,19 @@ bool test_entity_wrapper()
     CHECK(mock.calls.back().arg_count == 3u);
     CHECK(mock.calls.back().args[2] == 1u);
 
+    const auto vel = ent.get_velocity();
+    CHECK(approx(vel.x, -3.5f) && approx(vel.y, 4.25f) && approx(vel.z, 1.0f));
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::GET_ENTITY_VELOCITY);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[2])) == -1);
+
+    const auto bone_vel = ent.get_velocity(5);
+    CHECK(approx(bone_vel.x, -3.5f));
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[2])) == 5);
+
     CHECK(ent.set_velocity({1.0f, 2.0f, 3.0f}));
     CHECK(mock.calls.back().hash == vise::natives::ENTITY::SET_ENTITY_VELOCITY);
     CHECK(mock.calls.back().arg_count == 4u);
@@ -680,9 +717,32 @@ bool test_entity_wrapper()
     CHECK(mock.calls.back().hash == vise::natives::ENTITY::GET_ENTITY_HEALTH);
     CHECK(mock.calls.back().arg_count == 2u);
 
-    CHECK(ent.set_health(200));
+    CHECK(ent.max_health() == 300);
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::GET_ENTITY_MAX_HEALTH);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(ent.set_max_health(250));
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::SET_ENTITY_MAX_HEALTH);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 250u);
+
+    // Exact 7-cell layout for ENTITY::SET_ENTITY_HEALTH (0x742054EA53D89812)
+    CHECK(ent.set_health(200, mock.partner_ped_handle, true, false));
     CHECK(mock.calls.back().hash == vise::natives::ENTITY::SET_ENTITY_HEALTH);
     CHECK(mock.calls.back().arg_count == 7u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 200u);
+    CHECK(mock.calls.back().args[3] == mock.partner_ped_handle.lo);
+    CHECK(mock.calls.back().args[4] == mock.partner_ped_handle.hi);
+    CHECK(mock.calls.back().args[5] == 1u); // respect_invincible
+    CHECK(mock.calls.back().args[6] == 0u); // p4
+
+    // Negative health / max_health must be rejected cleanly
+    mock.clear();
+    CHECK(!ent.set_health(-10));
+    CHECK(!ent.set_max_health(-1));
+    CHECK(mock.calls.empty());
 
     CHECK(ent.set_invincible(true));
     CHECK(mock.calls.back().hash == vise::natives::ENTITY::SET_ENTITY_INVINCIBLE);
@@ -762,28 +822,68 @@ bool test_player_wrapper()
     CHECK(mock.calls[2].args[0] == 0u);
     CHECK(mock.calls[2].args[1] == 1u);
 
-    // Police ignore, wanted level, heal, vehicle lookup & warp
+    // Police/everyone ignore & wanted level natives MUST pass 16B Ped NativeHandle!
     CHECK(player.set_police_ignore(true));
     CHECK(mock.calls.back().hash == vise::natives::PLAYER::SET_POLICE_IGNORE_PLAYER);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(player.set_everyone_ignore(true));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::SET_EVERYONE_IGNORE_PLAYER);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(player.get_wanted_level() == 4);
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::GET_PLAYER_WANTED_LEVEL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
 
     CHECK(player.wanted_level() == 4);
     CHECK(mock.calls.back().hash == vise::natives::PLAYER::GET_PLAYER_WANTED_LEVEL);
     CHECK(mock.calls.back().arg_count == 2u);
 
-    CHECK(player.set_wanted_level(2));
-    CHECK(mock.calls.back().hash == vise::natives::PLAYER::_SET_WANTED_LEVEL_FOR_PED);
+    CHECK(player.is_wanted_level_greater(2));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::IS_PLAYER_WANTED_LEVEL_GREATER);
     CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 2u);
+
+    CHECK(player.set_wanted_level(6));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::SET_PLAYER_WANTED_LEVEL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 6u);
+
+    // Clamping to [0, kMaxWantedLevel] (0..6)
+    CHECK(player.set_wanted_level(99));
+    CHECK(mock.calls.back().args[2] == static_cast<uint64_t>(Player::kMaxWantedLevel));
+    CHECK(player.set_wanted_level(-5));
+    CHECK(mock.calls.back().args[2] == 0u);
 
     CHECK(player.clear_wanted_level());
     CHECK(mock.calls.back().hash == vise::natives::PLAYER::CLEAR_PLAYER_WANTED_LEVEL);
     CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
 
     CHECK(player.set_max_wanted_level(0));
     CHECK(mock.calls.back().hash == vise::natives::PLAYER::SET_MAX_WANTED_LEVEL);
     CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 0u);
 
-    CHECK(player.max_wanted_level() == 5);
+    CHECK(player.set_max_wanted_level(10));
+    CHECK(mock.calls.back().hash == vise::natives::PLAYER::SET_MAX_WANTED_LEVEL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == 6u);
+
+    CHECK(player.max_wanted_level() == 6);
     CHECK(mock.calls.back().hash == vise::natives::PLAYER::GET_MAX_WANTED_LEVEL);
     CHECK(mock.calls.back().arg_count == 0u);
 
@@ -1082,6 +1182,29 @@ bool test_world_wrapper()
     CHECK(world.set_time_scale(0.5f));
     CHECK(mock.calls.back().hash == vise::natives::MISC::SET_TIME_SCALE);
     CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == pack_f32(0.5f));
+
+    // Safe range clamp: 0.0f avoids g_TimeScaleLocked trap; >1.0f clamps to 1.0f
+    CHECK(world.set_time_scale(0.0f));
+    CHECK(mock.calls.back().args[0] == pack_f32(World::kMinSafeTimeScale));
+    CHECK(world.set_time_scale(-2.0f));
+    CHECK(mock.calls.back().args[0] == pack_f32(World::kMinSafeTimeScale));
+    CHECK(world.set_time_scale(3.0f));
+    CHECK(mock.calls.back().args[0] == pack_f32(World::kMaxSafeTimeScale));
+
+    // Explicit force=true bypasses clamp
+    CHECK(world.set_time_scale(0.0f, true));
+    CHECK(mock.calls.back().args[0] == pack_f32(0.0f));
+
+    // Non-finite scale rejected cleanly
+    mock.clear();
+    CHECK(!world.set_time_scale(std::numeric_limits<float>::quiet_NaN()));
+    CHECK(!world.set_time_scale(std::numeric_limits<float>::infinity(), true));
+    CHECK(mock.calls.empty());
+
+    CHECK(approx(world.script_time_scale(), 0.5f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_GET_SCRIPT_TIME_SCALE);
+    CHECK(mock.calls.back().arg_count == 0u);
 
     CHECK(world.clear_area({10.0f, 20.0f, 30.0f}, 50.0f, 0u));
     CHECK(mock.calls.back().hash == vise::natives::MISC::CLEAR_AREA);
@@ -1097,13 +1220,32 @@ bool test_world_wrapper()
     CHECK(!world.waypoint_coords().has_value());
     mock.waypoint_active = true;
 
-    // Ground probe (verifies 16-byte aligned AlignedVec3 out-pointer!)
+    // Ground probe (verifies BOTH nullptr outNormal AND 16-byte aligned AlignedVec3!)
+    const auto gz_only = world.get_ground_z({-2275.5f, -5708.25f, 100.0f});
+    CHECK(gz_only.has_value() && approx(*gz_only, 12.75f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[3] == 0u); // nullptr for outNormal
+
+    vise::Vec3 out_normal{};
+    const auto gz_with_n = world.get_ground_z({-2275.5f, -5708.25f, 100.0f}, &out_normal);
+    CHECK(gz_with_n.has_value() && approx(*gz_with_n, 12.75f));
+    CHECK(approx(out_normal.z, 1.0f));
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[3] != 0u && (mock.calls.back().args[3] % 16u) == 0u);
+
     const auto ground = world.ground_z_and_normal({-2275.5f, -5708.25f, 100.0f});
     CHECK(ground.has_value());
     CHECK(approx(ground->z, 12.75f));
     CHECK(approx(ground->normal.z, 1.0f));
     CHECK(mock.calls.back().hash == vise::natives::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD);
     CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[3] != 0u && (mock.calls.back().args[3] % 16u) == 0u);
+
+    // Non-finite probe coords rejected cleanly
+    mock.clear();
+    CHECK(!world.get_ground_z({std::numeric_limits<float>::quiet_NaN(), 0.0f, 10.0f}).has_value());
+    CHECK(mock.calls.empty());
 
     // Raycast (verifies 8-cell probe + 6-cell result + 16-byte aligned AlignedVec3 out-pointers!)
     mock.clear();
@@ -1542,6 +1684,140 @@ bool test_graphics_wrapper()
     return true;
 }
 
+bool test_ped_and_task_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const Ped ped(&api, mock.ped_handle);
+
+    // Real 6-zone body armour: PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART (5 cells)
+    CHECK(ped.set_armour_zone(2, 75.0f, true));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == pack_f32(75.0f));
+    CHECK(mock.calls.back().args[3] == 2u);
+    CHECK(mock.calls.back().args[4] == 1u);
+
+    // Negative armour value clamps to 0.0f
+    CHECK(ped.set_armour_zone(0, -15.0f, false));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+
+    // PED::_SET_PED_ARMOUR_ZONE_HEALTH (4 cells)
+    CHECK(ped.set_armour_zone_health(3, 50.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_SET_PED_ARMOUR_ZONE_HEALTH);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == pack_f32(50.0f));
+    CHECK(mock.calls.back().args[3] == 3u);
+
+    // set_armour_all_zones writes all 6 zones (0..5) and NEVER invokes PED::SET_PED_ARMOUR
+    mock.clear();
+    CHECK(ped.set_armour_all_zones(100.0f));
+    CHECK(mock.calls.size() == 6u);
+    for (std::size_t z = 0u; z < 6u; ++z) {
+        CHECK(mock.calls[z].hash == vise::natives::PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART);
+        CHECK(mock.calls[z].hash != vise::natives::PED::SET_PED_ARMOUR);
+        CHECK(mock.calls[z].arg_count == 5u);
+        CHECK(mock.calls[z].args[0] == mock.ped_handle.lo);
+        CHECK(mock.calls[z].args[1] == mock.ped_handle.hi);
+        CHECK(mock.calls[z].args[2] == pack_f32(100.0f));
+        CHECK(mock.calls[z].args[3] == static_cast<uint64_t>(z));
+        CHECK(mock.calls[z].args[4] == 0u);
+    }
+
+    // PED::_GET_PED_TOTAL_ARMOUR (2 cells, float return)
+    CHECK(approx(ped.get_total_armour(), 420.5f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_GET_PED_TOTAL_ARMOUR);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+
+    // Static overloads on Ped
+    const NativeInvoker inv(&api);
+    CHECK(Ped::set_armour_zone(inv, mock.ped_handle, 5, 40.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART);
+    CHECK(mock.calls.back().args[3] == 5u);
+    CHECK(Ped::set_armour_zone_health(inv, mock.ped_handle, 1, 25.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PED::_SET_PED_ARMOUR_ZONE_HEALTH);
+    CHECK(Ped::set_armour_all_zones(inv, mock.ped_handle, 80.0f));
+    CHECK(approx(Ped::get_total_armour(inv, mock.ped_handle), 420.5f));
+
+    // Additional Ped helpers
+    CHECK(ped.ped_max_health() == 250);
+    CHECK(mock.calls.back().hash == vise::natives::PED::GET_PED_MAX_HEALTH);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    CHECK(ped.set_ped_max_health(300));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_MAX_HEALTH);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 300u);
+
+    CHECK(ped.set_can_ragdoll(false));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_CAN_RAGDOLL);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    CHECK(ped.set_gravity(false));
+    CHECK(mock.calls.back().hash == vise::natives::PED::SET_PED_GRAVITY);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    // Invalid zone / NaN / invalid handle guards
+    mock.clear();
+    CHECK(!ped.set_armour_zone(-1, 50.0f));
+    CHECK(!ped.set_armour_zone(6, 50.0f));
+    CHECK(!ped.set_armour_zone(0, std::numeric_limits<float>::quiet_NaN()));
+    CHECK(!ped.set_armour_zone_health(6, 50.0f));
+    CHECK(!ped.set_armour_all_zones(std::numeric_limits<float>::infinity()));
+    CHECK(!Ped(&api, {}).set_armour_all_zones(100.0f));
+    CHECK(approx(Ped(&api, {}).get_total_armour(), 0.0f));
+    CHECK(mock.calls.empty());
+
+    // Task helpers: exact 4-cell CLEAR_PED_TASKS_IMMEDIATELY & 3-cell CLEAR_PED_TASKS
+    const Task task(&api);
+    CHECK(task.clear_ped_tasks_immediately(mock.ped_handle, true, false));
+    CHECK(mock.calls.back().hash == vise::natives::TASK::CLEAR_PED_TASKS_IMMEDIATELY);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u);
+    CHECK(mock.calls.back().args[3] == 0u);
+
+    CHECK(Task::clear_ped_tasks_immediately(inv, mock.ped_handle, false, true));
+    CHECK(mock.calls.back().hash == vise::natives::TASK::CLEAR_PED_TASKS_IMMEDIATELY);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 0u);
+    CHECK(mock.calls.back().args[3] == 1u);
+
+    CHECK(task.clear_ped_tasks(mock.ped_handle, true));
+    CHECK(mock.calls.back().hash == vise::natives::TASK::CLEAR_PED_TASKS);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.ped_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.ped_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(task.warp_ped_into_vehicle(mock.ped_handle, mock.veh_handle, -2));
+    CHECK(mock.calls.back().hash == vise::natives::TASK::TASK_WARP_PED_INTO_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(static_cast<int32_t>(static_cast<uint32_t>(mock.calls.back().args[4])) == -2);
+
+    CHECK(task.leave_any_vehicle(mock.ped_handle, 100, 16));
+    CHECK(mock.calls.back().hash == vise::natives::TASK::TASK_LEAVE_ANY_VEHICLE);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == 100u);
+    CHECK(mock.calls.back().args[3] == 16u);
+
+    // Invalid ped handle rejected cleanly
+    mock.clear();
+    CHECK(!task.clear_ped_tasks_immediately({}));
+    CHECK(!task.clear_ped_tasks({}));
+    CHECK(!task.warp_ped_into_vehicle({}, mock.veh_handle));
+    CHECK(!task.leave_any_vehicle({}));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -1555,6 +1831,8 @@ int main()
     if (!test_player_wrapper())
         return 1;
     if (!test_vehicle_wrapper())
+        return 1;
+    if (!test_ped_and_task_wrappers())
         return 1;
     if (!test_camera_wrapper())
         return 1;
