@@ -2573,6 +2573,25 @@ type ViseUiApi = {
     ) -> (),
 }
 
+type ViseVersionInfo = {
+    version: string,
+    abi_major: number,
+    abi_minor: number,
+    engine: string,
+}
+
+type VisePlatform = "windows" | "linux" | "unknown"
+
+type ViseRuntimeStats = {
+    uptime_ms: number,
+    ticks: number,
+    scripts_loaded: number,
+    active_listeners: number,
+    storage_keys: number,
+    last_tick_us: number,
+    max_tick_us: number,
+}
+
 type ViseApi = {
     -- Writes a UTF-8 message (max 256 bytes) to the VISE host log sink.
     log: (message: string) -> (),
@@ -2582,6 +2601,12 @@ type ViseApi = {
     wait: (ms: number) -> (),
     -- Computes the case-insensitive ASCII Jenkins One-At-A-Time uint32 hash.
     joaat: (text: string) -> number,
+    -- Returns VISE runtime version, ABI major/minor, and script engine identifier.
+    version: () -> ViseVersionInfo,
+    -- Returns the host platform identifier ("windows", "linux", or "unknown").
+    platform: () -> VisePlatform,
+    -- Returns a live snapshot of runtime tick, script, listener, and storage telemetry.
+    stats: () -> ViseRuntimeStats,
     native: ViseNativeApi,
     input: ViseInputApi,
     events: ViseEventsApi,
