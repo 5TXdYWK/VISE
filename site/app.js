@@ -130,6 +130,10 @@
     wtwQuery: "",
     pfView: "script_flags",
     pfQuery: "",
+    pcView: "natives",
+    pcQuery: "",
+    psView: "spawn",
+    psQuery: "",
   };
 
   const WS_TAB_LABELS = {
@@ -142,6 +146,8 @@
     "inventory-combat": "Inventory & Combat",
     "weather-time-water": "Weather, Clock & Water",
     "ped-flags-anims": "Ped Flags & Anims",
+    "paints-cosmetics": "Paints, Plates & Lights",
+    "ped-spawning": "Ped Spawning & Population",
   };
 
   const els = {
@@ -240,6 +246,8 @@
     badgeWsIc: document.getElementById("badge-ws-ic"),
     badgeWsWtw: document.getElementById("badge-ws-wtw"),
     badgeWsPf: document.getElementById("badge-ws-pf"),
+    badgeWsPc: document.getElementById("badge-ws-pc"),
+    badgeWsPs: document.getElementById("badge-ws-ps"),
 
     wsEaCallouts: document.getElementById("ws-ea-callouts"),
     wsEaSearch: document.getElementById("ws-ea-search"),
@@ -367,6 +375,34 @@
     wsCntPfPnat: document.getElementById("ws-cnt-pf-pnat"),
     wsCntPfAnat: document.getElementById("ws-cnt-pf-anat"),
     wsCntPfEcs: document.getElementById("ws-cnt-pf-ecs"),
+
+    wsPcCallouts: document.getElementById("ws-pc-callouts"),
+    wsPcTraps: document.getElementById("ws-pc-traps"),
+    wsPcSearch: document.getElementById("ws-pc-search"),
+    wsPcPills: document.getElementById("ws-pc-pills"),
+    wsPcSummary: document.getElementById("ws-pc-summary"),
+    wsPcHint: document.getElementById("ws-pc-hint"),
+    wsPcHead: document.getElementById("ws-pc-head"),
+    wsPcList: document.getElementById("ws-pc-list"),
+    wsCntPcNat: document.getElementById("ws-cnt-pc-nat"),
+    wsCntPcLights: document.getElementById("ws-cnt-pc-lights"),
+    wsCntPcCat: document.getElementById("ws-cnt-pc-cat"),
+    wsCntPcEnums: document.getElementById("ws-cnt-pc-enums"),
+    wsCntPcRem: document.getElementById("ws-cnt-pc-rem"),
+
+    wsPsCallouts: document.getElementById("ws-ps-callouts"),
+    wsPsTraps: document.getElementById("ws-ps-traps"),
+    wsPsSearch: document.getElementById("ws-ps-search"),
+    wsPsPills: document.getElementById("ws-ps-pills"),
+    wsPsSummary: document.getElementById("ws-ps-summary"),
+    wsPsHint: document.getElementById("ws-ps-hint"),
+    wsPsHead: document.getElementById("ws-ps-head"),
+    wsPsList: document.getElementById("ws-ps-list"),
+    wsCntPsSpawn: document.getElementById("ws-cnt-ps-spawn"),
+    wsCntPsGrp: document.getElementById("ws-cnt-ps-grp"),
+    wsCntPsPop: document.getElementById("ws-cnt-ps-pop"),
+    wsCntPsMeta: document.getElementById("ws-cnt-ps-meta"),
+    wsCntPsRem: document.getElementById("ws-cnt-ps-rem"),
 
     lightbox: document.getElementById("lightbox"),
     lightboxImg: document.getElementById("lightbox-img"),
@@ -997,7 +1033,7 @@
         discovered: "Newly Discovered (Binary-Proven)",
         abi: "ABI Discrepancies",
         hazard: "Crash Hazards",
-        deep_re: "Wave-3/4/5 Deep-RE Audited",
+        deep_re: "Wave-3..6 Deep-RE Audited",
         noop: "NOOPs",
         alias: "Impl Aliases",
       };
@@ -1139,7 +1175,7 @@
     return (
       '<div class="deep-re-panel' + panelCls + '">' +
         '<div class="abi-panel-head">' +
-          '<span class="abi-panel-title">Wave-3/4/5 Deep Disassembly ABI Audit</span>' +
+          '<span class="abi-panel-title">Wave-3..6 Deep Disassembly ABI Audit</span>' +
           '<div class="abi-cats">' +
             '<span class="status-chip ' + (w.k === "hazard" ? "chip-hazard" : (w.k === "misnamed" ? "chip-contradict" : (w.k === "radians" ? "chip-veh" : "chip-high"))) + '">' + escapeHtml(w.l || "DEEP RE") + "</span>" +
             '<button class="ecs-jump-pill" type="button" data-jump-ws-tab="' + escapeHtml(w.tab) + '">Open in ' + escapeHtml(tabLabel) + " &rarr;</button>" +
