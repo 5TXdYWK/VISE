@@ -18,6 +18,8 @@
 
 #if defined(_MSC_VER)
 #  define VISE_ISO_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) && !defined(__clang__)
+#  define VISE_ISO_NOINLINE __attribute__((noinline, noipa))
 #else
 #  define VISE_ISO_NOINLINE __attribute__((noinline))
 #endif
@@ -95,9 +97,9 @@ bool has_error_log(const CapturedLogs& logs,
 VISE_ISO_NOINLINE void trigger_bad_read_at(std::uintptr_t target)
 {
     const volatile std::uintptr_t addr = target;
-    static volatile int sink = 0;
     const auto* bad_ptr = reinterpret_cast<const volatile int*>(addr);
-    sink = *bad_ptr;
+    const int value = *bad_ptr;
+    (void)value;
 }
 
 void VISE_CALL faulting_ui_callback(void*)

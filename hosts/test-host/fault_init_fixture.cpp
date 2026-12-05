@@ -12,9 +12,9 @@ void VISE_CALL on_tick(void* user, double)
 __declspec(noinline) void trigger_null_pointer_read()
 {
     static volatile const int* volatile g_null_ptr = nullptr;
-    static volatile int g_sink = 0;
     const volatile int* ptr = g_null_ptr;
-    g_sink = *ptr;
+    const int value = *ptr;
+    (void)value;
 }
 #endif
 
