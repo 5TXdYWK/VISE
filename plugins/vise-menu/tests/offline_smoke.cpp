@@ -243,6 +243,19 @@ bool verify_hashes() {
     static_assert(STOP_ANIMPOSTFX_STACKHASH == 0x0A91EC79125A3413ULL);
     static_assert(IS_ANIMPOSTFX_STACKHASH_PLAYING == 0x651F95D81107C58AULL);
     static_assert(CLEAR_TIMECYCLE_MODIFIER == 0x29CB6E04F1C0B50DULL);
+    static_assert(SET_PED_CONFIG_FLAG == 0x40BE3B9CE6EC01B3ULL);
+    static_assert(GET_PED_CONFIG_FLAG == 0x376D4AEC811ACEE7ULL);
+    static_assert(SET_PED_CAN_RAGDOLL == 0xA95AB1D54ED7C88FULL);
+    static_assert(SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT == 0x16F545DA2066C11AULL);
+    static_assert(SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE == 0xE4B883B7859ACA96ULL);
+
+    // Binary-verified GTA VI 1.0.2.1 ePedScriptConfigFlags (NOT GTA V flag IDs).
+    using namespace vise_menu::natives::ped_config_flag;
+    static_assert(DISABLE_EXIT_THROUGH_WINDSCREEN == 6 && DISABLE_EXIT_THROUGH_WINDSCREEN != 32);
+    static_assert(PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT == 51);
+    static_assert(NO_CRITICAL_HITS == 209);
+    static_assert(DROWNS_IN_WATER == 211);
+    static_assert(INFINITE_STAMINA == 540);
 
     return true;
 }

@@ -3151,10 +3151,147 @@ void test_1021_native_abi_fixes() {
         trainer.on_script_tick(0.016);
     }
 
+    // 6d. Binary-verified 1.0.2.1 ePedScriptConfigFlags & Ragdoll ABI:
+    //     - Seatbelt: PCF_DisableExitThroughWindscreen = 6 (true = ON, NEVER GTA V flag 32!) + SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(1)
+    //     - Infinite Stamina: PCF_InfiniteStamina = 540 (true = ON, false on disable/restore)
+    //     - No Critical Hits: PCF_NoCriticalHits = 209 (true = ON, false on disable/restore)
+    //     - Never Drown: PCF_DrownsInWater = 211 (false = never drown, true on disable/restore)
+    //     - No Ragdoll: SET_PED_CAN_RAGDOLL(false) + SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(false)
+    //     - Prevent Auto-Shuffle to Driver: PCF_PreventAutoShuffleToDriversSeat = 51 (true = ON, false on disable/restore)
+    //     - NEVER call removed GTA V natives (SET_PED_RESET_FLAG, GET_PED_RESET_FLAG, SET_PED_SUFFERS_CRITICAL_HITS, SET_PED_TO_RAGDOLL)
+    {
+        constexpr uint64_t kRemovedSetPedResetFlag         = 0xC1E8A365BF3B29F2ULL;
+        constexpr uint64_t kRemovedGetPedResetFlag         = 0xAF9E59B1B1FBF2A0ULL;
+        constexpr uint64_t kRemovedSetPedSuffersCritHits   = 0xEBD76F2359F190ACULL;
+        constexpr uint64_t kRemovedSetPedToRagdoll         = 0xAE99FB955581844AULL;
+
+        auto find_last_pcf_call = [&](int32_t flag_id) -> const RecordedCall* {
+            for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+                if (it->hash == natives::hash::SET_PED_CONFIG_FLAG &&
+                    it->arg_count == 4u &&
+                    static_cast<int32_t>(it->args[2]) == flag_id) {
+                    return &(*it);
+                }
+            }
+            return nullptr;
+        };
+
+        auto check_no_removed_ped_natives = [&]() {
+            CHECK(find_last_call(kRemovedSetPedResetFlag) == nullptr);
+            CHECK(find_last_call(kRemovedGetPedResetFlag) == nullptr);
+            CHECK(find_last_call(kRemovedSetPedSuffersCritHits) == nullptr);
+            CHECK(find_last_call(kRemovedSetPedToRagdoll) == nullptr);
+            CHECK(find_last_pcf_call(32) == nullptr); // GTA V's wrong seatbelt flag 32 must NEVER be used!
+        };
+
+        MenuPage self_page = trainer.build_page("self");
+        const MenuRow* no_crit_row     = find_row(self_page, "No Critical Hits");
+        const MenuRow* no_ragdoll_row  = find_row(self_page, "No Ragdoll");
+        const MenuRow* inf_stam_row    = find_row(self_page, "Infinite Stamina");
+        const MenuRow* never_drown_row = find_row(self_page, "Never Drown");
+        CHECK(no_crit_row != nullptr && no_crit_row->kind == RowKind::Toggle && no_crit_row->on_toggle);
+        CHECK(no_ragdoll_row != nullptr && no_ragdoll_row->kind == RowKind::Toggle && no_ragdoll_row->on_toggle);
+        CHECK(inf_stam_row != nullptr && inf_stam_row->kind == RowKind::Toggle && inf_stam_row->on_toggle);
+        CHECK(never_drown_row != nullptr && never_drown_row->kind == RowKind::Toggle && never_drown_row->on_toggle);
+
+        MenuPage veh_page = trainer.build_page("vehicle");
+        const MenuRow* seatbelt_row     = find_row(veh_page, "Seatbelt (No Fly Thru Windscreen)");
+        const MenuRow* auto_shuffle_row = find_row(veh_page, "Prevent Auto-Shuffle to Driver");
+        CHECK(seatbelt_row != nullptr && seatbelt_row->kind == RowKind::Toggle && seatbelt_row->on_toggle);
+        CHECK(auto_shuffle_row != nullptr && auto_shuffle_row->kind == RowKind::Toggle && auto_shuffle_row->on_toggle);
+
+        // Enable all 6 toggles and verify exact 1.0.2.1 flag IDs and polarities.
+        mock.calls.clear();
+        seatbelt_row->on_toggle(true);
+        auto_shuffle_row->on_toggle(true);
+        inf_stam_row->on_toggle(true);
+        no_crit_row->on_toggle(true);
+        never_drown_row->on_toggle(true);
+        no_ragdoll_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+
+        check_no_removed_ped_natives();
+
+        const auto* c_sb_pcf = find_last_pcf_call(natives::ped_config_flag::DISABLE_EXIT_THROUGH_WINDSCREEN);
+        CHECK(c_sb_pcf != nullptr && c_sb_pcf->arg_count == 4u &&
+              c_sb_pcf->args[0] == mock.ped.lo && c_sb_pcf->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_sb_pcf->args[2]) == 6 && c_sb_pcf->args[3] == 1u);
+        const auto* c_sb_bike = find_last_call(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE);
+        CHECK(c_sb_bike != nullptr && c_sb_bike->arg_count == 3u &&
+              c_sb_bike->args[0] == mock.ped.lo && c_sb_bike->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_sb_bike->args[2]) == 1);
+
+        const auto* c_shuf_pcf = find_last_pcf_call(natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT);
+        CHECK(c_shuf_pcf != nullptr && c_shuf_pcf->arg_count == 4u &&
+              c_shuf_pcf->args[0] == mock.ped.lo && c_shuf_pcf->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_shuf_pcf->args[2]) == 51 && c_shuf_pcf->args[3] == 1u);
+
+        const auto* c_stam_pcf = find_last_pcf_call(natives::ped_config_flag::INFINITE_STAMINA);
+        CHECK(c_stam_pcf != nullptr && c_stam_pcf->arg_count == 4u &&
+              c_stam_pcf->args[0] == mock.ped.lo && c_stam_pcf->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_stam_pcf->args[2]) == 540 && c_stam_pcf->args[3] == 1u);
+
+        const auto* c_crit_pcf = find_last_pcf_call(natives::ped_config_flag::NO_CRITICAL_HITS);
+        CHECK(c_crit_pcf != nullptr && c_crit_pcf->arg_count == 4u &&
+              c_crit_pcf->args[0] == mock.ped.lo && c_crit_pcf->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_crit_pcf->args[2]) == 209 && c_crit_pcf->args[3] == 1u);
+
+        const auto* c_drown_pcf = find_last_pcf_call(natives::ped_config_flag::DROWNS_IN_WATER);
+        CHECK(c_drown_pcf != nullptr && c_drown_pcf->arg_count == 4u &&
+              c_drown_pcf->args[0] == mock.ped.lo && c_drown_pcf->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_drown_pcf->args[2]) == 211 && c_drown_pcf->args[3] == 0u);
+
+        const auto* c_rag = find_last_call(natives::hash::SET_PED_CAN_RAGDOLL);
+        CHECK(c_rag != nullptr && c_rag->arg_count == 3u &&
+              c_rag->args[0] == mock.ped.lo && c_rag->args[1] == mock.ped.hi && c_rag->args[2] == 0u);
+        const auto* c_rag_imp = find_last_call(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT);
+        CHECK(c_rag_imp != nullptr && c_rag_imp->arg_count == 3u &&
+              c_rag_imp->args[0] == mock.ped.lo && c_rag_imp->args[1] == mock.ped.hi && c_rag_imp->args[2] == 0u);
+
+        // Disable all 6 toggles and verify exact restoration values on tick.
+        mock.calls.clear();
+        seatbelt_row->on_toggle(false);
+        auto_shuffle_row->on_toggle(false);
+        inf_stam_row->on_toggle(false);
+        no_crit_row->on_toggle(false);
+        never_drown_row->on_toggle(false);
+        no_ragdoll_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+
+        check_no_removed_ped_natives();
+
+        const auto* c_sb_off = find_last_pcf_call(6);
+        CHECK(c_sb_off != nullptr && c_sb_off->args[3] == 0u);
+        const auto* c_sb_bike_off = find_last_call(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE);
+        CHECK(c_sb_bike_off != nullptr && static_cast<int32_t>(c_sb_bike_off->args[2]) == 0);
+        const auto* c_shuf_off = find_last_pcf_call(51);
+        CHECK(c_shuf_off != nullptr && c_shuf_off->args[3] == 0u);
+        const auto* c_stam_off = find_last_pcf_call(540);
+        CHECK(c_stam_off != nullptr && c_stam_off->args[3] == 0u);
+        const auto* c_crit_off = find_last_pcf_call(209);
+        CHECK(c_crit_off != nullptr && c_crit_off->args[3] == 0u);
+        const auto* c_drown_off = find_last_pcf_call(211);
+        CHECK(c_drown_off != nullptr && c_drown_off->args[3] == 1u);
+        const auto* c_rag_off = find_last_call(natives::hash::SET_PED_CAN_RAGDOLL);
+        CHECK(c_rag_off != nullptr && c_rag_off->args[2] == 1u);
+        const auto* c_rag_imp_off = find_last_call(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT);
+        CHECK(c_rag_imp_off != nullptr && c_rag_imp_off->args[2] == 1u);
+
+        // Re-enable all 6 so section 7 verifies shutdown_restore() cleanly restores every flag!
+        seatbelt_row->on_toggle(true);
+        auto_shuffle_row->on_toggle(true);
+        inf_stam_row->on_toggle(true);
+        no_crit_row->on_toggle(true);
+        never_drown_row->on_toggle(true);
+        no_ragdoll_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+    }
+
     // 7. shutdown_restore restores max wanted level to 6, stops any active load scene via
     //    STREAMING::LOAD_SCENE_STOP (0x63C1863CA574FEE6), restores minimap override, clears
     //    combat cheats / damage modifiers / longarm carry limit, restores weather / wetness /
-    //    Beaufort (-1) / global water height (0.0f) / calmed wave scaler (1.0f), and clears flags.
+    //    Beaufort (-1) / global water height (0.0f) / calmed wave scaler (1.0f), and clears
+    //    all 1.0.2.1 ePedScriptConfigFlags & ragdoll flags.
     {
         // Start an in-flight teleport so shutdown_restore must stop the active load scene cleanly.
         mock.load_scene_loaded = false;
@@ -3170,9 +3307,54 @@ void test_1021_native_abi_fixes() {
         constexpr uint64_t kMisnamedNewLoadSceneStop = 0x0027EED4D15D9B32ULL;
         constexpr uint64_t kForbiddenIncomingTotalDamageMod = 0xF14EF1058EFF53D6ULL;
         constexpr uint64_t kOrphanedSetRainHash = 0xD97CF029E6C203FAULL;
+        constexpr uint64_t kRemovedSetPedResetFlag = 0xC1E8A365BF3B29F2ULL;
+        constexpr uint64_t kRemovedGetPedResetFlag = 0xAF9E59B1B1FBF2A0ULL;
+        constexpr uint64_t kRemovedSetPedSuffersCritHits = 0xEBD76F2359F190ACULL;
+        constexpr uint64_t kRemovedSetPedToRagdoll = 0xAE99FB955581844AULL;
         CHECK(find_last_call(kMisnamedNewLoadSceneStop) == nullptr);
         CHECK(find_last_call(kForbiddenIncomingTotalDamageMod) == nullptr);
         CHECK(find_last_call(kOrphanedSetRainHash) == nullptr);
+        CHECK(find_last_call(kRemovedSetPedResetFlag) == nullptr);
+        CHECK(find_last_call(kRemovedGetPedResetFlag) == nullptr);
+        CHECK(find_last_call(kRemovedSetPedSuffersCritHits) == nullptr);
+        CHECK(find_last_call(kRemovedSetPedToRagdoll) == nullptr);
+
+        auto find_last_pcf_restore = [&](int32_t flag_id) -> const RecordedCall* {
+            for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+                if (it->hash == natives::hash::SET_PED_CONFIG_FLAG &&
+                    it->arg_count == 4u &&
+                    static_cast<int32_t>(it->args[2]) == flag_id) {
+                    return &(*it);
+                }
+            }
+            return nullptr;
+        };
+        CHECK(find_last_pcf_restore(32) == nullptr);
+        const auto* c_pcf_sb_rst = find_last_pcf_restore(6);
+        CHECK(c_pcf_sb_rst != nullptr && c_pcf_sb_rst->args[0] == mock.ped.lo &&
+              c_pcf_sb_rst->args[1] == mock.ped.hi && c_pcf_sb_rst->args[3] == 0u);
+        const auto* c_bike_rst = find_last_call(natives::hash::SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE);
+        CHECK(c_bike_rst != nullptr && c_bike_rst->arg_count == 3u &&
+              c_bike_rst->args[0] == mock.ped.lo && c_bike_rst->args[1] == mock.ped.hi &&
+              static_cast<int32_t>(c_bike_rst->args[2]) == 0);
+        const auto* c_pcf_shuf_rst = find_last_pcf_restore(51);
+        CHECK(c_pcf_shuf_rst != nullptr && c_pcf_shuf_rst->args[0] == mock.ped.lo &&
+              c_pcf_shuf_rst->args[1] == mock.ped.hi && c_pcf_shuf_rst->args[3] == 0u);
+        const auto* c_pcf_crit_rst = find_last_pcf_restore(209);
+        CHECK(c_pcf_crit_rst != nullptr && c_pcf_crit_rst->args[0] == mock.ped.lo &&
+              c_pcf_crit_rst->args[1] == mock.ped.hi && c_pcf_crit_rst->args[3] == 0u);
+        const auto* c_pcf_drown_rst = find_last_pcf_restore(211);
+        CHECK(c_pcf_drown_rst != nullptr && c_pcf_drown_rst->args[0] == mock.ped.lo &&
+              c_pcf_drown_rst->args[1] == mock.ped.hi && c_pcf_drown_rst->args[3] == 1u);
+        const auto* c_pcf_stam_rst = find_last_pcf_restore(540);
+        CHECK(c_pcf_stam_rst != nullptr && c_pcf_stam_rst->args[0] == mock.ped.lo &&
+              c_pcf_stam_rst->args[1] == mock.ped.hi && c_pcf_stam_rst->args[3] == 0u);
+        const auto* c_rag_rst = find_last_call(natives::hash::SET_PED_CAN_RAGDOLL);
+        CHECK(c_rag_rst != nullptr && c_rag_rst->arg_count == 3u &&
+              c_rag_rst->args[0] == mock.ped.lo && c_rag_rst->args[1] == mock.ped.hi && c_rag_rst->args[2] == 1u);
+        const auto* c_rag_imp_rst = find_last_call(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT);
+        CHECK(c_rag_imp_rst != nullptr && c_rag_imp_rst->arg_count == 3u &&
+              c_rag_imp_rst->args[0] == mock.ped.lo && c_rag_imp_rst->args[1] == mock.ped.hi && c_rag_imp_rst->args[2] == 1u);
 
         auto unpack_f32_restore = [](uint64_t cell) noexcept -> float {
             float v = 0.0f;
