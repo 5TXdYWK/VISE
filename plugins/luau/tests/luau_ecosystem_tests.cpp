@@ -37,6 +37,7 @@ struct Logs {
     unsigned tick_failures = 0;
     unsigned ui_failures = 0;
     unsigned event_failures = 0;
+    unsigned timer_failures = 0;
 
     std::string_view last_info() const noexcept
     {
@@ -59,6 +60,8 @@ struct Logs {
                 ++self.ui_failures;
             else if (text.starts_with("Luau event handler failed"))
                 ++self.event_failures;
+            else if (text.starts_with("Luau timer failed"))
+                ++self.timer_failures;
         }
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fputc('\n', stdout);
@@ -1632,6 +1635,296 @@ bool runtime_diagnostics_and_telemetry()
     return true;
 }
 
+bool timers_and_hashes()
+{
+    // Part 1: Built-in GTA VI 1.0.2.1 hashers (joaat, joaat_lit, mm3_64) + lossless u64 native pass-through.
+    {
+        uint64_t received_model_hash = 0;
+        auto mock_request_model = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            *static_cast<uint64_t*>(u) = ctx.arg_u64(0u);
+            return VISE_OK;
+        };
+
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x963D27A58DF860ACULL, mock_request_model,
+                                  &received_model_hash, "STREAMING::REQUEST_MODEL") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            -- Read-only protection on hashers and timer table.
+            assert(not pcall(function() vise.joaat = nil end))
+            assert(not pcall(function() vise.joaat_lit = nil end))
+            assert(not pcall(function() vise.mm3_64 = nil end))
+            assert(not pcall(function() vise.timer = nil end))
+            assert(not pcall(function() vise.timer.after = nil end))
+            assert(not pcall(function() vise.timer.every = nil end))
+            assert(not pcall(function() vise.timer.cancel = nil end))
+            assert(not pcall(function() vise.timer.clear = nil end))
+
+            -- Exact GTA VI 1.0.2.1 JOAAT32 vectors (case-insensitive).
+            assert(vise.joaat("player_jason") == 0x072B3FF4)
+            assert(vise.joaat("PLAYER_JASON") == 0x072B3FF4)
+            assert(vise.joaat("player_lucia") == 0xD058819F)
+            assert(vise.joaat("OFF") == 0x077E9145)
+            assert(vise.joaat("off") == 0x077E9145)
+            assert(vise.joaat("Prop_Am_CS_Construction_Lift_01a_Anim") == 0x72976AD4)
+
+            -- Case-sensitive literal JOAAT32 vectors (parEnumData keys).
+            assert(vise.joaat_lit("OFF") == 0x7578647F)
+            assert(vise.joaat_lit("off") == 0x077E9145)
+            assert(vise.joaat_lit("OFF") ~= vise.joaat("OFF"))
+            assert(vise.joaat_lit("Prop_Am_CS_Construction_Lift_01a_Anim") == 0x2DBB7F79)
+
+            -- Exact GTA VI 1.0.2.1 MurmurHash3-x64-128 low 64-bit vectors (seed = 0).
+            assert(vise.mm3_64("adder") == "0xB2106F480E0DA5D6")
+            assert(vise.mm3_64("ADDER") == "0xB2106F480E0DA5D6")
+            assert(vise.mm3_64("bati") == "0x8508310C28DED61C")
+            assert(vise.mm3_64("Prop_Am_CS_Construction_Lift_01a_Anim") == "0x2C99CD370F6D3C78")
+            assert(vise.mm3_64("prop_am_cs_construction_lift_01a_anim") == "0x2C99CD370F6D3C78")
+            assert(vise.mm3_64("a\\b") == vise.mm3_64("a/b"))
+            assert(vise.mm3_64("") == "0x0000000000000000")
+
+            -- Argument type validation.
+            assert(not pcall(vise.joaat, nil))
+            assert(not pcall(vise.joaat_lit, {}))
+            assert(not pcall(vise.mm3_64, true))
+
+            -- Verify timer callbacks can invoke natives with exact 64-bit mm3_64 hex string!
+            vise.timer.after(10, function()
+                local h = vise.mm3_64("Prop_Am_CS_Construction_Lift_01a_Anim")
+                vise.native.call("STREAMING::REQUEST_MODEL", "u64->", h)
+                vise.log("hash_native_ok:" .. h)
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.015) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.timer_failures == 0);
+        CHECK(received_model_hash == 0x2C99CD370F6D3C78ULL);
+        CHECK(host.logs.last_info() == "hash_native_ok:0x2C99CD370F6D3C78");
+        host.plugin.stop();
+        host.core.set_native_registry(nullptr);
+    }
+
+    // Part 2: Timer semantics: after (one-shot), every (recurring + min 1ms clamp), cancel, clear,
+    //         invalid args, and error containment without breaking sibling timers.
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            -- Argument validation.
+            assert(not pcall(vise.timer.after, -1, function() end))
+            assert(not pcall(vise.timer.after, 0 / 0, function() end))
+            assert(not pcall(vise.timer.after, 10, "not_fn"))
+            assert(not pcall(vise.timer.every, -5, function() end))
+            assert(not pcall(vise.timer.every, math.huge, function() end))
+            assert(not pcall(vise.timer.every, 10, nil))
+            assert(vise.timer.cancel(0) == false)
+            assert(vise.timer.cancel(-1) == false)
+            assert(vise.timer.cancel(99999) == false)
+            assert(vise.timer.cancel(1.5) == false)
+
+            local once_hits = 0
+            local once_id = vise.timer.after(50, function()
+                once_hits += 1
+                vise.log("once:" .. tostring(once_hits))
+            end)
+            assert(type(once_id) == "number" and once_id >= 1 and math.floor(once_id) == once_id)
+
+            local every_hits = 0
+            local every_id = 0
+            every_id = vise.timer.every(30, function()
+                every_hits += 1
+                vise.log("every:" .. tostring(every_hits))
+                if every_hits == 3 then
+                    assert(vise.timer.cancel(every_id) == true)
+                    assert(vise.timer.cancel(every_id) == false)
+                end
+            end)
+            assert(every_id > once_id)
+
+            -- Min 1ms clamp check: every(0, ...) must clamp to 1ms.
+            local clamped_hits = 0
+            local clamped_id = 0
+            clamped_id = vise.timer.every(0, function()
+                clamped_hits += 1
+                if clamped_hits == 2 then
+                    assert(vise.timer.cancel(clamped_id) == true)
+                end
+            end)
+
+            -- Faulting timer callback must NOT break sibling timers!
+            local sibling_ran = false
+            vise.timer.after(20, function()
+                error("intentional timer boom")
+            end)
+            vise.timer.after(20, function()
+                sibling_ran = true
+                vise.log("sibling_survived")
+            end)
+
+            -- Faulting recurring timer is auto-cleaned after faulting once.
+            vise.timer.every(20, function()
+                error("recurring boom")
+            end)
+
+            local tick_n = 0
+            vise.on_tick(function()
+                tick_n += 1
+                if tick_n == 1 then
+                    -- dt=0.0005s (0.5ms): clamped 1ms timer must NOT have fired yet!
+                    assert(clamped_hits == 0)
+                    assert(once_hits == 0)
+                    assert(every_hits == 0)
+                    assert(vise.stats().active_timers == 6)
+                elseif tick_n == 2 then
+                    -- total 1.0ms: clamped 1ms timer fired once!
+                    assert(clamped_hits == 1)
+                elseif tick_n == 3 then
+                    -- total 21ms: faulting timers ran & errored, sibling survived, clamped hit 2 & cancelled.
+                    assert(sibling_ran == true)
+                    assert(clamped_hits == 2)
+                    assert(once_hits == 0)
+                    assert(every_hits == 0)
+                    assert(vise.stats().active_timers == 2) -- only once_id & every_id remain
+                elseif tick_n == 7 then
+                    -- After total >= 120ms: once fired once, every fired 3 times and self-cancelled.
+                    assert(once_hits == 1)
+                    assert(every_hits == 3)
+                    assert(vise.stats().active_timers == 0)
+
+                    -- Verify clear() cancels all remaining script-owned timers and returns exact count.
+                    local c1 = vise.timer.after(1000, function() vise.log("NEVER_C1") end)
+                    local c2 = vise.timer.every(500, function() vise.log("NEVER_C2") end)
+                    assert(c1 > 0 and c2 > c1)
+                    assert(vise.stats().active_timers == 2)
+                    assert(vise.timer.clear() == 2)
+                    assert(vise.timer.clear() == 0)
+                    assert(vise.stats().active_timers == 0)
+                    vise.log("timers_core_ok")
+                end
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.0005) == VISE_OK); // tick 1: 0.5ms
+        CHECK(host.core.dispatch(0.0005) == VISE_OK); // tick 2: 1.0ms
+        CHECK(host.core.dispatch(0.020) == VISE_OK);  // tick 3: 21ms (20ms timers fire)
+        CHECK(host.core.dispatch(0.030) == VISE_OK);  // tick 4: 51ms (once@50 + every#1@30)
+        CHECK(host.core.dispatch(0.030) == VISE_OK);  // tick 5: 81ms (every#2@60)
+        CHECK(host.core.dispatch(0.030) == VISE_OK);  // tick 6: 111ms (every#3@90 -> self-cancel)
+        CHECK(host.core.dispatch(0.050) == VISE_OK);  // tick 7: verify counts & clear()
+        CHECK(host.core.dispatch(1.500) == VISE_OK);  // tick 8: cleared timers never fire
+
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.timer_failures == 2u); // one-shot boom + recurring boom (auto-cleaned!)
+        CHECK(host.logs.last_info() == "timers_core_ok");
+        for (const auto& line : host.logs.infos) {
+            CHECK(line != "NEVER_C1" && line != "NEVER_C2");
+        }
+        host.plugin.stop();
+    }
+
+    // Part 3: Multi-script isolation + reload / rejected-reload / unload auto-cleanup (`active_timers == 0`).
+    {
+        TempDir dir("timers-watch");
+        CHECK(!dir.path.empty());
+
+        CHECK(dir.write("worker.luau", R"(
+            vise.timer.every(100, function()
+                vise.log("worker_v1")
+            end)
+            vise.timer.after(5000, function()
+                vise.log("worker_v1_late")
+            end)
+        )"));
+
+        CHECK(dir.write("peer.luau", R"(
+            vise.timer.every(100, function()
+                vise.log("peer_alive")
+            end)
+        )"));
+
+        CHECK(dir.write("z_observer.luau", R"(
+            vise.on_tick(function()
+                vise.log("active_timers:" .. tostring(math.floor(vise.stats().active_timers)))
+            end)
+        )"));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+
+        // Two polls at 0.25s load all 3 scripts (worker has 2 timers, peer has 1 => 3 total).
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0 &&
+              host.logs.timer_failures == 0);
+        CHECK(host.logs.last_info() == "active_timers:3");
+
+        // Hot-reload worker.luau with only 1 timer -> old 2 timers MUST be cleaned up, total = 2!
+        CHECK(dir.write("worker.luau", R"(
+            -- Clear inside worker must only clear worker's own timers, never peer's!
+            local tmp = vise.timer.after(1000, function() end)
+            assert(tmp >= 1)
+            assert(vise.timer.clear() == 1)
+
+            vise.timer.every(100, function()
+                vise.log("worker_v2")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.timer_failures == 0);
+        CHECK(host.logs.last_info() == "active_timers:2");
+
+        // Next tick: worker_v2 and peer_alive fire; worker_v1 MUST NOT fire again!
+        const std::size_t before_v2_tick = host.logs.infos.size();
+        CHECK(host.core.dispatch(0.15) == VISE_OK);
+        bool saw_v2 = false;
+        bool saw_peer = false;
+        for (std::size_t i = before_v2_tick; i < host.logs.infos.size(); ++i) {
+            CHECK(host.logs.infos[i] != "worker_v1");
+            if (host.logs.infos[i] == "worker_v2")
+                saw_v2 = true;
+            if (host.logs.infos[i] == "peer_alive")
+                saw_peer = true;
+        }
+        CHECK(saw_v2 && saw_peer);
+
+        // Rejected reload of worker.luau: schedules a timer then faults -> MUST NOT leak timer!
+        CHECK(dir.write("worker.luau", R"(
+            vise.timer.every(10, function()
+                vise.log("LEAKED_TIMER")
+            end)
+            error("broken candidate reload")
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 1u);
+        CHECK(host.logs.last_info() == "active_timers:2");
+        for (const auto& line : host.logs.infos) {
+            CHECK(line != "LEAKED_TIMER");
+        }
+
+        // Delete both worker.luau and peer.luau -> all timers auto-cleaned (`active_timers == 0`)!
+        CHECK(std::filesystem::remove(dir.path / "worker.luau"));
+        CHECK(std::filesystem::remove(dir.path / "peer.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "active_timers:0");
+
+        const std::size_t after_unload = host.logs.infos.size();
+        CHECK(host.core.dispatch(0.50) == VISE_OK);
+        CHECK(host.logs.infos.size() == after_unload + 1u);
+        CHECK(host.logs.last_info() == "active_timers:0");
+        host.plugin.stop();
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1649,6 +1942,9 @@ int main(int argc, char** argv)
         return runtime_diagnostics_and_telemetry() ? 0 : 1;
     if (scenario == "showcases")
         return showcases_smoke() ? 0 : 1;
-    std::fputs("Expected unit, events, storage, input, diagnostics, or showcases\n", stderr);
+    if (scenario == "timers_hashes")
+        return timers_and_hashes() ? 0 : 1;
+    std::fputs("Expected unit, events, storage, input, diagnostics, showcases, or timers_hashes\n",
+               stderr);
     return 2;
 }

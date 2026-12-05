@@ -53,6 +53,9 @@ constexpr std::size_t max_event_name_bytes = 128;
 constexpr std::size_t max_event_subs_per_script = 64;
 constexpr std::size_t max_event_emit_depth = 8;
 constexpr std::size_t max_init_queued_events = 32;
+constexpr std::size_t max_timers_per_script = 64;
+constexpr double max_timer_delay_ms = 86400000.0;
+constexpr double min_timer_interval_ms = 1.0;
 constexpr std::string_view runtime_version = "0.2.0";
 constexpr std::string_view runtime_engine = "luau";
 
@@ -124,6 +127,136 @@ uint32_t compute_joaat(std::string_view text) noexcept
     hash ^= (hash >> 11u);
     hash += (hash << 15u);
     return hash;
+}
+
+// Case-sensitive raw-byte Jenkins One-At-A-Time hash (parEnumData / literal keys).
+uint32_t compute_joaat_lit(std::string_view text) noexcept
+{
+    uint32_t hash = 0;
+    for (char ch : text) {
+        const auto byte = static_cast<unsigned char>(ch);
+        hash += static_cast<uint32_t>(byte);
+        hash += (hash << 10u);
+        hash ^= (hash >> 6u);
+    }
+    hash += (hash << 3u);
+    hash ^= (hash >> 11u);
+    hash += (hash << 15u);
+    return hash;
+}
+
+constexpr uint8_t mm3_model_lower(char ch) noexcept
+{
+    if (ch == '\\')
+        return static_cast<uint8_t>('/');
+    const auto byte = static_cast<uint8_t>(static_cast<unsigned char>(ch));
+    if (byte >= static_cast<uint8_t>('A') && byte <= static_cast<uint8_t>('Z'))
+        return static_cast<uint8_t>(byte - static_cast<uint8_t>('A') + static_cast<uint8_t>('a'));
+    return byte;
+}
+
+constexpr uint64_t mm3_rotl64(uint64_t x, unsigned r) noexcept
+{
+    return (x << r) | (x >> (64u - r));
+}
+
+constexpr uint64_t mm3_fmix64(uint64_t k) noexcept
+{
+    k ^= k >> 33u;
+    k *= 0xff51afd7ed558ccdULL;
+    k ^= k >> 33u;
+    k *= 0xc4ceb9fe1a85ec53ULL;
+    k ^= k >> 33u;
+    return k;
+}
+
+// Case-insensitive MurmurHash3_x64_128 low 64-bit hash (seed = 0, A-Z -> a-z, '\\' -> '/'),
+// matching GTA VI 1.0.2.1 CModelInfo / sdk/include/vise_game.hpp model_hash64().
+uint64_t compute_mm3_64(std::string_view text) noexcept
+{
+    constexpr uint64_t c1 = 0x87c37b91114253d5ULL;
+    constexpr uint64_t c2 = 0x4cf5ad432745937fULL;
+
+    const std::size_t len = text.size();
+    const std::size_t nblocks = len / 16u;
+    uint64_t h1 = 0u;
+    uint64_t h2 = 0u;
+
+    for (std::size_t i = 0u; i < nblocks; ++i) {
+        uint64_t k1 = 0u;
+        uint64_t k2 = 0u;
+        const std::size_t base = i * 16u;
+        for (std::size_t b = 0u; b < 8u; ++b) {
+            k1 |= static_cast<uint64_t>(mm3_model_lower(text[base + b])) << (b * 8u);
+            k2 |= static_cast<uint64_t>(mm3_model_lower(text[base + 8u + b])) << (b * 8u);
+        }
+
+        k1 *= c1;
+        k1 = mm3_rotl64(k1, 31u);
+        k1 *= c2;
+        h1 ^= k1;
+
+        h1 = mm3_rotl64(h1, 27u);
+        h1 += h2;
+        h1 = h1 * 5u + 0x52dce729ULL;
+
+        k2 *= c2;
+        k2 = mm3_rotl64(k2, 33u);
+        k2 *= c1;
+        h2 ^= k2;
+
+        h2 = mm3_rotl64(h2, 31u);
+        h2 += h1;
+        h2 = h2 * 5u + 0x38495ab5ULL;
+    }
+
+    const std::size_t tail = nblocks * 16u;
+    uint64_t k1 = 0u;
+    uint64_t k2 = 0u;
+
+    switch (len & 15u) {
+    case 15u: k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 14u])) << 48u; [[fallthrough]];
+    case 14u: k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 13u])) << 40u; [[fallthrough]];
+    case 13u: k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 12u])) << 32u; [[fallthrough]];
+    case 12u: k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 11u])) << 24u; [[fallthrough]];
+    case 11u: k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 10u])) << 16u; [[fallthrough]];
+    case 10u: k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 9u])) << 8u; [[fallthrough]];
+    case 9u:
+        k2 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 8u]));
+        k2 *= c2;
+        k2 = mm3_rotl64(k2, 33u);
+        k2 *= c1;
+        h2 ^= k2;
+        [[fallthrough]];
+    case 8u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 7u])) << 56u; [[fallthrough]];
+    case 7u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 6u])) << 48u; [[fallthrough]];
+    case 6u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 5u])) << 40u; [[fallthrough]];
+    case 5u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 4u])) << 32u; [[fallthrough]];
+    case 4u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 3u])) << 24u; [[fallthrough]];
+    case 3u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 2u])) << 16u; [[fallthrough]];
+    case 2u: k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 1u])) << 8u; [[fallthrough]];
+    case 1u:
+        k1 ^= static_cast<uint64_t>(mm3_model_lower(text[tail + 0u]));
+        k1 *= c1;
+        k1 = mm3_rotl64(k1, 31u);
+        k1 *= c2;
+        h1 ^= k1;
+        break;
+    default:
+        break;
+    }
+
+    h1 ^= static_cast<uint64_t>(len);
+    h2 ^= static_cast<uint64_t>(len);
+
+    h1 += h2;
+    h2 += h1;
+
+    h1 = mm3_fmix64(h1);
+    h2 = mm3_fmix64(h2);
+
+    h1 += h2;
+    return h1;
 }
 
 int hex_digit(char ch) noexcept
@@ -825,6 +958,15 @@ public:
     void publish_init_logs() const noexcept;
     bool is_loading() const noexcept { return loading_; }
     std::size_t storage_key_count() const noexcept { return storage_ ? storage_->size() : 0u; }
+    std::size_t active_timer_count() const noexcept
+    {
+        std::size_t count = 0;
+        for (const auto& timer : timers_) {
+            if (!timer.cancelled && timer.fn_ref != LUA_NOREF)
+                ++count;
+        }
+        return count;
+    }
     const std::filesystem::path* storage_path() const noexcept
     {
         return storage_ ? &storage_->file_path() : nullptr;
@@ -853,6 +995,15 @@ private:
         const vise::luau::DataValue* payload = nullptr;
     };
 
+    struct Timer {
+        uint64_t id = 0;
+        int fn_ref = LUA_NOREF;
+        double remaining_ms = 0.0;
+        double interval_ms = 0.0;
+        bool repeating = false;
+        bool cancelled = false;
+    };
+
     static Script& script(lua_State* vm)
     {
         return *static_cast<Script*>(lua_callbacks(vm)->userdata);
@@ -866,6 +1017,8 @@ private:
     static int register_tick(lua_State*);
     static int wait(lua_State*);
     static int joaat(lua_State*);
+    static int joaat_lit(lua_State*);
+    static int mm3_64(lua_State*);
     static int version(lua_State*);
     static int platform(lua_State*);
     static int stats(lua_State*);
@@ -880,6 +1033,10 @@ private:
     static int events_on(lua_State*);
     static int events_off(lua_State*);
     static int events_emit(lua_State*);
+    static int timer_after(lua_State*);
+    static int timer_every(lua_State*);
+    static int timer_cancel(lua_State*);
+    static int timer_clear(lua_State*);
     static int storage_get(lua_State*);
     static int storage_set(lua_State*);
     static int storage_remove(lua_State*);
@@ -905,6 +1062,10 @@ private:
     static int call_event_trampoline(lua_State*);
     const vise_luau_ui_bridge_v1& require_ui_bridge(lua_State* vm, const char* fn_name) const;
     void step(Handler& handler, double dt);
+    void tick_timers(double elapsed_ms);
+    bool invoke_timer_callback(int fn_ref);
+    int schedule_timer(lua_State* vm, double delay_ms, double interval_ms, bool repeating);
+    void compact_timers() noexcept;
     void run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& bridge);
     void release_thread(Handler& handler);
     void report(lua_State* vm, std::string_view phase);
@@ -936,6 +1097,9 @@ private:
     std::array<uint8_t, 256> input_prev_{};
     std::array<uint8_t, 256> input_curr_{};
     std::vector<QueuedEvent> init_events_;
+    std::vector<Timer> timers_;
+    uint64_t next_timer_id_ = 0;
+    bool iterating_timers_ = false;
     std::array<LogLine, log_limit> init_logs_{};
     std::size_t init_log_count_ = 0;
     std::size_t tick_log_count_ = 0;
@@ -1083,7 +1247,7 @@ int Script::install_api(lua_State* vm)
     open_library(vm, LUA_TABLIBNAME, luaopen_table);
     open_library(vm, LUA_BITLIBNAME, luaopen_bit32);
 
-    lua_createtable(vm, 0, 12);
+    lua_createtable(vm, 0, 15);
     lua_pushcfunction(vm, log, "vise.log");
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
@@ -1094,6 +1258,10 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "wait");
     lua_pushcfunction(vm, joaat, "vise.joaat");
     lua_setfield(vm, -2, "joaat");
+    lua_pushcfunction(vm, joaat_lit, "vise.joaat_lit");
+    lua_setfield(vm, -2, "joaat_lit");
+    lua_pushcfunction(vm, mm3_64, "vise.mm3_64");
+    lua_setfield(vm, -2, "mm3_64");
     lua_pushcfunction(vm, version, "vise.version");
     lua_setfield(vm, -2, "version");
     lua_pushcfunction(vm, platform, "vise.platform");
@@ -1134,6 +1302,18 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "emit");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "events");
+
+    lua_createtable(vm, 0, 4);
+    lua_pushcfunction(vm, timer_after, "vise.timer.after");
+    lua_setfield(vm, -2, "after");
+    lua_pushcfunction(vm, timer_every, "vise.timer.every");
+    lua_setfield(vm, -2, "every");
+    lua_pushcfunction(vm, timer_cancel, "vise.timer.cancel");
+    lua_setfield(vm, -2, "cancel");
+    lua_pushcfunction(vm, timer_clear, "vise.timer.clear");
+    lua_setfield(vm, -2, "clear");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "timer");
 
     lua_createtable(vm, 0, 5);
     lua_pushcfunction(vm, storage_get, "vise.storage.get");
@@ -1249,6 +1429,26 @@ int Script::joaat(lua_State* vm)
     const char* text = luaL_checklstring(vm, 1, &length);
     const uint32_t hash = compute_joaat(std::string_view(text, length));
     lua_pushnumber(vm, static_cast<double>(hash));
+    return 1;
+}
+
+int Script::joaat_lit(lua_State* vm)
+{
+    std::size_t length = 0;
+    const char* text = luaL_checklstring(vm, 1, &length);
+    const uint32_t hash = compute_joaat_lit(std::string_view(text, length));
+    lua_pushnumber(vm, static_cast<double>(hash));
+    return 1;
+}
+
+int Script::mm3_64(lua_State* vm)
+{
+    std::size_t length = 0;
+    const char* text = luaL_checklstring(vm, 1, &length);
+    const uint64_t hash = compute_mm3_64(std::string_view(text, length));
+    std::array<char, 18> hex{};
+    format_hex_u64(hash, hex);
+    lua_pushlstring(vm, hex.data(), hex.size());
     return 1;
 }
 
@@ -1683,6 +1883,94 @@ int Script::events_emit(lua_State* vm)
     const std::size_t delivered =
         self.event_bus_->emit(&self, name, payload, allow_natives, false, false);
     lua_pushnumber(vm, static_cast<double>(delivered));
+    return 1;
+}
+
+int Script::schedule_timer(lua_State* vm, double delay_ms, double interval_ms, bool repeating)
+{
+    if (active_timer_count() >= max_timers_per_script)
+        luaL_errorL(vm, "Luau timer limit exceeded");
+
+    const int fn_ref = lua_ref(vm, 2);
+    const uint64_t id = ++next_timer_id_;
+    timers_.push_back({id, fn_ref, delay_ms, interval_ms, repeating, false});
+    lua_pushnumber(vm, static_cast<double>(id));
+    return 1;
+}
+
+void Script::compact_timers() noexcept
+{
+    std::erase_if(timers_, [](const Timer& timer) {
+        return timer.cancelled || timer.fn_ref == LUA_NOREF;
+    });
+}
+
+int Script::timer_after(lua_State* vm)
+{
+    auto& self = script(vm);
+    const double delay_ms = luaL_checknumber(vm, 1);
+    if (!std::isfinite(delay_ms) || delay_ms < 0.0 || delay_ms > max_timer_delay_ms)
+        luaL_argerror(vm, 1, "delay_ms must be a finite number between 0 and 86400000");
+    luaL_checktype(vm, 2, LUA_TFUNCTION);
+    return self.schedule_timer(vm, delay_ms, 0.0, false);
+}
+
+int Script::timer_every(lua_State* vm)
+{
+    auto& self = script(vm);
+    double interval_ms = luaL_checknumber(vm, 1);
+    if (!std::isfinite(interval_ms) || interval_ms < 0.0 || interval_ms > max_timer_delay_ms)
+        luaL_argerror(vm, 1, "interval_ms must be a finite number between 0 and 86400000");
+    luaL_checktype(vm, 2, LUA_TFUNCTION);
+    if (interval_ms < min_timer_interval_ms)
+        interval_ms = min_timer_interval_ms;
+    return self.schedule_timer(vm, interval_ms, interval_ms, true);
+}
+
+int Script::timer_cancel(lua_State* vm)
+{
+    auto& self = script(vm);
+    const double raw = luaL_checknumber(vm, 1);
+    if (!std::isfinite(raw) || raw < 1.0 || std::trunc(raw) != raw ||
+        raw > 9007199254740992.0) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    const auto target_id = static_cast<uint64_t>(raw);
+    for (auto& timer : self.timers_) {
+        if (timer.id == target_id && !timer.cancelled && timer.fn_ref != LUA_NOREF) {
+            const int ref = timer.fn_ref;
+            timer.fn_ref = LUA_NOREF;
+            timer.cancelled = true;
+            if (self.vm_)
+                lua_unref(self.vm_.get(), ref);
+            if (!self.iterating_timers_)
+                self.compact_timers();
+            lua_pushboolean(vm, 1);
+            return 1;
+        }
+    }
+    lua_pushboolean(vm, 0);
+    return 1;
+}
+
+int Script::timer_clear(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t cancelled_count = 0;
+    for (auto& timer : self.timers_) {
+        if (!timer.cancelled && timer.fn_ref != LUA_NOREF) {
+            const int ref = timer.fn_ref;
+            timer.fn_ref = LUA_NOREF;
+            timer.cancelled = true;
+            if (self.vm_)
+                lua_unref(self.vm_.get(), ref);
+            ++cancelled_count;
+        }
+    }
+    if (!self.iterating_timers_)
+        self.timers_.clear();
+    lua_pushnumber(vm, static_cast<double>(cancelled_count));
     return 1;
 }
 
@@ -2174,6 +2462,94 @@ void Script::invoke_event_listener(int fn_ref, const vise::luau::DataValue& payl
     }
 }
 
+bool Script::invoke_timer_callback(int fn_ref)
+{
+    if (!vm_ || fn_ref == LUA_NOREF)
+        return false;
+    auto* vm = vm_.get();
+    const int saved_top = lua_gettop(vm);
+    const bool prev_in_tick_event = in_tick_event_;
+    reset_execution();
+    in_tick_event_ = true;
+
+    lua_getref(vm, fn_ref);
+    const int status = lua_pcall(vm, 0, 0, 0);
+
+    in_tick_event_ = prev_in_tick_event;
+    if (status != LUA_OK)
+        report(vm, "Luau timer failed");
+    lua_settop(vm, saved_top);
+    return status == LUA_OK;
+}
+
+void Script::tick_timers(double elapsed_ms)
+{
+    if (timers_.empty())
+        return;
+
+    struct IterateGuard {
+        bool& flag;
+        explicit IterateGuard(bool& f) noexcept : flag(f) { flag = true; }
+        ~IterateGuard() noexcept { flag = false; }
+    };
+
+    IterateGuard guard(iterating_timers_);
+    const std::size_t initial_count = timers_.size();
+    std::array<uint64_t, max_timers_per_script> due_ids{};
+    std::size_t due_count = 0;
+
+    for (std::size_t i = 0; i < initial_count; ++i) {
+        auto& timer = timers_[i];
+        if (timer.cancelled || timer.fn_ref == LUA_NOREF)
+            continue;
+        timer.remaining_ms -= elapsed_ms;
+        if (timer.remaining_ms <= 0.0 && due_count < due_ids.size())
+            due_ids[due_count++] = timer.id;
+    }
+
+    for (std::size_t idx = 0; idx < due_count; ++idx) {
+        const uint64_t id = due_ids[idx];
+        int fn_ref = LUA_NOREF;
+        bool repeating = false;
+        for (auto& timer : timers_) {
+            if (timer.id == id && !timer.cancelled && timer.fn_ref != LUA_NOREF) {
+                fn_ref = timer.fn_ref;
+                repeating = timer.repeating;
+                if (repeating) {
+                    timer.remaining_ms += timer.interval_ms;
+                    if (timer.remaining_ms <= 0.0)
+                        timer.remaining_ms = timer.interval_ms;
+                } else {
+                    timer.fn_ref = LUA_NOREF;
+                    timer.cancelled = true;
+                }
+                break;
+            }
+        }
+        if (fn_ref == LUA_NOREF)
+            continue;
+
+        const bool ok = invoke_timer_callback(fn_ref);
+        if (!repeating) {
+            if (vm_)
+                lua_unref(vm_.get(), fn_ref);
+        } else if (!ok) {
+            for (auto& timer : timers_) {
+                if (timer.id == id && !timer.cancelled && timer.fn_ref != LUA_NOREF) {
+                    const int ref = timer.fn_ref;
+                    timer.fn_ref = LUA_NOREF;
+                    timer.cancelled = true;
+                    if (vm_)
+                        lua_unref(vm_.get(), ref);
+                    break;
+                }
+            }
+        }
+    }
+
+    compact_timers();
+}
+
 void Script::tick(double dt)
 {
     tick_log_count_ = 0;
@@ -2185,6 +2561,7 @@ void Script::tick(double dt)
         }
     }
     const double elapsed = std::isfinite(dt) && dt > 0 ? dt : 0;
+    tick_timers(elapsed * 1000.0);
     for (std::size_t i = 0; i < handler_count_; ++i)
         step(handlers_[i], elapsed);
 }
@@ -2233,6 +2610,7 @@ struct Runtime {
         uint64_t ticks = 0;
         std::size_t scripts_loaded = 0;
         std::size_t active_listeners = 0;
+        std::size_t active_timers = 0;
         std::size_t storage_keys = 0;
         double last_tick_us = 0.0;
         double max_tick_us = 0.0;
@@ -2251,11 +2629,15 @@ struct Runtime {
         out.uptime_ms = (std::isfinite(elapsed_ms) && elapsed_ms > 0.0) ? elapsed_ms : 0.0;
         out.ticks = ticks;
 
-        if (active)
+        if (active) {
             ++out.scripts_loaded;
+            out.active_timers += active->active_timer_count();
+        }
         for (const auto& entry : watched) {
-            if (entry.second.active)
+            if (entry.second.active) {
                 ++out.scripts_loaded;
+                out.active_timers += entry.second.active->active_timer_count();
+            }
         }
 
         out.active_listeners = event_bus.active_listener_count();
@@ -2420,7 +2802,7 @@ int Script::stats(lua_State* vm)
     if (self.runtime_)
         snap = self.runtime_->snapshot_stats(&self);
 
-    lua_createtable(vm, 0, 7);
+    lua_createtable(vm, 0, 8);
     lua_pushnumber(vm, snap.uptime_ms);
     lua_setfield(vm, -2, "uptime_ms");
     lua_pushnumber(vm, static_cast<double>(snap.ticks));
@@ -2429,6 +2811,8 @@ int Script::stats(lua_State* vm)
     lua_setfield(vm, -2, "scripts_loaded");
     lua_pushnumber(vm, static_cast<double>(snap.active_listeners));
     lua_setfield(vm, -2, "active_listeners");
+    lua_pushnumber(vm, static_cast<double>(snap.active_timers));
+    lua_setfield(vm, -2, "active_timers");
     lua_pushnumber(vm, static_cast<double>(snap.storage_keys));
     lua_setfield(vm, -2, "storage_keys");
     lua_pushnumber(vm, snap.last_tick_us);

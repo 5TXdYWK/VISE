@@ -2477,6 +2477,19 @@ type ViseEventsApi = {
     emit: (name: string, payload: any?) -> number,
 }
 
+type ViseTimerApi = {
+    -- Schedules a one-shot callback after delay_ms milliseconds on the script tick thread.
+    -- Returns a positive integer timer_id; automatically cleaned up on script reload/unload.
+    after: (delay_ms: number, fn: () -> ()) -> number,
+    -- Schedules a recurring callback every interval_ms milliseconds (clamped min 1 ms).
+    -- Returns a positive integer timer_id; automatically cleaned up on script reload/unload.
+    every: (interval_ms: number, fn: () -> ()) -> number,
+    -- Cancels an active timer owned by this script; returns true if found and removed.
+    cancel: (timer_id: number) -> boolean,
+    -- Cancels all active timers owned by this script; returns the count cancelled.
+    clear: () -> number,
+}
+
 -- JSON-serializable value persisted by vise.storage.
 type ViseStorageValue = boolean | number | string | { [any]: any }
 
@@ -2587,6 +2600,7 @@ type ViseRuntimeStats = {
     ticks: number,
     scripts_loaded: number,
     active_listeners: number,
+    active_timers: number,
     storage_keys: number,
     last_tick_us: number,
     max_tick_us: number,
@@ -2599,17 +2613,23 @@ type ViseApi = {
     on_tick: (callback: (dt_seconds: number) -> ()) -> (),
     -- Yields the current tick handler for 0..60000 ms of positive host tick time.
     wait: (ms: number) -> (),
-    -- Computes the case-insensitive ASCII Jenkins One-At-A-Time uint32 hash.
+    -- Computes the case-insensitive ASCII Jenkins One-At-A-Time uint32 hash (RAGE convention).
     joaat: (text: string) -> number,
+    -- Computes the case-sensitive literal Jenkins One-At-A-Time uint32 hash (parEnumData keys).
+    joaat_lit: (text: string) -> number,
+    -- Computes the GTA VI 1.0.2.1 lowercase MurmurHash3-x64-128 low 64-bit hash (seed = 0),
+    -- returned as an exact uppercase "0x%016llX" hex string (lossless for u64 native args).
+    mm3_64: (text: string) -> string,
     -- Returns VISE runtime version, ABI major/minor, and script engine identifier.
     version: () -> ViseVersionInfo,
     -- Returns the host platform identifier ("windows", "linux", or "unknown").
     platform: () -> VisePlatform,
-    -- Returns a live snapshot of runtime tick, script, listener, and storage telemetry.
+    -- Returns a live snapshot of runtime tick, script, listener, timer, and storage telemetry.
     stats: () -> ViseRuntimeStats,
     native: ViseNativeApi,
     input: ViseInputApi,
     events: ViseEventsApi,
+    timer: ViseTimerApi,
     storage: ViseStorageApi,
     ui: ViseUiApi,
 }
