@@ -8,6 +8,7 @@
 #include "menu_ui.hpp"
 #include "natives.hpp"
 #include "plugin_menu_registry.hpp"
+#include "saved_locations.hpp"
 #include "scarlett_runtime.hpp"
 #include "vehicle_favorites.hpp"
 
@@ -70,14 +71,6 @@ inline constexpr std::array<float, 4> kSlowMoTimeScalePresets = {
     }
     return best_idx;
 }
-
-struct SavedLocation {
-    std::string name;
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float heading = 0.0f;
-};
 
 struct WeaponKitItem {
     uint32_t key;
@@ -258,8 +251,10 @@ public:
     [[nodiscard]] MenuSettings menu_settings() const;
     [[nodiscard]] std::vector<CustomBookmark> custom_bookmarks() const;
 
+    void set_saved_locations_file_path(std::filesystem::path path);
     bool load_saved_locations();
     bool save_saved_locations() const;
+    [[nodiscard]] std::vector<SavedLocation> saved_locations() const;
 
     bool load_favorites();
     bool save_favorites() const;
@@ -321,6 +316,8 @@ private:
         bool auto_flip = false;
         bool no_gravity = false;
         bool horn_boost = false;
+        bool rainbow_paint = false;
+        bool vehicle_invisible = false;
         bool infinite_nitrous = false;
         bool infinite_fuel = false;
         bool handbrake = false;
@@ -555,6 +552,7 @@ private:
                                      bool need_ground = true,
                                      std::optional<float> target_heading = std::nullopt);
     void save_current_position_bookmark(vise::NativeHandle ped);
+    void save_current_spot_location(vise::NativeHandle ped);
     [[nodiscard]] std::string format_telemetry_snapshot_line() const;
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
     bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
@@ -582,6 +580,7 @@ private:
     MenuPage build_weapon_category_page(const std::string& category_id);
     MenuPage build_teleport_page();
     MenuPage build_teleport_presets_page();
+    MenuPage build_saved_locations_page();
     MenuPage build_saved_positions_page();
     MenuPage build_saved_bookmarks_delete_page();
     MenuPage build_camera_page();
@@ -617,6 +616,7 @@ private:
     static std::filesystem::path config_dir();
     static std::filesystem::path settings_path();
     static std::filesystem::path locations_path();
+    std::filesystem::path resolved_saved_locations_path() const;
     static std::filesystem::path favorites_path();
     std::filesystem::path resolved_loadouts_path() const;
     static std::filesystem::path crash_guard_path();
@@ -652,6 +652,8 @@ private:
     MenuSettingsStore settings_store_{};
     bool auto_save_enabled_ = false;
     VehicleFavoritesStore favorites_{};
+    SavedLocationStore saved_locations_{};
+    std::filesystem::path saved_locations_path_override_;
     LoadoutPresetStore loadouts_{};
     std::filesystem::path loadouts_path_override_;
     bool has_pre_swap_spot_ = false;
@@ -697,6 +699,7 @@ private:
     bool prev_veh_no_grav_ = false;
     bool prev_veh_burnout_ = false;
     bool prev_veh_inf_fuel_ = false;
+    bool prev_veh_invisible_ = false;
     bool prev_seatbelt_ = false;
     bool prev_prevent_auto_shuffle_ = false;
     bool prev_space_down_ = false;
@@ -711,6 +714,9 @@ private:
     double veh_repair_timer_ = 0.0;
     double veh_flip_timer_ = 0.0;
     double veh_burnout_timer_ = 0.0;
+    double veh_rainbow_timer_ = 0.0;
+    std::size_t veh_rainbow_index_ = 0u;
+    std::vector<scarlett::PaintModItem> cached_paint_catalog_;
     double breath_timer_ = 0.0;
     double time_scale_timer_ = 0.0;
     double hud_clock_timer_ = 15.0;
