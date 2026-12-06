@@ -839,4 +839,158 @@ std::vector<std::string> ScriptStorage::keys() const
     return out;
 }
 
+std::optional<std::filesystem::path> resolve_menu_bridge_dir() noexcept
+{
+    try {
+#ifdef _WIN32
+        wchar_t* local_app_data = nullptr;
+        std::size_t len = 0u;
+        if (_wdupenv_s(&local_app_data, &len, L"LOCALAPPDATA") == 0 && local_app_data != nullptr) {
+            std::filesystem::path dir = std::filesystem::path(local_app_data) / L"VISE";
+            std::free(local_app_data);
+            if (dir.is_absolute())
+                return dir;
+        } else if (local_app_data != nullptr) {
+            std::free(local_app_data);
+        }
+        std::error_code ec;
+        const auto tmp = std::filesystem::temp_directory_path(ec);
+        if (ec || tmp.empty())
+            return std::nullopt;
+        return tmp / L"VISE";
+#else
+        std::error_code ec;
+        const auto tmp = std::filesystem::temp_directory_path(ec);
+        if (ec || tmp.empty())
+            return std::nullopt;
+        return tmp / "VISE";
+#endif
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+bool write_menu_bridge_json(std::string_view json_text,
+                            const std::filesystem::path& bridge_dir_override) noexcept
+{
+    if (json_text.empty() || json_text.size() > max_menu_bridge_bytes)
+        return false;
+    if (json_text.find('\0') != std::string_view::npos)
+        return false;
+
+    DataValue parsed;
+    if (!parse_json(json_text, parsed, max_menu_bridge_bytes) || !parsed.is_object())
+        return false;
+
+    try {
+        std::filesystem::path dir;
+        if (!bridge_dir_override.empty()) {
+            if (!bridge_dir_override.is_absolute())
+                return false;
+            dir = bridge_dir_override;
+        } else {
+            const auto resolved = resolve_menu_bridge_dir();
+            if (!resolved)
+                return false;
+            dir = *resolved;
+        }
+
+        std::error_code ec;
+        const auto dir_status = std::filesystem::symlink_status(dir, ec);
+        if (ec) {
+            if (!std::filesystem::create_directories(dir, ec) && ec)
+                return false;
+        } else if (std::filesystem::is_symlink(dir_status) ||
+                   !std::filesystem::is_directory(dir_status)) {
+            return false;
+        }
+
+        const std::filesystem::path target = dir / "custom_menu.json";
+        if (target.lexically_normal().parent_path() != dir.lexically_normal())
+            return false;
+
+        const auto target_status = std::filesystem::symlink_status(target, ec);
+        if (!ec && (std::filesystem::is_symlink(target_status) ||
+                    !std::filesystem::is_regular_file(target_status))) {
+            return false;
+        }
+
+        const uint64_t seq = tmp_counter.fetch_add(1u, std::memory_order_relaxed);
+        const std::filesystem::path tmp_path =
+            dir / ("custom_menu.json.tmp." + std::to_string(seq));
+
+        {
+            std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+            if (!out)
+                return false;
+            out.write(json_text.data(), static_cast<std::streamsize>(json_text.size()));
+            out.flush();
+            if (!out) {
+                out.close();
+                std::filesystem::remove(tmp_path, ec);
+                return false;
+            }
+        }
+
+        if (!atomic_replace_file(tmp_path, target)) {
+            std::filesystem::remove(tmp_path, ec);
+            return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::optional<std::string> read_menu_bridge_cmd_json(
+    const std::filesystem::path& bridge_dir_override) noexcept
+{
+    try {
+        std::filesystem::path dir;
+        if (!bridge_dir_override.empty()) {
+            if (!bridge_dir_override.is_absolute())
+                return std::nullopt;
+            dir = bridge_dir_override;
+        } else {
+            const auto resolved = resolve_menu_bridge_dir();
+            if (!resolved)
+                return std::nullopt;
+            dir = *resolved;
+        }
+
+        std::error_code ec;
+        const auto dir_status = std::filesystem::symlink_status(dir, ec);
+        if (ec || std::filesystem::is_symlink(dir_status) ||
+            !std::filesystem::is_directory(dir_status)) {
+            return std::nullopt;
+        }
+
+        const std::filesystem::path target = dir / "custom_menu_cmd.json";
+        if (target.lexically_normal().parent_path() != dir.lexically_normal())
+            return std::nullopt;
+
+        const auto target_status = std::filesystem::symlink_status(target, ec);
+        if (ec || std::filesystem::is_symlink(target_status) ||
+            !std::filesystem::is_regular_file(target_status)) {
+            return std::nullopt;
+        }
+
+        const auto file_size = std::filesystem::file_size(target, ec);
+        if (ec || file_size == 0u || file_size > max_menu_bridge_bytes)
+            return std::nullopt;
+
+        std::ifstream stream(target, std::ios::binary);
+        if (!stream)
+            return std::nullopt;
+        std::string contents(static_cast<std::size_t>(file_size), '\0');
+        stream.read(contents.data(), static_cast<std::streamsize>(contents.size()));
+        if (!stream || stream.gcount() != static_cast<std::streamsize>(contents.size()))
+            return std::nullopt;
+
+        return contents;
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 } // namespace vise::luau

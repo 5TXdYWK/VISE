@@ -12,6 +12,7 @@
 namespace vise::luau {
 
 inline constexpr std::size_t max_storage_bytes = 64u * 1024u;
+inline constexpr std::size_t max_menu_bridge_bytes = 32u * 1024u;
 inline constexpr std::size_t max_storage_keys = 256u;
 inline constexpr std::size_t max_storage_key_bytes = 128u;
 inline constexpr std::size_t max_storage_stem_bytes = 64u;
@@ -64,6 +65,20 @@ std::optional<std::filesystem::path> resolve_storage_path(
 
 // Validates a storage key name (non-empty, bounded, no NUL bytes).
 bool is_valid_storage_key(std::string_view key) noexcept;
+
+// Resolves `%LOCALAPPDATA%\VISE` on Windows (or `<temp>/VISE` fallback / non-Windows),
+// matching vise-menu's PluginMenuRegistry JSON bridge directory.
+std::optional<std::filesystem::path> resolve_menu_bridge_dir() noexcept;
+
+// Atomically writes a validated JSON object (<= 32 KiB) to `<bridge_dir>/custom_menu.json`
+// with strict symlink protection. Uses resolve_menu_bridge_dir() when bridge_dir_override is empty.
+bool write_menu_bridge_json(std::string_view json_text,
+                            const std::filesystem::path& bridge_dir_override = {}) noexcept;
+
+// Reads `<bridge_dir>/custom_menu_cmd.json` (<= 32 KiB) with strict symlink protection.
+// Returns std::nullopt when absent, empty, symlinked, or oversized.
+std::optional<std::string> read_menu_bridge_cmd_json(
+    const std::filesystem::path& bridge_dir_override = {}) noexcept;
 
 // Sandboxed per-script KV store backed by an atomic JSON file when path is set,
 // or kept purely in-memory when path is empty (queue-source mode).

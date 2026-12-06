@@ -7236,6 +7236,15 @@ type ViseStorageApi = {
     keys: () -> { string },
 }
 
+type ViseMenuApi = {
+    -- Atomically writes a validated JSON menu definition (<= 32 KiB) to
+    -- %LOCALAPPDATA%\VISE\custom_menu.json for vise-menu's Extensions bridge.
+    sync: (json_str: string) -> boolean,
+    -- Polls %LOCALAPPDATA%\VISE\custom_menu_cmd.json (<= 32 KiB) for the latest
+    -- command dispatched by vise-menu, or returns nil when absent/unreadable.
+    poll_cmd: () -> string?,
+}
+
 type ViseUiApi = {
     -- Returns true when the host has bound an overlay UI bridge.
     available: () -> boolean,
@@ -7360,6 +7369,7 @@ type ViseApi = {
     events: ViseEventsApi,
     timer: ViseTimerApi,
     storage: ViseStorageApi,
+    menu: ViseMenuApi,
     ui: ViseUiApi,
 }
 
