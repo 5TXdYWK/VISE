@@ -94,6 +94,8 @@ jobs:
           if [ -f scripts/sync-luau-stubs.py ]; then
             python3 scripts/sync-luau-stubs.py --check
           fi
+          python3 scripts/build-docs-site.py --check
+          node --check site/app.js
       - name: Package and verify Linux runner bundle
         run: |
           set -euo pipefail
