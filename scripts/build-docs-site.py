@@ -51,6 +51,7 @@ NATIVES_PATH = REPO_ROOT / "profiles" / "natives.1.0.2.1.json"
 PATCHES_PATH = REPO_ROOT / "docs" / "ragetools-pr-patches.json"
 DISCOVERIES_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives.json"
 DISCOVERIES_PASS2_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives-pass2.json"
+DISCOVERIES_PASS3_PATH = REPO_ROOT / "docs" / "re-deep" / "discovered-unnamed-natives-pass3.json"
 ASSETS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "scarlett-1.0.2.1-assets.json"
 ECS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ecs-components-1.0.2.1.json"
 PLAYER_MODS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "player-swap-and-mods-1.0.2.1.json"
@@ -117,6 +118,12 @@ PROOF_CHANNEL_ORDER = [
     "ECS_FIELD_MATCH",
     "ECS_COMPONENT_ID",
     "GETTER_SETTER_TWIN",
+    "CALLEE_2HOP_EXCLUSIVE",
+    "VTABLE_SLOT_MATCH",
+    "ECS_STRUCT_FINGERPRINT",
+    "CONST_TABLE_MATCH",
+    "GLOBAL_SINGLETON_TWIN",
+    "BOOTSTRAP_ANCHOR_MATCH",
 ]
 
 VEHICLE_CATEGORIES_ORDERED = [
@@ -585,6 +592,7 @@ def build_index_payload(
     discoveries_doc: dict[str, Any],
     deep_re_notes: dict[str, dict[str, Any]] | None = None,
     discoveries_pass2_doc: dict[str, Any] | None = None,
+    discoveries_pass3_doc: dict[str, Any] | None = None,
     ecs_re_doc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     raw_natives = natives_doc.get("natives", [])
@@ -615,6 +623,17 @@ def build_index_payload(
             if h in discoveries_by_hash:
                 raise ValueError(f"Duplicate discovery hash across Pass 1 and Pass 2: {h}")
             discoveries_by_hash[h] = (2, entry)
+            for ch in entry.get("proof_channels", []):
+                if ch not in proof_channels:
+                    proof_channels.append(ch)
+    if discoveries_pass3_doc:
+        for entry in discoveries_pass3_doc.get("discoveries", []):
+            h = normalize_hex(entry["hash"])
+            if h in discoveries_by_hash:
+                raise ValueError(
+                    f"Duplicate discovery hash across Pass {discoveries_by_hash[h][0]} and Pass 3: {h}"
+                )
+            discoveries_by_hash[h] = (3, entry)
             for ch in entry.get("proof_channels", []):
                 if ch not in proof_channels:
                     proof_channels.append(ch)
@@ -679,6 +698,7 @@ def build_index_payload(
     discovered_total = 0
     discovered_pass1 = 0
     discovered_pass2 = 0
+    discovered_pass3 = 0
     discovered_high = 0
     discovered_medium = 0
     discovered_contradictions = 0
@@ -793,7 +813,9 @@ def build_index_payload(
             disc_pass, disc = disc_pair
             flags |= FLAG_NEWLY_DISCOVERED
             discovered_total += 1
-            if disc_pass == 2:
+            if disc_pass == 3:
+                discovered_pass3 += 1
+            elif disc_pass == 2:
                 discovered_pass2 += 1
             else:
                 discovered_pass1 += 1
@@ -915,6 +937,7 @@ def build_index_payload(
             "discovered_total": discovered_total,
             "discovered_pass1": discovered_pass1,
             "discovered_pass2": discovered_pass2,
+            "discovered_pass3": discovered_pass3,
             "discovered_high": discovered_high,
             "discovered_medium": discovered_medium,
             "discovered_contradictions": discovered_contradictions,
@@ -3241,6 +3264,7 @@ def run_build(check_only: bool) -> int:
         ("ABI patches catalog", PATCHES_PATH),
         ("unnamed native discoveries (Pass 1)", DISCOVERIES_PATH),
         ("unnamed native discoveries (Pass 2)", DISCOVERIES_PASS2_PATH),
+        ("unnamed native discoveries (Pass 3)", DISCOVERIES_PASS3_PATH),
         ("Scarlett RE assets catalog", ASSETS_RE_PATH),
         ("ECS components catalog", ECS_RE_PATH),
         ("player swap & vehicle mods catalog", PLAYER_MODS_RE_PATH),
@@ -3266,6 +3290,7 @@ def run_build(check_only: bool) -> int:
     patches_doc = json.loads(PATCHES_PATH.read_text(encoding="utf-8"))
     discoveries_doc = json.loads(DISCOVERIES_PATH.read_text(encoding="utf-8"))
     discoveries_pass2_doc = json.loads(DISCOVERIES_PASS2_PATH.read_text(encoding="utf-8"))
+    discoveries_pass3_doc = json.loads(DISCOVERIES_PASS3_PATH.read_text(encoding="utf-8"))
     assets_re_doc = json.loads(ASSETS_RE_PATH.read_text(encoding="utf-8"))
     ecs_re_doc = json.loads(ECS_RE_PATH.read_text(encoding="utf-8"))
     player_mods_doc = json.loads(PLAYER_MODS_RE_PATH.read_text(encoding="utf-8"))
@@ -3299,6 +3324,7 @@ def run_build(check_only: bool) -> int:
         discoveries_doc,
         deep_re_notes,
         discoveries_pass2_doc=discoveries_pass2_doc,
+        discoveries_pass3_doc=discoveries_pass3_doc,
         ecs_re_doc=ecs_re_doc,
     )
     assets_payload = build_assets_payload(assets_re_doc, trainer_cpp_text, landmarks_hpp_text)
