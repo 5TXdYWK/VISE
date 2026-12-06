@@ -23,7 +23,9 @@ param(
 
     [switch]$IncludeLuau = $true,
 
-    [switch]$IncludeMenu = $true
+    [switch]$IncludeMenu = $true,
+
+    [switch]$IncludeVfs = $true
 )
 
 Set-StrictMode -Version Latest
@@ -276,6 +278,25 @@ if ($includeMenuBool) {
         })
     } else {
         Write-Warning "vise-menu.asi not found at '$menuPluginPath'; omitting from runner bundle."
+    }
+}
+if ($IncludeVfs.IsPresent -or $IncludeVfs) {
+    $vfsPluginPath = Join-Path $BuildRoot "plugins/vise-vfs/$Config/vise-vfs.asi"
+    if (Test-Path -LiteralPath $vfsPluginPath -PathType Leaf) {
+        $items.Add([PSCustomObject]@{
+            RelPath    = 'plugins/vise-vfs.asi'
+            SourcePath = $vfsPluginPath
+            Bytes      = $null
+            IsPeX64    = $true
+        })
+        $items.Add([PSCustomObject]@{
+            RelPath    = 'mods/README.txt'
+            SourcePath = $null
+            Bytes      = $Utf8NoBom.GetBytes("Drop loose override files into subfolders matching RAGE mounts:`r`n  mods/common/data/handling.meta  ->  common:/data/handling.meta`r`n  mods/platform/data/...          ->  platform:/data/...`r`n  mods/g/common.rpf               ->  g:/common.rpf`r`n")
+            IsPeX64    = $false
+        })
+    } else {
+        Write-Warning "vise-vfs.asi not found at '$vfsPluginPath'; omitting from runner bundle."
     }
 }
 $items.Add([PSCustomObject]@{

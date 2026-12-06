@@ -79,7 +79,8 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 
 - **C++ / C mods (`.asi` on Windows, `.so` on Linux):** drop them into the **`plugins/`** folder next to your runner `.exe`.
 - **Luau script mods (`.luau`):** drop them into the **`scripts/`** folder — edits **hot-reload automatically in-game** without restarting!
-- Want to disable a mod without deleting it? Move it into `plugins/disabled/` or `scripts/disabled/` (or toggle scripts live inside VISE Menu -> **Scripts**).
+- **Loose asset & data overrides (`mods/` via `plugins/vise-vfs.asi`):** drop loose `.meta`, `.xml`, `.ymt`, `.ytd`, `.ydr`, or `.rpf` overrides into **`mods/<mount>/<path>`** (e.g., `mods/common/data/handling.meta` overrides `common:/data/handling.meta`, `mods/platform/...` overrides `platform:/...`, `mods/g/...` overrides `g:/...`) — stock game archives are never modified. See [`plugins/vise-vfs/README.md`](plugins/vise-vfs/README.md).
+- Want to disable a mod without deleting it? Move it into `plugins/disabled/` or `scripts/disabled/` (or toggle scripts / VFS redirection live inside VISE Menu).
 
 ---
 

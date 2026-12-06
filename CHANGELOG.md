@@ -9,6 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased] - v0.3.0
 
 ### Added
+- **Loose-File VFS Override Loader (`plugins/vise-vfs.asi`):**
+  - Runtime loose-file Virtual Filesystem redirection for GTA VI `1.0.2.1` (`rage::fiDevice::GetDevice` RVA `0x00968480` + 81-slot `fiDeviceLocal` vtable wrapper) allowing modders to drop loose overrides into `mods/<mount>/<path>` (e.g., `mods/common/data/handling.meta`, `mods/platform/...`, `mods/g/...`) with zero static `.rpf` patching.
+  - Thread-safe `O(1)` override index with traversal/symlink protection, optional `vise-vfs.ini` config, hot-rescan, and live `vise-menu` **Extensions & Custom Menus** controls, plus binary RE reference (`docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md`), cross-platform unit tests (`vise.offline.vfs_unit`), and offline smoke test (`vise.offline.vfs_plugin_smoke`).
 - **Trainer (`vise-menu.asi`) Gameplay, Photo Mode & Extensibility:**
   - `PluginMenuRegistry` and append-only C11 extension vtable (`vise_menu_ext_v1`, exported via `vise_menu_get_ext_v1()`) plus Luau JSON bridge (`%LOCALAPPDATA%\VISE\custom_menu.json` -> `custom_menu_cmd.json`) powering the **"Extensions & Custom Menus"** submenu.
   - Curated Weapon Loadout Kits, One-Click Atmosphere Presets, 8-point Telemetry HUD Compass, and Menu Opacity presets.
