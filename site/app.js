@@ -62,6 +62,7 @@
     sort: "relevance",
     page: 1,
     expandedHash: null,
+    activeHash: null,
     filtered: [],
   };
 
@@ -438,20 +439,52 @@
     return Number(n).toLocaleString("en-US");
   }
 
-  async function copyText(text, label) {
+  function flashCopied(btn) {
+    if (!btn) return;
+    if (!btn.dataset.origLabel) {
+      btn.dataset.origLabel = btn.textContent || "";
+    }
+    if (btn._copyTimer) {
+      clearTimeout(btn._copyTimer);
+    }
+    btn.classList.add("is-copied");
+    btn.textContent = "Copied!";
+    btn._copyTimer = setTimeout(function () {
+      btn.classList.remove("is-copied");
+      btn.textContent = btn.dataset.origLabel || "";
+      btn._copyTimer = null;
+    }, 1500);
+  }
+
+  function fallbackExecCopy(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (!ok) throw new Error("execCommand copy failed");
+  }
+
+  async function copyText(text, label, triggerBtn) {
     try {
+      let copied = false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (_clipErr) {
+          copied = false;
+        }
       }
+      if (!copied) {
+        fallbackExecCopy(text);
+      }
+      if (triggerBtn) flashCopied(triggerBtn);
       showToast(label ? "Copied " + label : "Copied to clipboard");
     } catch (_err) {
       showToast("Clipboard copy failed");
@@ -557,7 +590,7 @@
         const targetId = btn.getAttribute("data-copy-target");
         const codeEl = document.getElementById(targetId);
         if (codeEl) {
-          copyText(codeEl.textContent || "", "snippet");
+          copyText(codeEl.textContent || "", "snippet", btn);
         }
       });
     });
@@ -919,6 +952,86 @@
     return lines.join("\n");
   }
 
+  function inferHandleName(ns) {
+    if (ns === "VEHICLE") return "veh";
+    if (ns === "OBJECT" || ns === "PROPSET") return "obj";
+    if (ns === "PED" || ns === "PLAYER" || ns === "TASK" || ns === "WEAPON") return "ped";
+    return "entity";
+  }
+
+  function buildLuauCallOneLiner(item) {
+    const sigSource = (item.p && item.p.xs) || (item.d && item.d.as) || null;
+    const parsed = sigSource ? parseVerifiedSig(sigSource) : null;
+    if (parsed) {
+      const luauArgs = [];
+      let unsupported = false;
+      for (let i = 0; i < parsed.args.length; i++) {
+        const mapped = mapToLuauToken(parsed.args[i]);
+        if (!mapped) {
+          unsupported = true;
+          break;
+        }
+        luauArgs.push(mapped);
+      }
+      const retMapped = parsed.ret && parsed.ret.toLowerCase() !== "void"
+        ? mapToLuauToken(parsed.ret)
+        : "";
+      if (parsed.ret && parsed.ret.toLowerCase() !== "void" && !retMapped) {
+        unsupported = true;
+      }
+      if (!unsupported) {
+        const sigStr = luauArgs.join(",") + "->" + (retMapped || "");
+        const handleVar = inferHandleName(item.ns);
+        const argValues = luauArgs.map(function (tok) {
+          return tok === "h" ? handleVar : sampleLuauArg(tok);
+        });
+        const callArgs = argValues.length ? ", " + argValues.join(", ") : "";
+        return 'vise.native.call("' + item.fullName + '", "' + sigStr + '"' + callArgs + ")";
+      }
+    }
+    return 'vise.native.call("' + item.fullName + '", "->")';
+  }
+
+  function mapToCppReturnType(rawRet) {
+    const ret = (rawRet || "").toLowerCase();
+    if (!ret || ret === "void") return "void";
+    if (ret === "h" || ret === "handle") return "vise::NativeHandle";
+    if (ret === "v3" || ret === "vec3") return "vise::Vec3";
+    if (ret === "b" || ret === "bool") return "bool";
+    if (ret === "f32" || ret === "float") return "float";
+    if (ret === "i32" || ret === "int") return "std::int32_t";
+    if (ret === "u32") return "std::uint32_t";
+    if (ret === "i64") return "std::int64_t";
+    return "std::uint64_t";
+  }
+
+  function sampleCppInvokerArg(tok, handleVar) {
+    const lower = tok.toLowerCase();
+    if (lower === "h" || lower === "handle") return handleVar;
+    if (lower === "v3" || lower === "vec3") return "vise::Vec3{0.0f, 0.0f, 0.0f}";
+    if (lower === "b" || lower === "bool") return "false";
+    if (lower === "f32" || lower === "float") return "0.0f";
+    if (lower === "i32" || lower === "int") return "0";
+    if (lower === "u32") return "0u";
+    return "0ULL";
+  }
+
+  function buildCppInvokerCall(item) {
+    const constExpr = "vise::natives::" + item.ns + "::" + item.sym;
+    const sigSource = (item.p && item.p.xs) || (item.d && item.d.as) || null;
+    const parsed = sigSource ? parseVerifiedSig(sigSource) : null;
+    if (parsed) {
+      const retType = mapToCppReturnType(parsed.ret);
+      const handleVar = inferHandleName(item.ns);
+      const argValues = parsed.args.map(function (tok) {
+        return sampleCppInvokerArg(tok, handleVar);
+      });
+      const callArgs = argValues.length ? ", " + argValues.join(", ") : "";
+      return "inv.call<" + retType + ">(" + constExpr + callArgs + ")";
+    }
+    return "inv.call<void>(" + constExpr + ")";
+  }
+
   /* ---------- Native Browser Filtering, Sorting & Rendering ---------- */
 
   function matchesFilter(item, filter) {
@@ -1253,6 +1366,8 @@
     const vaHex = computeVaHex(item.rvaNum);
     const cppSnippet = buildCppSnippet(item);
     const luauSnippet = buildLuauSnippet(item);
+    const luauCallLine = buildLuauCallOneLiner(item);
+    const cppInvokerLine = buildCppInvokerCall(item);
     const patch = item.p;
     const discoveryHtml = renderDiscoveryPanel(item);
     const deepReHtml = renderDeepRePanel(item);
@@ -1372,6 +1487,14 @@
 
     return (
       '<div class="native-detail">' +
+        '<div class="quick-copy-bar">' +
+          '<span class="quick-copy-label">1-Click Copy</span>' +
+          '<div class="quick-copy-actions">' +
+            '<button class="quick-copy-btn quick-copy-luau" type="button" data-copy-quick="luau-call" data-native-hash="' + escapeHtml(item.h) + '" title="' + escapeHtml(luauCallLine) + '">Copy Luau call</button>' +
+            '<button class="quick-copy-btn quick-copy-cpp" type="button" data-copy-quick="cpp-invoker" data-native-hash="' + escapeHtml(item.h) + '" title="' + escapeHtml(cppInvokerLine) + '">Copy C++ invoker call</button>' +
+            '<button class="quick-copy-btn quick-copy-hash" type="button" data-copy-quick="hash" data-native-hash="' + escapeHtml(item.h) + '" title="Copy ' + escapeHtml(item.h) + '">Copy Hash</button>' +
+          "</div>" +
+        "</div>" +
         '<div class="detail-meta-grid">' + metaCards.join("") + "</div>" +
         discoveryHtml +
         deepReHtml +
@@ -1438,14 +1561,26 @@
     const end = Math.min(total, start + PAGE_SIZE);
     const rawQ = state.query.trim();
 
+    if (state.activeHash) {
+      let activeOnPage = false;
+      for (let i = start; i < end; i++) {
+        if (state.filtered[i].item.h === state.activeHash) {
+          activeOnPage = true;
+          break;
+        }
+      }
+      if (!activeOnPage) state.activeHash = null;
+    }
+
     const htmlParts = [];
     for (let i = start; i < end; i++) {
       const item = state.filtered[i].item;
       const expanded = state.expandedHash === item.h;
+      const isKbdActive = state.activeHash === item.h;
       const isCommunity = (item.f & FLAG_OFFICIAL_NAMED) === 0;
 
       htmlParts.push(
-        '<div class="native-item' + (expanded ? " expanded" : "") + '" role="listitem" data-hash="' + escapeHtml(item.h) + '">' +
+        '<div class="native-item' + (expanded ? " expanded" : "") + (isKbdActive ? " kbd-active" : "") + '" role="listitem" data-hash="' + escapeHtml(item.h) + '">' +
           '<button class="native-row" type="button" aria-expanded="' + (expanded ? "true" : "false") + '" data-toggle-hash="' + escapeHtml(item.h) + '">' +
             '<span class="native-name-col">' +
               '<span class="chevron" aria-hidden="true">&#9656;</span>' +
@@ -1509,6 +1644,7 @@
     state.query = "";
     state.sort = "relevance";
     state.page = 1;
+    state.activeHash = null;
     if (els.nativeSearch) els.nativeSearch.value = "";
     if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
@@ -1526,6 +1662,7 @@
     state.query = item.sym;
     state.sort = "relevance";
     state.expandedHash = item.h;
+    state.activeHash = item.h;
     if (els.nativeSearch) els.nativeSearch.value = item.sym;
     if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
@@ -2853,16 +2990,34 @@
 
     if (els.copyFilterLink) {
       els.copyFilterLink.addEventListener("click", function () {
-        copyText(buildCurrentPermalink(null), "filter permalink");
+        copyText(buildCurrentPermalink(null), "filter permalink", els.copyFilterLink);
       });
     }
 
     if (els.nativeList) {
       els.nativeList.addEventListener("click", function (ev) {
+        const copyQuickBtn = ev.target.closest("[data-copy-quick]");
+        if (copyQuickBtn) {
+          ev.stopPropagation();
+          const kind = copyQuickBtn.getAttribute("data-copy-quick");
+          const h = copyQuickBtn.getAttribute("data-native-hash");
+          const item = state.byHash.get(normalizeHashKey(h));
+          if (item) {
+            if (kind === "luau-call") {
+              copyText(buildLuauCallOneLiner(item), "Luau call", copyQuickBtn);
+            } else if (kind === "cpp-invoker") {
+              copyText(buildCppInvokerCall(item), "C++ invoker call", copyQuickBtn);
+            } else if (kind === "hash") {
+              copyText(item.h, "hash", copyQuickBtn);
+            }
+          }
+          return;
+        }
+
         const copyRawBtn = ev.target.closest("[data-copy-raw]");
         if (copyRawBtn) {
           ev.stopPropagation();
-          copyText(copyRawBtn.getAttribute("data-copy-raw"), copyRawBtn.getAttribute("data-copy-label"));
+          copyText(copyRawBtn.getAttribute("data-copy-raw"), copyRawBtn.getAttribute("data-copy-label"), copyRawBtn);
           return;
         }
 
@@ -2874,7 +3029,7 @@
           const item = state.byHash.get(normalizeHashKey(h));
           if (item) {
             const text = kind === "cpp" ? buildCppSnippet(item) : buildLuauSnippet(item);
-            copyText(text, kind === "cpp" ? "C++20 snippet" : "Luau snippet");
+            copyText(text, kind === "cpp" ? "C++20 snippet" : "Luau snippet", copySnipBtn);
           }
           return;
         }
@@ -2882,7 +3037,7 @@
         const copyPermBtn = ev.target.closest("[data-copy-permalink]");
         if (copyPermBtn) {
           ev.stopPropagation();
-          copyText(buildCurrentPermalink(copyPermBtn.getAttribute("data-copy-permalink")), "native link");
+          copyText(buildCurrentPermalink(copyPermBtn.getAttribute("data-copy-permalink")), "native link", copyPermBtn);
           return;
         }
 
@@ -2911,6 +3066,7 @@
         const toggleBtn = ev.target.closest("[data-toggle-hash]");
         if (toggleBtn) {
           const hash = toggleBtn.getAttribute("data-toggle-hash");
+          state.activeHash = hash;
           state.expandedHash = state.expandedHash === hash ? null : hash;
           renderNativeList();
         }
@@ -2924,6 +3080,7 @@
         const nextPage = parseInt(btn.getAttribute("data-page"), 10);
         if (!Number.isFinite(nextPage) || nextPage < 1) return;
         state.page = nextPage;
+        state.activeHash = null;
         renderNativeList();
         renderPager(els.paginationInfo, els.paginationControls, state.filtered.length, state.page, PAGE_SIZE);
         const shell = document.getElementById("browser-shell");
@@ -2931,9 +3088,36 @@
       });
     }
 
+    function getVisibleNativeItems() {
+      if (!els.nativeList) return [];
+      return Array.from(els.nativeList.querySelectorAll(".native-item[data-hash]"));
+    }
+
+    function isNativeBrowserInView() {
+      const shell = document.getElementById("browser-shell");
+      if (!shell) return false;
+      const rect = shell.getBoundingClientRect();
+      return rect.bottom > 80 && rect.top < window.innerHeight - 80;
+    }
+
+    function highlightNativeItem(items, nextIdx) {
+      if (!items.length || nextIdx < 0 || nextIdx >= items.length) return;
+      const targetEl = items[nextIdx];
+      state.activeHash = targetEl.getAttribute("data-hash");
+      for (let i = 0; i < items.length; i++) {
+        items[i].classList.toggle("kbd-active", i === nextIdx);
+      }
+      targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
     document.addEventListener("keydown", function (ev) {
-      const tag = document.activeElement ? document.activeElement.tagName : "";
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (els.lightbox && !els.lightbox.classList.contains("hidden")) return;
+
+      const activeEl = document.activeElement;
+      const tag = activeEl ? activeEl.tagName : "";
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(activeEl && activeEl.isContentEditable);
+      const inNativeSearch = activeEl === els.nativeSearch;
+
       if (ev.key === "/" && !typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         ev.preventDefault();
         if (els.nativeSearch) {
@@ -2942,10 +3126,97 @@
           const section = document.getElementById("natives");
           if (section) section.scrollIntoView({ behavior: "smooth", block: "start" });
         }
-      } else if (ev.key === "Escape" && document.activeElement === els.nativeSearch && els.nativeSearch.value) {
-        state.query = "";
-        els.nativeSearch.value = "";
-        applyFiltersAndRender(true);
+        return;
+      }
+
+      if (ev.key === "Escape") {
+        if (inNativeSearch) {
+          ev.preventDefault();
+          const hadValue = Boolean(els.nativeSearch.value);
+          state.activeHash = null;
+          if (hadValue) {
+            state.query = "";
+            els.nativeSearch.value = "";
+            applyFiltersAndRender(true);
+          } else {
+            getVisibleNativeItems().forEach(function (el) { el.classList.remove("kbd-active"); });
+          }
+          els.nativeSearch.blur();
+          return;
+        }
+        if (!typing && (state.activeHash || state.expandedHash)) {
+          state.activeHash = null;
+          if (state.expandedHash) {
+            state.expandedHash = null;
+            renderNativeList();
+          } else {
+            getVisibleNativeItems().forEach(function (el) { el.classList.remove("kbd-active"); });
+          }
+        }
+        return;
+      }
+
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const canNavigate = inNativeSearch || (!typing && (isNativeBrowserInView() || (els.nativeList && els.nativeList.contains(activeEl))));
+        if (!canNavigate) return;
+        const items = getVisibleNativeItems();
+        if (!items.length) return;
+
+        ev.preventDefault();
+        let curIdx = -1;
+        if (state.activeHash) {
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].getAttribute("data-hash") === state.activeHash) {
+              curIdx = i;
+              break;
+            }
+          }
+        }
+        let nextIdx;
+        if (ev.key === "ArrowDown") {
+          nextIdx = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
+        } else {
+          nextIdx = curIdx < 0 ? items.length - 1 : Math.max(0, curIdx - 1);
+        }
+        highlightNativeItem(items, nextIdx);
+        return;
+      }
+
+      if (ev.key === "Enter" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        const items = getVisibleNativeItems();
+        if (!items.length) return;
+
+        if (inNativeSearch) {
+          ev.preventDefault();
+          let targetHash = state.activeHash;
+          const exists = targetHash && items.some(function (el) { return el.getAttribute("data-hash") === targetHash; });
+          if (!exists) {
+            targetHash = items[0].getAttribute("data-hash");
+          }
+          if (targetHash) {
+            state.activeHash = targetHash;
+            state.expandedHash = state.expandedHash === targetHash ? null : targetHash;
+            renderNativeList();
+            const activeItem = els.nativeList.querySelector('.native-item[data-hash="' + targetHash + '"]');
+            if (activeItem) activeItem.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+          return;
+        }
+
+        if (!typing && state.activeHash) {
+          const isBodyOrNativeRow = activeEl === document.body || (activeEl && activeEl.classList.contains("native-row"));
+          if (!isBodyOrNativeRow) return;
+          const exists = items.some(function (el) { return el.getAttribute("data-hash") === state.activeHash; });
+          if (!exists) return;
+
+          ev.preventDefault();
+          const targetHash = state.activeHash;
+          state.expandedHash = state.expandedHash === targetHash ? null : targetHash;
+          renderNativeList();
+          const activeItem = els.nativeList.querySelector('.native-item[data-hash="' + targetHash + '"]');
+          if (activeItem) activeItem.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
       }
     });
 
