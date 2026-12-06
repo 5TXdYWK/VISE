@@ -26,30 +26,39 @@ What `--with-vscode` sets up automatically in `.vscode/`:
 
 ---
 
-## 2. Reuse Shared Modules via `require("math_helpers")`
+## 2. Reuse Shared Modules via `require()`
 
 VISE's Luau runtime includes a sandboxed `require()` loader that resolves modules strictly inside `<scripts_dir>/lib/<module>.luau` (blocking `..`, absolute paths, reserved device names, and symlinks; max module nesting depth 4, max require depth 16).
 
-Two shared modules ship under `scripts/lib/`:
+Four shared modules ship under `scripts/lib/`:
 - `scripts/lib/math_helpers.luau` — pure-Luau math and 3D vector helpers (`clamp`, `lerp`, `inv_lerp`, `remap`, `smoothstep`, `deg_to_rad`, `rad_to_deg`, `round`, `vec3_dist`, `vec3_dist_sq`, `vec3_lerp`, `vec3_dot`, `vec3_len`, `vec3_normalize`), safe in init, tick, and UI callbacks.
 - `scripts/lib/vise_helpers.luau` — shared GTA VI `1.0.2.1` gameplay helpers.
+- `scripts/lib/vehicle_helpers.luau` — vehicle telemetry & control helpers (`current_vehicle`, `get_speed_kmh`/`mph`, `set_forward_speed`, `apply_boost`, `get_health`, `repair`, `clean`, `flip_upright`, plus render-thread-safe `format_speed`, `heading_cardinal`, and `format_telemetry`).
+- `scripts/lib/menu_bridge.luau` — high-level builder & command dispatcher over `vise.menu.sync` / `vise.menu.poll_cmd` (`MenuBridge.new()`, `add_menu`, `add_toggle`, `add_action`, `sync`, `poll`, and `bind_key`).
 
 ```luau
 -- scripts/my_speed_check.luau
-local Math = require("math_helpers")
+local Math    = require("math_helpers")
+local Vehicle = require("vehicle_helpers")
 
 local anchor_x, anchor_y, anchor_z = 0.0, 0.0, 10.0
 
-function on_tick()
-    local dist = Math.vec3_dist(anchor_x, anchor_y, anchor_z, 12.5, -4.0, 10.0)
-    local pct  = Math.clamp(Math.inv_lerp(0.0, 100.0, dist), 0.0, 1.0)
-    local deg  = Math.round(Math.rad_to_deg(1.5707963))
-    -- Use pct / deg in your HUD or logic
-    WAIT(250)
-end
+vise.on_tick(function(_dt)
+    local veh = Vehicle.current_vehicle()
+    if veh then
+        local ok, mps = Vehicle.get_speed_mps(veh)
+        local _, rad  = Vehicle.get_heading_rad(veh)
+        if ok then
+            local hud = Vehicle.format_telemetry(mps, rad, false)
+            local dist = Math.vec3_dist(anchor_x, anchor_y, anchor_z, 12.5, -4.0, 10.0)
+            local pct  = Math.clamp(Math.inv_lerp(0.0, 100.0, dist), 0.0, 1.0)
+            -- Use hud / pct in your overlay or logic
+        end
+    end
+end)
 ```
 
-See [`scripts/examples/speed_trap.luau`](../scripts/examples/speed_trap.luau) and [`scripts/examples/quick_bookmarks.luau`](../scripts/examples/quick_bookmarks.luau) for full showcase scripts using `require("math_helpers")`.
+See [`scripts/examples/speed_trap.luau`](../scripts/examples/speed_trap.luau), [`scripts/examples/quick_bookmarks.luau`](../scripts/examples/quick_bookmarks.luau), [`scripts/examples/vehicle_cruise_control.luau`](../scripts/examples/vehicle_cruise_control.luau), and [`scripts/examples/auto_pitstop_hud.luau`](../scripts/examples/auto_pitstop_hud.luau) for complete showcase scripts.
 
 ---
 
@@ -85,11 +94,12 @@ You can add your own submenus, buttons, and toggles directly inside `vise-menu`'
 
 ### Option A: Native C++ / C11 Plugins (`vise_menu_ext_v1`)
 
-`vise-menu.asi` exports an append-only C11 vtable via `vise_menu_get_ext_v1()` (defined in `plugins/vise-menu/src/plugin_menu_registry.hpp`). Resolve it at runtime and check `vise_menu_ext_compatible(ext)`:
+`vise-menu.asi` exports an append-only C11 vtable via `vise_menu_get_ext_v1()` (defined in `plugins/vise-menu/src/plugin_menu_registry.hpp`). Resolve it at runtime and check `vise_menu_ext_compatible(ext)` — see the complete copy-paste-ready C++20 sample plugin in [`sdk/examples/custom_menu_plugin.cpp`](../sdk/examples/custom_menu_plugin.cpp) (pure C11 ABI 1.1 `<vise.h>`, thread-safe atomics, and graceful headless degradation when `vise-menu.asi` is not loaded):
 
 ```cpp
 #include <windows.h>
-#include "plugin_menu_registry.hpp" // or copy the C11 vise_menu_ext_v1 struct
+#include <vise.h>
+// Copy the C11 vise_menu_ext_v1 struct from sdk/examples/custom_menu_plugin.cpp
 
 using get_ext_v1_fn = const vise_menu_ext_v1* (VISE_CALL*)(void);
 
@@ -98,12 +108,12 @@ static vise_menu_ext_handle_t g_toggle  = 0;
 static vise_menu_ext_handle_t g_action  = 0;
 
 static void VISE_CALL on_turbo_toggle(void* /*user*/, int32_t enabled) {
-    // React to toggle ON/OFF on the menu action callback
+    // Runs on the overlay thread: update atomics only, never call game natives here.
     (void)enabled;
 }
 
 static void VISE_CALL on_reset_action(void* /*user*/) {
-    // Trigger one-shot action
+    // Signal your script tick thread to run the one-shot action.
 }
 
 void register_my_menu() {
@@ -125,50 +135,32 @@ void register_my_menu() {
 
 Clean up in `vise_plugin_shutdown()` with `ext->unregister_item(...)` and `ext->unregister_submenu(g_submenu)`. Up to **64** extension submenus and **512** items are supported.
 
-### Option B: Luau Scripts (`%LOCALAPPDATA%\VISE\custom_menu.json`)
+### Option B: Luau Scripts (`require("menu_bridge")` / `vise.menu.sync` & `poll_cmd`)
 
-Write a UTF-8 JSON file (up to 256 KiB) at `%LOCALAPPDATA%\VISE\custom_menu.json`:
+The Luau runtime exposes `vise.menu.sync(json)` and `vise.menu.poll_cmd()`, which read and write `%LOCALAPPDATA%\VISE\custom_menu.json` and `custom_menu_cmd.json` atomically. Use `require("menu_bridge")` for a zero-boilerplate builder with automatic `seq` deduplication:
 
-```json
-{
-  "menus": [
-    {
-      "id": "speed_tools",
-      "title": "Speed Tools",
-      "description": "Custom Luau controls",
-      "items": [
-        {
-          "id": "radar_enabled",
-          "label": "Speed Trap Radar",
-          "description": "Toggle live speed trap HUD",
-          "type": "toggle",
-          "value": false
-        },
-        {
-          "id": "clear_records",
-          "label": "Clear Top Speeds",
-          "description": "Reset saved speed trap records",
-          "type": "action"
-        }
-      ]
-    }
-  ]
-}
+```luau
+local MenuBridge = require("menu_bridge")
+
+local bridge = MenuBridge.new()
+local page = bridge:add_menu("speed_tools", "Speed Tools", "Custom Luau controls")
+
+local radar_on = false
+page:add_toggle("radar_enabled", "Speed Trap Radar", "Toggle live speed trap HUD", false, function(enabled)
+    radar_on = enabled
+end)
+page:add_action("clear_records", "Clear Top Speeds", "Reset saved speed trap records", function()
+    vise.log.info("Top speed records cleared")
+end)
+
+bridge:sync(true) -- calls vise.menu.sync(...)
+
+vise.on_tick(function(_dt)
+    bridge:poll() -- calls vise.menu.poll_cmd() and dispatches new seq commands
+end)
 ```
 
-Open **VISE Menu -> Extensions & Custom Menus** (or select **Refresh Script Menus (`custom_menu.json`)**). Whenever a user activates an item, `vise-menu` atomically writes `%LOCALAPPDATA%\VISE\custom_menu_cmd.json`:
-
-```json
-{
-  "seq": 1,
-  "menu_id": "speed_tools",
-  "item_id": "radar_enabled",
-  "type": "toggle",
-  "value": true
-}
-```
-
-Watch `seq` in your script/tool to dispatch actions or toggle states cleanly without duplicating commands.
+Open **VISE Menu -> Extensions & Custom Menus** (or select **Refresh Script Menus (`custom_menu.json`)**). Under the hood, `vise.menu.sync()` writes up to 256 KiB of UTF-8 JSON to `%LOCALAPPDATA%\VISE\custom_menu.json`, and `vise-menu` writes activations to `%LOCALAPPDATA%\VISE\custom_menu_cmd.json` (`{ "seq", "menu_id", "item_id", "type", "value" }`), which `vise.menu.poll_cmd()` returns to your script. See [`scripts/examples/vehicle_cruise_control.luau`](../scripts/examples/vehicle_cruise_control.luau) for a full end-to-end example.
 
 ---
 
@@ -188,26 +180,26 @@ python scripts/vise-manage.py validate scripts/ --strict
 
 ---
 
-## 6. Diff Future Game Builds with `profile-diff.py`
+## 6. Diff Future Game Builds with `vise-manage diff` / `profile-diff.py`
 
 When a new GTA VI build drops, compare your existing `1.0.2.1` profile or native map against the new build to spot RVA shifts, rehashed/renamed natives, and breaking ABI changes before updating your mods:
 
 ```bash
-# Diff two native maps (vise.native_map.v1)
-python scripts/profile-diff.py \
+# Via vise-manage CLI (delegates to scripts/profile-diff.py)
+python scripts/vise-manage.py diff \
     profiles/natives.1.0.2.1.json \
     profiles/natives.1.0.3.0.json \
     --markdown-out build-diff.md \
     --json-out build-diff.json
 
 # Diff two build profiles (vise.profile.v1) and fail CI on breaking ABI/signature changes
-python scripts/profile-diff.py \
+python scripts/vise-manage.py diff \
     profiles/1.0.2.1.json \
     profiles/1.0.3.0.json \
     --fail-on-breaking
 ```
 
-`profile-diff.py` reports:
+You can also invoke `python scripts/profile-diff.py` directly with the same flags. Both report:
 - Added, removed, renamed, rehashed, and RVA-shifted natives grouped by namespace.
 - RVA delta statistics (`min`, `max`, `median`, `common_deltas`) to accelerate pattern/offset migration.
 - Added, removed, RVA-shifted, and prologue-changed hooks/patterns.
