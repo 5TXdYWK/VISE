@@ -7383,6 +7383,100 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         const MenuPage set_page = trainer.build_page("settings");
         CHECK(find_row(set_page, "Persist Core Gameplay Toggles") != nullptr);
 
+        // 4b. Verify task-spawner diagnostic reasons, transient retry classification, and offline ped morph abort.
+        {
+            CHECK(scarlett::is_transient_task_token_reason("no_tls_prog"));
+            CHECK(scarlett::is_transient_task_token_reason("no_task_token"));
+            CHECK(scarlett::is_transient_task_token_reason("no_task_token(slot=0,prog=0x12345678,ranges=4)"));
+            CHECK(!scarlett::is_transient_task_token_reason(""));
+            CHECK(!scarlett::is_transient_task_token_reason("no_img_base"));
+            CHECK(!scarlett::is_transient_task_token_reason("pin_rva_not_exec"));
+            CHECK(!scarlett::is_transient_task_token_reason("native_call_failed"));
+            CHECK(!scarlett::is_transient_task_token_reason("bad_task_ptr(0x0)"));
+            CHECK(!scarlett::is_transient_task_token_reason("pin_failed"));
+            CHECK(!scarlett::is_transient_task_token_reason("zero_strong_handle"));
+
+            natives::Invoker unready_inv{};
+            scarlett::AsyncEntityTask task{};
+            std::string reason;
+            CHECK(!scarlett::submit_ped_create_task(
+                unready_inv, 0x6B13B6B43F959856ULL, {1.0f, 2.0f, 3.0f}, 0.0f, task, &reason));
+            CHECK(reason == "invoker_not_ready");
+
+            CHECK(!scarlett::submit_object_create_task(
+                unready_inv, 0x2C99CD370F6D3C78ULL, {1.0f, 2.0f, 3.0f}, false, false, 0u, task, &reason));
+            CHECK(reason == "invoker_not_ready");
+
+            CHECK(!scarlett::submit_give_item_task(
+                unready_inv, mock.ped, 0x12345678u, 1, task, &reason));
+            CHECK(reason == "invoker_not_ready");
+
+            natives::Invoker mock_inv{};
+            mock_inv.bind(&host);
+            CHECK(!scarlett::submit_ped_create_task(
+                mock_inv, 0u, {1.0f, 2.0f, 3.0f}, 0.0f, task, &reason));
+            CHECK(reason == "invalid_args");
+
+            CHECK(!scarlett::submit_object_create_task(
+                mock_inv, 0x2C99CD370F6D3C78ULL,
+                {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f}, false, false, 0u, task, &reason));
+            CHECK(reason == "invalid_args");
+
+            CHECK(!scarlett::submit_give_item_task(
+                mock_inv, mock.ped, 0x12345678u, 0, task, &reason));
+            CHECK(reason == "invalid_args");
+
+            CHECK(!scarlett::submit_ped_create_task(
+                mock_inv, 0x6B13B6B43F959856ULL, {1.0f, 2.0f, 3.0f}, 0.0f, task, &reason));
+            CHECK(reason == "no_img_base");
+
+            CHECK(!scarlett::submit_object_create_task(
+                mock_inv, 0x2C99CD370F6D3C78ULL, {1.0f, 2.0f, 3.0f}, false, false, 0u, task, &reason));
+            CHECK(reason == "no_img_base");
+
+            CHECK(!scarlett::submit_give_item_task(
+                mock_inv, mock.ped, 0x12345678u, 1, task, &reason));
+            CHECK(reason == "no_img_base");
+
+            // poll_async_entity_task offline safety.
+            vise::NativeHandle polled{};
+            bool refused = false;
+            scarlett::AsyncEntityTask inactive_task{};
+            CHECK(scarlett::poll_async_entity_task(inactive_task, polled, refused) == -1);
+
+            scarlett::AsyncEntityTask zero_item_task{};
+            zero_item_task.active = true;
+            zero_item_task.is_item_task = true;
+            zero_item_task.strong_handle = 0u;
+            CHECK(scarlett::poll_async_entity_task(zero_item_task, polled, refused) == 1);
+            CHECK(!zero_item_task.active);
+
+            scarlett::AsyncEntityTask active_entity_task{};
+            active_entity_task.active = true;
+            active_entity_task.strong_handle = 0x10u;
+            CHECK(scarlett::poll_async_entity_task(active_entity_task, polled, refused) == -1);
+            CHECK(!active_entity_task.active);
+
+            // Offline ped morph aborts cleanly with exact diagnostic reason (no_img_base)
+            // and never gets stuck in WaitingModel.
+            std::vector<std::string> toasts;
+            trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+            mock.calls.clear();
+            trainer.change_player_model_hash(0x6B13B6B43F959856ULL, "player_story000_00");
+            trainer.on_script_tick(0.06);
+            trainer.on_script_tick(0.06);
+            bool saw_diag_toast = false;
+            for (const auto& t : toasts) {
+                if (t.find("Ped task spawner unavailable") != std::string::npos &&
+                    t.find("(no_img_base)") != std::string::npos) {
+                    saw_diag_toast = true;
+                }
+            }
+            CHECK(saw_diag_toast);
+            CHECK(find_last_call(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED) != nullptr);
+            trainer.set_toast_sink({});
+        }
+
         trainer.shutdown_restore();
         trainer.detach_host();
     }

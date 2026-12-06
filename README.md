@@ -35,10 +35,12 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 
 ## Install (30 Seconds)
 
-### Windows (CNF-Larp, Larp, LARPSLOP, ReVIctory, Vesper, VIctory)
+### Windows (Ignition 1.3.11, CNF-Larp, Larp, LARPSLOP, GIMZZY, ReVIctory, Vesper, VIctory, Foxhound, Darner, OceanDrive)
 
-1. Go to [**Releases**](https://github.com/letilav0/VISE/releases/latest) and download **`VISE-Runner-Bundle-*-windows-x64.zip`** *(this is the one you want — it includes VISE + the built-in VISE Menu + Luau script loader + `Install-VISE.cmd`)*.
-2. **Extract the zip and double-click `Install-VISE.cmd`** *(1-click auto-detect installer + uninstaller)* — or manually drag-and-drop everything inside the zip next to your runner `.exe` *(NOT into the GTA VI `.rpf` game files folder!)*:
+- **Using Ignition `1.3.11`?** Open Ignition's **Mods** tab to auto-install and auto-update VISE in one click.
+- **Manual / 1-Click Installer:**
+  1. Go to [**Releases**](https://github.com/letilav0/VISE/releases/latest) and download **`VISE-Runner-Bundle-*-windows-x64.zip`** *(includes VISE Core + built-in **VISE Menu** + **PC Mouse & Keyboard (`vise-mnk.asi`)** + **Runtime VFS (`vise-vfs.asi`)** + **Luau script loader** + **`Install-VISE.cmd`**)*.
+  2. **Extract the entire ZIP and double-click `Install-VISE.cmd`** *(1-click auto-detect installer + uninstaller; automatically redirects CNF-Larp/GIMZZY roots to `bin\`, backs up any pre-existing `xinput1_4.dll`, and preserves `vise.ini`, plugin settings, and custom mods; also supports `Install-VISE.cmd /install "<dir>"` & `/uninstall "<dir>"`)* — or manually drag-and-drop the files next to your runner `.exe` *(NOT into a raw GTA VI `.rpf` game files folder!)*:
 
 | Runner | Where to drop the files |
 | :--- | :--- |
@@ -72,8 +74,10 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 | **Navigate** | `Arrow Keys` or `Numpad 8 / 2 / 4 / 6` | `D-Pad` |
 | **Select / Toggle** | `Enter` or `Numpad 5` | `A` |
 | **Back** | `Backspace` or `Numpad 0` | `B` |
+| **Fast Scroll / Jump** | `PageUp` / `PageDown` / `Home` / `End` | — |
 | **Favorite / Secondary** | `F7` or `Numpad *` | `X` |
 | **Teleport to Waypoint** | `F6` | — |
+| **Mouse Look Lock (`vise-mnk.asi`)** | `F2` *(enabled by default; `LMB` Shoot/Accel, `RMB` Aim/Brake, `X` -> Xbox `X` QTE fix; auto-yields to hardware controllers)* | Auto-priority |
 
 ---
 
@@ -90,7 +94,7 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 
 ## VISE Menu Preview
 
-Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK — includes **329 vehicles** across 25 classes (+ mod shop, paints, plates, infinite nitrous/fuel), **Object Spawner** (verified & live `CModelInfo` props, custom Name/`0xHash` input, nudge/rotate/attach/inspector), **Wardrobe & Model Changer** (become ANY nearby NPC or live ped model, copy NPC outfits, live `COutfitManager` presets/items, slot strip, snapshots, grooming & facial moods), **106 weapons** + **Fun Guns** (Teleport Gun, Delete Gun, Vehicle Cannon, Launch/Gravity Gun, explosive/fire ammo, one-hit kill), **27 Leonida teleports**, **Jason <-> Lucia swap**, **6-star wanted**, **godmode / noclip / freecam** with persistent core toggles, **weather / time / ocean waves / flood**, **live telemetry HUD**, **5 themes**, and an **in-game Luau script manager**:
+Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK — includes **329 vehicles** across 25 classes (+ mod shop, paints, plates, infinite nitrous/fuel), **Human-Scale Object Spawner** (live `g_ObjectPool` AABB-filtered props, custom Name/`0xHash` input, nudge/rotate/attach/inspector), **Crash-Free NPC Model Changer & Wardrobe** (**2,319 categorized peds** incl. 94 animals + Become Nearest NPC + clean Jason/Lucia restore, **6,311 named Wardrobe items** across 43 categories, slot strip, snapshots, grooming & facial moods), **106 weapons** + **Fun Guns** (Teleport Gun, Delete Gun, Vehicle Cannon, Launch Gun, explosive/fire ammo, one-hit kill), **27 Leonida teleports**, **Jason <-> Lucia swap**, **6-star wanted**, **godmode / noclip / freecam** with persistent startup toggles, **weather / time / ocean waves / flood**, **live telemetry HUD**, **5 themes**, **PC Mouse & Keyboard settings (`vise-mnk.asi`)**, and an **in-game Luau script manager**:
 
 <table>
   <tr>
@@ -420,6 +424,8 @@ powershell -ExecutionPolicy Bypass -File ./scripts/stage-victory-test.ps1 `
 | `VISE_BUILD_HOSTS` | `OFF` | Build offline test hosts, CTest suite, and Windows DX12 fixture |
 | `VISE_BUILD_PLUGINS` | `OFF` | Build native plugins (`hello.asi` and `vise-menu.asi` on Windows) |
 | `VISE_BUILD_MENU_PLUGIN` | `ON` (Win) | Build the clean-room `vise-menu.asi` trainer plugin, unit tests, and preview CLI (requires `VISE_BUILD_PLUGINS`) |
+| `VISE_BUILD_VFS_PLUGIN` | `ON` | Build the two-layer loose-file VFS & `mods/stream/` plugin (`vise-vfs.asi`, requires `VISE_BUILD_PLUGINS`) |
+| `VISE_BUILD_MNK_PLUGIN` | `ON` | Build the universal PC Mouse & Keyboard virtual gamepad plugin (`vise-mnk.asi`, requires `VISE_BUILD_PLUGINS`) |
 | `VISE_BUILD_ADAPTERS` | `OFF` | Build Windows `xinput1_4.dll` proxy + `vise_core.dll`, or Linux `libvise_core.so` (`LD_PRELOAD`) |
 | `VISE_BUILD_LUAU_PLUGIN` | `OFF` | Build `vise-luau.asi` (Windows) or `libvise-luau.so` (Linux), offline CLI hosts, and CPack ZIP config |
 | `VISE_BUILD_LUAU_TESTS` | `OFF` | Enable hash-pinned Luau `0.748` offline test suite on Windows & Linux (requires `VISE_BUILD_HOSTS`) |
@@ -466,6 +472,7 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 | [`plugins/vise-menu/`](plugins/vise-menu/) | Clean-room first-party MIT trainer (`vise-menu.asi`): 6-star wanted, 6-zone body armour, Explosive/Fire Ammo cheats, outgoing One-Hit Kill, Longarm Carry Limit `2..50`, Wallet/Bank/Stash cash, normalized `[0..1]` vehicle health/dirt + Infinite Nitrous/Fuel, Beaufort waves & Flood Leonida, verified `ePedScriptConfigFlags`, 329 vehicles (25 classes), 106 weapons, 27 Leonida landmarks, 59 verified explosions, safe Path A swap, Vehicle Mod Shop, Radio/AnimPostFX, XInput gamepad nav, Live Telemetry HUD, Luau Script Manager |
 | [`plugins/luau/`](plugins/luau/) | First-party bounded Luau `0.748` plugin (`vise-luau.asi` `KERNEL32.dll`-only on Windows, `libvise-luau.so` on Linux: `vise.events`, `vise.storage`, `vise.input`, `vise.stats()`, `vise.version()`, `vise.platform()`, `vise.native`, `vise.ui`, `vise.joaat`, debounced hot reload) |
 | [`plugins/vise-vfs/`](plugins/vise-vfs/) | Two-layer runtime loose-file VFS & streaming override loader (`vise-vfs.asi`): Layer 1 `mods/<mount>/<path>` virtual mount redirection (`fiDevice::GetDevice`) + Layer 2 `mods/stream/` single-file RAGE9 streaming overrides & brand-new add-on registration (`RawStreamer` / `strPackfileManager`) with zero `.rpf` copying |
+| [`plugins/vise-mnk/`](plugins/vise-mnk/) | Universal PC Mouse & Keyboard plugin (`vise-mnk.asi`, enabled by default): dual `SDL3.dll` + `xinput1_4.dll` virtual gamepad bridges across all Windows runners, `X` QTE fix, `LMB`/`RMB` shoot/aim/drive, `F2` Mouse Look Lock, automatic hardware controller priority & `F4` menu suppression, live in-menu tuning (`plugins/vise-mnk.ini`) |
 | [`plugins/hello-asi/`](plugins/hello-asi/) | Minimal example native `.asi` plugin |
 | [`examples/`](examples/) | Standalone C++20 example mods: [`examples/cpp-native-mod/`](examples/cpp-native-mod/) and [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/) |
 | [`profiles/`](profiles/) | Per-build JSON profiles (`1.0.2.1.json`) and synced 6,829-entry `1.0.2.1` native catalog (`natives.1.0.2.1.json`) |
@@ -480,7 +487,7 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [5-Minute Modder Quickstart](docs/modder-quickstart.md) — Scaffold a mod with `--with-vscode`, reuse `scripts/lib/` via sandboxed `require()`, configure `vise.ini`, and mount custom submenus in `vise-menu`
 - [Changelog](CHANGELOG.md) — Complete version history and `v0.3.0` unreleased changes
 - [Getting Started Guide](docs/getting-started.md) — End-to-end Windows & Linux setup (`vise-manage` or manual drop-in), `vise-menu.asi` keyboard + Xbox gamepad controls, running & validating Luau scripts, and creating your first mod
-- [Release Notes (`v0.3.0` Draft)](docs/releases/v0.3.0-draft.md) & [Release Notes (`v0.2.0`)](docs/releases/v0.2.0.md) — Verified metrics, RE breakthroughs, and quickstart install steps
+- [Release Notes (`v0.3.0`)](docs/releases/v0.3.0.md) & [Release Notes (`v0.2.0`)](docs/releases/v0.2.0.md) — Verified metrics, 1-click installer, universal M&K, runtime VFS, trainer overhaul, and RE breakthroughs
 - [Modding Guide](docs/modding-guide.md) — 1-command scaffolders, Luau API (`require`/`menu`/`events`/`storage`/`input`/`stats`/`native`/`ui`), VS Code Modder Kit (`sdk/vscode/`), static validator, C++20 `<vise_game.hpp>` & C11 mods, **GTA VI `1.0.2.1` Modder Gotchas**, `vise.ini`, and crash diagnostics
 - [Installer, Diagnostics Doctor & Mod Manager CLI (`vise-manage`)](docs/installer-cli.md) — `install`, `doctor`, `diff`, `plugins`, `scripts`, `new-mod`, `lookup`, `validate`, and `--json` automation schemas
 - [VISE Menu (`vise-menu.asi`)](plugins/vise-menu/README.md) — Controls, themes, menu tree, and build/test commands
@@ -528,6 +535,8 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - **reditec** ([SparkIV](https://github.com/reditec/SparkIV) & [OpenRage](https://github.com/reditec/openrage), MIT) — Foundational open-source GTA VI `1.0.2.1` native handler research and RVA tables combined with VISE x64 disassembly verification.
 - **ragetools** ([vi-natives](https://github.com/ragetools/vi-natives) & [rage.tools](https://rage.tools/#/gta6/natives)) — Canonical GTA VI native naming alignment, namespaces, and confidence metadata synced across all 6,829 binary-verified `1.0.2.1` handlers.
 - **ikt32** ([GTAVMenuBase](https://github.com/ikt32/GTAVMenuBase), MIT) — Classic GTA interaction menu layout proportions and UX inspiration for VISE's clean-room [`vise-menu.asi`](plugins/vise-menu/) renderer.
+- **ACDevkit** ([Kerosene](https://github.com/ACDevkit/Kerosene) & [ViceHook](https://github.com/ACDevkit/ViceHook), MIT) — TLS task-token async ped spawning patterns informing VISE's crash-free NPC Model Changer.
+- **joeplenty** ([menyoo-dx12](https://github.com/joeplenty/menyoo-dx12), MIT) — Live `g_ObjectPool` (`0x0ABBE2E8`) AABB human-scale prop filtering reference for the Object Spawner.
 - **Dear ImGui** ([ocornut/imgui](https://github.com/ocornut/imgui), MIT) and **Luau** ([luau-lang/luau](https://github.com/luau-lang/luau), MIT) — Embedded UI rendering and sandboxed scripting runtimes.
 - **Community** — Join the official [VISE Fluxer Server](https://fluxer.gg/qVj9nZUv) for support, showcase scripts, and release updates.
 - VISE is built strictly for **offline, single-player use** under the [MIT License](LICENSE). This repository contains no game binaries, assets, dumps, keys, or compatibility layers. You must own a legal copy of the game.

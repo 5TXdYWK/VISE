@@ -651,6 +651,14 @@ uintptr_t program_via_tls_slot(uintptr_t base, int32_t slot) noexcept {
     if (!safe_read(blk + 0x1478u, ctx) || ctx < 0x10000u) {
         return 0u;
     }
+    // Verify the VM frame stack is non-empty (m_pCurrentFrame >= m_pFrameStackBase) before
+    // calling vtable[4] (0x003DD2E0), which walks backwards from [ctx+0x48] until [frame+0x18] != 0.
+    uintptr_t frame_base = 0u;
+    uintptr_t cur_frame = 0u;
+    if (!safe_read(ctx + 0x40u, frame_base) || !safe_read(ctx + 0x48u, cur_frame) ||
+        frame_base < 0x10000u || cur_frame < frame_base) {
+        return 0u;
+    }
     uintptr_t vtbl = 0u;
     if (!safe_read(ctx, vtbl) || vtbl < base || vtbl >= base + kScarlettImageSize) {
         return 0u;
@@ -850,7 +858,6 @@ bool is_exec_rva(uintptr_t rva) noexcept {
     constexpr DWORD kExecMask =
         PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     return mbi.State == MEM_COMMIT &&
-           mbi.AllocationBase == reinterpret_cast<void*>(base) &&
            (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u &&
            (mbi.Protect & kExecMask) != 0u;
 }
@@ -2387,31 +2394,31 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
 // Attribution (MIT License): ACDevkit/Kerosene (src/spawn.cpp) & ACDevkit/ViceHook (src/spawn.cpp).
 // ---------------------------------------------------------------------------
 
-bool async_task_spawner_ready() noexcept {
-    const uintptr_t base = game_image_base();
-    return base != 0u && is_exec_rva(kRvaTaskPin) && is_exec_rva(kRvaTaskUnpin);
+namespace {
+
+void assign_diag_reason(std::string* out_reason, std::string_view msg) noexcept {
+    if (out_reason == nullptr) {
+        return;
+    }
+    try {
+        out_reason->assign(msg.data(), msg.size());
+    } catch (...) {
+    }
 }
 
-int32_t current_game_tls_slot() noexcept {
-    const uintptr_t base = game_image_base();
-    if (base == 0u) {
-        return -1;
-    }
-    int32_t slot = -1;
-    (void)find_current_script_program(base, slot);
-    return slot;
-}
-
-uint32_t find_script_task_token(uint64_t type_hash) noexcept {
-    if (type_hash == 0u) {
+uint32_t find_script_task_token_diag(uintptr_t base,
+                                     uint64_t type_hash,
+                                     int32_t& out_slot,
+                                     uintptr_t& out_prog,
+                                     uint32_t& out_ranges) noexcept {
+    out_slot = -1;
+    out_prog = 0u;
+    out_ranges = 0u;
+    if (base == 0u || type_hash == 0u) {
         return 0u;
     }
-    const uintptr_t base = game_image_base();
-    if (base == 0u) {
-        return 0u;
-    }
-    int32_t slot = -1;
-    const uintptr_t prog = find_current_script_program(base, slot);
+    const uintptr_t prog = find_current_script_program(base, out_slot);
+    out_prog = prog;
     if (prog == 0u) {
         return 0u;
     }
@@ -2421,7 +2428,7 @@ uint32_t find_script_task_token(uint64_t type_hash) noexcept {
         uint64_t hash = 0u;
         uint32_t token = 0u;
     };
-    static std::array<TokenCacheEntry, 4> s_cache{};
+    static std::array<TokenCacheEntry, 16> s_cache{};
     static size_t s_next_slot = 0u;
     for (const auto& c : s_cache) {
         if (c.prog == prog && c.hash == type_hash && c.token != 0u) {
@@ -2435,6 +2442,7 @@ uint32_t find_script_task_token(uint64_t type_hash) noexcept {
         !safe_read(prog + 0x144u, count) || count == 0u || count > 64u) {
         return 0u;
     }
+    out_ranges = count;
 
     constexpr uint32_t kRecStride = 136u;
     constexpr uint32_t kBatchCount = 64u;
@@ -2481,19 +2489,100 @@ uint32_t find_script_task_token(uint64_t type_hash) noexcept {
     return 0u;
 }
 
+void format_no_token_reason(std::string* out_reason,
+                            int32_t slot,
+                            uintptr_t prog,
+                            uint32_t ranges) noexcept {
+    if (out_reason == nullptr) {
+        return;
+    }
+    if (prog == 0u) {
+        assign_diag_reason(out_reason, "no_tls_prog");
+        return;
+    }
+    char buf[96]{};
+    std::snprintf(buf, sizeof(buf), "no_task_token(slot=%d,prog=0x%llX,ranges=%u)",
+                  static_cast<int>(slot),
+                  static_cast<unsigned long long>(prog),
+                  static_cast<unsigned>(ranges));
+    assign_diag_reason(out_reason, buf);
+}
+
+void format_bad_task_ptr_reason(std::string* out_reason, uintptr_t task) noexcept {
+    if (out_reason == nullptr) {
+        return;
+    }
+    char buf[48]{};
+    std::snprintf(buf, sizeof(buf), "bad_task_ptr(0x%llX)",
+                  static_cast<unsigned long long>(task));
+    assign_diag_reason(out_reason, buf);
+}
+
+} // namespace
+
+bool async_task_spawner_ready() noexcept {
+    const uintptr_t base = game_image_base();
+    return base != 0u && is_exec_rva(kRvaTaskPin) && is_exec_rva(kRvaTaskUnpin);
+}
+
+int32_t current_game_tls_slot() noexcept {
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return -1;
+    }
+    int32_t slot = -1;
+    (void)find_current_script_program(base, slot);
+    return slot;
+}
+
+uint32_t find_script_task_token(uint64_t type_hash) noexcept {
+    const uintptr_t base = game_image_base();
+    int32_t slot = -1;
+    uintptr_t prog = 0u;
+    uint32_t ranges = 0u;
+    return find_script_task_token_diag(base, type_hash, slot, prog, ranges);
+}
+
+bool is_transient_task_token_reason(std::string_view reason) noexcept {
+    if (reason == "no_tls_prog") {
+        return true;
+    }
+    constexpr std::string_view kNoTokenPrefix = "no_task_token";
+    return reason.size() >= kNoTokenPrefix.size() &&
+           reason.substr(0u, kNoTokenPrefix.size()) == kNoTokenPrefix;
+}
+
 bool submit_ped_create_task(const natives::Invoker& inv,
                             uint64_t model64,
                             vise::Vec3 pos,
                             float heading_rad,
-                            AsyncEntityTask& out_task) noexcept {
+                            AsyncEntityTask& out_task,
+                            std::string* out_reason) noexcept {
     out_task = {};
-    if (!inv.ready() || model64 == 0u || !finite_vec3(pos) || !std::isfinite(heading_rad) ||
-        !async_task_spawner_ready()) {
+    assign_diag_reason(out_reason, "");
+    if (!inv.ready()) {
+        assign_diag_reason(out_reason, "invoker_not_ready");
+        return false;
+    }
+    if (model64 == 0u || !finite_vec3(pos) || !std::isfinite(heading_rad)) {
+        assign_diag_reason(out_reason, "invalid_args");
         return false;
     }
     const uintptr_t base = game_image_base();
-    const uint32_t ped_token = find_script_task_token(kPedTaskTypeHash);
-    if (base == 0u || ped_token == 0u) {
+    if (base == 0u) {
+        assign_diag_reason(out_reason, "no_img_base");
+        return false;
+    }
+    if (!is_exec_rva(kRvaTaskPin) || !is_exec_rva(kRvaTaskUnpin)) {
+        assign_diag_reason(out_reason, "pin_rva_not_exec");
+        return false;
+    }
+    int32_t slot = -1;
+    uintptr_t prog = 0u;
+    uint32_t ranges = 0u;
+    const uint32_t ped_token = find_script_task_token_diag(base, kPedTaskTypeHash, slot, prog, ranges);
+    if (ped_token == 0u) {
+        format_no_token_reason(out_reason, slot, prog, ranges);
         return false;
     }
 
@@ -2515,24 +2604,28 @@ bool submit_ped_create_task(const natives::Invoker& inv,
     nc.push_u64(static_cast<uint64_t>(ped_token));
 
     if (!inv.call_raw(natives::hash::CREATE_PED_OUTFIT_VARIANT, nc)) {
+        assign_diag_reason(out_reason, "native_call_failed");
         return false;
     }
     const uintptr_t task = static_cast<uintptr_t>(nc.return_u64());
     if (task < 0x10000u || !is_readable_region(task, 0x40u)) {
+        format_bad_task_ptr_reason(out_reason, task);
         return false;
     }
     if (!seh_pin_task(base, out_task.holder, task)) {
+        assign_diag_reason(out_reason, "pin_failed");
         return false;
     }
     const uint32_t strong = static_cast<uint32_t>(out_task.holder[0]);
     if (strong == 0u) {
         out_task = {};
+        assign_diag_reason(out_reason, "zero_strong_handle");
         return false;
     }
     out_task.active = true;
     out_task.is_item_task = false;
     out_task.strong_handle = strong;
-    out_task.tls_slot = g_cached_tls_slot.load(std::memory_order_acquire);
+    out_task.tls_slot = (slot >= 0) ? slot : g_cached_tls_slot.load(std::memory_order_acquire);
     out_task.frames_polled = 0;
     out_task.max_frames = 300;
     return true;
@@ -2544,14 +2637,33 @@ bool submit_object_create_task(const natives::Invoker& inv,
                                bool dynamic,
                                bool force_object,
                                uint32_t flags,
-                               AsyncEntityTask& out_task) noexcept {
+                               AsyncEntityTask& out_task,
+                               std::string* out_reason) noexcept {
     out_task = {};
-    if (!inv.ready() || model64 == 0u || !finite_vec3(pos) || !async_task_spawner_ready()) {
+    assign_diag_reason(out_reason, "");
+    if (!inv.ready()) {
+        assign_diag_reason(out_reason, "invoker_not_ready");
+        return false;
+    }
+    if (model64 == 0u || !finite_vec3(pos)) {
+        assign_diag_reason(out_reason, "invalid_args");
         return false;
     }
     const uintptr_t base = game_image_base();
-    const uint32_t obj_token = find_script_task_token(kObjectTaskTypeHash);
-    if (base == 0u || obj_token == 0u) {
+    if (base == 0u) {
+        assign_diag_reason(out_reason, "no_img_base");
+        return false;
+    }
+    if (!is_exec_rva(kRvaTaskPin) || !is_exec_rva(kRvaTaskUnpin)) {
+        assign_diag_reason(out_reason, "pin_rva_not_exec");
+        return false;
+    }
+    int32_t slot = -1;
+    uintptr_t prog = 0u;
+    uint32_t ranges = 0u;
+    const uint32_t obj_token = find_script_task_token_diag(base, kObjectTaskTypeHash, slot, prog, ranges);
+    if (obj_token == 0u) {
+        format_no_token_reason(out_reason, slot, prog, ranges);
         return false;
     }
 
@@ -2570,24 +2682,28 @@ bool submit_object_create_task(const natives::Invoker& inv,
     nc.push_u64(static_cast<uint64_t>(obj_token));
 
     if (!inv.call_raw(natives::hash::CREATE_OBJECT_NO_OFFSET, nc)) {
+        assign_diag_reason(out_reason, "native_call_failed");
         return false;
     }
     const uintptr_t task = static_cast<uintptr_t>(nc.return_u64());
     if (task < 0x10000u || !is_readable_region(task, 0x40u)) {
+        format_bad_task_ptr_reason(out_reason, task);
         return false;
     }
     if (!seh_pin_task(base, out_task.holder, task)) {
+        assign_diag_reason(out_reason, "pin_failed");
         return false;
     }
     const uint32_t strong = static_cast<uint32_t>(out_task.holder[0]);
     if (strong == 0u) {
         out_task = {};
+        assign_diag_reason(out_reason, "zero_strong_handle");
         return false;
     }
     out_task.active = true;
     out_task.is_item_task = false;
     out_task.strong_handle = strong;
-    out_task.tls_slot = g_cached_tls_slot.load(std::memory_order_acquire);
+    out_task.tls_slot = (slot >= 0) ? slot : g_cached_tls_slot.load(std::memory_order_acquire);
     out_task.frames_polled = 0;
     out_task.max_frames = 300;
     return true;
@@ -2597,15 +2713,33 @@ bool submit_give_item_task(const natives::Invoker& inv,
                            vise::NativeHandle ped,
                            uint32_t item_hash,
                            int count,
-                           AsyncEntityTask& out_task) noexcept {
+                           AsyncEntityTask& out_task,
+                           std::string* out_reason) noexcept {
     out_task = {};
-    if (!inv.ready() || !ped.valid() || item_hash == 0u || count <= 0 ||
-        !async_task_spawner_ready()) {
+    assign_diag_reason(out_reason, "");
+    if (!inv.ready()) {
+        assign_diag_reason(out_reason, "invoker_not_ready");
+        return false;
+    }
+    if (!ped.valid() || item_hash == 0u || count <= 0) {
+        assign_diag_reason(out_reason, "invalid_args");
         return false;
     }
     const uintptr_t base = game_image_base();
-    const uint32_t veh_token = find_script_task_token(kVehicleTaskTypeHash);
-    if (base == 0u || veh_token == 0u) {
+    if (base == 0u) {
+        assign_diag_reason(out_reason, "no_img_base");
+        return false;
+    }
+    if (!is_exec_rva(kRvaTaskPin) || !is_exec_rva(kRvaTaskUnpin)) {
+        assign_diag_reason(out_reason, "pin_rva_not_exec");
+        return false;
+    }
+    int32_t slot = -1;
+    uintptr_t prog = 0u;
+    uint32_t ranges = 0u;
+    const uint32_t veh_token = find_script_task_token_diag(base, kVehicleTaskTypeHash, slot, prog, ranges);
+    if (veh_token == 0u) {
+        format_no_token_reason(out_reason, slot, prog, ranges);
         return false;
     }
 
@@ -2623,10 +2757,12 @@ bool submit_give_item_task(const natives::Invoker& inv,
     nc.push_u64(static_cast<uint64_t>(veh_token));
 
     if (!inv.call_raw(natives::hash::GIVE_ITEM_TO_PED_ASYNC, nc)) {
+        assign_diag_reason(out_reason, "native_call_failed");
         return false;
     }
     const uintptr_t task = static_cast<uintptr_t>(nc.return_u64());
     if (task < 0x10000u || !is_readable_region(task, 0x40u)) {
+        format_bad_task_ptr_reason(out_reason, task);
         return false;
     }
     (void)seh_pin_task(base, out_task.holder, task);
@@ -2634,7 +2770,7 @@ bool submit_give_item_task(const natives::Invoker& inv,
     out_task.active = true;
     out_task.is_item_task = true;
     out_task.strong_handle = strong; // If 0, poll_async_entity_task completes cleanly on next tick
-    out_task.tls_slot = g_cached_tls_slot.load(std::memory_order_acquire);
+    out_task.tls_slot = (slot >= 0) ? slot : g_cached_tls_slot.load(std::memory_order_acquire);
     out_task.frames_polled = 0;
     out_task.max_frames = 90;
     return true;
@@ -2674,12 +2810,12 @@ int poll_async_entity_task(AsyncEntityTask& task,
                 return -1;
             }
         } else {
-            if (status == 5u) {
+            if (status >= 5u) {
                 const uint64_t err = q[4];
                 const vise::NativeHandle spawned{q[5], q[6]};
                 (void)seh_unpin_task(base, task.holder);
                 task.active = false;
-                if (err != 0u) {
+                if (status != 5u || err != 0u) {
                     out_refused = true;
                     return -1;
                 }
@@ -2828,9 +2964,12 @@ WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
                                                   const PlayerWardrobeState& state,
                                                   uint32_t item_hash,
                                                   bool equip_on,
-                                                  AsyncEntityTask& out_give_task) noexcept {
+                                                  AsyncEntityTask& out_give_task,
+                                                  std::string* out_reason) noexcept {
     out_give_task = {};
+    assign_diag_reason(out_reason, "");
     if (!inv.ready() || item_hash == 0u || state.inventory_id == -1 || state.inventory_id == 0) {
+        assign_diag_reason(out_reason, "invalid_args");
         return WardrobeEquipStatus::Failed;
     }
 
@@ -2865,9 +3004,10 @@ WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
             return WardrobeEquipStatus::EquippedImmediately;
         }
         if (!ped.valid()) {
+            assign_diag_reason(out_reason, "invalid_ped");
             return WardrobeEquipStatus::Failed;
         }
-        if (submit_give_item_task(inv, ped, item_hash, 1, out_give_task)) {
+        if (submit_give_item_task(inv, ped, item_hash, 1, out_give_task, out_reason)) {
             return WardrobeEquipStatus::EnqueuedGiveItem;
         }
         return WardrobeEquipStatus::Failed;

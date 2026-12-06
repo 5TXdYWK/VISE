@@ -3,11 +3,12 @@
 Packages a self-contained Windows x64 VISE drop-in runner bundle ZIP.
 
 .DESCRIPTION
-Builds <OutDir>\VISE-Runner-Bundle-0.1.0-windows-x64.zip containing the
+Builds <OutDir>\VISE-Runner-Bundle-<Version>-windows-x64.zip containing the
 1-click Windows installer (Install-VISE.cmd), xinput1_4.dll proxy adapter,
-vise_core.dll, build profile and example native map catalog, sample plugins
-(and optional Luau runtime and starter script), default vise.ini, runner
-integration README, licenses, and SHA256SUMS.txt.
+vise_core.dll, build profile and native map catalog, built-in plugins
+(vise-menu.asi, vise-vfs.asi, vise-mnk.asi, vise-luau.asi, hello.asi),
+starter scripts, default vise.ini, runner integration README, licenses,
+and SHA256SUMS.txt.
 Verifies PE32+ x64 headers on all packaged binaries and validates the archive
 inventory and SHA-256 digests before finishing.
 #>
@@ -144,6 +145,8 @@ $OutRoot = if ([System.IO.Path]::IsPathRooted($OutDir)) {
 
 $includeLuauBool = [bool]$IncludeLuau
 $includeMenuBool = [bool]$IncludeMenu
+$includeVfsBool  = [bool]$IncludeVfs
+$includeMnkBool  = [bool]$IncludeMnk
 
 $viseIniText = @(
     '[vise]'
@@ -283,7 +286,7 @@ if ($includeMenuBool) {
         Write-Warning "vise-menu.asi not found at '$menuPluginPath'; omitting from runner bundle."
     }
 }
-if ($IncludeVfs.IsPresent -or $IncludeVfs) {
+if ($includeVfsBool) {
     $vfsPluginPath = Join-Path $BuildRoot "plugins/vise-vfs/$Config/vise-vfs.asi"
     if (Test-Path -LiteralPath $vfsPluginPath -PathType Leaf) {
         $items.Add([PSCustomObject]@{
@@ -308,7 +311,7 @@ if ($IncludeVfs.IsPresent -or $IncludeVfs) {
         Write-Warning "vise-vfs.asi not found at '$vfsPluginPath'; omitting from runner bundle."
     }
 }
-if ($IncludeMnk.IsPresent -or $IncludeMnk) {
+if ($includeMnkBool) {
     $mnkPluginPath = Join-Path $BuildRoot "plugins/vise-mnk/$Config/vise-mnk.asi"
     if (Test-Path -LiteralPath $mnkPluginPath -PathType Leaf) {
         $items.Add([PSCustomObject]@{
@@ -503,7 +506,7 @@ $verifiedBinaries = @($preparedEntries | Where-Object { $_.IsPeX64 } | ForEach-O
 
 Write-Output "Packaged VISE runner bundle ZIP:"
 Write-Output "  Archive : $ZipPath"
-Write-Output "  Config  : $Config (IncludeLuau=$includeLuauBool)"
+Write-Output "  Config  : $Config (IncludeLuau=$includeLuauBool, IncludeMenu=$includeMenuBool, IncludeVfs=$includeVfsBool, IncludeMnk=$includeMnkBool)"
 Write-Output "  Files   : $($preparedEntries.Count)"
 Write-Output "  PE x64  : $($verifiedBinaries -join ', ')"
 Write-Output "  SHA256  : $archiveSha256"

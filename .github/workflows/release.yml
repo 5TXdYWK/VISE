@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=ON
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DVISE_BUILD_HOSTS=ON -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_LUAU_TESTS=ON -DVISE_BUILD_LUAU_PLUGIN=ON -DVISE_BUILD_MENU_PLUGIN=ON -DVISE_BUILD_VFS_PLUGIN=ON -DVISE_BUILD_MNK_PLUGIN=ON
       - name: Build
         run: cmake --build build --config Release --parallel 4
       - name: Test
@@ -37,7 +37,7 @@ jobs:
           ./scripts/smoke-offline-sdk-consumer.ps1 -Archive $offlinePackages[0].FullName -ExtractionParent (Split-Path -Parent $env:GITHUB_WORKSPACE)
           ./scripts/smoke-offline-luau-starter.ps1 -Archive $offlinePackages[0].FullName -ExtractionParent build/dist
 
-          ./scripts/package-runner-bundle.ps1 -BuildDir build -Config Release -OutDir build/dist -Version $version -IncludeLuau -IncludeMenu
+          ./scripts/package-runner-bundle.ps1 -BuildDir build -Config Release -OutDir build/dist -Version $version -IncludeLuau -IncludeMenu -IncludeVfs -IncludeMnk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $runnerPackages = @(Get-ChildItem -LiteralPath 'build/dist' -Filter 'VISE-Runner-Bundle-*-windows-x64.zip' -File)
@@ -48,9 +48,12 @@ jobs:
           try {
             $prefix = "VISE-Runner-Bundle-$version-windows-x64/"
             $requiredRunnerEntries = @(
+              'Install-VISE.cmd'
               'xinput1_4.dll'
               'vise_core.dll'
               'plugins/vise-menu.asi'
+              'plugins/vise-vfs.asi'
+              'plugins/vise-mnk.asi'
               'plugins/vise-luau.asi'
               'plugins/hello.asi'
               'profiles/1.0.2.1.json'
@@ -68,6 +71,33 @@ jobs:
           } finally {
             $runnerZip.Dispose()
           }
+
+          # End-to-end smoke test of the packaged 1-click installer (Install-VISE.cmd)
+          $e2eRoot = Join-Path $env:RUNNER_TEMP 'vise-installer-ci-e2e'
+          if (Test-Path -LiteralPath $e2eRoot) { Remove-Item -LiteralPath $e2eRoot -Recurse -Force }
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($runnerPackages[0].FullName, $e2eRoot)
+          $extractedBundle = Join-Path $e2eRoot "VISE-Runner-Bundle-$version-windows-x64"
+          $installerCmd = Join-Path $extractedBundle 'Install-VISE.cmd'
+          $fakeRunner = Join-Path $e2eRoot 'CNF-Larp (CI)\bin'
+          New-Item -ItemType Directory -Path $fakeRunner -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $fakeRunner 'larp.exe') -Value 'stub' -NoNewline
+          Set-Content -LiteralPath (Join-Path $fakeRunner 'xinput1_4.dll') -Value 'orig-xinput' -NoNewline
+          & $installerCmd /install (Join-Path $e2eRoot 'CNF-Larp (CI)')
+          if ($LASTEXITCODE -ne 0) { throw "Install-VISE.cmd /install failed with exit code $LASTEXITCODE" }
+          foreach ($chk in @('xinput1_4.dll', 'xinput1_4.dll.pre-vise.bak', 'vise_core.dll', 'vise.ini', 'plugins\vise-menu.asi', 'plugins\vise-vfs.asi', 'plugins\vise-mnk.asi', 'plugins\vise-luau.asi')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $fakeRunner $chk) -PathType Leaf)) {
+              throw "Install-VISE.cmd CI E2E missing expected file '$chk'"
+            }
+          }
+          & $installerCmd /uninstall (Join-Path $e2eRoot 'CNF-Larp (CI)')
+          if ($LASTEXITCODE -ne 0) { throw "Install-VISE.cmd /uninstall failed with exit code $LASTEXITCODE" }
+          if ((Get-Content -LiteralPath (Join-Path $fakeRunner 'xinput1_4.dll') -Raw) -cne 'orig-xinput') {
+            throw 'Install-VISE.cmd CI E2E did not restore pre-existing xinput1_4.dll'
+          }
+          if (Test-Path -LiteralPath (Join-Path $fakeRunner 'vise_core.dll')) {
+            throw 'Install-VISE.cmd CI E2E left vise_core.dll behind after uninstall'
+          }
+          Remove-Item -LiteralPath $e2eRoot -Recurse -Force
 
           $assetsDir = 'build/release-assets'
           New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null

@@ -1,5 +1,6 @@
 #include "mnk_config.hpp"
 #include "mnk_mapper.hpp"
+#include "sdl3_bridge.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -389,6 +390,193 @@ void test_ini_config_parsing_and_serialization() {
     EXPECT(std::fabs(clamped.walk_scale - 0.45f) < 0.001f);
 }
 
+void test_sdl3_button_mapping_all_14_buttons() {
+    struct MappingCase {
+        std::uint16_t xinput_bit;
+        int sdl_index;
+    };
+    constexpr MappingCase kCases[] = {
+        {vise_mnk::kBtnA,             vise_mnk::kSdlBtnSouth},
+        {vise_mnk::kBtnB,             vise_mnk::kSdlBtnEast},
+        {vise_mnk::kBtnX,             vise_mnk::kSdlBtnWest},
+        {vise_mnk::kBtnY,             vise_mnk::kSdlBtnNorth},
+        {vise_mnk::kBtnBack,          vise_mnk::kSdlBtnBack},
+        {vise_mnk::kBtnStart,         vise_mnk::kSdlBtnStart},
+        {vise_mnk::kBtnLeftThumb,     vise_mnk::kSdlBtnLeftStick},
+        {vise_mnk::kBtnRightThumb,    vise_mnk::kSdlBtnRightStick},
+        {vise_mnk::kBtnLeftShoulder,  vise_mnk::kSdlBtnLeftShoulder},
+        {vise_mnk::kBtnRightShoulder, vise_mnk::kSdlBtnRightShoulder},
+        {vise_mnk::kBtnDpadUp,        vise_mnk::kSdlBtnDpadUp},
+        {vise_mnk::kBtnDpadDown,      vise_mnk::kSdlBtnDpadDown},
+        {vise_mnk::kBtnDpadLeft,      vise_mnk::kSdlBtnDpadLeft},
+        {vise_mnk::kBtnDpadRight,     vise_mnk::kSdlBtnDpadRight},
+    };
+
+    for (const auto& c : kCases) {
+        vise_mnk::VirtualGamepad pad{};
+        pad.wButtons = c.xinput_bit;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(pad);
+        for (int i = 0; i < static_cast<int>(vise_mnk::kSdlButtonCount); ++i) {
+            EXPECT(sdl.buttons[static_cast<std::size_t>(i)] == (i == c.sdl_index));
+        }
+        // Guide button (5) must always stay unpressed
+        EXPECT(!sdl.buttons[vise_mnk::kSdlBtnGuide]);
+    }
+}
+
+void test_sdl3_axis_y_polarity_and_triggers() {
+    vise_mnk::MnkMapper mapper{};
+    vise_mnk::MnkConfig cfg{};
+    cfg.deadzone_comp = 0.0f;
+
+    // W moves forward -> XInput LY = +32767 -> SDL3 LeftY = -32767 (negative = up/forward)
+    {
+        vise_mnk::MnkInputSnapshot in{};
+        in.key_w = true;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftX] == 0);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftY] == -32767);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftY] == -32767);
+    }
+
+    // S moves backward -> XInput LY = -32767 -> SDL3 LeftY = +32767 (positive = down/backward)
+    {
+        vise_mnk::MnkInputSnapshot in{};
+        in.key_s = true;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftY] == 32767);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftY] == 32767);
+    }
+
+    // D moves right -> XInput LX = +32767 -> SDL3 LeftX = +32767 (unchanged sign)
+    {
+        vise_mnk::MnkInputSnapshot in{};
+        in.key_d = true;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftX] == 32767);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftX] == 32767);
+    }
+
+    // Mouse UP (-dy, invert_y=false) -> XInput RY > 0 -> SDL3 RightY < 0 (up)
+    {
+        mapper.reset();
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = 10.0f;
+        in.mouse_dy = -10.0f;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightX] > 17000);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightY] < -17000);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisRightY] == sdl.gamepad_axes[vise_mnk::kSdlAxisRightY]);
+    }
+
+    // Mouse UP with invert_y=true -> XInput RY < 0 -> SDL3 RightY > 0 (down)
+    {
+        mapper.reset();
+        vise_mnk::MnkConfig inv = cfg;
+        inv.invert_y = true;
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dy = -10.0f;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, inv));
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightY] > 17000);
+    }
+
+    // Safe negation of int16 minimum (-32768) without signed overflow
+    EXPECT(vise_mnk::negate_stick_axis(-32768) == 32767);
+    EXPECT(vise_mnk::negate_stick_axis(32767) == -32767);
+    EXPECT(vise_mnk::negate_stick_axis(0) == 0);
+
+    // Trigger byte [0..255] -> SDL3 gamepad [0..32767] and virtual joystick [-32768..32767]
+    EXPECT(vise_mnk::trigger_byte_to_sdl_gamepad_axis(0u) == 0);
+    EXPECT(vise_mnk::trigger_byte_to_sdl_gamepad_axis(128u) == 16448);
+    EXPECT(vise_mnk::trigger_byte_to_sdl_gamepad_axis(255u) == 32767);
+
+    EXPECT(vise_mnk::trigger_byte_to_sdl_virtual_axis(0u) == -32768);
+    EXPECT(vise_mnk::trigger_byte_to_sdl_virtual_axis(128u) == 128);
+    EXPECT(vise_mnk::trigger_byte_to_sdl_virtual_axis(255u) == 32767);
+}
+
+void test_sdl3_x_qte_fix_and_lmb_rmb_triggers() {
+    vise_mnk::MnkMapper mapper{};
+    vise_mnk::MnkConfig cfg{};
+
+    // X key -> SDL_GAMEPAD_BUTTON_WEST (2) ON, RIGHT_TRIGGER == 0 (virtual -32768)
+    {
+        vise_mnk::MnkInputSnapshot in{};
+        in.key_x = true;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(sdl.buttons[vise_mnk::kSdlBtnWest]);
+        EXPECT(!sdl.buttons[vise_mnk::kSdlBtnSouth]);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightTrigger] == 0);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftTrigger] == 0);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisRightTrigger] == -32768);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftTrigger] == -32768);
+    }
+
+    // LMB -> RIGHT_TRIGGER == 32767, WEST == false
+    {
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_lmb = true;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(!sdl.buttons[vise_mnk::kSdlBtnWest]);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightTrigger] == 32767);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisRightTrigger] == 32767);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftTrigger] == 0);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftTrigger] == -32768);
+    }
+
+    // RMB -> LEFT_TRIGGER == 32767, RIGHT_TRIGGER == 0
+    {
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_rmb = true;
+        const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftTrigger] == 32767);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftTrigger] == 32767);
+        EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightTrigger] == 0);
+        EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisRightTrigger] == -32768);
+    }
+}
+
+void test_sdl3_menu_suppression_zeroes_state() {
+    vise_mnk::MnkMapper mapper{};
+    vise_mnk::MnkConfig cfg{};
+
+    vise_mnk::MnkInputSnapshot in{};
+    in.menu_open = true;
+    in.mouse_look_active = true;
+    in.key_w = true;
+    in.key_x = true;
+    in.key_shift = true;
+    in.mouse_lmb = true;
+    in.mouse_rmb = true;
+    in.mouse_dx = 25.0f;
+    in.mouse_dy = -25.0f;
+
+    const auto sdl = vise_mnk::xinput_to_sdl_state(mapper.update(in, cfg));
+    for (std::size_t i = 0u; i < vise_mnk::kSdlButtonCount; ++i) {
+        EXPECT(!sdl.buttons[i]);
+    }
+    EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftX] == 0);
+    EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftY] == 0);
+    EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightX] == 0);
+    EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightY] == 0);
+    EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisLeftTrigger] == 0);
+    EXPECT(sdl.gamepad_axes[vise_mnk::kSdlAxisRightTrigger] == 0);
+    EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisLeftTrigger] == -32768);
+    EXPECT(sdl.virtual_axes[vise_mnk::kSdlAxisRightTrigger] == -32768);
+}
+
+void test_sdl3_version_formatting() {
+    char buf[32]{};
+    vise_mnk::format_sdl_version(3004022, buf, sizeof(buf));
+    EXPECT(std::string(buf) == "3.4.22");
+    vise_mnk::format_sdl_version(3002008, buf, sizeof(buf));
+    EXPECT(std::string(buf) == "3.2.8");
+    vise_mnk::format_sdl_version(0, buf, sizeof(buf));
+    EXPECT(std::string(buf) == "0.0.0");
+}
+
 } // namespace
 
 int main() {
@@ -400,6 +588,11 @@ int main() {
     test_menu_open_unfocused_and_disabled_suppression();
     test_mouse_wheel_pulses();
     test_ini_config_parsing_and_serialization();
+    test_sdl3_button_mapping_all_14_buttons();
+    test_sdl3_axis_y_polarity_and_triggers();
+    test_sdl3_x_qte_fix_and_lmb_rmb_triggers();
+    test_sdl3_menu_suppression_zeroes_state();
+    test_sdl3_version_formatting();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "vise_mnk_tests FAILED (%d failure(s))\n", g_failures);

@@ -1,5 +1,6 @@
 #include "mnk_config.hpp"
 #include "mnk_mapper.hpp"
+#include "sdl3_bridge.hpp"
 #include "xinput_bridge.hpp"
 
 #include <vise.hpp>
@@ -192,6 +193,9 @@ struct MnkRuntime {
     vise_mnk::MnkConfig config{};
 
     vise_mnk::XInputVirtualBridge bridge{};
+    vise_mnk::Sdl3VirtualBridge sdl_bridge{};
+    std::atomic<bool> sdl_bridge_logged{false};
+    std::atomic<bool> sdl_physical_pad_detected{false};
     std::atomic<bool> mouse_look_desired{false};
     std::atomic<bool> menu_mouse_look_sync_needed{false};
     std::atomic<bool> status_dump_requested{false};
@@ -238,16 +242,41 @@ void persist_config(MnkRuntime& rt, const vise_mnk::MnkConfig& cfg) {
     }
 }
 
+void log_sdl3_attached_once(MnkRuntime& rt) {
+    if (!rt.sdl_bridge.available()) {
+        return;
+    }
+    if (rt.sdl_bridge_logged.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    char ver[32]{};
+    vise_mnk::format_sdl_version(rt.sdl_bridge.sdl_version(), ver, sizeof(ver));
+    char buf[160]{};
+    std::snprintf(buf, sizeof(buf), "[vise-mnk] SDL3 bridge attached (SDL %s)", ver);
+    log_msg(rt.host, VISE_LOG_INFO, buf);
+}
+
 void log_status_snapshot(MnkRuntime& rt) {
     const auto cfg = snapshot_config(rt);
+    char sdl_desc[48]{};
+    if (rt.sdl_bridge.available()) {
+        char ver[32]{};
+        vise_mnk::format_sdl_version(rt.sdl_bridge.sdl_version(), ver, sizeof(ver));
+        std::snprintf(sdl_desc, sizeof(sdl_desc), "attached(%s)", ver);
+    } else {
+        std::snprintf(sdl_desc, sizeof(sdl_desc), "standby");
+    }
+    const bool physical_pad =
+        rt.bridge.has_physical_pad(0u) || rt.sdl_physical_pad_detected.load(std::memory_order_acquire);
     char buf[512]{};
     std::snprintf(
         buf,
         sizeof(buf),
-        "[vise-mnk] status: bridge=%s enabled=%s physical_pad=%s mouse_look=%s sens=%.2f aim_sens=%.2f invert_y=%s",
+        "[vise-mnk] status: xinput=%s sdl3=%s enabled=%s physical_pad=%s mouse_look=%s sens=%.2f aim_sens=%.2f invert_y=%s",
         rt.bridge.available() ? "connected" : "standby",
+        sdl_desc,
         cfg.enabled ? "on" : "off",
-        rt.bridge.has_physical_pad(0u) ? "detected" : "none",
+        physical_pad ? "detected" : "none",
         rt.mouse_look_desired.load(std::memory_order_acquire) ? "locked" : "unlocked",
         static_cast<double>(cfg.sensitivity),
         static_cast<double>(cfg.aim_sensitivity),
@@ -300,6 +329,10 @@ void poll_thread_main(MnkRuntime* rt) {
     bool f2_was_down = false;
     bool cursor_clipped = false;
     bool virtual_pad_active = false;
+    bool sdl_virtual_pad_active = false;
+    bool sdl_physical_pad = false;
+    int sdl_probe_ticks = 0;
+    int sdl_phys_scan_ticks = 0;
 
     using Clock = std::chrono::steady_clock;
     constexpr auto kStepInterval = std::chrono::milliseconds(8);
@@ -348,8 +381,33 @@ void poll_thread_main(MnkRuntime* rt) {
         raw_acc.dy = 0;
         raw_acc.wheel = 0;
 
+        // Lazily attach to SDL3.dll once the runner initializes SDL_INIT_GAMEPAD.
+        if (!rt->sdl_bridge.available()) {
+            if (sdl_probe_ticks <= 0) {
+                if (rt->sdl_bridge.try_attach()) {
+                    log_sdl3_attached_once(*rt);
+                    sdl_phys_scan_ticks = 0;
+                }
+                sdl_probe_ticks = 25; // ~200 ms between probes
+            } else {
+                --sdl_probe_ticks;
+            }
+        }
+        if (rt->sdl_bridge.available()) {
+            if (sdl_phys_scan_ticks <= 0) {
+                sdl_physical_pad = rt->sdl_bridge.has_physical_pad();
+                rt->sdl_physical_pad_detected.store(sdl_physical_pad, std::memory_order_release);
+                sdl_phys_scan_ticks = 12; // ~96 ms between physical controller scans
+            } else {
+                --sdl_phys_scan_ticks;
+            }
+        } else {
+            sdl_physical_pad = false;
+            rt->sdl_physical_pad_detected.store(false, std::memory_order_release);
+        }
+
         const vise_mnk::MnkConfig cfg = snapshot_config(*rt);
-        const bool physical_pad = rt->bridge.has_physical_pad(0u);
+        const bool physical_pad = rt->bridge.has_physical_pad(0u) || sdl_physical_pad;
         const bool menu_open = (rt->bridge.suppress_mask() != 0u);
 
         const HWND fg = GetForegroundWindow();
@@ -414,6 +472,10 @@ void poll_thread_main(MnkRuntime* rt) {
             if (virtual_pad_active) {
                 rt->bridge.set_virtual_pad(nullptr, false);
                 virtual_pad_active = false;
+            }
+            if (sdl_virtual_pad_active) {
+                rt->sdl_bridge.set_virtual_pad(nullptr, false);
+                sdl_virtual_pad_active = false;
             }
             continue;
         }
@@ -485,8 +547,14 @@ void poll_thread_main(MnkRuntime* rt) {
         }
 
         const vise_mnk::VirtualGamepad pad = mapper.update(snap, cfg);
-        rt->bridge.set_virtual_pad(&pad, true);
-        virtual_pad_active = true;
+        if (rt->bridge.available()) {
+            rt->bridge.set_virtual_pad(&pad, true);
+            virtual_pad_active = true;
+        }
+        if (rt->sdl_bridge.available()) {
+            rt->sdl_bridge.set_virtual_pad(&pad, true);
+            sdl_virtual_pad_active = true;
+        }
     }
 
     if (cursor_clipped) {
@@ -495,6 +563,10 @@ void poll_thread_main(MnkRuntime* rt) {
     if (virtual_pad_active) {
         rt->bridge.set_virtual_pad(nullptr, false);
     }
+    if (sdl_virtual_pad_active) {
+        rt->sdl_bridge.set_virtual_pad(nullptr, false);
+    }
+    rt->sdl_physical_pad_detected.store(false, std::memory_order_release);
 
     if (raw_mouse_registered) {
         RAWINPUTDEVICE rid{};
@@ -513,7 +585,8 @@ void poll_thread_main(MnkRuntime* rt) {
 }
 
 void start_poll_thread(MnkRuntime& rt) {
-    if (rt.poll_running.load(std::memory_order_acquire) || !rt.bridge.available()) {
+    if (rt.poll_running.load(std::memory_order_acquire) ||
+        (!rt.bridge.available() && !rt.sdl_bridge.available())) {
         return;
     }
     if (rt.stop_event == nullptr) {
@@ -666,7 +739,7 @@ void try_attach_vise_menu(MnkRuntime& rt) {
     (void)ext->register_toggle(
         kMenuPageId,
         "Enable PC Mouse & Keyboard",
-        "Inject virtual XInput slot 0 from keyboard & mouse when no physical controller is connected.",
+        "Inject virtual XInput/SDL3 gamepad from keyboard & mouse when no physical controller is connected.",
         cfg.enabled ? 1 : 0,
         &menu_on_toggle_enabled,
         &rt,
@@ -778,13 +851,26 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     }
     const uint64_t tick = rt->tick_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
 
-    // Retry xinput1_4 virtual pad bridge attachment if loaded lazily.
+    // Retry xinput1_4 / SDL3 virtual pad bridge attachment if loaded lazily while poll thread is standby.
     if (!rt->bridge.available() && tick <= 300u && (tick % 30u) == 0u) {
         if (rt->bridge.attach()) {
 #ifdef _WIN32
             start_poll_thread(*rt);
 #endif
             log_msg(rt->host, VISE_LOG_INFO, "[vise-mnk] attached to xinput1_4 virtual pad bridge");
+        }
+    }
+    if (!rt->sdl_bridge.available() && tick <= 300u && (tick % 30u) == 0u) {
+#ifdef _WIN32
+        const bool poll_active = rt->poll_running.load(std::memory_order_acquire);
+#else
+        const bool poll_active = false;
+#endif
+        if (!poll_active && rt->sdl_bridge.try_attach()) {
+#ifdef _WIN32
+            start_poll_thread(*rt);
+#endif
+            log_sdl3_attached_once(*rt);
         }
     }
 
@@ -839,15 +925,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         rt->mouse_look_desired.store(rt->config.mouse_look_on_start, std::memory_order_release);
 
         const bool bridge_ok = rt->bridge.attach();
-        if (bridge_ok) {
+        const bool sdl_ok = rt->sdl_bridge.try_attach();
+        if (bridge_ok || sdl_ok) {
 #ifdef _WIN32
             start_poll_thread(*rt);
 #endif
+            log_sdl3_attached_once(*rt);
             char buf[320]{};
             std::snprintf(
                 buf,
                 sizeof(buf),
-                "[vise-mnk] active: universal PC MnK -> virtual XInput slot 0 "
+                "[vise-mnk] active: universal PC MnK -> virtual XInput/SDL3 gamepad "
                 "(enabled=%s, sens=%.2f, invert_y=%s, F2=Mouse Look, X=Xbox X QTE fix)",
                 rt->config.enabled ? "on" : "off",
                 static_cast<double>(rt->config.sensitivity),
@@ -866,6 +954,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
 #ifdef _WIN32
             stop_poll_thread(*rt);
 #endif
+            rt->sdl_bridge.detach();
             rt->bridge.detach();
             return tick_status;
         }
@@ -896,6 +985,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
         stop_poll_thread(*rt);
         ClipCursor(nullptr);
 #endif
+        rt->sdl_bridge.detach();
         rt->bridge.detach();
         log_msg(active_host, VISE_LOG_INFO, "[vise-mnk] unloaded cleanly");
     } catch (...) {

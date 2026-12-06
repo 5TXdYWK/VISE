@@ -396,11 +396,13 @@ struct AsyncEntityTask {
     int32_t tls_slot = -1;
     int32_t frames_polled = 0;
     int32_t max_frames = 300;
+    int32_t submit_retries = 0;
 };
 
 [[nodiscard]] bool async_task_spawner_ready() noexcept;
 [[nodiscard]] int32_t current_game_tls_slot() noexcept;
 [[nodiscard]] uint32_t find_script_task_token(uint64_t type_hash) noexcept;
+[[nodiscard]] bool is_transient_task_token_reason(std::string_view reason) noexcept;
 
 // Submits PED::_CREATE_PED_OUTFIT_VARIANT (0x84FAC91ED5FE7B56, 14 cells) with the active script
 // program's kPedTaskTypeHash token and pins the returned task handle. Never blocks.
@@ -408,7 +410,8 @@ struct AsyncEntityTask {
                                           uint64_t model64,
                                           vise::Vec3 pos,
                                           float heading_rad,
-                                          AsyncEntityTask& out_task) noexcept;
+                                          AsyncEntityTask& out_task,
+                                          std::string* out_reason = nullptr) noexcept;
 
 // Submits OBJECT::CREATE_OBJECT_NO_OFFSET (0xB5D931480F975EE7, 11 cells) with the active script
 // program's kObjectTaskTypeHash token and pins the returned task handle. Never blocks.
@@ -418,7 +421,8 @@ struct AsyncEntityTask {
                                              bool dynamic,
                                              bool force_object,
                                              uint32_t flags,
-                                             AsyncEntityTask& out_task) noexcept;
+                                             AsyncEntityTask& out_task,
+                                             std::string* out_reason = nullptr) noexcept;
 
 // Submits VI_GIVE_ITEM_TO_PED_ASYNC (0xF6B90B9A3B4F8493, 10 cells) with kVehicleTaskTypeHash token
 // and pins the returned task handle. Never blocks.
@@ -426,7 +430,8 @@ struct AsyncEntityTask {
                                          vise::NativeHandle ped,
                                          uint32_t item_hash,
                                          int count,
-                                         AsyncEntityTask& out_task) noexcept;
+                                         AsyncEntityTask& out_task,
+                                         std::string* out_reason = nullptr) noexcept;
 
 // Non-blocking per-tick poller for an active AsyncEntityTask.
 // Returns:
@@ -496,7 +501,8 @@ enum class WardrobeEquipStatus : int {
     const PlayerWardrobeState& state,
     uint32_t item_hash,
     bool equip_on,
-    AsyncEntityTask& out_give_task) noexcept;
+    AsyncEntityTask& out_give_task,
+    std::string* out_reason = nullptr) noexcept;
 
 // Live g_RawPedPool (0x0ABB6918) snapshot/diff for PED::_CREATE_PED_OUTFIT -> PLAYER::_CHANGE_PLAYER_TO_PED.
 struct PedPoolSnapshot {

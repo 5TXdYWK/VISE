@@ -10836,9 +10836,11 @@ void Trainer::advance_object_spawn(vise::NativeHandle ped, double dt) {
         return;
     }
 
-    // Poll every tick when waiting on a live TLS async object task; throttle legacy polling to 80ms.
-    const bool fast_poll = (pending_obj_spawn_.phase == ObjectSpawnPhase::WaitingEntity &&
-                            pending_obj_spawn_.use_task_spawner);
+    // Poll every tick when waiting on a live TLS async object task or retrying transient token lookup;
+    // throttle legacy polling to 80ms.
+    const bool fast_poll =
+        (pending_obj_spawn_.phase == ObjectSpawnPhase::WaitingEntity && pending_obj_spawn_.use_task_spawner) ||
+        (pending_obj_spawn_.phase == ObjectSpawnPhase::WaitingModel && pending_obj_spawn_.spawn_task.submit_retries > 0);
     if (!fast_poll && pending_obj_spawn_.poll_timer_sec < 0.08) {
         return;
     }
@@ -10848,29 +10850,46 @@ void Trainer::advance_object_spawn(vise::NativeHandle ped, double dt) {
         if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_obj_spawn_.model_hash)) {
             return;
         }
-        // Prefer the binary-verified TLS object task token spawner on live GTA VI 1.0.2.1;
-        // fall back cleanly to create_object_no_offset_async + closest-object lookup when offline/mocked.
-        if (scarlett::async_task_spawner_ready() &&
-            scarlett::submit_object_create_task(
-                inv_,
-                pending_obj_spawn_.model_hash,
-                pending_obj_spawn_.spawn_pos,
-                pending_obj_spawn_.dynamic,
-                false,
-                0u,
-                pending_obj_spawn_.spawn_task)) {
-            pending_obj_spawn_.use_task_spawner = true;
-        } else {
-            pending_obj_spawn_.use_task_spawner = false;
-            const uint64_t task = natives::create_object_no_offset_async(
-                inv_,
-                pending_obj_spawn_.model_hash,
-                pending_obj_spawn_.spawn_pos,
-                pending_obj_spawn_.dynamic,
-                false,
-                0u);
-            (void)task;
+        // On live GTA VI 1.0.2.1 (game_image_base() != 0), ALWAYS use the TLS object task token spawner
+        // and NEVER fall back to create_object_no_offset_async(..., resId=0), which faults in 0x0192D41A.
+        // Only use the offline fallback when game_image_base() == 0 (offline/mocked tests).
+        if (scarlett::game_image_base() != 0u) {
+            constexpr int32_t kMaxTaskSubmitRetries = 30;
+            const int32_t retries = pending_obj_spawn_.spawn_task.submit_retries;
+            std::string reason;
+            if (scarlett::submit_object_create_task(
+                    inv_,
+                    pending_obj_spawn_.model_hash,
+                    pending_obj_spawn_.spawn_pos,
+                    pending_obj_spawn_.dynamic,
+                    false,
+                    0u,
+                    pending_obj_spawn_.spawn_task,
+                    &reason)) {
+                pending_obj_spawn_.use_task_spawner = true;
+                pending_obj_spawn_.phase = ObjectSpawnPhase::WaitingEntity;
+                pending_obj_spawn_.elapsed_sec = 0.0;
+                return;
+            }
+            if (scarlett::is_transient_task_token_reason(reason) && retries < kMaxTaskSubmitRetries) {
+                pending_obj_spawn_.spawn_task.submit_retries = retries + 1;
+                return;
+            }
+            const std::string detail = reason.empty() ? "unknown" : reason;
+            log(VISE_LOG_WARN, "Object task spawner unavailable for " + pending_obj_spawn_.label + ": " + detail);
+            abort_obj("Prop task spawner unavailable for " + pending_obj_spawn_.label + " (" + detail + ")");
+            return;
         }
+
+        pending_obj_spawn_.use_task_spawner = false;
+        const uint64_t task = natives::create_object_no_offset_async(
+            inv_,
+            pending_obj_spawn_.model_hash,
+            pending_obj_spawn_.spawn_pos,
+            pending_obj_spawn_.dynamic,
+            false,
+            0u);
+        (void)task;
         pending_obj_spawn_.phase = ObjectSpawnPhase::WaitingEntity;
         pending_obj_spawn_.elapsed_sec = 0.0;
         return;
@@ -11327,7 +11346,7 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
     }
 
     if (pending_ped_morph_.phase == PedMorphPhase::WaitingModel) {
-        if (pending_ped_morph_.poll_timer_sec < 0.05) {
+        if (pending_ped_morph_.spawn_task.submit_retries == 0 && pending_ped_morph_.poll_timer_sec < 0.05) {
             return;
         }
         pending_ped_morph_.poll_timer_sec = 0.0;
@@ -11357,13 +11376,25 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         pending_ped_morph_.target_seat = cur_seat;
 
         // Crash-free 1.0.2.1 TLS script-program task-token ped spawner (NEVER calls resId=0).
+        constexpr int32_t kMaxTaskSubmitRetries = 30;
+        const int32_t retries = pending_ped_morph_.spawn_task.submit_retries;
+        std::string reason;
         if (!scarlett::submit_ped_create_task(
                 inv_,
                 pending_ped_morph_.model_hash,
                 pending_ped_morph_.spawn_pos,
                 pending_ped_morph_.spawn_heading,
-                pending_ped_morph_.spawn_task)) {
-            abort_morph("Ped task spawner unavailable for: " + pending_ped_morph_.label);
+                pending_ped_morph_.spawn_task,
+                &reason)) {
+            if (scarlett::game_image_base() != 0u &&
+                scarlett::is_transient_task_token_reason(reason) &&
+                retries < kMaxTaskSubmitRetries) {
+                pending_ped_morph_.spawn_task.submit_retries = retries + 1;
+                return;
+            }
+            const std::string detail = reason.empty() ? "unknown" : reason;
+            log(VISE_LOG_WARN, "Ped task spawner unavailable for " + pending_ped_morph_.label + ": " + detail);
+            abort_morph("Ped task spawner unavailable for " + pending_ped_morph_.label + " (" + detail + ")");
             return;
         }
         pending_ped_morph_.phase = PedMorphPhase::WaitingSpawnTask;
@@ -11904,8 +11935,9 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
         }
 
         scarlett::AsyncEntityTask give_task{};
+        std::string reason;
         const auto st = scarlett::equip_wardrobe_inventory_item(
-            inv_, ped, state, item_hash, equip_on, give_task);
+            inv_, ped, state, item_hash, equip_on, give_task, &reason);
 
         switch (st) {
             case scarlett::WardrobeEquipStatus::EquippedImmediately: {
@@ -11934,7 +11966,12 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
                 break;
             case scarlett::WardrobeEquipStatus::Failed:
             default:
-                notify("Failed to update wardrobe item: " + resolved);
+                if (!reason.empty()) {
+                    log(VISE_LOG_WARN, "Wardrobe item update failed for " + resolved + ": " + reason);
+                    notify("Failed to update wardrobe item: " + resolved + " (" + reason + ")");
+                } else {
+                    notify("Failed to update wardrobe item: " + resolved);
+                }
                 break;
         }
     });

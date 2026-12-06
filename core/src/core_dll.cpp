@@ -76,16 +76,27 @@ using Gta6ScriptInterpFn = void (*)(void*);
 
 std::mutex g_core_dispatch_mutex{};
 
+struct ScriptProgramTaskCacheEntry {
+    uintptr_t program = 0u;
+    uint32_t range_count = 0u;
+    uint8_t flags = 0u;
+};
+
 struct LiveScriptBridge {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> in_dispatch{0u};
     std::atomic_flag dispatch_lock = ATOMIC_FLAG_INIT;
     std::atomic<void*> original_interp{nullptr};
     vise::offline::Core* core = nullptr;
+    uint64_t image_base = 0u;
+    uint32_t image_size = 0u;
     std::chrono::steady_clock::duration tick_interval{};
     std::chrono::steady_clock::time_point last_tick{};
     std::chrono::steady_clock::time_point next_tick{};
     std::atomic<uint64_t> total_ticks{0u};
+    std::atomic<bool> logged_rich_program{false};
+    std::array<ScriptProgramTaskCacheEntry, 64> program_cache{};
+    std::size_t program_cache_cursor = 0u;
     bool initialized_clock = false;
 };
 
@@ -416,6 +427,9 @@ void invoke_gta6_native_thunk(void* user)
 void log_runtime_fault(std::string_view prefix,
                        const void* target,
                        const vise::core::FaultReport& report) noexcept;
+void log_runtime_info(std::string_view message) noexcept;
+std::string format_hex_u32(uint32_t value);
+std::string format_hex_u64(uint64_t value);
 
 vise_status_t live_gta6_native_trampoline(void* user,
                                           vise::core::NativeCallContext& ctx) noexcept
@@ -464,62 +478,304 @@ vise_status_t live_gta6_native_trampoline(void* user,
     return VISE_OK;
 }
 
+constexpr uint64_t kScriptPedTaskTypeHash     = 0x50C400F33D4A0D55ULL;
+constexpr uint64_t kScriptObjectTaskTypeHash  = 0x5A67CA801EB43EC7ULL;
+constexpr uint64_t kScriptVehicleTaskTypeHash = 0xB160382E3F59FF92ULL;
+
+constexpr uint8_t kScriptTaskFlagPed     = 0x01u;
+constexpr uint8_t kScriptTaskFlagObject  = 0x02u;
+constexpr uint8_t kScriptTaskFlagVehicle = 0x04u;
+constexpr uint8_t kScriptTaskFlagAll     = kScriptTaskFlagPed | kScriptTaskFlagObject | kScriptTaskFlagVehicle;
+
+bool is_readable_addr(uintptr_t addr, std::size_t bytes) noexcept
+{
+    if (addr < 0x10000u || bytes == 0u)
+        return false;
+    if (addr > (std::numeric_limits<uintptr_t>::max)() - bytes)
+        return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)))
+        return false;
+    if (mbi.State != MEM_COMMIT)
+        return false;
+    if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u)
+        return false;
+    const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return (addr + bytes) <= region_end;
+}
+
+bool is_exec_in_image_bounds(uintptr_t addr, uint64_t img_base, uint32_t img_size) noexcept
+{
+    if (img_base == 0u || img_size == 0u || addr < img_base || addr >= img_base + img_size)
+        return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)))
+        return false;
+    constexpr DWORD kExecMask =
+        PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return mbi.State == MEM_COMMIT &&
+           (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u &&
+           (mbi.Protect & kExecMask) != 0u;
+}
+
+struct ScriptThreadProbeContext {
+    void* script_thread = nullptr;
+    uint64_t img_base = 0u;
+    uint32_t img_size = 0u;
+    uint8_t vm_state = 0u;
+    uintptr_t program = 0u;
+    uint32_t range_count = 0u;
+    uint32_t script_hash = 0u;
+};
+
+void probe_script_thread_thunk(void* user)
+{
+    auto& ctx = *static_cast<ScriptThreadProbeContext*>(user);
+    const auto thread_addr = reinterpret_cast<uintptr_t>(ctx.script_thread);
+    if (!is_readable_addr(thread_addr, 0x58u))
+        return;
+
+    std::memcpy(&ctx.vm_state, reinterpret_cast<const void*>(thread_addr + 0x10u), sizeof(ctx.vm_state));
+
+    uintptr_t owner_thread = 0u;
+    std::memcpy(&owner_thread, reinterpret_cast<const void*>(thread_addr + 0x08u), sizeof(owner_thread));
+    if (owner_thread >= 0x10000u &&
+        owner_thread <= (std::numeric_limits<uintptr_t>::max)() - 0x2BCu &&
+        is_readable_addr(owner_thread + 0x2B8u, sizeof(ctx.script_hash))) {
+        std::memcpy(&ctx.script_hash, reinterpret_cast<const void*>(owner_thread + 0x2B8u), sizeof(ctx.script_hash));
+    }
+
+    if (ctx.vm_state != 1u)
+        return;
+
+    // Verify frame stack is non-empty (m_pCurrentFrame >= m_pFrameStackBase) before calling
+    // vtable[4] (scrVmContext::GetProgram @ 0x003DD2E0), which walks backwards from +0x48.
+    uintptr_t frame_base = 0u;
+    uintptr_t cur_frame = 0u;
+    std::memcpy(&frame_base, reinterpret_cast<const void*>(thread_addr + 0x40u), sizeof(frame_base));
+    std::memcpy(&cur_frame, reinterpret_cast<const void*>(thread_addr + 0x48u), sizeof(cur_frame));
+    if (frame_base < 0x10000u || cur_frame < frame_base)
+        return;
+
+    uintptr_t vtbl = 0u;
+    std::memcpy(&vtbl, reinterpret_cast<const void*>(thread_addr), sizeof(vtbl));
+    if (ctx.img_base == 0u || ctx.img_size == 0u ||
+        vtbl < ctx.img_base || vtbl >= ctx.img_base + ctx.img_size ||
+        !is_readable_addr(vtbl + 0x20u, sizeof(uintptr_t))) {
+        return;
+    }
+
+    uintptr_t fn4 = 0u;
+    std::memcpy(&fn4, reinterpret_cast<const void*>(vtbl + 0x20u), sizeof(fn4));
+    if (!is_exec_in_image_bounds(fn4, ctx.img_base, ctx.img_size))
+        return;
+
+    using GetProgramFn = uintptr_t (*)(void*);
+    const uintptr_t prog = reinterpret_cast<GetProgramFn>(fn4)(ctx.script_thread);
+    if (!is_readable_addr(prog, 0x150u))
+        return;
+
+    uint32_t count = 0u;
+    uintptr_t tab = 0u;
+    std::memcpy(&count, reinterpret_cast<const void*>(prog + 0x144u), sizeof(count));
+    std::memcpy(&tab, reinterpret_cast<const void*>(prog + 0x148u), sizeof(tab));
+    if (count == 0u || count > 64u || !is_readable_addr(tab, 24u))
+        return;
+
+    ctx.program = prog;
+    ctx.range_count = count;
+}
+
+struct ScanProgramTaskFlagsContext {
+    uintptr_t program = 0u;
+    uint32_t range_count = 0u;
+    uint8_t flags = 0u;
+};
+
+void scan_program_task_flags_thunk(void* user)
+{
+    auto& ctx = *static_cast<ScanProgramTaskFlagsContext*>(user);
+    if (!is_readable_addr(ctx.program + 0x144u, 12u))
+        return;
+
+    uintptr_t tab = 0u;
+    std::memcpy(&tab, reinterpret_cast<const void*>(ctx.program + 0x148u), sizeof(tab));
+    const uint32_t count = std::min<uint32_t>(ctx.range_count, 64u);
+    if (count == 0u || !is_readable_addr(tab, static_cast<std::size_t>(count) * 24u))
+        return;
+
+    struct TypeRangeEntry {
+        uintptr_t mod;
+        uint64_t reserved;
+        uint32_t base_token;
+        uint32_t end_token;
+    };
+    static_assert(sizeof(TypeRangeEntry) == 24u);
+
+    constexpr uint32_t kRecStride = 136u;
+    constexpr uint32_t kBatchCount = 64u;
+    uint8_t flags = 0u;
+
+    for (uint32_t i = 0u; i < count && flags != kScriptTaskFlagAll; ++i) {
+        TypeRangeEntry e{};
+        std::memcpy(&e, reinterpret_cast<const void*>(tab + static_cast<uintptr_t>(i) * sizeof(e)), sizeof(e));
+        if (e.mod < 0x10000u || e.end_token <= e.base_token || (e.end_token - e.base_token) > 200000u)
+            continue;
+        if (!is_readable_addr(e.mod + 0x30u, sizeof(uintptr_t)))
+            continue;
+        uintptr_t recs = 0u;
+        std::memcpy(&recs, reinterpret_cast<const void*>(e.mod + 0x30u), sizeof(recs));
+        if (recs < 0x10000u)
+            continue;
+
+        for (uint32_t first = e.base_token; first < e.end_token && flags != kScriptTaskFlagAll; first += kBatchCount) {
+            const uint32_t n = std::min<uint32_t>(kBatchCount, e.end_token - first);
+            const uintptr_t blk =
+                recs + static_cast<uintptr_t>(first - e.base_token) * static_cast<uintptr_t>(kRecStride);
+            const std::size_t bytes = static_cast<std::size_t>(n) * kRecStride;
+            if (!is_readable_addr(blk, bytes))
+                break;
+            for (uint32_t t = 0u; t < n; ++t) {
+                uint64_t h = 0u;
+                std::memcpy(&h,
+                            reinterpret_cast<const void*>(blk + static_cast<uintptr_t>(t) * kRecStride + 0x10u),
+                            sizeof(h));
+                if (h == kScriptPedTaskTypeHash) {
+                    flags |= kScriptTaskFlagPed;
+                } else if (h == kScriptObjectTaskTypeHash) {
+                    flags |= kScriptTaskFlagObject;
+                } else if (h == kScriptVehicleTaskTypeHash) {
+                    flags |= kScriptTaskFlagVehicle;
+                }
+                if (flags == kScriptTaskFlagAll)
+                    break;
+            }
+        }
+    }
+
+    ctx.flags = flags;
+}
+
+uint8_t lookup_program_task_flags_locked(uintptr_t prog, uint32_t range_count) noexcept
+{
+    if (prog == 0u || range_count == 0u)
+        return 0u;
+
+    for (const auto& entry : g_script_bridge.program_cache) {
+        if (entry.program == prog)
+            return entry.flags;
+    }
+
+    ScanProgramTaskFlagsContext scan_ctx{prog, range_count, 0u};
+    const auto report = vise::core::invoke_guarded(scan_program_task_flags_thunk, &scan_ctx);
+    const uint8_t flags = report.faulted ? 0u : scan_ctx.flags;
+
+    g_script_bridge.program_cache[g_script_bridge.program_cache_cursor] =
+        ScriptProgramTaskCacheEntry{prog, range_count, flags};
+    g_script_bridge.program_cache_cursor =
+        (g_script_bridge.program_cache_cursor + 1u) % g_script_bridge.program_cache.size();
+    return flags;
+}
+
 void script_tick_detour(void* script_thread)
 {
     auto* orig = reinterpret_cast<Gta6ScriptInterpFn>(g_script_bridge.original_interp.load(std::memory_order_acquire));
-    if (orig)
-        orig(script_thread);
 
-    if (!g_script_bridge.active.load(std::memory_order_acquire))
-        return;
-
-    thread_local bool in_vise_tick = false;
-    if (in_vise_tick)
-        return;
-
-    if (g_script_bridge.dispatch_lock.test_and_set(std::memory_order_acquire))
-        return;
-
-    g_script_bridge.in_dispatch.fetch_add(1u, std::memory_order_acq_rel);
-    struct DispatchScopeGuard {
-        bool& reentrancy_flag;
-        ~DispatchScopeGuard() noexcept
-        {
-            reentrancy_flag = false;
-            g_script_bridge.in_dispatch.fetch_sub(1u, std::memory_order_acq_rel);
-            g_script_bridge.dispatch_lock.clear(std::memory_order_release);
-        }
-    } guard{in_vise_tick};
-
-    if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
-        const auto now = std::chrono::steady_clock::now();
-        if (!g_script_bridge.initialized_clock) {
-            g_script_bridge.last_tick = now;
-            g_script_bridge.next_tick = now;
-            g_script_bridge.initialized_clock = true;
-        }
-        if (now >= g_script_bridge.next_tick && has_valid_title_thread_tls()) {
-            const double raw_dt =
-                std::chrono::duration<double>(now - g_script_bridge.last_tick).count();
-            g_script_bridge.last_tick = now;
-            const double dt_seconds = std::clamp(raw_dt, 0.001, 0.25);
-
-            in_vise_tick = true;
-            try {
-                std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
-                if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
-                    (void)g_script_bridge.core->dispatch(dt_seconds);
+    // Dispatch VISE plugins BEFORE orig(script_thread) executes.
+    // At entry to scrThread_interp (0x03DE2550), tls[0]+0x1478 == script_thread, m_vmState == 1,
+    // and m_pCurrentFrame (+0x48) holds the live scrCodeFrame with a valid scrProgram*.
+    // After orig(script_thread) returns, a finished frame has already popped +0x48 below
+    // m_pFrameStackBase (+0x40), causing vtable[4]() (GetProgram) to walk off the frame stack.
+    if (g_script_bridge.active.load(std::memory_order_acquire)) {
+        thread_local bool in_vise_tick = false;
+        if (!in_vise_tick && !g_script_bridge.dispatch_lock.test_and_set(std::memory_order_acquire)) {
+            g_script_bridge.in_dispatch.fetch_add(1u, std::memory_order_acq_rel);
+            struct DispatchScopeGuard {
+                bool& reentrancy_flag;
+                ~DispatchScopeGuard() noexcept
+                {
+                    reentrancy_flag = false;
+                    g_script_bridge.in_dispatch.fetch_sub(1u, std::memory_order_acq_rel);
+                    g_script_bridge.dispatch_lock.clear(std::memory_order_release);
                 }
-            } catch (...) {
-            }
-            in_vise_tick = false;
+            } guard{in_vise_tick};
 
-            const uint64_t ticks =
-                g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
-            g_tick_count.store(ticks, std::memory_order_relaxed);
-            g_script_bridge.next_tick = now + g_script_bridge.tick_interval;
+            if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
+                const auto now = std::chrono::steady_clock::now();
+                if (!g_script_bridge.initialized_clock) {
+                    g_script_bridge.last_tick = now;
+                    g_script_bridge.next_tick = now;
+                    g_script_bridge.initialized_clock = true;
+                }
+                if (now >= g_script_bridge.next_tick && has_valid_title_thread_tls()) {
+                    ScriptThreadProbeContext probe{};
+                    probe.script_thread = script_thread;
+                    probe.img_base = g_script_bridge.image_base;
+                    probe.img_size = g_script_bridge.image_size;
+                    const auto probe_report = vise::core::invoke_guarded(probe_script_thread_thunk, &probe);
+                    const uint8_t task_flags =
+                        (!probe_report.faulted && probe.vm_state == 1u && probe.program != 0u)
+                            ? lookup_program_task_flags_locked(probe.program, probe.range_count)
+                            : 0u;
+
+                    const bool has_ped = (task_flags & kScriptTaskFlagPed) != 0u;
+                    const bool has_obj = (task_flags & kScriptTaskFlagObject) != 0u;
+                    const bool has_veh = (task_flags & kScriptTaskFlagVehicle) != 0u;
+                    const auto past_due = now - g_script_bridge.next_tick;
+
+                    bool should_dispatch = false;
+                    if (probe.vm_state == 1u && has_ped && has_obj) {
+                        should_dispatch = true;
+                    } else if (probe.vm_state == 1u && has_ped &&
+                               past_due >= g_script_bridge.tick_interval) {
+                        should_dispatch = true;
+                    } else if (past_due >= (g_script_bridge.tick_interval * 3)) {
+                        should_dispatch = true;
+                    }
+
+                    if (should_dispatch) {
+                        if (probe.vm_state == 1u && has_ped &&
+                            !g_script_bridge.logged_rich_program.exchange(true, std::memory_order_acq_rel)) {
+                            try {
+                                log_runtime_info(
+                                    "script-thread bridge locked onto rich scrProgram=" +
+                                    format_hex_u64(static_cast<uint64_t>(probe.program)) +
+                                    " (script_hash=" + format_hex_u32(probe.script_hash) +
+                                    ", ped_task=" + std::string(has_ped ? "true" : "false") +
+                                    ", obj_task=" + std::string(has_obj ? "true" : "false") +
+                                    ", veh_task=" + std::string(has_veh ? "true" : "false") +
+                                    ", ranges=" + std::to_string(probe.range_count) + ")");
+                            } catch (...) {
+                            }
+                        }
+
+                        const double raw_dt =
+                            std::chrono::duration<double>(now - g_script_bridge.last_tick).count();
+                        g_script_bridge.last_tick = now;
+                        const double dt_seconds = std::clamp(raw_dt, 0.001, 0.25);
+
+                        in_vise_tick = true;
+                        try {
+                            std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
+                            if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
+                                (void)g_script_bridge.core->dispatch(dt_seconds);
+                            }
+                        } catch (...) {
+                        }
+                        in_vise_tick = false;
+
+                        const uint64_t ticks =
+                            g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                        g_tick_count.store(ticks, std::memory_order_relaxed);
+                        g_script_bridge.next_tick = now + g_script_bridge.tick_interval;
+                    }
+                }
+            }
         }
     }
+
+    if (orig)
+        orig(script_thread);
 }
 
 std::string path_to_utf8(const std::filesystem::path& path)
@@ -822,6 +1078,14 @@ public:
     {
         try {
             log(VISE_LOG_ERROR, message);
+        } catch (...) {
+        }
+    }
+
+    void log_info(std::string_view message) noexcept
+    {
+        try {
+            log(VISE_LOG_INFO, message);
         } catch (...) {
         }
     }
@@ -1254,8 +1518,13 @@ private:
 
                 g_script_bridge.active.store(false, std::memory_order_relaxed);
                 g_script_bridge.core = &core;
+                g_script_bridge.image_base = matched_base;
+                g_script_bridge.image_size = match->identity.image_size;
                 g_script_bridge.tick_interval = tick_interval;
                 g_script_bridge.total_ticks.store(0u, std::memory_order_relaxed);
+                g_script_bridge.logged_rich_program.store(false, std::memory_order_relaxed);
+                g_script_bridge.program_cache.fill(ScriptProgramTaskCacheEntry{});
+                g_script_bridge.program_cache_cursor = 0u;
                 g_script_bridge.initialized_clock = false;
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
 
@@ -1386,6 +1655,14 @@ CoreRuntime& runtime()
     // vise_core_shutdown().
     static CoreRuntime* instance = new CoreRuntime();
     return *instance;
+}
+
+void log_runtime_info(std::string_view message) noexcept
+{
+    try {
+        runtime().log_info(message);
+    } catch (...) {
+    }
 }
 
 void log_runtime_fault(std::string_view prefix,
