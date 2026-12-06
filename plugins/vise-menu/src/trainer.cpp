@@ -43,8 +43,6 @@ constexpr float    kMinDamageMult        = 0.1f;
 constexpr float    kMaxDamageMult        = 100.0f;
 constexpr int      kMinLongarmCarryLimit = 2;      // Default protagonist longarm limit (CWeaponInv+0x23C)
 constexpr int      kMaxLongarmCarryLimit = 50;     // Engine hard clamp (0x32, CWeaponInv+0x24C)
-constexpr float    kMinSafeTimeScale     = 0.05f;  // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
-constexpr float    kMaxSafeTimeScale     = 1.0f;
 constexpr int      kMinBeaufortScale     = -1;     // WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE: -1 = Auto
 constexpr int      kMaxBeaufortScale     = 12;     // WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE: 0..12
 constexpr float    kMinWaterHeightOffset = -10.0f; // WATER::_SET_GLOBAL_WATER_HEIGHT_OFFSET lower slider bound (m)
@@ -57,13 +55,6 @@ constexpr float    kMaxDensityMult       = 3.0f;   // Rush Hour Chaos (3.0x) upp
 // Binary-verified 1.0.2.1 MISC::CLEAR_AREA 64-bit clearFlagsMask
 // (active AVX mask bits 0,1,2,4,5,8,10,11,12,14..22,24..34 @ .rdata:0x061613C0..0x0616143F).
 constexpr uint64_t kClearAreaAllFlagsMask = 0x00000007FF7FDD37ULL;
-
-[[nodiscard]] float sanitize_time_scale(float value) noexcept {
-    if (!std::isfinite(value)) {
-        return kMaxSafeTimeScale;
-    }
-    return std::clamp(value, kMinSafeTimeScale, kMaxSafeTimeScale);
-}
 
 [[nodiscard]] float sanitize_unit_float(float value, float fallback) noexcept {
     if (!std::isfinite(value)) {
@@ -390,8 +381,6 @@ constexpr std::array<TimecyclePreset, 7> kTimecyclePresets = {{
 
 constexpr uint32_t kDefaultScriptedCameraHash = 0x019286A9u; // joaat32("DEFAULT_SCRIPTED_CAMERA")
 constexpr uint32_t kDefaultAnimatedCameraHash = 0x397ED48Cu; // joaat32("DEFAULT_ANIMATED_CAMERA"), binary-verified .text:0x04A1DEAF
-constexpr float    kMinCamFovDeg              = 1.0f;        // SET_CAM_FOV binary lower clamp (.rdata:0x05FC6ED8)
-constexpr float    kMaxCamFovDeg              = 130.0f;      // SET_CAM_FOV binary upper clamp (.rdata:0x0616C900)
 
 constexpr std::array<int, 4> kToggleKeyVks = {
     VK_F4,
@@ -1202,7 +1191,7 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         freecam_has_state_ = false;
     }
 
-    const float fov = std::clamp(cst.fov, kMinCamFovDeg, kMaxCamFovDeg);
+    const float fov = sanitize_freecam_fov(cst.fov);
     const float blur = std::clamp(cst.motion_blur, 0.0f, 1.0f);
 
     if (freecam_handle_ < 0 || !freecam_has_state_) {
@@ -1266,16 +1255,21 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
 
     const float dt_f = static_cast<float>(dt);
     vise::Vec3 move{0.0f, 0.0f, 0.0f};
-    float speed_mult = 1.0f;
+    float speed_mult = sanitize_freecam_speed_mult(cst.speed_mult);
 
-    if (is_game_foreground()) {
+    const bool search_active = menu_search_active_.load(std::memory_order_acquire);
+    const bool menu_open = menu_open_.load(std::memory_order_acquire);
+
+    if (is_game_foreground() && !search_active) {
         const float look_rad = std::clamp(cst.look_speed, 30.0f, 180.0f) * kDegToRad * dt_f;
-        if (key_down('I')) freecam_rot_.x += look_rad;
-        if (key_down('K')) freecam_rot_.x -= look_rad;
-        if (key_down('J')) freecam_rot_.z += look_rad;
-        if (key_down('L')) freecam_rot_.z -= look_rad;
-        if (key_down('Q')) freecam_rot_.y -= look_rad * 0.75f;
-        if (key_down('E')) freecam_rot_.y += look_rad * 0.75f;
+        const bool look_up    = key_down('I') || (!menu_open && key_down(VK_UP));
+        const bool look_down  = key_down('K') || (!menu_open && key_down(VK_DOWN));
+        const bool look_left  = key_down('J') || (!menu_open && key_down(VK_LEFT));
+        const bool look_right = key_down('L') || (!menu_open && key_down(VK_RIGHT));
+        if (look_up)    freecam_rot_.x += look_rad;
+        if (look_down)  freecam_rot_.x -= look_rad;
+        if (look_left)  freecam_rot_.z += look_rad;
+        if (look_right) freecam_rot_.z -= look_rad;
         if (key_down('R')) freecam_rot_.y = 0.0f;
 
         freecam_rot_.x = std::clamp(freecam_rot_.x, -1.52f, 1.52f);
@@ -1290,10 +1284,10 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         if (key_down('S')) { move.x -= fwd.x; move.y -= fwd.y; move.z -= fwd.z; }
         if (key_down('D')) { move.x += right.x; move.y += right.y; }
         if (key_down('A')) { move.x -= right.x; move.y -= right.y; }
-        if (key_down(VK_SPACE))   move.z += 1.0f;
-        if (key_down(VK_CONTROL)) move.z -= 1.0f;
-        if (key_down(VK_SHIFT))      speed_mult = 2.5f;
-        else if (key_down(VK_MENU))  speed_mult = 0.35f;
+        if (key_down(VK_SPACE) || key_down('E'))   move.z += 1.0f;
+        if (key_down(VK_CONTROL) || key_down('Q')) move.z -= 1.0f;
+        if (key_down(VK_SHIFT))      speed_mult *= 2.5f;
+        else if (key_down(VK_MENU))  speed_mult *= 0.35f;
     }
 
     const float len = std::sqrt(move.x * move.x + move.y * move.y + move.z * move.z);
@@ -2432,18 +2426,32 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
         bool spawn_inside = true;
         bool unlock_spawn = true;
         bool delete_prev = true;
+        bool spawn_upgraded = false;
         bool spawn_god = false;
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             spawn_inside = vehicle_.spawn_inside;
             unlock_spawn = vehicle_.unlock_on_spawn;
             delete_prev = vehicle_.delete_previous_spawn;
+            spawn_upgraded = vehicle_.spawn_upgraded;
             spawn_god = vehicle_.spawn_godmode;
         }
 
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
         if (unlock_spawn) {
             scarlett::unlock_and_clear_hotwire(inv_, found);
+        }
+        if (spawn_upgraded) {
+            repair_vehicle_full(inv_, found);
+            inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, found, static_cast<int32_t>(6));
+            inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, found, static_cast<int32_t>(7));
+            inv_.call<void>(natives::hash::RESET_VEHICLE_WHEELS, found, true);
+            inv_.call<void>(natives::hash::SET_VEHICLE_DIRT_LEVEL, found, 0.0f);
+            inv_.call<void>(natives::hash::SET_INTERIOR_DIRT_LEVEL, found, 0.0f);
+            inv_.call<void>(natives::hash::SET_MUD_LEVEL_FOR_VEHICLE, found, 0.0f);
+            inv_.call<void>(natives::hash::RESET_ALL_VEHICLE_DIRT, found);
+            inv_.call<void>(natives::hash::SET_VEHICLE_TYRES_CAN_BURST, found, false);
+            refill_vehicle_nitrous_and_fuel(inv_, found);
         }
         if (spawn_god) {
             apply_vehicle_godmode_flags(inv_, found, true);
@@ -2484,7 +2492,9 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             last_spawned_model_ = pending_spawn_.model_name;
+            favorites_.record_recent_spawn(pending_spawn_.model_name, pending_spawn_.display_name);
         }
+        save_favorites();
         if (spawn_inside) {
             const auto cur_veh = get_player_vehicle(ped);
             if (cur_veh.valid() && !handles_equal(cur_veh, found)) {
@@ -3208,6 +3218,7 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     hud_.clock_min = clock_m;
     hud_.wanted_level = wanted_lvl;
     hud_.noclip_active = noclip_active;
+    hud_.freecam_active = (freecam_handle_ >= 0 && freecam_has_state_);
     hud_.natives_ready = true;
     hud_.protagonist_name = protag_name;
     hud_.zone_name = zone_name;
@@ -3370,6 +3381,33 @@ void Trainer::trigger_quick_waypoint() {
             begin_waypoint_teleport(ped);
         }
     });
+}
+
+void Trainer::set_menu_input_state(bool menu_open, bool search_active) noexcept {
+    menu_open_.store(menu_open, std::memory_order_release);
+    menu_search_active_.store(search_active, std::memory_order_release);
+}
+
+bool Trainer::is_menu_search_active() const noexcept {
+    return menu_search_active_.load(std::memory_order_acquire);
+}
+
+bool Trainer::is_freecam_active() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return camera_.freecam;
+}
+
+void Trainer::record_recent_vehicle_spawn(std::string_view model, std::string_view display_name) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    favorites_.record_recent_spawn(model, display_name);
+    if (!model.empty()) {
+        last_spawned_model_ = std::string(model);
+    }
+}
+
+std::vector<RecentVehicleEntry> Trainer::recent_vehicle_spawns() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return favorites_.recent_spawns();
 }
 
 void Trainer::shutdown_restore() {
@@ -4082,6 +4120,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "veh_extras")      return build_vehicle_extras_page();
     if (menu_id == "veh_spawner")     return build_vehicle_spawner_page();
     if (menu_id == "veh_favorites")   return build_vehicle_favorites_page();
+    if (menu_id == "veh_recent")      return build_vehicle_recent_page();
     if (menu_id == "veh_search")      return build_vehicle_search_page();
     if (menu_id == "veh_presets")     return build_vehicle_presets_page();
     if (menu_id == "veh_spawn_opts")  return build_vehicle_spawn_opts_page();
@@ -4094,6 +4133,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "tp_saved" || menu_id == "tp_bookmarks") return build_saved_positions_page();
     if (menu_id == "tp_saved_delete") return build_saved_bookmarks_delete_page();
     if (menu_id == "camera")          return build_camera_page();
+    if (menu_id == "camera_freecam")  return build_camera_freecam_page();
     if (menu_id == "world")           return build_world_page();
     if (menu_id == "world_zones")     return build_world_zones_page();
     if (menu_id == "world_audio")     return build_world_audio_page();
@@ -4173,6 +4213,29 @@ MenuPage Trainer::build_self_page() {
     MenuPage p{};
     p.id = "self";
     p.subtitle = "SELF MENU";
+
+    p.rows.push_back(make_action(
+        "Full Player Reset (Heal + Armor + Clear Wanted + Clean)",
+        "One-click full recovery: restores max health, refills all 6 armor zones, clears wanted stars, and cleans blood/wetness.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                wanted_.wanted_level = 0;
+            }
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                int32_t max_hp = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, ped);
+                if (max_hp < 200) max_hp = 200;
+                inv_.call<void>(natives::hash::SET_ENTITY_HEALTH, ped, max_hp, vise::NativeHandle{}, false, false);
+                (void)refill_ped_armour_6zone(inv_, ped);
+                inv_.call<void>(natives::hash::CLEAR_PLAYER_WANTED_LEVEL, ped);
+                inv_.call<void>(natives::hash::CLEAR_PED_BLOOD_DAMAGE, ped);
+                inv_.call<void>(natives::hash::CLEAR_PED_WETNESS, ped);
+                notify("Full Player Reset complete (Healed, Armored, Wanted Cleared, Cleaned)");
+            });
+        },
+        "RESET"));
 
     {
         MenuRow protag_row = make_submenu(
@@ -4901,9 +4964,13 @@ MenuPage Trainer::build_wanted_page() {
 
 MenuPage Trainer::build_vehicle_page() {
     VehicleState vst{};
+    std::optional<std::string> top_fav;
+    std::size_t recent_count = 0u;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         vst = vehicle_;
+        top_fav = favorites_.top_favorite();
+        recent_count = favorites_.recent_spawns().size();
     }
 
     MenuPage p{};
@@ -5038,11 +5105,79 @@ MenuPage Trainer::build_vehicle_page() {
 
     p.rows.push_back(make_section("SPAWNER & GARAGE"));
 
+    {
+        std::string top_fav_label = "None";
+        if (top_fav.has_value()) {
+            const auto* entry = find_catalog_vehicle_by_model(*top_fav);
+            top_fav_label = entry ? std::string(entry->display) : *top_fav;
+        }
+        p.rows.push_back(make_action(
+            "Quick-Spawn Top Favorite",
+            "Instantly spawns your #1 pinned favorite vehicle from favorites.json.",
+            [this]() {
+                std::optional<std::string> fav_model;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    fav_model = favorites_.top_favorite();
+                }
+                if (!fav_model.has_value()) {
+                    notify("No favorite vehicles pinned yet");
+                    return;
+                }
+                const auto* entry = find_catalog_vehicle_by_model(*fav_model);
+                const std::string model = entry ? std::string(entry->model) : *fav_model;
+                const std::string display = entry ? std::string(entry->display) : *fav_model;
+                enqueue([this, model, display]() {
+                    begin_vehicle_spawn(model, display);
+                });
+            },
+            top_fav_label));
+    }
+
+    p.rows.push_back(make_action(
+        "Pin / Unpin Current Vehicle to Favorites",
+        "Reads your current vehicle (or last spawned model) and pins/unpins it in favorites.json.",
+        [this]() {
+            enqueue([this]() {
+                const auto veh = get_player_vehicle(get_player_ped());
+                const VehicleEntry* entry = nullptr;
+                if (veh.valid()) {
+                    const uint64_t mhash = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, veh);
+                    entry = find_catalog_vehicle_by_hash(mhash);
+                }
+                if (!entry) {
+                    std::string fallback_model;
+                    {
+                        std::lock_guard<std::mutex> lk(state_mutex_);
+                        fallback_model = last_spawned_model_;
+                    }
+                    entry = find_catalog_vehicle_by_model(fallback_model);
+                }
+                if (!entry) {
+                    notify("Enter or spawn a catalog vehicle first");
+                    return;
+                }
+                bool now_fav = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    now_fav = favorites_.toggle_favorite(entry->model);
+                }
+                save_favorites();
+                notify(std::string(now_fav ? "Pinned " : "Unpinned ") + entry->display +
+                       (now_fav ? " to Favorites" : " from Favorites"));
+            });
+        },
+        "PIN"));
+
     p.rows.push_back(make_submenu("Vehicle Spawner",
         "Spawn all " + std::to_string(kVehicleCatalog.size()) + " verified GTA VI 1.0.2.1 vehicles across " +
         std::to_string(kVehicleCategories.size()) + " classes.",
         "veh_spawner"));
-    p.rows.push_back(make_submenu("Spawn Options",   "Configure spawn-inside, unlock, cleanup, and spawn godmode.", "veh_spawn_opts"));
+    p.rows.push_back(make_submenu(
+        "Recently Spawned Vehicles (" + std::to_string(recent_count) + ")",
+        "Instant 1-click respawn for your last 10 spawned vehicles.",
+        "veh_recent"));
+    p.rows.push_back(make_submenu("Spawn Options",   "Configure auto-warp, pit-stop upgrades, unlock, cleanup, and spawn godmode.", "veh_spawn_opts"));
     p.rows.push_back(make_submenu("Mod Parts (1.0.2.1)",
         "Install or remove binary-verified 1.0.2.1 nitrous boost and vehicle tracker mod items.",
         "veh_mods"));
@@ -6092,10 +6227,12 @@ MenuRow Trainer::make_vehicle_spawn_row(const std::string& model, const std::str
 MenuPage Trainer::build_vehicle_spawner_page() {
     std::vector<std::string> favs;
     size_t preset_count = 0u;
+    size_t recent_count = 0u;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         favs = favorites_.favorites();
         preset_count = favorites_.presets().size();
+        recent_count = favorites_.recent_spawns().size();
     }
 
     MenuPage p{};
@@ -6123,6 +6260,11 @@ MenuPage Trainer::build_vehicle_spawner_page() {
             "Star vehicles with Left/Right, F7, or Gamepad X to pin them here (favorites.json).",
             "veh_favorites"));
     }
+
+    p.rows.push_back(make_submenu(
+        "Recently Spawned Vehicles (" + std::to_string(recent_count) + ")",
+        "Instant 1-click respawn for your last 10 spawned vehicles.",
+        "veh_recent"));
 
     p.rows.push_back(make_submenu(
         "Quick Search & Filter",
@@ -6210,6 +6352,53 @@ MenuPage Trainer::build_vehicle_favorites_page() {
                 notify("Cleared all favorite vehicles");
             }));
     }
+
+    return p;
+}
+
+MenuPage Trainer::build_vehicle_recent_page() {
+    std::vector<RecentVehicleEntry> recent;
+    VehicleFavoritesStore fav_snapshot{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        recent = favorites_.recent_spawns();
+        fav_snapshot = favorites_;
+    }
+
+    MenuPage p{};
+    p.id = "veh_recent";
+    p.subtitle = "RECENTLY SPAWNED (" + std::to_string(recent.size()) + "/10)";
+
+    if (recent.empty()) {
+        p.rows.push_back(make_section("NO RECENT SPAWNS YET"));
+        p.rows.push_back(make_submenu(
+            "Open Vehicle Spawner",
+            "Spawn any vehicle to add it to your last-10 instant respawn history.",
+            "veh_spawner"));
+        return p;
+    }
+
+    p.rows.push_back(make_section("LAST " + std::to_string(recent.size()) + " SPAWNED VEHICLES"));
+    for (const auto& item : recent) {
+        const auto* entry = find_catalog_vehicle_by_model(item.model);
+        const std::string model = entry ? std::string(entry->model) : item.model;
+        const std::string display = entry ? std::string(entry->display) : item.display_name;
+        const bool is_fav = fav_snapshot.is_favorite(model);
+        p.rows.push_back(make_vehicle_spawn_row(model, display, is_fav));
+    }
+
+    p.rows.push_back(make_section("MANAGE"));
+    p.rows.push_back(make_action(
+        "Clear Recent Spawn History",
+        "Clears the list of recently spawned vehicles.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                favorites_.clear_recent_spawns();
+            }
+            save_favorites();
+            notify("Cleared recent vehicle history");
+        }));
 
     return p;
 }
@@ -6420,14 +6609,17 @@ MenuPage Trainer::build_vehicle_spawn_opts_page() {
     p.id = "veh_spawn_opts";
     p.subtitle = "SPAWN OPTIONS";
 
-    p.rows.push_back(make_toggle("Spawn Inside", "Automatically warp into the driver seat of spawned vehicles.",
+    p.rows.push_back(make_toggle("Auto-Warp Into Spawned Vehicle", "Automatically warp into the driver seat of spawned vehicles.",
         vst.spawn_inside, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.spawn_inside = v; }));
+
+    p.rows.push_back(make_toggle("Spawn Upgraded / Pit-Stopped", "Repairs chassis/tyres, washes dirt/mud, adds bulletproof tyres, and refills fuel & nitrous on spawn.",
+        vst.spawn_upgraded, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.spawn_upgraded = v; }));
+
+    p.rows.push_back(make_toggle("Delete Previous Spawned Vehicle", "Removes the previously spawned vehicle when spawning a new one.",
+        vst.delete_previous_spawn, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.delete_previous_spawn = v; }));
 
     p.rows.push_back(make_toggle("Unlock & Clear Hotwire", "Automatically unlocks doors and disables hotwire lock on spawn.",
         vst.unlock_on_spawn, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.unlock_on_spawn = v; }));
-
-    p.rows.push_back(make_toggle("Delete Previous Spawn", "Removes the previously spawned vehicle when spawning a new one.",
-        vst.delete_previous_spawn, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.delete_previous_spawn = v; }));
 
     p.rows.push_back(make_toggle("Spawn Godmode", "Makes newly spawned vehicles invincible with bulletproof tyres.",
         vst.spawn_godmode, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.spawn_godmode = v; }));
@@ -7024,30 +7216,54 @@ MenuPage Trainer::build_saved_bookmarks_delete_page() {
 
 MenuPage Trainer::build_camera_page() {
     CameraState cst{};
+    bool freeze_world_time = false;
+    bool hide_game_hud = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         cst = camera_;
+        freeze_world_time = world_.freeze_time;
+        hide_game_hud = misc_.hide_hud;
     }
 
     MenuPage p{};
     p.id = "camera";
     p.subtitle = "CAMERA & FREECAM";
 
+    {
+        MenuRow photo_row = make_submenu(
+            "Freecam / Photo Mode",
+            "Dedicated photo mode controls: Freecam toggle, 0.25x-5.0x speed, 20-110 FOV, Freeze Time, Hide HUD, and safe warp.",
+            "camera_freecam");
+        if (cst.freecam) {
+            photo_row.right_text = "ON";
+        }
+        p.rows.push_back(std::move(photo_row));
+    }
+
     p.rows.push_back(make_toggle(
         "Freecam",
-        "6-DoF scripted camera: WASD move, Space/Ctrl up/down, IJKL look, Q/E roll, R level, Shift/Alt speed.",
+        "6-DoF scripted camera: WASD fly, Space/E up, Ctrl/Q down, Arrows/IJKL look, Shift sprint, Alt slow.",
         cst.freecam,
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); camera_.freecam = v; }
             if (!v) {
                 enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
             }
-            notify(v ? "Freecam ON (WASD / IJKL / QE / Space / Ctrl)" : "Freecam OFF");
+            notify(v ? "Freecam ON (WASD / Arrows or IJKL / QE or Space-Ctrl / Shift)" : "Freecam OFF");
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Freecam Speed Scale",
+        "Photo Mode flight speed multiplier (0.25x to 5.00x).",
+        sanitize_freecam_speed_mult(cst.speed_mult), kMinFreecamSpeedMult, kMaxFreecamSpeedMult, 0.25f, "%.2fx",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            camera_.speed_mult = sanitize_freecam_speed_mult(v);
         }));
 
     p.rows.push_back(make_float_slider(
         "Freecam Speed",
-        "Flight speed in meters per second (5-150 m/s).",
+        "Base flight speed in meters per second (5-150 m/s).",
         cst.speed, 5.0f, 150.0f, 5.0f, "%.0f m/s",
         [this](float v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); camera_.speed = std::clamp(v, 5.0f, 150.0f); }
@@ -7056,10 +7272,10 @@ MenuPage Trainer::build_camera_page() {
 
     p.rows.push_back(make_float_slider(
         "Freecam FOV",
-        "Field of view in degrees (20-120 deg).",
-        cst.fov, 20.0f, 120.0f, 2.0f, "%.0f deg",
+        "Field of view in degrees (20-110 deg).",
+        sanitize_freecam_fov(cst.fov), kMinFreecamFovDeg, kMaxFreecamFovDeg, 2.0f, "%.0f deg",
         [this](float v) {
-            const float clamped = std::clamp(v, 20.0f, 120.0f);
+            const float clamped = sanitize_freecam_fov(v);
             { std::lock_guard<std::mutex> lk(state_mutex_); camera_.fov = clamped; }
             enqueue([this, clamped]() {
                 if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
@@ -7071,7 +7287,7 @@ MenuPage Trainer::build_camera_page() {
 
     p.rows.push_back(make_float_slider(
         "Look Sensitivity",
-        "Yaw/pitch rotation speed for IJKL and Q/E roll (30-180 deg/s).",
+        "Yaw/pitch rotation speed for Arrows/IJKL (30-180 deg/s).",
         cst.look_speed, 30.0f, 180.0f, 15.0f, "%.0f deg/s",
         [this](float v) { std::lock_guard<std::mutex> lk(state_mutex_); camera_.look_speed = std::clamp(v, 30.0f, 180.0f); }));
 
@@ -7096,11 +7312,35 @@ MenuPage Trainer::build_camera_page() {
         cst.freeze_player,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); camera_.freeze_player = v; }));
 
+    p.rows.push_back(make_toggle(
+        "Freeze World Time",
+        "Pauses the in-game clock for photo mode shots (CLOCK::PAUSE_CLOCK).",
+        freeze_world_time,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::PAUSE_CLOCK, v);
+                notify(v ? "World time frozen" : "World time resumed");
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Hide Game HUD",
+        "Hides the in-game HUD cleanly for screenshots (restored on unload).",
+        hide_game_hud,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); misc_.hide_hud = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_HUD_ENABLED, !v);
+                notify(v ? "Game HUD hidden" : "Game HUD shown");
+            });
+        }));
+
     p.rows.push_back(make_section("CAMERA ACTIONS"));
 
     p.rows.push_back(make_action(
-        "Teleport Player to Camera",
-        "Moves your ped or current vehicle directly to the active freecam (or gameplay camera) position.",
+        "Teleport Player to Freecam",
+        "Streams ground collision and safely teleports your ped or vehicle to the freecam position.",
         [this]() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
@@ -7114,8 +7354,12 @@ MenuPage Trainer::build_camera_page() {
                     pos = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_COORD);
                     yaw = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2)).z;
                 }
-                teleport_entity_safe(ped, pos, yaw, true);
-                notify("Teleported player to camera");
+                if (!finite_vec3(pos)) {
+                    notify("Camera position unavailable");
+                    return;
+                }
+                const float safe_yaw = std::isfinite(yaw) ? yaw : 0.0f;
+                begin_ground_sweep_teleport(ped, pos.x, pos.y, "freecam", pos.z, true, safe_yaw);
             });
         }));
 
@@ -7138,6 +7382,7 @@ MenuPage Trainer::build_camera_page() {
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 camera_.freecam = false;
+                camera_.speed_mult = 1.0f;
                 camera_.fov = 60.0f;
                 camera_.motion_blur = 0.0f;
                 camera_.shake_amplitude = 1.0f;
@@ -7145,6 +7390,152 @@ MenuPage Trainer::build_camera_page() {
             enqueue([this]() {
                 stop_freecam_unconditionally(get_player_ped());
                 inv_.call<void>(natives::hash::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, 1.0f);
+                notify("Gameplay camera restored");
+            });
+        }));
+
+    return p;
+}
+
+MenuPage Trainer::build_camera_freecam_page() {
+    CameraState cst{};
+    bool freeze_world_time = false;
+    bool hide_game_hud = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cst = camera_;
+        freeze_world_time = world_.freeze_time;
+        hide_game_hud = misc_.hide_hud;
+    }
+
+    MenuPage p{};
+    p.id = "camera_freecam";
+    p.subtitle = "FREECAM / PHOTO MODE";
+
+    p.rows.push_back(make_toggle(
+        "Freecam / Photo Mode",
+        "Starts smoothly at gameplay camera pos/rot. WASD fly, Q/E or Space/Ctrl up/down, Arrows/IJKL look, Shift sprint.",
+        cst.freecam,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); camera_.freecam = v; }
+            if (!v) {
+                enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
+            }
+            notify(v ? "Freecam / Photo Mode ON" : "Freecam / Photo Mode OFF");
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Freecam Speed",
+        "Photo Mode flight speed multiplier (0.25x to 5.00x).",
+        sanitize_freecam_speed_mult(cst.speed_mult), kMinFreecamSpeedMult, kMaxFreecamSpeedMult, 0.25f, "%.2fx",
+        [this](float v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            camera_.speed_mult = sanitize_freecam_speed_mult(v);
+        }));
+
+    p.rows.push_back(make_float_slider(
+        "Freecam FOV",
+        "Field of view in degrees (20-110 deg).",
+        sanitize_freecam_fov(cst.fov), kMinFreecamFovDeg, kMaxFreecamFovDeg, 2.0f, "%.0f deg",
+        [this](float v) {
+            const float clamped = sanitize_freecam_fov(v);
+            { std::lock_guard<std::mutex> lk(state_mutex_); camera_.fov = clamped; }
+            enqueue([this, clamped]() {
+                if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+                    inv_.call<void>(natives::hash::SET_CAM_FOV, freecam_handle_, clamped);
+                    last_freecam_fov_ = clamped;
+                }
+            });
+        }));
+
+    p.rows.push_back(make_section("PHOTO MODE ENVIRONMENT"));
+
+    p.rows.push_back(make_toggle(
+        "Freeze World Time",
+        "Pauses the in-game clock while framing shots (restored on unload).",
+        freeze_world_time,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::PAUSE_CLOCK, v);
+                notify(v ? "World time frozen" : "World time resumed");
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Hide Game HUD",
+        "Hides the in-game HUD cleanly for screenshots (restored on unload).",
+        hide_game_hud,
+        [this](bool v) {
+            { std::lock_guard<std::mutex> lk(state_mutex_); misc_.hide_hud = v; }
+            enqueue([this, v]() {
+                inv_.call<void>(natives::hash::SET_HUD_ENABLED, !v);
+                notify(v ? "Game HUD hidden" : "Game HUD shown");
+            });
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Freeze Player in Freecam",
+        "Keeps your character stationary while flying freecam.",
+        cst.freeze_player,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); camera_.freeze_player = v; }));
+
+    p.rows.push_back(make_float_slider(
+        "Motion Blur",
+        "Adjusts active freecam motion blur strength (0.0-1.0).",
+        cst.motion_blur, 0.0f, 1.0f, 0.1f, "%.1f",
+        [this](float v) {
+            const float clamped = std::clamp(v, 0.0f, 1.0f);
+            { std::lock_guard<std::mutex> lk(state_mutex_); camera_.motion_blur = clamped; }
+            enqueue([this, clamped]() {
+                if (freecam_handle_ >= 0 && inv_.call<bool>(natives::hash::DOES_CAM_EXIST, freecam_handle_)) {
+                    inv_.call<void>(natives::hash::SET_CAM_MOTION_BLUR_STRENGTH, freecam_handle_, clamped);
+                    last_freecam_blur_ = clamped;
+                }
+            });
+        }));
+
+    p.rows.push_back(make_section("ACTIONS"));
+
+    p.rows.push_back(make_action(
+        "Teleport Player to Freecam",
+        "Streams ground collision and safely warps your ped or vehicle to the freecam position.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                vise::Vec3 pos{};
+                float yaw = 0.0f;
+                if (freecam_handle_ >= 0 && freecam_has_state_) {
+                    pos = freecam_pos_;
+                    yaw = freecam_rot_.z;
+                } else {
+                    pos = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_COORD);
+                    yaw = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2)).z;
+                }
+                if (!finite_vec3(pos)) {
+                    notify("Camera position unavailable");
+                    return;
+                }
+                const float safe_yaw = std::isfinite(yaw) ? yaw : 0.0f;
+                begin_ground_sweep_teleport(ped, pos.x, pos.y, "freecam", pos.z, true, safe_yaw);
+            });
+        },
+        "WARP"));
+
+    p.rows.push_back(make_action(
+        "Reset Gameplay Camera",
+        "Disables freecam, destroys scripted camera, and restores normal view.",
+        [this]() {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = false;
+                camera_.speed_mult = 1.0f;
+                camera_.fov = 60.0f;
+                camera_.motion_blur = 0.0f;
+            }
+            enqueue([this]() {
+                stop_freecam_unconditionally(get_player_ped());
                 notify("Gameplay camera restored");
             });
         }));
@@ -7182,6 +7573,23 @@ MenuPage Trainer::build_world_page() {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.time_scale = clamped; }
             enqueue([this, clamped]() {
                 inv_.call<void>(natives::hash::SET_TIME_SCALE, clamped);
+            });
+        }));
+
+    p.rows.push_back(make_choice(
+        "Slow-Motion Preset",
+        "Quick-select simulation time scale: 1.0x (Normal), 0.5x (Half), 0.25x (Bullet-Time), or 0.1x (Ultra Slow). Restored to 1.0x on unload.",
+        {"1.0x", "0.5x", "0.25x", "0.1x"},
+        time_scale_to_preset_index(wst.time_scale),
+        [this](int idx) {
+            const int safe_idx = std::clamp(idx, 0, static_cast<int>(kSlowMoTimeScalePresets.size()) - 1);
+            const float clamped = sanitize_time_scale(kSlowMoTimeScalePresets[static_cast<std::size_t>(safe_idx)]);
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.time_scale = clamped; }
+            enqueue([this, clamped]() {
+                inv_.call<void>(natives::hash::SET_TIME_SCALE, clamped);
+                char buf[48]{};
+                std::snprintf(buf, sizeof(buf), "Time Scale: %.2fx", static_cast<double>(clamped));
+                notify(buf);
             });
         }));
 
@@ -8217,6 +8625,23 @@ MenuPage Trainer::build_time_page() {
             enqueue([this, v]() {
                 inv_.call<void>(natives::hash::PAUSE_CLOCK, v);
                 notify(v ? "Clock paused" : "Clock resumed");
+            });
+        }));
+
+    p.rows.push_back(make_choice(
+        "Slow-Motion Preset",
+        "Quick-select simulation time scale: 1.0x, 0.5x, 0.25x, or 0.1x (MISC::SET_TIME_SCALE; restored to 1.0x on unload).",
+        {"1.0x", "0.5x", "0.25x", "0.1x"},
+        time_scale_to_preset_index(wst.time_scale),
+        [this](int idx) {
+            const int safe_idx = std::clamp(idx, 0, static_cast<int>(kSlowMoTimeScalePresets.size()) - 1);
+            const float clamped = sanitize_time_scale(kSlowMoTimeScalePresets[static_cast<std::size_t>(safe_idx)]);
+            { std::lock_guard<std::mutex> lk(state_mutex_); world_.time_scale = clamped; }
+            enqueue([this, clamped]() {
+                inv_.call<void>(natives::hash::SET_TIME_SCALE, clamped);
+                char buf[48]{};
+                std::snprintf(buf, sizeof(buf), "Time Scale: %.2fx", static_cast<double>(clamped));
+                notify(buf);
             });
         }));
 
