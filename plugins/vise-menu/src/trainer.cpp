@@ -1072,18 +1072,18 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         noclip_has_pos_ = false;
     }
 
-    if (!prev_noclip_ || !noclip_has_pos_) {
+    const bool entering_noclip = !prev_noclip_ || !noclip_has_pos_;
+    if (entering_noclip) {
         noclip_pos_ = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
         noclip_has_pos_ = finite_vec3(noclip_pos_);
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
+        inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, target, false, true);
+        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, target, vise::Vec3{0.0f, 0.0f, 0.0f});
     }
 
     ext.noclip_entity = target;
     noclip_target_ = target;
     prev_noclip_ = true;
-
-    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
-    inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, target, false, true);
-    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, target, vise::Vec3{0.0f, 0.0f, 0.0f});
 
     // Scarlett's GET_GAMEPLAY_CAM_ROT(2) returns Euler angles in RADIANS.
     const auto cam_rot = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2));
@@ -1115,24 +1115,22 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
             move.z -= 1.0f;
         }
         if (key_down(VK_SHIFT)) {
-            speed_mult = 3.0f;
+            speed_mult = 2.5f;
         } else if (key_down(VK_MENU)) {
             speed_mult = 0.35f;
         }
     }
 
+    const float clamped_dt = static_cast<float>(std::clamp(dt, 0.0, 0.05));
     const float len = std::sqrt(move.x * move.x + move.y * move.y + move.z * move.z);
     if (len > 0.001f) {
-        const float step = (noclip_speed * speed_mult * static_cast<float>(dt)) / len;
+        const float step = (noclip_speed * speed_mult * clamped_dt) / len;
         noclip_pos_.x += move.x * step;
         noclip_pos_.y += move.y * step;
         noclip_pos_.z += move.z * step;
+        inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                        target, noclip_pos_, false, false, false, 0.0f);
     }
-
-    const float cur_heading = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
-    const float safe_heading = std::isfinite(cur_heading) ? cur_heading : cam_rot.z;
-    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
-                    target, noclip_pos_, safe_heading, false, false, 0.0f);
 }
 
 void Trainer::stop_freecam_unconditionally(vise::NativeHandle ped) {

@@ -715,22 +715,15 @@ public:
             "-- Edit and save this file while in-game to trigger instant hot-reload.\n"
             "\n"
             "local elapsed = 0\n"
+            "vise.log_info(\"[starter_demo] Loaded successfully!\")\n"
             "\n"
-            "function on_load()\n"
-            "    vise.log(\"info\", \"[starter_demo] Loaded successfully!\")\n"
-            "end\n"
-            "\n"
-            "function on_tick(dt)\n"
+            "vise.on_tick(function(dt)\n"
             "    elapsed += dt\n"
             "    if elapsed >= 10.0 then\n"
             "        elapsed = 0\n"
-            "        vise.log(\"info\", \"[starter_demo] Heartbeat tick active\")\n"
+            "        vise.log_info(\"[starter_demo] Heartbeat tick active\")\n"
             "    end\n"
-            "end\n"
-            "\n"
-            "function on_unload()\n"
-            "    vise.log(\"info\", \"[starter_demo] Unloaded cleanly\")\n"
-            "end\n";
+            "end)\n";
 
         std::ofstream out(dst, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
