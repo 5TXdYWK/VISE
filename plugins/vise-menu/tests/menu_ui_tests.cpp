@@ -7,6 +7,7 @@
 #include "../src/menu_ui.hpp"
 #include "../src/natives.hpp"
 #include "../src/plugin_menu_registry.hpp"
+#include "../src/saved_locations.hpp"
 #include "../src/scarlett_runtime.hpp"
 #include "../src/trainer.hpp"
 #include "../src/vehicle_catalog.hpp"
@@ -6384,6 +6385,402 @@ void test_wave5_kits_atmosphere_compass_and_opacity() {
     trainer.detach_host();
 }
 
+void test_wave6_bookmarks_fun_and_input_suppression() {
+    using namespace vise_menu;
+
+    // 1. Issue #10 input suppression predicate & XInput suppression mask
+    {
+        // Nothing suppressed when menu is closed (regardless of filter_active).
+        const uint32_t sample_vks[] = {
+            0x26u, 0x28u, 0x25u, 0x27u, // Arrows
+            0x0Du, 0x08u, 0x20u, 0x1Bu, // Enter, Backspace, Space, Escape
+            0x60u, 0x62u, 0x64u, 0x65u, 0x66u, 0x68u, // Numpad nav
+            0xBFu, // '/'
+            'W', 'A', 'S', 'D', 'E', '0', '9', 0x73u, // WASD, E, digits, F4
+        };
+        for (uint32_t vk : sample_vks) {
+            CHECK(!should_suppress_game_vk(vk, false, false));
+            CHECK(!should_suppress_game_vk(vk, false, true));
+        }
+
+        // Menu open, filter inactive: nav keys suppressed, WASD & typing NOT suppressed.
+        const uint32_t nav_vks[] = {
+            0x26u, 0x28u, 0x25u, 0x27u,
+            0x0Du, 0x08u,
+            0x21u, 0x22u, 0x23u, 0x24u,
+            0x60u, 0x62u, 0x64u, 0x65u, 0x66u, 0x68u,
+            0xBFu,
+        };
+        for (uint32_t vk : nav_vks) {
+            CHECK(should_suppress_game_vk(vk, true, false));
+            CHECK(should_suppress_game_vk(vk, true, true));
+        }
+
+        const uint32_t gameplay_vks[] = {'W', 'A', 'S', 'D', 'E', 'F', '0', '5', 0x20u, 0x1Bu, 0x2Eu, 0x73u};
+        for (uint32_t vk : gameplay_vks) {
+            CHECK(!should_suppress_game_vk(vk, true, false));
+        }
+
+        // Menu open, filter active: typing keys suppressed; F4 remains unsuppressed.
+        const uint32_t filter_typing_vks[] = {'W', 'A', 'S', 'D', 'E', 'Z', '0', '9', 0x20u, 0x1Bu, 0x2Eu, 0x6Au, 0xBAu};
+        for (uint32_t vk : filter_typing_vks) {
+            CHECK(should_suppress_game_vk(vk, true, true));
+        }
+        CHECK(!should_suppress_game_vk(0x73u, true, true)); // F4 toggle key
+
+        // XInput mask covers D-Pad + A/B/X and leaves Start/Back/Shoulders/Y untouched.
+        CHECK((kXInputMenuSuppressMask & kXInputDpadUp) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputDpadDown) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputDpadLeft) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputDpadRight) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputA) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputB) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputX) != 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputY) == 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputStart) == 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputBack) == 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputLeftShoulder) == 0u);
+        CHECK((kXInputMenuSuppressMask & kXInputRightShoulder) == 0u);
+    }
+
+    // 2. SavedLocationStore JSON persistence, save/delete/clear, and corrupt-file resilience
+    const std::filesystem::path temp_root =
+        std::filesystem::temp_directory_path() / "vise_menu_wave6_tests";
+    std::error_code ec;
+    std::filesystem::remove_all(temp_root, ec);
+    std::filesystem::create_directories(temp_root, ec);
+    const std::filesystem::path loc_file = temp_root / "saved_locations.json";
+
+    {
+        SavedLocationStore store{};
+        CHECK(store.empty());
+
+        // Rejects NaN / Inf coordinates.
+        CHECK(!store.add_auto_named(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f, "Vice Beach").has_value());
+        CHECK(store.empty());
+
+        const auto a = store.add_auto_named(100.5f, -200.25f, 15.75f, -90.0f, "Vice Beach");
+        const auto b = store.add_auto_named(310.0f, 420.0f, 22.0f, 450.0f, "Vice Beach");
+        const auto c = store.add_auto_named(-900.0f, 1200.0f, 45.0f, 180.0f, "Port Gellhorn");
+        CHECK(a.has_value() && a->name == "Vice Beach #1" && a->zone_name == "Vice Beach" && approx_eq(a->heading_deg, 270.0f));
+        CHECK(b.has_value() && b->name == "Vice Beach #2" && approx_eq(b->heading_deg, 90.0f));
+        CHECK(c.has_value() && c->name == "Port Gellhorn #1" && approx_eq(c->heading_deg, 180.0f));
+        CHECK(store.size() == 3u);
+
+        // Atomic save + reload round-trip.
+        CHECK(store.save_to_file(loc_file));
+        CHECK(std::filesystem::exists(loc_file, ec));
+
+        SavedLocationStore reloaded{};
+        CHECK(reloaded.load_from_file(loc_file));
+        CHECK(reloaded.size() == 3u);
+        CHECK(reloaded.locations()[0].name == "Vice Beach #1");
+        CHECK(approx_eq(reloaded.locations()[0].x, 100.5f, 0.01f));
+        CHECK(approx_eq(reloaded.locations()[0].y, -200.25f, 0.01f));
+        CHECK(approx_eq(reloaded.locations()[0].z, 15.75f, 0.01f));
+        CHECK(approx_eq(reloaded.locations()[0].heading_deg, 270.0f, 0.01f));
+        CHECK(reloaded.locations()[0].zone_name == "Vice Beach");
+        CHECK(reloaded.locations()[2].name == "Port Gellhorn #1");
+
+        // Corrupt-file resilience: invalid/truncated/missing-key JSON fails cleanly and preserves existing entries.
+        const std::filesystem::path corrupt_file = temp_root / "corrupt_locations.json";
+        {
+            std::ofstream ofs(corrupt_file, std::ios::binary | std::ios::trunc);
+            ofs << "{ not valid json !!! [";
+        }
+        CHECK(!reloaded.load_from_file(corrupt_file));
+        CHECK(reloaded.size() == 3u);
+
+        CHECK(!reloaded.parse_json("{\"schema_version\": 1}"));
+        CHECK(reloaded.size() == 3u);
+
+        CHECK(!reloaded.parse_json("{\"locations\": [{\"name\": \"Truncated\""));
+        CHECK(reloaded.size() == 3u);
+
+        // Valid JSON with one malformed entry (missing coords) skips bad entry and loads good one.
+        SavedLocationStore partial{};
+        CHECK(partial.parse_json(
+            "{\"schema_version\": 1, \"locations\": ["
+            "{\"name\": \"BadSpot\"},"
+            "{\"name\": \"GoodSpot #1\", \"x\": 12.5, \"y\": -34.5, \"z\": 5.0, \"heading_deg\": 45.0, \"zone_name\": \"Vice City\"}"
+            "]}"));
+        CHECK(partial.size() == 1u);
+        CHECK(partial.locations()[0].name == "GoodSpot #1");
+
+        // Delete last & clear.
+        std::string removed;
+        CHECK(reloaded.delete_last(&removed) && removed == "Port Gellhorn #1");
+        CHECK(reloaded.size() == 2u);
+        CHECK(reloaded.remove_at(0u, &removed) && removed == "Vice Beach #1");
+        CHECK(reloaded.size() == 1u);
+        reloaded.clear();
+        CHECK(reloaded.empty());
+        CHECK(!reloaded.delete_last(&removed));
+        CHECK(!reloaded.load_from_file(temp_root / "does_not_exist.json"));
+    }
+
+    // 3. Trainer integration: Saved Locations menu + Vehicle Fun toggles (auto_repair, horn_boost, rainbow_paint, vehicle_invisible)
+    struct Wave6Call {
+        uint64_t hash = 0u;
+        uint32_t argc = 0u;
+        std::array<uint64_t, 8> args{};
+    };
+    struct Wave6Mock {
+        vise::NativeHandle ped{0xA1A1B1B1ULL, 0xC1C1D1D1ULL};
+        vise::NativeHandle veh{0xE2E2F2F2ULL, 0x12345678ULL};
+        bool in_vehicle = true;
+        vise::Vec3 pos{220.0f, -180.0f, 12.0f};
+        float heading_rad = 1.5707963f; // 90 deg
+        float engine_health = 1.0f;
+        float body_health = 1.0f;
+        float tank_health = 1.0f;
+        bool load_scene_started = false;
+        std::vector<Wave6Call> calls;
+
+        static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<Wave6Mock*>(ctx);
+            Wave6Call rec{};
+            rec.hash = hash;
+            rec.argc = nc->arg_count;
+            for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+
+            nc->return_count = 0u;
+            auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+            auto ret_f32 = [&](float v) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &v, sizeof(bits));
+                ret_u64(static_cast<uint64_t>(bits));
+            };
+            auto ret_vec3 = [&](vise::Vec3 v) {
+                uint32_t bx = 0u, by = 0u, bz = 0u;
+                std::memcpy(&bx, &v.x, sizeof(bx));
+                std::memcpy(&by, &v.y, sizeof(by));
+                std::memcpy(&bz, &v.z, sizeof(bz));
+                nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                nc->returns[1] = static_cast<uint64_t>(bz);
+                nc->return_count = 2u;
+            };
+
+            if (hash == natives::hash::PLAYER_PED_ID) {
+                nc->returns[0] = st->ped.lo;
+                nc->returns[1] = st->ped.hi;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                nc->returns[0] = st->in_vehicle ? st->veh.lo : 0u;
+                nc->returns[1] = st->in_vehicle ? st->veh.hi : 0u;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                ret_vec3(st->pos);
+            } else if (hash == natives::hash::GET_ENTITY_HEADING) {
+                ret_f32(st->heading_rad);
+            } else if (hash == natives::hash::GET_VEHICLE_ENGINE_HEALTH) {
+                ret_f32(st->engine_health);
+            } else if (hash == natives::hash::GET_VEHICLE_BODY_HEALTH) {
+                ret_f32(st->body_health);
+            } else if (hash == natives::hash::GET_VEHICLE_PETROL_TANK_HEALTH) {
+                ret_f32(st->tank_health);
+            } else if (hash == natives::hash::LOAD_SCENE_START_SPHERE) {
+                st->load_scene_started = true;
+                ret_u64(1u);
+            } else if (hash == natives::hash::IS_VEHICLE_TYRE_BURST) {
+                ret_u64(0u);
+            }
+            return VISE_OK;
+        }
+    };
+
+    Wave6Mock mock{};
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &Wave6Mock::log_fn;
+    host.query_capability = &Wave6Mock::query_cap_fn;
+    host.invoke_native = &Wave6Mock::invoke_fn;
+
+    auto find_row = [](const MenuPage& p, std::string_view label) -> const MenuRow* {
+        for (const auto& r : p.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+    auto count_calls = [&](uint64_t hash) -> std::size_t {
+        std::size_t n = 0u;
+        for (const auto& c : mock.calls) {
+            if (c.hash == hash) ++n;
+        }
+        return n;
+    };
+    auto find_last_call = [&](uint64_t hash) -> const Wave6Call* {
+        for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+            if (it->hash == hash) return &(*it);
+        }
+        return nullptr;
+    };
+
+    const std::filesystem::path trainer_loc_file = temp_root / "trainer_saved_locations.json";
+    {
+        Trainer trainer;
+        trainer.set_saved_locations_file_path(trainer_loc_file);
+        trainer.attach_host(&host);
+        trainer.on_script_tick(0.016);
+
+        // Teleport -> Saved Locations is mounted at the top of Teleport menu.
+        const MenuPage tp_page = trainer.build_page("teleport");
+        CHECK(!tp_page.rows.empty());
+        CHECK(tp_page.rows[0].label == "Saved Locations");
+        CHECK(tp_page.rows[0].target_menu == "tp_saved_locations");
+        CHECK(tp_page.rows[0].right_text == "0/64");
+
+        // Save Current Spot auto-names and persists immediately.
+        const MenuPage sl_page = trainer.build_page("tp_saved_locations");
+        const MenuRow* r_save = find_row(sl_page, "Save Current Spot");
+        const MenuRow* r_del_last = find_row(sl_page, "Delete Last Saved Spot");
+        const MenuRow* r_clear_all = find_row(sl_page, "Clear All Saved Spots");
+        CHECK(r_save != nullptr && r_save->on_activate);
+        CHECK(r_del_last != nullptr && r_del_last->on_activate);
+        CHECK(r_clear_all != nullptr && r_clear_all->on_activate);
+
+        r_save->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.saved_locations().size() == 1u);
+        CHECK(std::filesystem::exists(trainer_loc_file, ec));
+
+        const std::string spot_name = trainer.saved_locations()[0].name;
+        CHECK(spot_name.find("#1") != std::string::npos);
+
+        // 1-click teleport triggers safe multi-tick ground sweep (LOAD_SCENE_START_SPHERE).
+        const MenuPage sl_page_after = trainer.build_page("tp_saved_locations");
+        const MenuRow* r_spot = find_row(sl_page_after, spot_name);
+        CHECK(r_spot != nullptr && r_spot->on_activate);
+        mock.load_scene_started = false;
+        r_spot->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.load_scene_started);
+
+        // Reload in a fresh Trainer instance verifies persistence.
+        {
+            Trainer trainer2;
+            trainer2.set_saved_locations_file_path(trainer_loc_file);
+            CHECK(trainer2.load_saved_locations());
+            CHECK(trainer2.saved_locations().size() == 1u);
+            CHECK(trainer2.saved_locations()[0].name == spot_name);
+        }
+
+        // Save a second spot, delete last, then clear all.
+        r_save->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.saved_locations().size() == 2u);
+        r_del_last->on_activate();
+        CHECK(trainer.saved_locations().size() == 1u);
+        r_clear_all->on_activate();
+        CHECK(trainer.saved_locations().empty());
+
+        // Vehicle Fun toggles: Auto-Repair, Horn Boost, Rainbow Paint Cycle, Vehicle Invisibility.
+        const MenuPage veh_page = trainer.build_page("vehicle");
+        const MenuRow* r_autorep = find_row(veh_page, "Auto-Repair Vehicle");
+        const MenuRow* r_horn = find_row(veh_page, "Horn Boost (Hold E)");
+        const MenuRow* r_rainbow = find_row(veh_page, "Rainbow Paint Cycle");
+        const MenuRow* r_invis = find_row(veh_page, "Vehicle Invisibility");
+        CHECK(r_autorep != nullptr && r_autorep->on_toggle);
+        CHECK(r_horn != nullptr && r_horn->on_toggle);
+        CHECK(r_rainbow != nullptr && r_rainbow->on_toggle);
+        CHECK(r_invis != nullptr && r_invis->on_toggle);
+
+        // Auto-Repair: skips SET_VEHICLE_FIXED when undamaged, repairs every ~0.5s when damaged.
+        r_autorep->on_toggle(true);
+        mock.engine_health = 1.0f;
+        mock.body_health = 1.0f;
+        mock.tank_health = 1.0f;
+        mock.calls.clear();
+        trainer.on_script_tick(0.6);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_FIXED) == 0u);
+
+        mock.engine_health = 0.45f;
+        mock.calls.clear();
+        trainer.on_script_tick(0.6);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_FIXED) == 1u);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_ENGINE_HEALTH) >= 1u);
+        r_autorep->on_toggle(false);
+
+        // Horn Boost toggle flips state cleanly and respects menu_open state.
+        r_horn->on_toggle(true);
+        CHECK(find_row(trainer.build_page("vehicle"), "Horn Boost (Hold E)")->bool_val == true);
+        trainer.set_menu_input_state(true, false);
+        trainer.on_script_tick(0.05);
+        trainer.set_menu_input_state(false, false);
+        trainer.on_script_tick(0.05);
+        r_horn->on_toggle(false);
+        CHECK(find_row(trainer.build_page("vehicle"), "Horn Boost (Hold E)")->bool_val == false);
+
+        // Rainbow Paint Cycle: toggles and advances through curated paint presets every ~0.45s.
+        r_rainbow->on_toggle(true);
+        CHECK(find_row(trainer.build_page("vehicle"), "Rainbow Paint Cycle")->bool_val == true);
+        trainer.on_script_tick(0.5);
+        trainer.on_script_tick(0.5);
+        r_rainbow->on_toggle(false);
+        CHECK(find_row(trainer.build_page("vehicle"), "Rainbow Paint Cycle")->bool_val == false);
+
+        // Vehicle Invisibility: SET_ENTITY_ALPHA(veh, 0, false), RESET_ENTITY_ALPHA on exit & toggle off.
+        mock.calls.clear();
+        r_invis->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_alpha = find_last_call(natives::hash::SET_ENTITY_ALPHA);
+            CHECK(c_alpha != nullptr && c_alpha->argc == 4u &&
+                  c_alpha->args[0] == mock.veh.lo && c_alpha->args[1] == mock.veh.hi &&
+                  static_cast<int32_t>(c_alpha->args[2]) == 0 && c_alpha->args[3] == 0u);
+        }
+
+        // Exiting vehicle cleanly calls RESET_ENTITY_ALPHA on previous vehicle.
+        mock.calls.clear();
+        mock.in_vehicle = false;
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_reset = find_last_call(natives::hash::RESET_ENTITY_ALPHA);
+            CHECK(c_reset != nullptr && c_reset->argc == 2u &&
+                  c_reset->args[0] == mock.veh.lo && c_reset->args[1] == mock.veh.hi);
+        }
+
+        // Re-entering re-applies alpha; toggling off cleanly calls RESET_ENTITY_ALPHA.
+        mock.calls.clear();
+        mock.in_vehicle = true;
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::SET_ENTITY_ALPHA) == 1u);
+
+        mock.calls.clear();
+        r_invis->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_reset = find_last_call(natives::hash::RESET_ENTITY_ALPHA);
+            CHECK(c_reset != nullptr && c_reset->argc == 2u &&
+                  c_reset->args[0] == mock.veh.lo && c_reset->args[1] == mock.veh.hi);
+        }
+
+        // Shutdown restore also cleans up active vehicle invisibility.
+        r_invis->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        mock.calls.clear();
+        trainer.shutdown_restore();
+        CHECK(count_calls(natives::hash::RESET_ENTITY_ALPHA) >= 1u);
+
+        trainer.detach_host();
+    }
+
+    std::filesystem::remove_all(temp_root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -6415,6 +6812,7 @@ int main() {
     test_ui_scale_persistence_clamping_and_rendering();
     test_wave4_freecam_favorites_reset_and_timescale();
     test_wave5_kits_atmosphere_compass_and_opacity();
+    test_wave6_bookmarks_fun_and_input_suppression();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

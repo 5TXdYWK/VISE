@@ -485,6 +485,7 @@ std::string format_engine_rpm(float rpm) {
 struct TrainerRuntimeExt {
     vise::NativeHandle noclip_entity{};
     vise::NativeHandle invisible_ped{};
+    vise::NativeHandle invisible_veh{};
     vise::NativeHandle no_gravity_ped{};
     vise::NativeHandle no_gravity_veh{};
     vise::NativeHandle god_mode_ped{};
@@ -520,6 +521,7 @@ struct TrainerRuntimeExt {
             return;
         }
         if (handles_equal(noclip_entity, veh)) noclip_entity = {};
+        if (handles_equal(invisible_veh, veh)) invisible_veh = {};
         if (handles_equal(no_gravity_veh, veh)) no_gravity_veh = {};
         if (handles_equal(god_mode_veh, veh)) god_mode_veh = {};
         if (handles_equal(top_speed_veh, veh)) top_speed_veh = {};
@@ -587,6 +589,13 @@ void restore_veh_gravity_state(const natives::Invoker& inv, vise::NativeHandle v
         return;
     }
     inv.call<void>(natives::hash::SET_VEHICLE_GRAVITY, veh, true);
+}
+
+void restore_veh_visibility_state(const natives::Invoker& inv, vise::NativeHandle veh) noexcept {
+    if (!inv.ready() || !veh.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, veh)) {
+        return;
+    }
+    inv.call<void>(natives::hash::RESET_ENTITY_ALPHA, veh);
 }
 
 constexpr const char* kViseMenuBuildInfo = "vise-menu 1.0.0 (GTA VI 1.0.2.1)";
@@ -772,8 +781,13 @@ void Trainer::attach_host(const vise_host_api_v1* host) {
     last_veh_density_cap_ = 1.0f;
     hud_clock_timer_ = 15.0;
     diag_last_veh_ = {};
+    prev_veh_invisible_ = false;
+    veh_rainbow_timer_ = 0.0;
+    veh_rainbow_index_ = 0u;
+    cached_paint_catalog_.clear();
     reset_runtime_ext(this);
     load_favorites();
+    load_saved_locations();
     load_loadouts();
 }
 
@@ -1898,8 +1912,25 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         }
     }
 
+    // Restore vehicle invisibility (ENTITY::RESET_ENTITY_ALPHA) when toggled off, exiting vehicle, or switching vehicles
+    if (!vst.vehicle_invisible || !veh.valid() ||
+        (ext.invisible_veh.valid() && !handles_equal(ext.invisible_veh, veh))) {
+        if (ext.invisible_veh.valid() &&
+            (!vst.vehicle_invisible || !veh.valid() || !handles_equal(ext.invisible_veh, veh))) {
+            restore_veh_visibility_state(inv_, ext.invisible_veh);
+            ext.invisible_veh = {};
+        }
+        if (!vst.vehicle_invisible && prev_veh_invisible_) {
+            if (veh.valid()) {
+                restore_veh_visibility_state(inv_, veh);
+            }
+            prev_veh_invisible_ = false;
+        }
+    }
+
     if (!veh.valid()) {
         last_veh_handle_ = {};
+        veh_rainbow_timer_ = 0.0;
         return;
     }
 
@@ -1922,10 +1953,10 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         prev_veh_god_ = true;
     }
 
-    // Auto-Repair (fixes chassis, burst tyres, and normalized [0..1] engine/body/petrol-tank health)
+    // Auto-Repair (silently repairs chassis, burst tyres, and normalized [0..1] part health every ~0.5s when damaged)
     if (vst.auto_repair || vst.god_mode) {
         veh_repair_timer_ += dt;
-        if (veh_repair_timer_ >= 1.0) {
+        if (veh_repair_timer_ >= 0.5) {
             veh_repair_timer_ = 0.0;
             bool any_burst = false;
             for (int32_t tyre = 0; tyre < 6; ++tyre) {
@@ -1934,7 +1965,16 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
                     inv_.call<void>(natives::hash::SET_VEHICLE_TYRE_FIXED, veh, tyre);
                 }
             }
-            if (vst.auto_repair || any_burst) {
+            bool damaged = any_burst;
+            if (!damaged && vst.auto_repair) {
+                const float eng = inv_.call<float>(natives::hash::GET_VEHICLE_ENGINE_HEALTH, veh);
+                const float body = inv_.call<float>(natives::hash::GET_VEHICLE_BODY_HEALTH, veh);
+                const float tank = inv_.call<float>(natives::hash::GET_VEHICLE_PETROL_TANK_HEALTH, veh);
+                damaged = (!std::isfinite(eng) || eng < 0.995f) ||
+                          (!std::isfinite(body) || body < 0.995f) ||
+                          (!std::isfinite(tank) || tank < 0.995f);
+            }
+            if (damaged) {
                 inv_.call<void>(natives::hash::SET_VEHICLE_FIXED, veh);
                 inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_HEALTH, veh, 1.0f);
                 inv_.call<void>(natives::hash::SET_VEHICLE_BODY_HEALTH, veh, 1.0f);
@@ -1998,13 +2038,14 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
         ext.top_speed_veh = {};
     }
 
-    // Horn Boost ('E' key adds velocity along forward vector)
+    // Horn Boost ('E' / VK_E while menu is closed adds smooth forward velocity)
     bool freecam_on = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         freecam_on = camera_.freecam;
     }
-    if (vst.horn_boost && !freecam_on && is_game_foreground() && key_down('E')) {
+    if (vst.horn_boost && !freecam_on && !menu_open_.load(std::memory_order_acquire) &&
+        is_game_foreground() && key_down('E')) {
         const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, veh);
         auto vel = get_entity_root_velocity(inv_, veh);
         if (finite_vec3(fwd) && finite_vec3(vel)) {
@@ -2024,6 +2065,47 @@ void Trainer::apply_vehicle_tick(vise::NativeHandle ped, double dt) {
                 inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, veh, vel);
             }
         }
+    }
+
+    // Rainbow Paint Cycle (cycles through verified 1.0.2.1 curated paint presets every ~0.45s)
+    if (vst.rainbow_paint) {
+        veh_rainbow_timer_ += dt;
+        if (veh_rainbow_timer_ >= 0.45) {
+            veh_rainbow_timer_ = 0.0;
+            const auto& preset = scarlett::kVehiclePaintPresets[
+                veh_rainbow_index_ % scarlett::kVehiclePaintPresets.size()];
+            veh_rainbow_index_ = (veh_rainbow_index_ + 1u) % scarlett::kVehiclePaintPresets.size();
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                vehicle_.last_paint_preset_name = preset.name;
+            }
+            if (cached_paint_catalog_.empty()) {
+                cached_paint_catalog_ = scarlett::enumerate_paint_mod_items(inv_);
+            }
+            uint32_t primary_hash = 0u;
+            uint32_t secondary_hash = 0u;
+            const bool ok1 = scarlett::find_closest_paint_mod_item(
+                cached_paint_catalog_, preset.primary_r, preset.primary_g, preset.primary_b,
+                scarlett::kSlotPaint1, primary_hash);
+            const bool ok2 = scarlett::find_closest_paint_mod_item(
+                cached_paint_catalog_, preset.secondary_r, preset.secondary_g, preset.secondary_b,
+                scarlett::kSlotPaint2, secondary_hash);
+            if (ok1) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, primary_hash, false);
+            }
+            if (ok2 && secondary_hash != primary_hash) {
+                inv_.call<void>(natives::hash::SET_VEHICLE_MOD_ADD, veh, secondary_hash, false);
+            }
+        }
+    } else {
+        veh_rainbow_timer_ = 0.0;
+    }
+
+    // Vehicle Invisibility (verified ENTITY::SET_ENTITY_ALPHA 0xE2618458F20896D4)
+    if (vst.vehicle_invisible) {
+        inv_.call<void>(natives::hash::SET_ENTITY_ALPHA, veh, static_cast<int32_t>(0), false);
+        ext.invisible_veh = veh;
+        prev_veh_invisible_ = true;
     }
 
     // Infinite Fuel: locks CVehicleECS_C12 CFuelTank min-level fraction at 1.0f
@@ -3084,6 +3166,55 @@ void Trainer::save_current_position_bookmark(vise::NativeHandle ped) {
     }
 }
 
+void Trainer::save_current_spot_location(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        notify("Player or natives unavailable");
+        return;
+    }
+    const auto target = get_move_target(ped);
+    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+    const float hdg_rad = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target);
+    if (!finite_vec3(pos)) {
+        notify("Current coordinates unavailable");
+        return;
+    }
+    const float heading_deg = normalize_heading_deg(hdg_rad);
+
+    std::string zone_name;
+    {
+        std::lock_guard<std::mutex> lk(hud_mutex_);
+        zone_name = diag_.zone_name;
+    }
+    if (zone_name.empty()) {
+        zone_name = classify_leonida_region(pos.x, pos.y);
+    }
+
+    std::optional<SavedLocation> added;
+    bool full = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (saved_locations_.size() >= SavedLocationStore::kMaxLocations) {
+            full = true;
+        } else {
+            added = saved_locations_.add_auto_named(pos.x, pos.y, pos.z, heading_deg, zone_name);
+        }
+    }
+    if (full) {
+        notify("Saved locations limit reached (64/64) - delete one first");
+        return;
+    }
+    if (!added.has_value()) {
+        notify("Failed to save current spot");
+        return;
+    }
+
+    if (save_saved_locations()) {
+        notify("Saved spot: " + added->name);
+    } else {
+        notify("Saved " + added->name + " (disk save failed)");
+    }
+}
+
 std::string Trainer::format_telemetry_snapshot_line() const {
     const LiveDiagnosticsSnapshot d = diagnostics_snapshot();
     const char* region = classify_leonida_region(d.player_x, d.player_y);
@@ -3677,6 +3808,7 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, 1.0f);
 
     if (ext.invisible_ped.valid())  restore_ped_visibility_state(inv_, ext.invisible_ped);
+    if (ext.invisible_veh.valid())  restore_veh_visibility_state(inv_, ext.invisible_veh);
     if (ext.no_gravity_ped.valid()) restore_ped_gravity_state(inv_, ext.no_gravity_ped);
     if (ext.no_gravity_veh.valid()) restore_veh_gravity_state(inv_, ext.no_gravity_veh);
     if (ext.god_mode_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.god_mode_veh)) {
@@ -3947,6 +4079,10 @@ void Trainer::shutdown_restore() {
     prev_veh_no_grav_ = false;
     prev_veh_burnout_ = false;
     prev_veh_inf_fuel_ = false;
+    prev_veh_invisible_ = false;
+    veh_rainbow_timer_ = 0.0;
+    veh_rainbow_index_ = 0u;
+    cached_paint_catalog_.clear();
     prev_seatbelt_ = false;
     prev_prevent_auto_shuffle_ = false;
     last_proofs_mask_ = 0u;
@@ -3976,7 +4112,15 @@ std::filesystem::path Trainer::settings_path() {
 }
 
 std::filesystem::path Trainer::locations_path() {
-    return resolve_default_settings_path();
+    return config_dir() / std::filesystem::path(kSavedLocationsFileName);
+}
+
+std::filesystem::path Trainer::resolved_saved_locations_path() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    if (!saved_locations_path_override_.empty()) {
+        return saved_locations_path_override_;
+    }
+    return locations_path();
 }
 
 std::filesystem::path Trainer::favorites_path() {
@@ -4143,30 +4287,35 @@ std::vector<CustomBookmark> Trainer::custom_bookmarks() const {
     return settings_store_.bookmarks();
 }
 
+void Trainer::set_saved_locations_file_path(std::filesystem::path path) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    saved_locations_path_override_ = std::move(path);
+}
+
 bool Trainer::load_saved_locations() {
-    MenuSettingsStore loader;
-    {
-        std::lock_guard<std::mutex> lk(state_mutex_);
-        loader.set_path(settings_store_.path());
-    }
-    if (!loader.load()) {
+    const auto path = resolved_saved_locations_path();
+    SavedLocationStore loaded{};
+    if (!loaded.load_from_file(path)) {
         return false;
     }
     std::lock_guard<std::mutex> lk(state_mutex_);
-    MenuProfileData prof = capture_profile_locked();
-    prof.bookmarks = loader.bookmarks();
-    settings_store_.set_data(std::move(prof));
+    saved_locations_ = std::move(loaded);
     return true;
 }
 
 bool Trainer::save_saved_locations() const {
-    MenuSettingsStore copy;
+    const auto path = resolved_saved_locations_path();
+    SavedLocationStore copy;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
-        copy.set_path(settings_store_.path());
-        copy.set_data(capture_profile_locked());
+        copy = saved_locations_;
     }
-    return copy.save();
+    return copy.save_to_file(path);
+}
+
+std::vector<SavedLocation> Trainer::saved_locations() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return saved_locations_.locations();
 }
 
 bool Trainer::load_favorites() {
@@ -4338,6 +4487,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
     if (menu_id == "teleport")        return build_teleport_page();
     if (menu_id == "tp_presets")      return build_teleport_presets_page();
+    if (menu_id == "tp_saved_locations") return build_saved_locations_page();
     if (menu_id == "tp_saved" || menu_id == "tp_bookmarks") return build_saved_positions_page();
     if (menu_id == "tp_saved_delete") return build_saved_bookmarks_delete_page();
     if (menu_id == "camera")          return build_camera_page();
@@ -5426,7 +5576,7 @@ MenuPage Trainer::build_vehicle_page() {
     p.rows.push_back(make_toggle("Vehicle God Mode", "Makes your current vehicle invincible.", vst.god_mode,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.god_mode = v; }));
 
-    p.rows.push_back(make_toggle("Auto-Repair Vehicle", "Automatically fixes chassis and burst tyres every second.", vst.auto_repair,
+    p.rows.push_back(make_toggle("Auto-Repair Vehicle", "Silently repairs chassis, burst tyres, and part health every ~0.5s when damaged.", vst.auto_repair,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.auto_repair = v; }));
 
     p.rows.push_back(make_toggle("Bulletproof Tyres", "Prevents your current vehicle's tyres from bursting.", vst.bulletproof_tyres,
@@ -5520,8 +5670,14 @@ MenuPage Trainer::build_vehicle_page() {
             maybe_auto_save_profile();
         }));
 
-    p.rows.push_back(make_toggle("Horn Boost (Hold E)", "Hold E while driving for smooth forward boost.", vst.horn_boost,
+    p.rows.push_back(make_toggle("Horn Boost (Hold E)", "Hold Horn (E) while driving with menu closed for smooth forward boost.", vst.horn_boost,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.horn_boost = v; }));
+
+    p.rows.push_back(make_toggle("Rainbow Paint Cycle", "Cycles through verified 1.0.2.1 curated paint presets every ~0.45s while driving.", vst.rainbow_paint,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.rainbow_paint = v; }));
+
+    p.rows.push_back(make_toggle("Vehicle Invisibility", "Hides your current vehicle via ENTITY::SET_ENTITY_ALPHA and resets cleanly on exit/toggle off.", vst.vehicle_invisible,
+        [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.vehicle_invisible = v; }));
 
     p.rows.push_back(make_action("Refill Nitrous & Fuel",
         "Enables nitrous capacity if missing and refills nitrous, all fuel tanks, and petrol tank health to 100%.",
@@ -7121,6 +7277,20 @@ MenuPage Trainer::build_teleport_page() {
     p.id = "teleport";
     p.subtitle = "TELEPORT MENU";
 
+    {
+        std::size_t loc_count = 0u;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            loc_count = saved_locations_.size();
+        }
+        MenuRow loc_row = make_submenu(
+            "Saved Locations",
+            "Save and 1-click warp to custom spots persisted in %LOCALAPPDATA%\\VISE\\saved_locations.json.",
+            "tp_saved_locations");
+        loc_row.right_text = std::to_string(loc_count) + "/" + std::to_string(SavedLocationStore::kMaxLocations);
+        p.rows.push_back(std::move(loc_row));
+    }
+
     p.rows.push_back(make_action("Teleport to Waypoint", "Streams collision & probes ground to your map waypoint (Hotkey: F6).",
         [this]() { trigger_quick_waypoint(); }, "F6"));
 
@@ -7304,6 +7474,120 @@ MenuPage Trainer::build_teleport_presets_page() {
     add_cardinal_hop("Explore South (-1000m Y)", "S +1km",     0.0f, -1000.0f);
     add_cardinal_hop("Explore East (+1000m X)",  "E +1km",  1000.0f,     0.0f);
     add_cardinal_hop("Explore West (-1000m X)",  "W +1km", -1000.0f,     0.0f);
+
+    return p;
+}
+
+MenuPage Trainer::build_saved_locations_page() {
+    std::vector<SavedLocation> locs;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        locs = saved_locations_.locations();
+    }
+
+    MenuPage p{};
+    p.id = "tp_saved_locations";
+    p.subtitle = "SAVED LOCATIONS (" + std::to_string(locs.size()) + "/" +
+                 std::to_string(SavedLocationStore::kMaxLocations) + ")";
+
+    p.rows.push_back(make_action(
+        "Save Current Spot",
+        "Auto-names using live zone/area name + slot number (e.g. Vice Beach #1) and saves immediately.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) {
+                    notify("Player unavailable");
+                    return;
+                }
+                save_current_spot_location(ped);
+            });
+        },
+        std::to_string(locs.size()) + "/" + std::to_string(SavedLocationStore::kMaxLocations)));
+
+    if (!locs.empty()) {
+        p.rows.push_back(make_section("SAVED SPOTS (" + std::to_string(locs.size()) + ")"));
+        for (std::size_t i = 0u; i < locs.size(); ++i) {
+            const SavedLocation loc = locs[i];
+            char desc_buf[224]{};
+            std::snprintf(desc_buf, sizeof(desc_buf),
+                          "%s (%.1f, %.1f, %.1f | %.0f deg) | Enter/A: Safe Warp | X/F7: Delete spot.",
+                          loc.zone_name.c_str(),
+                          static_cast<double>(loc.x),
+                          static_cast<double>(loc.y),
+                          static_cast<double>(loc.z),
+                          static_cast<double>(loc.heading_deg));
+            char coord_tag[48]{};
+            std::snprintf(coord_tag, sizeof(coord_tag), "%.0f, %.0f",
+                          static_cast<double>(loc.x), static_cast<double>(loc.y));
+
+            MenuRow row = make_action(
+                loc.name,
+                desc_buf,
+                [this, loc]() {
+                    enqueue([this, loc]() {
+                        const auto ped = get_player_ped();
+                        if (!ped.valid()) return;
+                        const float heading_rad = loc.heading_deg * (kPi / 180.0f);
+                        begin_ground_sweep_teleport(
+                            ped, loc.x, loc.y, loc.name, loc.z, true, heading_rad);
+                    });
+                },
+                coord_tag);
+
+            row.on_secondary = [this, i]() {
+                std::string removed;
+                bool ok = false;
+                {
+                    std::lock_guard<std::mutex> lk(state_mutex_);
+                    ok = saved_locations_.remove_at(i, &removed);
+                }
+                if (ok) {
+                    (void)save_saved_locations();
+                    notify("Deleted saved spot: " + removed);
+                }
+            };
+            p.rows.push_back(std::move(row));
+        }
+    }
+
+    p.rows.push_back(make_section("MANAGE SAVED SPOTS"));
+
+    p.rows.push_back(make_action(
+        "Delete Last Saved Spot",
+        "Removes the most recently saved custom teleport location.",
+        [this]() {
+            std::string removed;
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                ok = saved_locations_.delete_last(&removed);
+            }
+            if (ok) {
+                (void)save_saved_locations();
+                notify("Deleted saved spot: " + removed);
+            } else {
+                notify("No saved spots to delete");
+            }
+        }));
+
+    p.rows.push_back(make_action(
+        "Clear All Saved Spots",
+        "Deletes all custom saved teleport locations from saved_locations.json.",
+        [this]() {
+            bool had_any = false;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                had_any = !saved_locations_.empty();
+                saved_locations_.clear();
+            }
+            if (had_any) {
+                (void)save_saved_locations();
+                notify("Cleared all saved spots");
+            } else {
+                notify("No saved spots to clear");
+            }
+        }));
 
     return p;
 }
