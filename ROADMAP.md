@@ -6,53 +6,51 @@ All milestones below follow VISE's core invariants: offline single-player only, 
 
 ---
 
-## Current Baseline (`v0.2.0`)
+## Current Verified State (`main` / `v0.3.0` In-Progress)
 
 | Area | Verified State |
 | :--- | :--- |
-| **1.0.2.1 Native Audit** | **6,829 / 6,829 (100.0%)** handlers verified across 58 namespaces (`profiles/natives.1.0.2.1.json`, `0` hash/RVA mismatches), **1,051** deduplicated ABI discrepancies (`docs/ragetools-diff-report.md`, `docs/ragetools-pr-patches.json`), **11 / 11** `signature-differs` resolved, **494** fixed-domain + **357** polymorphic ECS accessors (`docs/architecture/gta6-scarlett-ecs-reference.md`) |
-| **Unnamed Native Discovery** | **349** binary-proven `_0x...` handlers (**244 `HIGH`** + **105 `MEDIUM`**) across 15 core modding namespaces out of **2,768** scanned (`docs/re-deep/discovered-unnamed-natives.md`), plus **5** binary contradictions against speculative upstream guesses |
-| **Runtime & Fault Isolation** | Windows x64 (`xinput1_4.dll` proxy + `vise_core.dll` + SEH guard) and Linux x64 (`libvise_core.so` `LD_PRELOAD` + `ms_abi` bridge + W^X `mmap` detour + POSIX signal guard) with 128-byte AVX2-safe return buffers and `0x03DE2550` script-thread detour |
-| **SDK & Luau Runtime** | C11 ABI `1.1` + header-only C++20 `<vise_game.hpp>` (17+ subsystems), Luau `0.748` (`vise-luau.asi` `KERNEL32.dll`-only / `libvise-luau.so`) with `events`/`storage`/`input`/`native`/`ui`, **20** strict-validated `.luau` scripts (`44` validator unit tests), VS Code Modder Kit (`sdk/vscode/` + `sdk/luau/vise.d.luau` covering 2,328 natives across 22 namespaces) |
-| **Trainer & Tooling** | `vise-menu.asi` (D3D11 click-through overlay, 329 vehicles, 106 weapons, 27 Leonida landmarks, 59 verified explosions, safe Path A `Jason <-> Lucia` swap, `1.0.2.1` Mod Shop, Beaufort waves / Flood Leonida, XInput nav, Telemetry HUD, Luau Script Manager), `vise-manage` CLI, GitHub Pages Developer Portal, **48** CTest suites |
+| **1.0.2.1 Native Audit & ECS** | **6,829 / 6,829 (100.0%)** handlers verified across 58 namespaces (`profiles/natives.1.0.2.1.json`, `0` hash/RVA mismatches), **1,051** deduplicated ABI discrepancies (`docs/ragetools-diff-report.md`, `docs/ragetools-pr-patches.json`), **11 / 11** `signature-differs` resolved, **873** deep-disassembled natives across **12** binary RE datasets, **227** mapped ECS components (**494** fixed-domain + **357** polymorphic RVAs, **2,100** struct fields) |
+| **Unnamed Native Discovery (Pass 1–3)** | **648** binary-proven `_0x...` handlers (**427 `HIGH`** + **221 `MEDIUM`**) across **Pass 1** (349 core), **Pass 2** (110 secondary), and **Pass 3** (189 2-hop / ECS / ABI), plus **5** binary contradictions and automated promotion triage (`scripts/promote-discovered-natives.py`, 0 duplicates) |
+| **Upstream PR Packager & Profile Diff** | Phased `ragetools/vi-natives` PR packager (`scripts/generate-ragetools-prs.py`: **45 + 192 + 814 = 1,051** patches, CI-checked) and multi-build `scripts/profile-diff.py` CLI (`scripts/test-profile-diff.py`) |
+| **Runtime & Fault Isolation** | Windows x64 (`xinput1_4.dll` proxy + `vise_core.dll` + SEH guard) and Linux x64 (`libvise_core.so` `LD_PRELOAD` + `ms_abi` bridge + W^X `mmap` detour + POSIX signal guard), 128-byte AVX2-safe return buffers, `0x03DE2550` script-thread detour, and W^X + runtime stress CTest suite |
+| **SDK & Luau Runtime** | C11 ABI `1.1` + header-only C++20 `<vise_game.hpp>` (including Pathfind, Zones, and Freecam helpers), Luau `0.748` (`vise-luau.asi` / `libvise-luau.so`) with sandboxed `require()` (`scripts/lib/`), configurable `vise.ini` limits, zero-X11 Linux `evdev` input backend for `vise.input`, full-catalog **6,829-native** `sdk/luau/vise.d.luau` across all 58 namespaces, and VS Code Modder Kit (`sdk/vscode/`) |
+| **Trainer & Developer Portal** | `vise-menu.asi` (D3D11 click-through overlay with DPI/Wine hardening & UI scale presets, incremental catalog search over 329 vehicles & 106 weapons, `1.0.2.1` paints/cosmetics, JSON loadouts, zones & pathfind, pit-stop quick actions, bodyguards, safe `Jason <-> Lucia` swap, `PluginMenuRegistry`, Luau Script Manager), `vise-manage` CLI, and GitHub Pages Developer Portal (`site/` with Pass 1–3 discovery filters, ABI hazard badges, and ECS Explorer) |
 
 ---
 
 ## `v0.3.0` — Native Upstream Sync, SDK Ergonomics & Cross-Platform Hardening
 
 ### 1. Upstream `ragetools/vi-natives` ABI Patching & Unnamed Handler Triage
-- **Upstream 1,051 ABI Fixes (`docs/ragetools-pr-patches.json`):** Submit phased PRs to `ragetools/vi-natives` ordered by severity from `vise.vi-natives-abi-audit.v1`:
-  1. **Phase 1 — Critical Crash Hazards (45 natives):** 28 multi-cell struct returns (`16B`–`80B`) declared as 1-cell `-> Any` and 17 out-pointer vs. by-value / split-merged 16B handle mismatches.
-  2. **Phase 2 — High-Severity ABI & Naming Fixes (192 natives):** 119 64-bit `u64` MurmurHash3/handle width mismatches, 49 AVX2 `ymm` multi-slot struct params, 14 packed 8B `Vector2`/`{u8,u8}` ABIs, 10 unzeroed sub-64-bit / 12B partial returns, and 4 misnamed/misattributed handlers (`_EVICT_IPL_HASH`, `GET_DEADEYE_ABILITY_DEPLETION_DELAY`, `AUDIO::PLAY_SOUND`, `_OVERRIDE_NITROUS_CAPACITY`).
-  3. **Phase 3 — Medium Stubs & Cleanup (361 + 453 natives):** 109 NOOP/const stubs, 11/11 `signature-differs` promotions, 10 shared-implementation alias groups (23 natives), skipped/unused parameter slots, and 453 `Any` -> concrete x64 type upgrades.
-- **Triage & Promote the 349 Discovered Unnamed Natives:** Review, confirm parameter semantics, and integrate the **244 `HIGH`** and **105 `MEDIUM`** discoveries from `docs/re-deep/discovered-unnamed-natives.md` in namespace batches (`MISC` 60, `PED` 59, `VEHICLE` 50, `TASK` 42, `ENTITY` 29, `AUDIO` 29, `PLAYER` 25, `WEAPON` 16, `GRAPHICS` 14, `CAMERA` 8, `STREAMING` 6, `HUD` 4, `OBJECT` 4, `PHYSICS` 3) into `profiles/natives.1.0.2.1.json`, `<vise_natives.hpp>`, and upstream `vi-natives`.
-- **Second-Pass Discovery on Remaining `_0x...` Handlers:** Extend `scripts/discover-unnamed-natives.py` across the remaining **2,419** unverified `_0x...` handlers in the 15 modding namespaces plus high-value secondary namespaces (`INVENTORY`, `LAW`, `MAP`, `INTERIOR`, `PERSCHAR`, `POPULATION`).
+- [x] **Phased `ragetools/vi-natives` PR Packager (`scripts/generate-ragetools-prs.py`):** Automated, CI-verified generation of all 7 phased PR package files covering **1,051** deduplicated ABI fixes (`45` Phase 1 critical crash hazards, `192` Phase 2 high-severity ABI & naming fixes, `814` Phase 3 medium stubs & `Any` -> concrete type upgrades).
+- [x] **Pass 2 & Pass 3 Discovery + Promotion Triage (`scripts/promote-discovered-natives.py`):** Expanded binary-proven discovery from 349 to **648** unnamed natives (**Pass 1**: 349, **Pass 2**: 110, **Pass 3**: 189; **427 `HIGH`** + **221 `MEDIUM`**, **5** Tier-1 contradictions) with automated v0.3 promotion candidate bundles verified in CI.
+- [ ] **Submit & Merge Phased Upstream PRs to `ragetools/vi-natives`:** Open and shepherd Phase 1 (45 critical crash hazards), Phase 2 (192 high ABI/naming fixes), Phase 3 (814 stubs & type upgrades), and Tier-1/Tier-2 promoted discovery batches upstream.
 
 ### 2. Luau Runtime (`0.748+`) & VS Code Modder Kit
-- **Full-Catalog Luau Type Definitions (`sdk/luau/vise.d.luau`):** Expand `sync-vi-natives.py` generation beyond the current 2,328 natives (22 namespaces) to cover all **6,829** verified natives across all **58** namespaces with binary-verified ABI signatures and hazard annotations from `ragetools-pr-patches.json`.
-- **Shared Module Loading & Configurable Limits:** Support sandboxed `require()` against `scripts/lib/` (removing the need to copy helpers into single-file scripts) and make the `8`-script / `64 KiB` source / `64 KiB` `vise.storage` limits configurable in `vise.ini` with safe upper bounds.
-- **Linux Input Support for `vise.input`:** Replace the no-op Linux `vise.input.is_key_down()` stub with an opt-in, zero-X11-dependency input backend (e.g. `evdev` or runner-bridged key state) so hotkey-driven `.luau` scripts work identically on Linux (`xmem` / SteamOS) and Windows.
-- **VS Code Modder Kit Packaging (`sdk/vscode/`):** Add workspace task definitions (`.vscode/tasks.json` templates for `vise-manage validate` and `vise-offline-demo`), schema validation for `vise.ini`, and a one-command installer flag in `vise-manage new-mod` / `create-vise-mod` to copy the kit automatically.
+- [x] **Full-Catalog Luau Type Definitions (`sdk/luau/vise.d.luau`):** Expanded `sync-luau-stubs.py` generation to cover all **6,829** verified natives across all **58** namespaces with binary-verified ABI signatures and hazard annotations.
+- [x] **Shared Module Loading & Configurable Limits:** Implemented sandboxed `require()` against `scripts/lib/` and configurable script/source/storage limits in `vise.ini` with safe upper bounds.
+- [x] **Linux Input Support for `vise.input`:** Implemented a zero-X11-dependency Linux `evdev` input backend for `vise.input.is_key_down()` so hotkey-driven `.luau` scripts work on Linux (`xmem` / SteamOS) as well as Windows.
+- [x] **VS Code Modder Kit Packaging (`sdk/vscode/`):** Added workspace tasks, `vise.ini` schema validation, `vise-manage` scaffolding, and showcase mods (`speed_trap`, `quick_bookmarks`).
 
 ### 3. Cross-Platform Wine/Proton, DXVK & Linux `xmem` Hardening
-- **Wine/Proton + DXVK/vkd3d-proton Overlay Verification:** Audit and harden `OverlayD3D11` (click-through `WS_EX_LAYERED | WS_EX_TRANSPARENT`, DWM composition, DPI scaling, and focus handoff) under Wine/Proton + DXVK and Gamescope on SteamOS/Steam Deck.
-- **Linux `xmem` / Linux Vesper Live-Runner Matrix:** Validate `libvise_core.so` across `xmem` and Linux Vesper builds, covering split `/proc/self/maps` PE64 segments, `ARCH_GET_GS` vs. `VISE_LINUX_SKIP_TLS_CHECK=1` TLS emulation variants, strict W^X/SELinux `mprotect` fallbacks, and `libvise-luau.so` hot-reload latency.
-- **Automated Linux Integration Harness:** Extend `vise.adapter.linux_portability` and CI (`ubuntu-latest`) with synthetic split-mapping, signal-chaining, and `dlopen` fault-quarantine stress tests.
+- [x] **Overlay DPI & Wine/Proton Hardening:** Hardened `OverlayD3D11` (click-through `WS_EX_LAYERED | WS_EX_TRANSPARENT`, DPI scaling, UI scale presets, and Wine/DXVK focus/composition edge cases).
+- [x] **W^X & Runtime Stress CTest Suite:** Hardened Windows/Linux runtime paths (W^X `mprotect` fallbacks, edge-case fault isolation) and expanded automated CTest coverage with runtime stress tests.
+- [ ] **Live-Runner Verification Matrix (`xmem` / Linux Vesper / SteamOS):** Complete live in-game verification across `xmem`, Linux Vesper, and Gamescope/Proton builds (split PE64 segments, `ARCH_GET_GS` vs. `VISE_LINUX_SKIP_TLS_CHECK=1`, hot-reload latency).
 
 ### 4. `vise-menu` Trainer Roadmap
-- **Vehicle Paints & Cosmetics Expansion:** Wire verified natives and color/livery/wheel/tint tables from `docs/re-deep/vehicle-paints-cosmetics-1.0.2.1.md` into the `Vehicle -> Mod Parts (1.0.2.1)` submenu.
-- **Ped Spawning, Outfits & World Zones:** Expand `Bodyguards & Companions`, ped outfit customization, and zone/pathfind utilities using `docs/re-deep/ped-spawning-population-1.0.2.1.md` and `docs/re-deep/zones-pathfind-scripts-1.0.2.1.md`.
-- **Catalog Search & Loadout Presets:** Add incremental text filtering over the **329** vehicles and **106** weapons plus JSON-backed player/vehicle loadout presets under `%LOCALAPPDATA%\VISE\`.
-- **Plugin Submenu Registration:** Expose a clean append-only registration path so third-party C++ `.asi` plugins and `.luau` scripts can mount custom toggles/actions inside `vise-menu` without building their own overlay.
+- [x] **Vehicle Paints & Cosmetics Expansion:** Wired `1.0.2.1` paints, plates, liveries, wheels, tints, and pit-stop quick-actions into `vise-menu`.
+- [x] **Ped Spawning, Bodyguards & World Zones:** Added bodyguards & companions, zones & pathfind utilities, pre-swap teleport safety, and Luau Script Manager polish.
+- [x] **Catalog Search & Loadout Presets:** Added incremental text filtering over all **329** vehicles and **106** weapons plus JSON-backed player/vehicle loadout presets under `%LOCALAPPDATA%\VISE\`.
+- [x] **Plugin Submenu Registration (`PluginMenuRegistry`):** Exposed an append-only registration path so third-party C++ `.asi` plugins and `.luau` scripts can mount custom submenus, toggles, and actions inside `vise-menu`.
 
 ---
 
 ## `v0.4.0` — C ABI `1.2`, Native Linux Overlay & Multi-Build Readiness
 
-- **Append-Only C ABI `1.2` (`sdk/include/vise.h`):** Maintain strict binary compatibility with ABI `1.1` plugins while evaluating append-only additions for typed event pub/sub across C++/Luau boundaries, structured UI menu registration, and async asset-streaming helpers.
-- **Native Linux Menu / Overlay Backend:** Evaluate a lightweight Vulkan/Wayland or runner-hosted `ImDrawList` backend so `libvise-menu.so` and `vise.ui.*` render natively on Linux (`xmem` / SteamOS) without requiring Wine/D3D11.
-- **Multi-Build Profile Pipeline (`profiles/*.json`):** Generalize `1.0.2.1.json` pattern/signature descriptors and add an automated profile-diff script to onboard future GTA VI builds (including eventual PC releases) without changing plugin source code.
-- **Developer Portal Enhancements (`site/`):** Surface binary-proven unnamed natives, ECS component cross-references (`494` fixed-domain + `357` polymorphic), and ABI hazard badges directly in the searchable native browser.
+- [ ] **Append-Only C ABI `1.2` (`sdk/include/vise.h`):** Maintain strict binary compatibility with ABI `1.1` plugins while evaluating append-only additions for typed event pub/sub across C++/Luau boundaries, structured UI menu registration, and async asset-streaming helpers.
+- [ ] **Native Linux Menu / Overlay Backend:** Evaluate a lightweight Vulkan/Wayland or runner-hosted `ImDrawList` backend so `libvise-menu.so` and `vise.ui.*` render natively on Linux (`xmem` / SteamOS) without requiring Wine/D3D11.
+- [x] **Multi-Build Profile Diff Tooling (`scripts/profile-diff.py`):** Added automated profile-diff CLI & test suite (`scripts/test-profile-diff.py`, CI-verified) to onboard future GTA VI builds without changing plugin source code; next step is generalizing pattern/signature descriptors for future PC builds.
+- [x] **Developer Portal Enhancements (`site/`):** Surfaced all **648** binary-proven unnamed discoveries (Pass 1–3 badges & filter pills), **227** ECS components (`494` fixed-domain + `357` polymorphic RVAs), **1,051** ABI hazard badges, and all **12** binary RE datasets in the searchable portal.
 
 ---
 

@@ -927,6 +927,8 @@
         return (item.f & FLAG_NEWLY_DISCOVERED) !== 0;
       case "pass2":
         return Boolean(item.d && item.d.ps === 2);
+      case "pass3":
+        return Boolean(item.d && item.d.ps === 3);
       case "named":
         return (item.f & FLAG_OFFICIAL_NAMED) !== 0;
       case "community":
@@ -959,6 +961,7 @@
       all: 0,
       discovered: 0,
       pass2: 0,
+      pass3: 0,
       named: 0,
       community: 0,
       unnamed: 0,
@@ -980,6 +983,7 @@
       const f = it.f;
       if (f & FLAG_NEWLY_DISCOVERED) counts.discovered++;
       if (it.d && it.d.ps === 2) counts.pass2++;
+      if (it.d && it.d.ps === 3) counts.pass3++;
       if (f & FLAG_OFFICIAL_NAMED) counts.named++;
       else if (f & FLAG_UNNAMED_HEX) counts.unnamed++;
       else counts.community++;
@@ -1063,8 +1067,9 @@
     let extra = "";
     if (state.filter !== "all") {
       const labelMap = {
-        discovered: "Newly Discovered (Pass 1 + Pass 2)",
+        discovered: "Newly Discovered (Pass 1–3)",
         pass2: "Pass 2 Secondary Discoveries",
+        pass3: "Pass 3 Deep-Graph Discoveries",
         critical: "Critical Crash Hazards (ABI)",
         high_abi: "High ABI Mismatches (u64 / AVX2)",
         abi: "ABI Discrepancies",
@@ -1087,9 +1092,13 @@
     const chips = [];
     if (item.d) {
       const isHigh = item.d.c === "HIGH";
-      const passTag = item.d.ps === 2 ? "P2 \u00b7 " : "";
+      const isP3 = item.d.ps === 3;
+      const passTag = isP3 ? "P3 \u00b7 " : (item.d.ps === 2 ? "P2 \u00b7 " : "");
+      const chipCls = isP3
+        ? (isHigh ? "chip-disc-p3-high" : "chip-disc-p3-med")
+        : (isHigh ? "chip-disc-high" : "chip-disc-med");
       chips.push(
-        '<span class="status-chip ' + (isHigh ? "chip-disc-high" : "chip-disc-med") + '">' +
+        '<span class="status-chip ' + chipCls + '">' +
         "DISCOVERED \u00b7 " + passTag + (isHigh ? "HIGH" : "MED") +
         "</span>"
       );
@@ -1180,12 +1189,20 @@
     if (d.as) metaParts.push("Binary ABI: <code>" + escapeHtml(d.as) + "</code>");
     if (d.ir) metaParts.push("Impl RVA: <code>" + escapeHtml(d.ir) + "</code>");
 
+    const isP3 = d.ps === 3;
+    const passLabel = isP3
+      ? " (Pass 3 \u00b7 Deep-Graph)"
+      : (d.ps === 2 ? " (Pass 2 \u00b7 Secondary)" : (d.ps === 1 ? " (Pass 1 \u00b7 Core)" : ""));
+    const confChipCls = isP3
+      ? (isHigh ? "chip-disc-p3-high" : "chip-disc-p3-med")
+      : (isHigh ? "chip-disc-high" : "chip-disc-med");
+
     return (
-      '<div class="discovery-panel' + (isContradict ? " is-contradict" : "") + '">' +
+      '<div class="discovery-panel' + (isContradict ? " is-contradict" : (isP3 ? " is-pass3" : "")) + '">' +
         '<div class="abi-panel-head">' +
-          '<span class="abi-panel-title">Binary-Proven Unnamed Native Discovery' + (d.ps ? (" (Pass " + d.ps + ")") : "") + "</span>" +
+          '<span class="abi-panel-title">Binary-Proven Unnamed Native Discovery' + passLabel + "</span>" +
           '<div class="abi-cats">' +
-            '<span class="status-chip ' + (isHigh ? "chip-disc-high" : "chip-disc-med") + '">' + escapeHtml(d.c) + " CONFIDENCE</span>" +
+            '<span class="status-chip ' + confChipCls + '">' + (isP3 ? "P3 \u00b7 " : "") + escapeHtml(d.c) + " CONFIDENCE</span>" +
             (isContradict
               ? '<span class="status-chip chip-contradict">CONTRADICTS PRIOR GUESS</span>'
               : '<span class="status-chip chip-alias">BINARY CONFIRMED</span>') +
@@ -1399,7 +1416,7 @@
       let emptyBody = "Try broadening your search query, switching namespaces, or resetting active filters.";
       if (state.filter === "unnamed" && !state.query.trim()) {
         emptyTitle = "0 raw unnamed _0x natives remaining in 1.0.2.1";
-        emptyBody = "All 6,829 binary-verified 1.0.2.1 natives have canonical or community-estimated names synced with ragetools/vi-natives (plus 459 binary-proven Pass 1 + Pass 2 discoveries in Newly Discovered).";
+        emptyBody = "All 6,829 binary-verified 1.0.2.1 natives have canonical or community-estimated names synced with ragetools/vi-natives (plus 648 binary-proven Pass 1–3 discoveries in Newly Discovered).";
       }
       els.nativeList.innerHTML =
         '<div class="empty-state">' +
@@ -1611,7 +1628,7 @@
       const sort = params.get("sort");
 
       state.selectedNs = (ns && state.namespaces.some(function (n) { return n.n === ns; })) ? ns : "ALL";
-      state.filter = (filter && ["all", "discovered", "pass2", "named", "community", "unnamed", "critical", "high_abi", "abi", "noop", "hazard", "ecs", "deep_re", "alias"].includes(filter))
+      state.filter = (filter && ["all", "discovered", "pass2", "pass3", "named", "community", "unnamed", "critical", "high_abi", "abi", "noop", "hazard", "ecs", "deep_re", "alias"].includes(filter))
         ? filter
         : "all";
       state.query = q || "";
