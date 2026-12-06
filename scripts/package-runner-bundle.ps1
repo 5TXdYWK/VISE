@@ -205,7 +205,66 @@ if ($includeLuauBool) {
         Bytes      = $null
         IsPeX64    = $false
     })
+
+    $libDir = Join-Path $RepoRoot 'scripts/lib'
+    $libFiles = if (Test-Path -LiteralPath $libDir -PathType Container) {
+        @(Get-ChildItem -LiteralPath $libDir -Filter '*.luau' -File | Sort-Object -Property Name)
+    } else {
+        @()
+    }
+    if ($libFiles.Count -eq 0) {
+        throw "No shared Luau modules (*.luau) found under '$libDir'."
+    }
+    foreach ($libFile in $libFiles) {
+        $items.Add([PSCustomObject]@{
+            RelPath    = "scripts/lib/$($libFile.Name)"
+            SourcePath = $libFile.FullName
+            Bytes      = $null
+            IsPeX64    = $false
+        })
+    }
+
+    $examplesDir = Join-Path $RepoRoot 'scripts/examples'
+    $exampleFiles = if (Test-Path -LiteralPath $examplesDir -PathType Container) {
+        @(Get-ChildItem -LiteralPath $examplesDir -Filter '*.luau' -File | Sort-Object -Property Name)
+    } else {
+        @()
+    }
+    if ($exampleFiles.Count -eq 0) {
+        throw "No example Luau scripts (*.luau) found under '$examplesDir'."
+    }
+    foreach ($exampleFile in $exampleFiles) {
+        $items.Add([PSCustomObject]@{
+            RelPath    = "scripts/examples/$($exampleFile.Name)"
+            SourcePath = $exampleFile.FullName
+            Bytes      = $null
+            IsPeX64    = $false
+        })
+    }
 }
+$vscodeDir = Join-Path $RepoRoot 'sdk/vscode'
+$vscodeFiles = if (Test-Path -LiteralPath $vscodeDir -PathType Container) {
+    @(Get-ChildItem -LiteralPath $vscodeDir -File | Sort-Object -Property Name)
+} else {
+    @()
+}
+if ($vscodeFiles.Count -eq 0) {
+    throw "No VS Code Modder Kit files found under '$vscodeDir'."
+}
+foreach ($vscodeFile in $vscodeFiles) {
+    $items.Add([PSCustomObject]@{
+        RelPath    = "sdk/vscode/$($vscodeFile.Name)"
+        SourcePath = $vscodeFile.FullName
+        Bytes      = $null
+        IsPeX64    = $false
+    })
+}
+$items.Add([PSCustomObject]@{
+    RelPath    = 'sdk/luau/vise.d.luau'
+    SourcePath = Join-Path $RepoRoot 'sdk/luau/vise.d.luau'
+    Bytes      = $null
+    IsPeX64    = $false
+})
 if ($includeMenuBool) {
     $menuPluginPath = Join-Path $BuildRoot "plugins/vise-menu/$Config/vise-menu.asi"
     if (Test-Path -LiteralPath $menuPluginPath -PathType Leaf) {

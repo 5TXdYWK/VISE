@@ -1,0 +1,100 @@
+# Changelog
+
+All notable changes to **VISE** (Vice Script Engine) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [Unreleased] - v0.3.0
+
+### Added
+- **Trainer (`vise-menu.asi`) Gameplay, Photo Mode & Extensibility:**
+  - `PluginMenuRegistry` and append-only C11 extension vtable (`vise_menu_ext_v1`, exported via `vise_menu_get_ext_v1()`) plus Luau JSON bridge (`%LOCALAPPDATA%\VISE\custom_menu.json` -> `custom_menu_cmd.json`) powering the **"Extensions & Custom Menus"** submenu.
+  - UI scale presets and overlay DPI / Wine hardening.
+  - Freecam / Photo Mode, Vehicle Recent Spawns & Favorites, Player Quick-Reset, and Slow-Mo time-scale presets.
+  - Catalog Search, GTA VI `1.0.2.1` vehicle paints & cosmetics, weapon loadouts, and pre-swap teleport safety.
+  - Zones & Pathfind utilities, Vehicle Quick-Actions (Pit Stop), Bodyguards & Companions, and In-Game Luau Script Manager polish.
+- **Sandboxed Luau Runtime, Module Loader & Showcase Mods:**
+  - Sandboxed `require()` loader resolving modules strictly inside `<scripts_dir>/lib/<module>.luau` (rejecting path traversal, reserved names, and symlinks), shipped with `scripts/lib/math_helpers.luau` and `scripts/lib/vise_helpers.luau`.
+  - Configurable `vise.ini` Luau limits (`max_scripts`, `max_source_bytes`, `max_storage_bytes`) with safe clamping.
+  - Zero-X11 Linux `evdev` input backend for `vise.input`.
+  - Full-catalog **6,829-native** `sdk/luau/vise.d.luau` definitions across all 58 namespaces, stub auditor (`scripts/sync-luau-stubs.py` + `scripts/test-luau-stubs.py`), and expanded VS Code Modder Kit (`sdk/vscode/tasks.json`, `sdk/vscode/vise.ini.schema.json`, `vise-manage.py new-mod --with-vscode`).
+  - New showcase Luau scripts: `scripts/examples/vehicle_telemetry.luau`, `scripts/examples/speed_trap.luau`, and `scripts/examples/quick_bookmarks.luau` (using `require("math_helpers")`).
+- **C++20 SDK & Multi-Build Profile Diff Pipeline:**
+  - Multi-build profile diff CLI (`scripts/profile-diff.py` + `scripts/test-profile-diff.py`) comparing `vise.profile.v1` and `vise.native_map.v1` profiles for added/removed/renamed/rehashed/RVA-shifted natives, hook/pattern shifts, and ABI breakage warnings (`--markdown-out`, `--json-out`, `--fail-on-breaking`).
+  - New C++20 `<vise_game.hpp>` helpers for `Pathfind`, `Zones`, and `Freecam`.
+- **Binary Reverse Engineering (Passes 2 & 3) & Upstream PR Packager:**
+  - Pass 2 binary-proven unnamed native discovery across 36 secondary namespaces (`scripts/discover-unnamed-natives-pass2.py`).
+  - Pass 3 unnamed native discovery adding 189 newly discovered natives, plus a 648-native `v0.3` promotion triage bundle (`scripts/discover-unnamed-natives-pass3.py`, `scripts/promote-discovered-natives.py`).
+  - Phased `ragetools/vi-natives` PR packager (`scripts/generate-ragetools-prs.py` + `scripts/test-generate-ragetools-prs.py`).
+  - Developer Portal (`site/`) integration for Pass 2 & Pass 3 discoveries, severity/hazard filters, ECS cross-references, and UI polish.
+- **Runtime Hardening, CI Integrity & Roadmap:**
+  - Windows/Linux runtime hardening (W^X protection and runtime edge cases) with a dedicated runtime stress CTest suite.
+  - Repository integrity checker (`scripts/check-repo-integrity.py` + `scripts/test-repo-integrity.py`) wired into CI (`offline-smoke.yml`) verifying native maps, `docs/re-deep/*.json`, `ragetools-pr-patches.json`, Luau input key parity, and the 64 KiB watcher source cap.
+  - Added `ROADMAP.md` and GitHub native RE triage issue template.
+- **Release Packaging & Modder Documentation:**
+  - Updated Windows (`scripts/package-runner-bundle.ps1`) and Linux (`scripts/package-linux-bundle.sh`) runner bundle packagers to include all `scripts/lib/*.luau` (including `math_helpers.luau`), all `scripts/examples/*.luau`, `sdk/vscode/*`, and `sdk/luau/vise.d.luau`.
+  - Added 5-minute Modder Quickstart Guide (`docs/modder-quickstart.md`) and this `CHANGELOG.md`.
+
+### Fixed
+- Removed unsafe same-tick post-swap teleport in `vise-menu` that caused protagonist switch crashes.
+- Prevented D3D11 overlay fallback self-quit, restored full ped flags on reset/unload, and hardened Luau float and storage edge cases.
+
+---
+
+## [0.2.1] - 2026-12-06
+
+### Added
+- Plain-English 30-second install, controls, and mod guide at the top of `README.md`.
+- Static Luau validator enforcement for runtime ABI tokens, call arity, UI-thread safety, and key/size limits (`scripts/validate-luau-scripts.py`).
+
+### Fixed
+- **Trainer (`vise-menu.asi`):**
+  - Fixed Story Mode police/everyone ignore, full `1.0.2.1` Seatbelt flags, and dual-path Explosive/Fire Ammo (credit: `joeplenty/menyoo-dx12`).
+  - Switched Super Jump to `CPlayerInfo+0x14`, invisibility to `SET_ENTITY_ALPHA`, and Fast Run to sprint-assisted movement (credit: `joeplenty/menyoo-dx12`).
+  - Kept protagonist at current world coordinates on `Jason <-> Lucia` swap instead of warping into a locked safehouse.
+  - Fixed cross-thread mouse click-through, added lazy-init D3D11 overlay startup, and added HWND fallback for Wine/DXVK.
+- **Core & Linux Runtime (`core/`, `adapters/linux_preload/`):**
+  - Published inline-hook trampoline atomically before patching the target function and hardened the Linux script bridge.
+- **Luau Runtime & Example Scripts (`plugins/luau/`, `scripts/examples/`):**
+  - Rejected `NaN`/`Inf` native float arguments, isolated UI window color pops, and hardened `DirectoryWatch`.
+  - Fixed `1.0.2.1` `eExplosionTag` defaults, strobe/hazard conflicts, `SET_WEATHER_TYPE` flags, and `restore_all` hooks across example scripts.
+- **CLI, Examples & Portal (`scripts/vise-manage.py`, `examples/`, `site/`):**
+  - Closed case-insensitive `vise.ini` install bypass, exposed all `lookup` kinds, and unified `--json` error handling in `vise-manage.py`.
+  - Fixed `examples/cpp-telemetry-hud` GCC build, 3-cell `GET_ENTITY_VELOCITY` ABI, plugin init races, and godmode shutdown restore.
+  - Repaired `#native=0x...` permalinks, hex-substring search ranking, and hash/sort state leaks in the Developer Portal.
+
+---
+
+## [0.2.0] - 2026-12-05
+
+Full release notes: [`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md).
+
+### Added
+- **Live First-Party Trainer (`vise-menu.asi`):**
+  - Clean-room MIT trainer built against VISE C ABI 1.1 with click-through `ImDrawList` D3D11 overlay, 5 themes, toast notifications, and 60-second crash-guard persistence.
+  - 6-star wanted (`0..6`), 6-zone body armour, verified `1.0.2.1` `ePedScriptConfigFlags`, Wallet/Bank/Stash cash, and safe Path A `Jason <-> Lucia` protagonist switcher.
+  - 329 binary-verified vehicles across 25 classes, normalized `[0..1]` engine/body/petrol health and dirt, Infinite Nitrous/Fuel, `1.0.2.1` Mod Shop, 106 weapons, Longarm Carry Limit (`2..50`), outgoing One-Hit Kill, and 59 dual-hash-verified `eExplosionTag` entries.
+  - 27 verified Leonida landmarks, Beaufort Ocean Waves (`-1..12`), Flood Leonida global water height offset, radio/AnimPostFX controls, live engine RPM, hazard/light-group controls, `CPlateData` presets, Xbox XInput gamepad navigation, Live Telemetry HUD, and In-Game Luau Script Manager.
+- **100.0% Native Audit, Deep Binary RE & ECS Reference (`1.0.2.1`):**
+  - Synchronized `profiles/natives.1.0.2.1.json` (6,829 / 6,829 natives across 58 namespaces) with `ragetools/vi-natives`.
+  - 1,051 deduplicated ABI discrepancy patches (`docs/ragetools-diff-report.md`, `docs/ragetools-pr-patches.json`), 349 newly discovered unnamed natives (Pass 1), and full Scarlett ECS reference (494 fixed-domain + 357 polymorphic accessors).
+  - Deep binary-verified references in `docs/re-deep/` covering assets, player swap/mods, explosions/radio/weapons, interiors/props/timecycles, law/peds/world, cam/hud/streaming, vehicle physics/controls, inventory/weapons/combat, weather/time/water, ped flags/anims/tasks, zones/pathfinding/scrThread, and paints/plates/population.
+- **Expanded Luau `0.748` Runtime & Modder Tooling:**
+  - `vise.events`, `vise.storage`, `vise.input`, `vise.stats()`, `vise.version()`, `vise.platform()`, 18 strict-validated `.luau` scripts, static Luau validator (`scripts/validate-luau-scripts.py`), and initial VS Code Modder Kit.
+  - Header-only C++20 SDK (`sdk/include/vise_game.hpp`) covering 17+ game subsystems, `<vise_natives.hpp>` (6,829 constants), standalone examples (`cpp-native-mod`, `cpp-telemetry-hud`), and 1-command mod scaffolders (`create-vise-mod.ps1`/`.sh`).
+- **Cross-Platform Runtime, CLI & Developer Portal:**
+  - Windows SEH and Linux POSIX (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`) plugin fault isolation (`core/src/fault_guard.cpp`).
+  - Native Linux `LD_PRELOAD` core (`libvise_core.so`) and Luau plugin (`libvise-luau.so`) with `package-linux-bundle.sh`.
+  - Zero-dependency `vise-manage` CLI (`install`, `doctor`, `plugins`, `scripts`, `new-mod`, `lookup`, `validate`) and searchable GitHub Pages Developer Portal (`site/`).
+
+---
+
+## [0.1.0] - 2026-12-04
+
+### Added
+- Initial VISE scaffold: public C11/C++20 SDK ABI (`sdk/include/vise.h`, `sdk/include/vise.hpp`), build profile schema (`profiles/`), and architecture documentation.
+- Standalone offline core, pattern scanner, profile PE matcher, multi-plugin directory loader, and offline plugin ABI smoke hosts (`vise-offline-demo.exe`, `vise-sdk-host.exe`) with C11 and C++20 plugin fixtures.
+- First-party bounded offline Luau plugin (`vise-luau.asi`, static `KERNEL32.dll`-only Windows runtime) featuring a `WAIT(ms)` scheduler, debounced directory hot reload, last-good VM/timer preservation, and editable starter scripts.
+- Relocatable CMake SDK package (`VISEConfig.cmake`), external SDK consumer examples, Windows CPack offline Luau ZIP packaging (`verify-offline-luau-package.ps1`, `smoke-offline-*.ps1`), and Windows CI workflows.
