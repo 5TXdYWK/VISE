@@ -982,22 +982,6 @@ void Trainer::on_script_tick(double dt_seconds) {
         log(VISE_LOG_INFO, buf);
     }
 
-    // Suppress in-game player control (phone on Up arrow, weapon wheel, attack, etc.)
-    // via verified 1.0.2.1 PLAYER::SET_PLAYER_CONTROL while vise-menu is open, without
-    // subclassing the game window WndProc (preserving runner mouse-cursor hiding).
-    const bool menu_open_now = menu_open_.load(std::memory_order_acquire);
-    if (menu_open_now) {
-        if (!menu_control_suppressed_) {
-            inv_.call<void>(natives::hash::SET_PLAYER_CONTROL,
-                            static_cast<int32_t>(0), false, static_cast<int32_t>(256));
-            menu_control_suppressed_ = true;
-        }
-    } else if (menu_control_suppressed_) {
-        inv_.call<void>(natives::hash::SET_PLAYER_CONTROL,
-                        static_cast<int32_t>(0), true, static_cast<int32_t>(0));
-        menu_control_suppressed_ = false;
-    }
-
     advance_teleport(ped, dt);
     advance_vehicle_spawn(ped, dt);
     advance_weapon_acquire(ped, dt);

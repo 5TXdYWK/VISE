@@ -201,6 +201,118 @@ private:
     std::int64_t vib_until_ms_ = 0;
 };
 
+// In-memory IAT guard on the host runner's USER32.dll!GetAsyncKeyState import.
+// Runners such as LARPSLOP / VIctory poll GetAsyncKeyState directly for keyboard-to-gamepad
+// translation; patching only the host executable's IAT slot suppresses menu navigation keys
+// while vise-menu is open without touching WndProc, mouse cursor handling, or vise-menu's own IAT.
+using GetAsyncKeyStateFn = SHORT(WINAPI*)(int);
+std::atomic<bool> g_iat_menu_open{false};
+std::atomic<bool> g_iat_filter_active{false};
+std::atomic<GetAsyncKeyStateFn> g_orig_get_async_key_state{nullptr};
+
+SHORT WINAPI hooked_host_get_async_key_state(int vkey) {
+    if (vkey >= 0 && g_iat_menu_open.load(std::memory_order_acquire)) {
+        const bool filter = g_iat_filter_active.load(std::memory_order_acquire);
+        if (should_suppress_game_vk(static_cast<std::uint32_t>(vkey), true, filter)) {
+            return 0;
+        }
+    }
+    const auto orig = g_orig_get_async_key_state.load(std::memory_order_acquire);
+    return orig ? orig(vkey) : 0;
+}
+
+class HostKeyIatGuard {
+public:
+    HostKeyIatGuard() {
+        install();
+    }
+    ~HostKeyIatGuard() {
+        uninstall();
+    }
+
+    void update(bool menu_open, bool filter_active) noexcept {
+        g_iat_menu_open.store(menu_open, std::memory_order_release);
+        g_iat_filter_active.store(filter_active, std::memory_order_release);
+    }
+
+    void uninstall() noexcept {
+        g_iat_menu_open.store(false, std::memory_order_release);
+        g_iat_filter_active.store(false, std::memory_order_release);
+        if (!iat_slot_) {
+            return;
+        }
+        const auto orig = g_orig_get_async_key_state.load(std::memory_order_acquire);
+        if (orig) {
+            DWORD old_prot = 0;
+            if (VirtualProtect(iat_slot_, sizeof(void*), PAGE_READWRITE, &old_prot)) {
+                if (*iat_slot_ == reinterpret_cast<void*>(&hooked_host_get_async_key_state)) {
+                    *iat_slot_ = reinterpret_cast<void*>(orig);
+                }
+                DWORD dummy = 0;
+                VirtualProtect(iat_slot_, sizeof(void*), old_prot, &dummy);
+            }
+        }
+        iat_slot_ = nullptr;
+    }
+
+private:
+    void install() noexcept {
+        HMODULE host_mod = GetModuleHandleW(nullptr);
+        if (!host_mod) {
+            return;
+        }
+        auto* base = reinterpret_cast<std::uint8_t*>(host_mod);
+        auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+            return;
+        }
+        auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        if (nt->Signature != IMAGE_NT_SIGNATURE) {
+            return;
+        }
+        const auto& imp_dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (imp_dir.VirtualAddress == 0 || imp_dir.Size == 0) {
+            return;
+        }
+        auto* desc = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imp_dir.VirtualAddress);
+        for (; desc->Name != 0; ++desc) {
+            const char* dll_name = reinterpret_cast<const char*>(base + desc->Name);
+            if (!dll_name || _stricmp(dll_name, "user32.dll") != 0) {
+                continue;
+            }
+            const DWORD orig_rva = desc->OriginalFirstThunk ? desc->OriginalFirstThunk : desc->FirstThunk;
+            auto* orig_thunk = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + orig_rva);
+            auto* iat_thunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
+            for (; orig_thunk->u1.AddressOfData != 0; ++orig_thunk, ++iat_thunk) {
+                if (IMAGE_SNAP_BY_ORDINAL(orig_thunk->u1.Ordinal)) {
+                    continue;
+                }
+                auto* imp_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(
+                    base + orig_thunk->u1.AddressOfData);
+                if (std::strcmp(reinterpret_cast<const char*>(imp_name->Name), "GetAsyncKeyState") != 0) {
+                    continue;
+                }
+                void** slot = reinterpret_cast<void**>(&iat_thunk->u1.Function);
+                auto orig_fn = reinterpret_cast<GetAsyncKeyStateFn>(*slot);
+                if (!orig_fn || orig_fn == &hooked_host_get_async_key_state) {
+                    return;
+                }
+                g_orig_get_async_key_state.store(orig_fn, std::memory_order_release);
+                DWORD old_prot = 0;
+                if (VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_prot)) {
+                    *slot = reinterpret_cast<void*>(&hooked_host_get_async_key_state);
+                    DWORD dummy = 0;
+                    VirtualProtect(slot, sizeof(void*), old_prot, &dummy);
+                    iat_slot_ = slot;
+                }
+                return;
+            }
+        }
+    }
+
+    void** iat_slot_ = nullptr;
+};
+
 // Synthesizes tiny in-memory 16-bit PCM WAV UI feedback clicks played asynchronously
 // via dynamically loaded winmm.dll::PlaySoundW (zero static link, zero blocking).
 class MenuSoundPlayer {
@@ -1372,6 +1484,7 @@ void OverlayD3D11::thread_main() {
     });
 
     HWND target_hwnd = nullptr;
+    HostKeyIatGuard host_key_guard{};
     RECT last_overlay_rect{0, 0, 0, 0};
     bool overlay_visible = false;
     bool graphics_ready = false;
@@ -1421,6 +1534,7 @@ void OverlayD3D11::thread_main() {
                 overlay_visible = false;
             }
             input.reset_all();
+            host_key_guard.update(false, false);
             xinput.set_suppress_mask(0u);
             xinput.stop_vibration();
             Sleep(16);
@@ -1444,6 +1558,7 @@ void OverlayD3D11::thread_main() {
                 overlay_visible = false;
             }
             input.reset_all();
+            host_key_guard.update(false, false);
             xinput.set_suppress_mask(0u);
             xinput.stop_vibration();
             Sleep(16);
@@ -1457,6 +1572,7 @@ void OverlayD3D11::thread_main() {
         // any overlay HWND or D3D11 device so idle gameplay stays completely untouched.
         input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
         const bool menu_open_now = ui_->is_open();
+        host_key_guard.update(menu_open_now, menu_open_now && ui_->is_filter_active());
         xinput.set_suppress_mask(menu_open_now ? kXInputMenuSuppressMask : 0u);
         const HudState hud = hud_provider_ ? hud_provider_() : HudState{};
 
@@ -1633,6 +1749,7 @@ void OverlayD3D11::thread_main() {
     }
 
     ui_->set_feedback_callback({});
+    host_key_guard.uninstall();
     xinput.set_suppress_mask(0u);
     xinput.stop_vibration();
 
