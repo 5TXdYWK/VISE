@@ -94,6 +94,7 @@ struct MenuProfileData {
     s.theme = std::clamp(s.theme, 0, static_cast<int>(ThemeId::Count) - 1);
     s.width = std::isfinite(s.width) ? std::clamp(s.width, 0.18f, 0.30f) : defaults.width;
     s.ui_scale = sanitize_ui_scale(s.ui_scale);
+    s.menu_opacity = sanitize_menu_opacity(s.menu_opacity);
     s.pos_x = std::isfinite(s.pos_x) ? std::clamp(s.pos_x, 0.01f, 0.75f) : defaults.pos_x;
     s.pos_y = std::isfinite(s.pos_y) ? std::clamp(s.pos_y, 0.01f, 0.40f) : defaults.pos_y;
     const bool valid_vk =
@@ -678,7 +679,7 @@ public:
         const MenuSettings ui = sanitize_menu_settings(data_.ui);
         const TrainerPreferences pr = sanitize_trainer_prefs(data_.prefs);
 
-        char ui_buf[576]{};
+        char ui_buf[640]{};
         std::snprintf(ui_buf, sizeof(ui_buf),
                       "  \"ui\": {\n"
                       "    \"theme\": %d,\n"
@@ -686,6 +687,7 @@ public:
                       "    \"pos_y\": %.4f,\n"
                       "    \"width\": %.4f,\n"
                       "    \"ui_scale\": %.2f,\n"
+                      "    \"menu_opacity\": %.2f,\n"
                       "    \"toggle_vk\": %d,\n"
                       "    \"show_telemetry_hud\": %s,\n"
                       "    \"gamepad_enabled\": %s,\n"
@@ -697,6 +699,7 @@ public:
                       static_cast<double>(ui.pos_y),
                       static_cast<double>(ui.width),
                       static_cast<double>(ui.ui_scale),
+                      static_cast<double>(ui.menu_opacity),
                       ui.toggle_vk,
                       ui.show_telemetry_hud ? "true" : "false",
                       ui.gamepad_enabled ? "true" : "false",
@@ -796,6 +799,10 @@ public:
             }
             if (menu_settings_detail::find_json_number(obj, "ui_scale", num)) {
                 parsed.ui.ui_scale = static_cast<float>(num);
+                recognized = true;
+            }
+            if (menu_settings_detail::find_json_number(obj, "menu_opacity", num)) {
+                parsed.ui.menu_opacity = static_cast<float>(num);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "toggle_vk", num)) {

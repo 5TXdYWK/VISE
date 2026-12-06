@@ -41,6 +41,13 @@ inline constexpr std::array<float, 5> kUiScalePresets = {
     0.85f, 1.00f, 1.15f, 1.30f, 1.50f,
 };
 
+inline constexpr float kMenuOpacityMin = 0.80f;
+inline constexpr float kMenuOpacityMax = 1.00f;
+inline constexpr float kMenuOpacityDefault = 0.95f;
+inline constexpr std::array<float, 4> kMenuOpacityPresets = {
+    0.80f, 0.90f, 0.95f, 1.00f,
+};
+
 [[nodiscard]] inline float sanitize_ui_scale(float v) noexcept {
     if (!std::isfinite(v)) {
         return 1.0f;
@@ -62,12 +69,52 @@ inline constexpr std::array<float, 5> kUiScalePresets = {
     return best_idx;
 }
 
+[[nodiscard]] inline float sanitize_menu_opacity(float v) noexcept {
+    if (!std::isfinite(v)) {
+        return kMenuOpacityDefault;
+    }
+    return std::clamp(v, kMenuOpacityMin, kMenuOpacityMax);
+}
+
+[[nodiscard]] inline int menu_opacity_to_preset_index(float v) noexcept {
+    const float clamped = sanitize_menu_opacity(v);
+    int best_idx = 2; // 95%
+    float best_diff = 999.0f;
+    for (std::size_t i = 0u; i < kMenuOpacityPresets.size(); ++i) {
+        const float diff = std::fabs(clamped - kMenuOpacityPresets[i]);
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_idx = static_cast<int>(i);
+        }
+    }
+    return best_idx;
+}
+
+[[nodiscard]] inline const char* cardinal_from_heading_deg(float heading_deg) noexcept {
+    if (!std::isfinite(heading_deg)) {
+        return "N";
+    }
+    float deg = std::fmod(heading_deg, 360.0f);
+    if (deg < 0.0f) {
+        deg += 360.0f;
+    }
+    if (deg >= 360.0f) {
+        deg = 0.0f;
+    }
+    constexpr std::array<const char*, 8> kCardinals = {
+        "N", "NE", "E", "SE", "S", "SW", "W", "NW",
+    };
+    const int idx = static_cast<int>(std::floor((deg + 22.5f) / 45.0f)) & 7;
+    return kCardinals[static_cast<std::size_t>(idx)];
+}
+
 struct MenuSettings {
     int theme = static_cast<int>(ThemeId::ClassicBlue);
     float pos_x = 0.024f;
     float pos_y = 0.036f;
     float width = 0.225f; // Classic GTAVMenuBase 22.5% screen width
     float ui_scale = 1.0f; // Global UI & HUD scale multiplier (0.85x..1.50x)
+    float menu_opacity = kMenuOpacityDefault; // Panel background opacity (0.80..1.00, default 0.95)
     int toggle_vk = 0x73; // VK_F4 (also VK_INSERT accepted as secondary)
     bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
     bool gamepad_enabled = true;     // Xbox XInput gamepad navigation
@@ -133,6 +180,7 @@ struct HudState {
     float player_x = 0.0f;
     float player_y = 0.0f;
     float player_z = 0.0f;
+    float heading_deg = 0.0f;
     int clock_hour = 12;
     int clock_min = 0;
     int wanted_level = 0;
@@ -163,6 +211,7 @@ public:
     void set_settings(const MenuSettings& s) noexcept {
         MenuSettings clean = s;
         clean.ui_scale = sanitize_ui_scale(clean.ui_scale);
+        clean.menu_opacity = sanitize_menu_opacity(clean.menu_opacity);
         if (std::fabs(clean.ui_scale - settings_.ui_scale) > 0.001f ||
             std::fabs(clean.width - settings_.width) > 0.0005f ||
             std::fabs(clean.pos_x - settings_.pos_x) > 0.0005f ||

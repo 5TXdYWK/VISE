@@ -364,11 +364,13 @@ std::string format_rpm_label(float rpm_value) {
 void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
                       ImFont* bold_font,
                       const HudState& hud, const ThemePalette& pal,
-                      float ui_scale = 1.0f) {
+                      float ui_scale = 1.0f,
+                      float bg_opacity = kMenuOpacityDefault) {
     if (!hud.show_speedometer || !hud.in_vehicle) {
         return;
     }
 
+    const float panel_alpha = sanitize_menu_opacity(bg_opacity);
     const bool has_rpm = std::isfinite(hud.engine_rpm) && hud.engine_rpm >= 0.0f;
     const float rpm_val = has_rpm ? std::clamp(hud.engine_rpm, 0.0f, 30000.0f) : 0.0f;
 
@@ -389,8 +391,10 @@ void draw_speedometer(ImDrawList* dl, float screen_w, float screen_h,
     // Dark translucent gradient panel
     dl->AddRectFilledMultiColor(
         ImVec2(x0, y0), ImVec2(x1, y1),
-        IM_COL32(14, 21, 34, 226), IM_COL32(14, 21, 34, 226),
-        IM_COL32(8, 12, 20, 240), IM_COL32(8, 12, 20, 240));
+        scale_alpha(IM_COL32(14, 21, 34, 226), panel_alpha),
+        scale_alpha(IM_COL32(14, 21, 34, 226), panel_alpha),
+        scale_alpha(IM_COL32(8, 12, 20, 240), panel_alpha),
+        scale_alpha(IM_COL32(8, 12, 20, 240), panel_alpha));
     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(255, 255, 255, 26), 0.0f, ImDrawFlags_None, 1.0f);
 
     // Top theme accent hairline
@@ -495,7 +499,9 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
                         const HudState& hud, float fps_value,
                         bool menu_open, float menu_x, float menu_y, float menu_w,
                         const ThemePalette& pal,
-                        float ui_scale = 1.0f) {
+                        float ui_scale = 1.0f,
+                        float bg_opacity = kMenuOpacityDefault) {
+    const float panel_alpha = sanitize_menu_opacity(bg_opacity);
     const float base_scale = std::clamp(screen_h / 1080.0f, 0.72f, 1.35f);
     const float scale = std::clamp(base_scale * sanitize_ui_scale(ui_scale), 0.65f, 1.90f);
     const float label_sz = std::clamp(11.0f * scale, 9.5f, 20.0f);
@@ -513,6 +519,18 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     char coords_buf[64]{};
     std::snprintf(coords_buf, sizeof(coords_buf), "%.1f, %.1f, %.1f",
                   static_cast<double>(px), static_cast<double>(py), static_cast<double>(pz));
+
+    float norm_hdg = std::isfinite(hud.heading_deg) ? std::fmod(hud.heading_deg, 360.0f) : 0.0f;
+    if (norm_hdg < 0.0f) {
+        norm_hdg += 360.0f;
+    }
+    int hdg_deg_int = static_cast<int>(std::round(norm_hdg)) % 360;
+    if (hdg_deg_int < 0) {
+        hdg_deg_int += 360;
+    }
+    const char* cardinal = cardinal_from_heading_deg(norm_hdg);
+    char compass_buf[24]{};
+    std::snprintf(compass_buf, sizeof(compass_buf), "%s %03d", cardinal, hdg_deg_int);
 
     const int ch = std::clamp(hud.clock_hour, 0, 23);
     const int cm = std::clamp(hud.clock_min, 0, 59);
@@ -549,6 +567,8 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
         : ImVec2(0.0f, 0.0f);
     const ImVec2 xyz_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "XYZ");
     const ImVec2 xyz_val_sz = body_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, coords_buf);
+    const ImVec2 hdg_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "HDG");
+    const ImVec2 hdg_val_sz = bold_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, compass_buf);
     const ImVec2 clk_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "TIME");
     const ImVec2 clk_val_sz = bold_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, clock_buf);
     const char* mode_pill_label = hud.freecam_active ? "FREECAM" : "NOCLIP";
@@ -568,13 +588,14 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     const float seg0_w = has_protag ? (protag_pill_w + seg_gap * 2.0f) : 0.0f;
     const float seg_zone_w = has_zone ? (zone_lbl_sz.x + inner_gap + zone_val_sz.x + seg_gap * 2.0f) : 0.0f;
     const float seg1_w = xyz_lbl_sz.x + inner_gap + xyz_val_sz.x;
+    const float seg_hdg_w = hdg_lbl_sz.x + inner_gap + hdg_val_sz.x;
     const float seg2_w = clk_lbl_sz.x + inner_gap + clk_val_sz.x;
     const float seg3_w = stars_w;
     const float seg4_w = nc_pill_w;
     const float seg5_w = fps_lbl_sz.x + inner_gap + fps_val_sz.x;
 
     const float total_w = snap_px(
-        pad_x * 2.0f + seg0_w + seg_zone_w + seg1_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 8.0f);
+        pad_x * 2.0f + seg0_w + seg_zone_w + seg1_w + seg_hdg_w + seg2_w + seg3_w + seg4_w + seg5_w + seg_gap * 10.0f);
 
     float x1 = snap_px(screen_w - margin_x);
     float x0 = snap_px(std::max(8.0f, x1 - total_w));
@@ -592,8 +613,10 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
 
     dl->AddRectFilledMultiColor(
         ImVec2(x0, y0), ImVec2(x1, y1),
-        IM_COL32(14, 21, 34, 226), IM_COL32(14, 21, 34, 226),
-        IM_COL32(8, 12, 20, 240), IM_COL32(8, 12, 20, 240));
+        scale_alpha(IM_COL32(14, 21, 34, 226), panel_alpha),
+        scale_alpha(IM_COL32(14, 21, 34, 226), panel_alpha),
+        scale_alpha(IM_COL32(8, 12, 20, 240), panel_alpha),
+        scale_alpha(IM_COL32(8, 12, 20, 240), panel_alpha));
     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(255, 255, 255, 26), 0.0f, ImDrawFlags_None, 1.0f);
 
     // Top 2px theme accent hairline matching all 5 themes
@@ -644,6 +667,16 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     dl->AddText(body_font, val_sz, ImVec2(snap_px(cx), snap_px(cy - xyz_val_sz.y * 0.5f)),
                 IM_COL32(236, 242, 250, 248), coords_buf);
     cx += xyz_val_sz.x;
+
+    draw_divider();
+
+    // 1b. 8-Point Compass Cardinal + Heading Degrees
+    dl->AddText(bold_font, label_sz, ImVec2(snap_px(cx), snap_px(cy - hdg_lbl_sz.y * 0.5f)),
+                IM_COL32(148, 163, 184, 205), "HDG");
+    cx += hdg_lbl_sz.x + inner_gap;
+    dl->AddText(bold_font, val_sz, ImVec2(snap_px(cx), snap_px(cy - hdg_val_sz.y * 0.5f)),
+                pal.accent, compass_buf);
+    cx += hdg_val_sz.x;
 
     draw_divider();
 
@@ -1401,6 +1434,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
     const float safe_pos_x = std::isfinite(settings_.pos_x) ? settings_.pos_x : 0.024f;
     const float safe_pos_y = std::isfinite(settings_.pos_y) ? settings_.pos_y : 0.036f;
     const float ui_scale = sanitize_ui_scale(settings_.ui_scale);
+    const float bg_opacity = sanitize_menu_opacity(settings_.menu_opacity);
 
     const float menu_w = snap_px(std::clamp(safe_width * screen_w * ui_scale,
                                             280.0f * ui_scale,
@@ -1411,10 +1445,10 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                                             std::max(8.0f, screen_h - 220.0f)));
 
     // Speedometer & Telemetry HUD render independently of menu open state.
-    draw_speedometer(dl, screen_w, screen_h, f_bold, hud, pal, ui_scale);
+    draw_speedometer(dl, screen_w, screen_h, f_bold, hud, pal, ui_scale, bg_opacity);
     if (settings_.show_telemetry_hud) {
         draw_telemetry_hud(dl, screen_w, screen_h, f_body, f_bold, hud, smoothed_fps_,
-                           open_, menu_x, menu_y, menu_w, pal, ui_scale);
+                           open_, menu_x, menu_y, menu_w, pal, ui_scale, bg_opacity);
     }
 
     if (open_) {
@@ -1475,7 +1509,8 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         // -----------------------------------------------------------------
         dl->AddRectFilledMultiColor(
             ImVec2(menu_x, menu_y), ImVec2(menu_x + menu_w, menu_y + header_h),
-            pal.header_tl, pal.header_tr, pal.header_br, pal.header_bl);
+            scale_alpha(pal.header_tl, bg_opacity), scale_alpha(pal.header_tr, bg_opacity),
+            scale_alpha(pal.header_br, bg_opacity), scale_alpha(pal.header_bl, bg_opacity));
 
         // Subtle top glossy highlight band
         dl->AddRectFilledMultiColor(
@@ -1527,7 +1562,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         dl->AddRectFilled(
             ImVec2(menu_x, sub_y),
             ImVec2(menu_x + menu_w, sub_y + sub_h),
-            IM_COL32(0, 0, 0, 248));
+            scale_alpha(IM_COL32(0, 0, 0, 248), bg_opacity));
         dl->AddLine(
             ImVec2(menu_x, sub_y + sub_h - 1.0f),
             ImVec2(menu_x + menu_w, sub_y + sub_h - 1.0f),
@@ -1603,9 +1638,11 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         // 2b. Compact Interactive Filter Bar (for searchable / long catalogs)
         // -----------------------------------------------------------------
         if (show_filter_bar) {
-            const ImU32 bar_bg = filter_active_
-                ? IM_COL32(18, 28, 44, 248)
-                : IM_COL32(10, 15, 24, 242);
+            const ImU32 bar_bg = scale_alpha(
+                filter_active_
+                    ? IM_COL32(18, 28, 44, 248)
+                    : IM_COL32(10, 15, 24, 242),
+                bg_opacity);
             dl->AddRectFilled(
                 ImVec2(menu_x, filter_y),
                 ImVec2(menu_x + menu_w, filter_y + filter_h),
@@ -1666,8 +1703,10 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         // -----------------------------------------------------------------
         dl->AddRectFilledMultiColor(
             ImVec2(menu_x, list_y), ImVec2(menu_x + menu_w, list_y + list_h),
-            IM_COL32(15, 22, 34, 220), IM_COL32(15, 22, 34, 220),
-            IM_COL32(10, 14, 22, 235), IM_COL32(10, 14, 22, 235));
+            scale_alpha(IM_COL32(15, 22, 34, 220), bg_opacity),
+            scale_alpha(IM_COL32(15, 22, 34, 220), bg_opacity),
+            scale_alpha(IM_COL32(10, 14, 22, 235), bg_opacity),
+            scale_alpha(IM_COL32(10, 14, 22, 235), bg_opacity));
 
         if (total_rows <= 0) {
             const char* empty_msg = filter_text_.empty() ? "No items available" : "No matching items";
@@ -1901,7 +1940,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         dl->AddRectFilled(
             ImVec2(menu_x, footer_y),
             ImVec2(menu_x + menu_w, footer_y + footer_h),
-            pal.footer_bg);
+            scale_alpha(pal.footer_bg, bg_opacity));
         dl->AddLine(
             ImVec2(menu_x, footer_y),
             ImVec2(menu_x + menu_w, footer_y),
@@ -1971,8 +2010,10 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         draw_drop_shadow(dl, ImVec2(menu_x, desc_y), ImVec2(menu_x + menu_w, desc_y + desc_h));
         dl->AddRectFilledMultiColor(
             ImVec2(menu_x, desc_y), ImVec2(menu_x + menu_w, desc_y + desc_h),
-            IM_COL32(13, 19, 30, 232), IM_COL32(13, 19, 30, 232),
-            IM_COL32(8, 12, 20, 242), IM_COL32(8, 12, 20, 242));
+            scale_alpha(IM_COL32(13, 19, 30, 232), bg_opacity),
+            scale_alpha(IM_COL32(13, 19, 30, 232), bg_opacity),
+            scale_alpha(IM_COL32(8, 12, 20, 242), bg_opacity),
+            scale_alpha(IM_COL32(8, 12, 20, 242), bg_opacity));
         dl->AddRect(
             ImVec2(menu_x, desc_y), ImVec2(menu_x + menu_w, desc_y + desc_h),
             IM_COL32(255, 255, 255, 20), 0.0f, ImDrawFlags_None, 1.0f);
