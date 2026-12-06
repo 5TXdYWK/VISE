@@ -204,9 +204,10 @@
                   placeholder="Search name, 0x hash, RVA, evidence string, ECS tag (e.g. CVehicleECS_C12), or ABI note..."
                   autocomplete="off"
                   spellcheck="false"
+                  aria-keyshortcuts="/"
                 >
                 <button id="clear-search" class="clear-btn hidden" type="button" aria-label="Clear search">&times;</button>
-                <kbd class="search-kbd" aria-hidden="true">/</kbd>
+                <kbd class="search-kbd" aria-hidden="true" title="Press / to focus search">/</kbd>
               </div>
 
               <div class="filter-bar">
@@ -263,6 +264,9 @@
                     Loading GTA VI <code>1.0.2.1</code> catalog...
                   </div>
                   <div class="results-tools">
+                    <span class="kbd-hints" aria-hidden="true">
+                      <kbd>/</kbd> Search &middot; <kbd>&uarr;</kbd><kbd>&darr;</kbd> Navigate &middot; <kbd>Enter</kbd> Toggle &middot; <kbd>Esc</kbd> Clear
+                    </span>
                     <label class="sort-label" for="sort-select">Sort</label>
                     <select id="sort-select" class="sort-select">
                       <option value="relevance">Relevance / Name</option>
