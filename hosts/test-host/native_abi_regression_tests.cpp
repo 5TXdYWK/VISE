@@ -53,6 +53,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1016,7 +1017,7 @@ bool test_multi_cell_struct_return_sizes()
          multi_cell_struct_return_handler<80u>, 0x6060707080809090ULL},
     }};
 
-    constexpr uint64_t kHashByVal48B = 0x6000000000000048ULL;
+    static constexpr uint64_t kHashByVal48B = 0x6000000000000048ULL;
 
     std::array<TrampolineState, 6> states{};
     TrampolineState byval_48b_state{transform_48b_byval_handler, false, false, {}};
@@ -1256,8 +1257,8 @@ vise_status_t handler_create_ped_outfit_13cell(void*, NativeCallContext& ctx) no
 
 bool test_aligned_handle_vec3_and_skipped_cell_padding()
 {
-    constexpr uint64_t kHashShapeTestMat = 0xCB8BC0376085ADD5ULL;
-    constexpr uint64_t kHashUpdateScriptPos = 0x2018D503E01EC7B9ULL;
+    static constexpr uint64_t kHashShapeTestMat = 0xCB8BC0376085ADD5ULL;
+    static constexpr uint64_t kHashUpdateScriptPos = 0x2018D503E01EC7B9ULL;
 
     ObservedSplitMergedState split_merged{};
 
@@ -1621,8 +1622,11 @@ vise_status_t handler_arg_boundary_verify(void* user, NativeCallContext& ctx) no
 
 bool test_multi_arg_boundaries_and_rejection()
 {
-    constexpr uint64_t kHashArgBoundary = 0x7000000000000001ULL;
-    constexpr vise::core::InterfaceMethodKey kIfaceBoundary{0x1234u, 7u};
+    static constexpr uint64_t kHashArgBoundary = 0x7000000000000001ULL;
+    static constexpr uint32_t kIfaceBoundaryTypeId = 0x1234u;
+    static constexpr uint32_t kIfaceBoundaryMethodSlot = 7u;
+    static constexpr vise::core::InterfaceMethodKey kIfaceBoundary{kIfaceBoundaryTypeId,
+                                                                   kIfaceBoundaryMethodSlot};
 
     ArgBoundaryCounter counter{};
     NativeRegistry registry;
@@ -1701,7 +1705,7 @@ bool test_multi_arg_boundaries_and_rejection()
         for (uint32_t bad_count : std::array<uint32_t, 3>{33u, 64u, 0xFFFFFFFFu}) {
             vise_native_ctx_v1 bad_ctx{sizeof(vise_native_ctx_v1), bad_count, 0u, 0u, {}, {}};
             CHECK(api.invoke_native(kHashArgBoundary, &bad_ctx) == VISE_ERR_INVALID_ARG);
-            CHECK(api.invoke_interface(kIfaceBoundary.type_id, kIfaceBoundary.method_slot,
+            CHECK(api.invoke_interface(kIfaceBoundaryTypeId, kIfaceBoundaryMethodSlot,
                                        &bad_ctx) == VISE_ERR_INVALID_ARG);
         }
 
