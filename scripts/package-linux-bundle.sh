@@ -7,8 +7,10 @@
 #   - plugins/hello.so (if built and unless --no-hello)
 #   - profiles/1.0.2.1.json
 #   - profiles/natives.1.0.2.1.json
-#   - scripts/lib/vise_helpers.luau
+#   - scripts/lib/*.luau (vise_helpers.luau, math_helpers.luau)
 #   - scripts/examples/*.luau
+#   - sdk/vscode/* (tasks.json, vise.ini.schema.json, settings, snippets)
+#   - sdk/luau/vise.d.luau
 #   - vise.ini
 #   - README.md (from docs/linux-runner-guide.md)
 #   - LICENSE (plus licenses/Luau.txt if Luau source license is present)
@@ -224,8 +226,12 @@ CORE_SO="${BUILD_ROOT}/adapters/linux_preload/libvise_core.so"
 LUAU_SO="${BUILD_ROOT}/plugins/luau/libvise-luau.so"
 PROFILE_JSON="${REPO_ROOT}/profiles/1.0.2.1.json"
 NATIVES_JSON="${REPO_ROOT}/profiles/natives.1.0.2.1.json"
-HELPERS_LUAU="${REPO_ROOT}/scripts/lib/vise_helpers.luau"
+LIB_DIR="${REPO_ROOT}/scripts/lib"
+HELPERS_LUAU="${LIB_DIR}/vise_helpers.luau"
+MATH_HELPERS_LUAU="${LIB_DIR}/math_helpers.luau"
 EXAMPLES_DIR="${REPO_ROOT}/scripts/examples"
+VSCODE_DIR="${REPO_ROOT}/sdk/vscode"
+LUAU_TYPES_FILE="${REPO_ROOT}/sdk/luau/vise.d.luau"
 GUIDE_MD="${REPO_ROOT}/docs/linux-runner-guide.md"
 LICENSE_FILE="${REPO_ROOT}/LICENSE"
 MANAGE_PY="${REPO_ROOT}/scripts/vise-manage.py"
@@ -264,12 +270,26 @@ if [ "$INCLUDE_LUAU" -eq 1 ]; then
     done
 fi
 
-# Collect example Luau scripts deterministically.
+# Collect shared Luau library modules, example scripts, and VS Code Modder Kit deterministically.
+LIB_FILES=()
+if [ -d "$LIB_DIR" ]; then
+    while IFS= read -r lib_file; do
+        [ -n "$lib_file" ] && LIB_FILES+=("$lib_file")
+    done < <(find "$LIB_DIR" -maxdepth 1 -type f -name '*.luau' | LC_ALL=C sort)
+fi
+
 EXAMPLE_FILES=()
 if [ -d "$EXAMPLES_DIR" ]; then
     while IFS= read -r example_file; do
         [ -n "$example_file" ] && EXAMPLE_FILES+=("$example_file")
     done < <(find "$EXAMPLES_DIR" -maxdepth 1 -type f -name '*.luau' | LC_ALL=C sort)
+fi
+
+VSCODE_FILES=()
+if [ -d "$VSCODE_DIR" ]; then
+    while IFS= read -r vscode_file; do
+        [ -n "$vscode_file" ] && VSCODE_FILES+=("$vscode_file")
+    done < <(find "$VSCODE_DIR" -maxdepth 1 -type f | LC_ALL=C sort)
 fi
 
 # Pre-flight check for required inputs.
@@ -281,7 +301,13 @@ fi
 [ -f "$PROFILE_JSON" ] || MISSING+=("profiles/1.0.2.1.json (expected at '${PROFILE_JSON}')")
 [ -f "$NATIVES_JSON" ] || MISSING+=("profiles/natives.1.0.2.1.json (expected at '${NATIVES_JSON}')")
 [ -f "$HELPERS_LUAU" ] || MISSING+=("scripts/lib/vise_helpers.luau (expected at '${HELPERS_LUAU}')")
+[ -f "$MATH_HELPERS_LUAU" ] || MISSING+=("scripts/lib/math_helpers.luau (expected at '${MATH_HELPERS_LUAU}')")
+[ "${#LIB_FILES[@]}" -gt 0 ] || MISSING+=("scripts/lib/*.luau (none found in '${LIB_DIR}')")
 [ "${#EXAMPLE_FILES[@]}" -gt 0 ] || MISSING+=("scripts/examples/*.luau (none found in '${EXAMPLES_DIR}')")
+[ -f "${VSCODE_DIR}/tasks.json" ] || MISSING+=("sdk/vscode/tasks.json (expected at '${VSCODE_DIR}/tasks.json')")
+[ -f "${VSCODE_DIR}/vise.ini.schema.json" ] || MISSING+=("sdk/vscode/vise.ini.schema.json (expected at '${VSCODE_DIR}/vise.ini.schema.json')")
+[ "${#VSCODE_FILES[@]}" -gt 0 ] || MISSING+=("sdk/vscode/* (none found in '${VSCODE_DIR}')")
+[ -f "$LUAU_TYPES_FILE" ] || MISSING+=("sdk/luau/vise.d.luau (expected at '${LUAU_TYPES_FILE}')")
 [ -f "$GUIDE_MD" ] || MISSING+=("README.md (expected at '${GUIDE_MD}')")
 [ -f "$LICENSE_FILE" ] || MISSING+=("LICENSE (expected at '${LICENSE_FILE}')")
 [ -f "$MANAGE_PY" ] || MISSING+=("tools/vise-manage.py (expected at '${MANAGE_PY}')")
@@ -349,12 +375,22 @@ fi
 
 copy_data "$PROFILE_JSON" "profiles/1.0.2.1.json"
 copy_data "$NATIVES_JSON" "profiles/natives.1.0.2.1.json"
-copy_data "$HELPERS_LUAU" "scripts/lib/vise_helpers.luau"
+
+for lib_file in "${LIB_FILES[@]}"; do
+    base_name="$(basename "$lib_file")"
+    copy_data "$lib_file" "scripts/lib/${base_name}"
+done
 
 for example_file in "${EXAMPLE_FILES[@]}"; do
     base_name="$(basename "$example_file")"
     copy_data "$example_file" "scripts/examples/${base_name}"
 done
+
+for vscode_file in "${VSCODE_FILES[@]}"; do
+    base_name="$(basename "$vscode_file")"
+    copy_data "$vscode_file" "sdk/vscode/${base_name}"
+done
+copy_data "$LUAU_TYPES_FILE" "sdk/luau/vise.d.luau"
 
 cat <<'EOF' > "${BUNDLE_ROOT}/vise.ini"
 [vise]
