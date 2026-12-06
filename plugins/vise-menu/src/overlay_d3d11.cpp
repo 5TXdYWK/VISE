@@ -201,133 +201,6 @@ private:
     std::int64_t vib_until_ms_ = 0;
 };
 
-// Swallows menu-navigation keyboard messages (WM_KEYDOWN/UP/CHAR + Raw Input keyboard)
-// on the game window while vise-menu is open so arrow/enter/backspace keys never trigger
-// in-game actions (phone, radio, etc.) while keeping mouse input 100% untouched.
-std::atomic<bool> g_input_guard_menu_open{false};
-std::atomic<bool> g_input_guard_filter_active{false};
-std::atomic<HWND> g_input_guard_hwnd{nullptr};
-std::atomic<WNDPROC> g_input_guard_orig_proc{nullptr};
-
-LRESULT CALLBACK game_input_guard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    WNDPROC orig = g_input_guard_orig_proc.load(std::memory_order_acquire);
-    if (msg == WM_NCDESTROY) {
-        if (g_input_guard_hwnd.load(std::memory_order_acquire) == hwnd && orig) {
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
-            g_input_guard_hwnd.store(nullptr, std::memory_order_release);
-            g_input_guard_orig_proc.store(nullptr, std::memory_order_release);
-        }
-        return orig ? CallWindowProcW(orig, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
-    }
-
-    const bool menu_open = g_input_guard_menu_open.load(std::memory_order_acquire);
-    if (menu_open) {
-        const bool filter_active = g_input_guard_filter_active.load(std::memory_order_acquire);
-        switch (msg) {
-            case WM_KEYDOWN:
-            case WM_KEYUP:
-            case WM_SYSKEYDOWN:
-            case WM_SYSKEYUP:
-                if (should_suppress_game_vk(static_cast<std::uint32_t>(wp), true, filter_active)) {
-                    return 0;
-                }
-                break;
-            case WM_CHAR:
-            case WM_DEADCHAR:
-                if (filter_active || wp == static_cast<WPARAM>(L'\r') ||
-                    wp == static_cast<WPARAM>(L'\b') || wp == static_cast<WPARAM>(L'/')) {
-                    return 0;
-                }
-                break;
-            case WM_INPUT: {
-                RAWINPUT raw{};
-                UINT raw_size = sizeof(raw);
-                if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp),
-                                    RID_INPUT, &raw, &raw_size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1)) {
-                    if (raw.header.dwType == RIM_TYPEKEYBOARD &&
-                        should_suppress_game_vk(static_cast<std::uint32_t>(raw.data.keyboard.VKey),
-                                                true, filter_active)) {
-                        return 0;
-                    }
-                }
-                break;
-            }
-            default:
-                break;
-        }
-    }
-
-    return orig ? CallWindowProcW(orig, hwnd, msg, wp, lp) : DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-class GameInputGuard {
-public:
-    ~GameInputGuard() {
-        detach();
-    }
-
-    void update(HWND target_hwnd, bool menu_open, bool filter_active) noexcept {
-        g_input_guard_menu_open.store(menu_open, std::memory_order_release);
-        g_input_guard_filter_active.store(filter_active, std::memory_order_release);
-
-        if (!target_hwnd || !IsWindow(target_hwnd)) {
-            detach();
-            return;
-        }
-        if (attached_hwnd_ == target_hwnd) {
-            return;
-        }
-        detach();
-
-        // Only subclass windows belonging to the current process.
-        DWORD pid = 0;
-        GetWindowThreadProcessId(target_hwnd, &pid);
-        if (pid != GetCurrentProcessId()) {
-            return;
-        }
-
-        const LONG_PTR current_proc = GetWindowLongPtrW(target_hwnd, GWLP_WNDPROC);
-        if (current_proc == 0 ||
-            current_proc == reinterpret_cast<LONG_PTR>(&game_input_guard_wnd_proc)) {
-            return;
-        }
-
-        g_input_guard_orig_proc.store(reinterpret_cast<WNDPROC>(current_proc), std::memory_order_release);
-        g_input_guard_hwnd.store(target_hwnd, std::memory_order_release);
-        const LONG_PTR prev = SetWindowLongPtrW(
-            target_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&game_input_guard_wnd_proc));
-        if (prev == 0) {
-            g_input_guard_hwnd.store(nullptr, std::memory_order_release);
-            g_input_guard_orig_proc.store(nullptr, std::memory_order_release);
-            return;
-        }
-        attached_hwnd_ = target_hwnd;
-    }
-
-    void detach() noexcept {
-        g_input_guard_menu_open.store(false, std::memory_order_release);
-        g_input_guard_filter_active.store(false, std::memory_order_release);
-        HWND cur = attached_hwnd_;
-        attached_hwnd_ = nullptr;
-        if (!cur) {
-            return;
-        }
-        WNDPROC orig = g_input_guard_orig_proc.load(std::memory_order_acquire);
-        if (IsWindow(cur) && orig &&
-            GetWindowLongPtrW(cur, GWLP_WNDPROC) ==
-                reinterpret_cast<LONG_PTR>(&game_input_guard_wnd_proc)) {
-            SetWindowLongPtrW(cur, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(orig));
-        }
-        if (g_input_guard_hwnd.load(std::memory_order_acquire) == cur) {
-            g_input_guard_hwnd.store(nullptr, std::memory_order_release);
-            g_input_guard_orig_proc.store(nullptr, std::memory_order_release);
-        }
-    }
-
-private:
-    HWND attached_hwnd_ = nullptr;
-};
-
 // Synthesizes tiny in-memory 16-bit PCM WAV UI feedback clicks played asynchronously
 // via dynamically loaded winmm.dll::PlaySoundW (zero static link, zero blocking).
 class MenuSoundPlayer {
@@ -1499,7 +1372,6 @@ void OverlayD3D11::thread_main() {
     });
 
     HWND target_hwnd = nullptr;
-    GameInputGuard input_guard{};
     RECT last_overlay_rect{0, 0, 0, 0};
     bool overlay_visible = false;
     bool graphics_ready = false;
@@ -1549,7 +1421,6 @@ void OverlayD3D11::thread_main() {
                 overlay_visible = false;
             }
             input.reset_all();
-            input_guard.update(nullptr, false, false);
             xinput.set_suppress_mask(0u);
             xinput.stop_vibration();
             Sleep(16);
@@ -1573,7 +1444,6 @@ void OverlayD3D11::thread_main() {
                 overlay_visible = false;
             }
             input.reset_all();
-            input_guard.update(nullptr, false, false);
             xinput.set_suppress_mask(0u);
             xinput.stop_vibration();
             Sleep(16);
@@ -1587,8 +1457,6 @@ void OverlayD3D11::thread_main() {
         // any overlay HWND or D3D11 device so idle gameplay stays completely untouched.
         input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
         const bool menu_open_now = ui_->is_open();
-        const bool filter_active_now = menu_open_now && ui_->is_filter_active();
-        input_guard.update(target_hwnd, menu_open_now, filter_active_now);
         xinput.set_suppress_mask(menu_open_now ? kXInputMenuSuppressMask : 0u);
         const HudState hud = hud_provider_ ? hud_provider_() : HudState{};
 
@@ -1765,7 +1633,6 @@ void OverlayD3D11::thread_main() {
     }
 
     ui_->set_feedback_callback({});
-    input_guard.detach();
     xinput.set_suppress_mask(0u);
     xinput.stop_vibration();
 

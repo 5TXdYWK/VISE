@@ -756,6 +756,7 @@ private:
     std::atomic<bool> shutting_down_{false};
     std::atomic<bool> menu_open_{false};
     std::atomic<bool> menu_search_active_{false};
+    bool menu_control_suppressed_ = false;
 };
 
 } // namespace vise_menu

@@ -71,6 +71,7 @@ inline constexpr uint64_t GET_ENTITY_FORWARD_VECTOR          = 0xA44F6468DBED263
 inline constexpr uint64_t SET_ENTITY_VELOCITY                = 0x91692E90E3664484ULL; // (Entity, Vec3) -> void (4 -> 0)
 inline constexpr uint64_t GET_ENTITY_VELOCITY                = 0x27306B56B7FA2D4EULL; // (Entity, i32) -> Vec3 (3 -> 2)
 inline constexpr uint64_t GET_ENTITY_MODEL                   = 0x6DEF2C9A2589560CULL; // (Entity) -> u64 (2 -> 1)
+inline constexpr uint64_t SET_PLAYER_CONTROL                 = 0xD9EE36D7A7D55161ULL; // (i32 playerIndex, b bHasControl, i32 flags) -> void (3 -> 0)
 
 // Ped & Tasks
 // NOTE: PED::SET_PED_RESET_FLAG (0xC1E8A365BF3B29F2), PED::GET_PED_RESET_FLAG (0xAF9E59B1B1FBF2A0),
