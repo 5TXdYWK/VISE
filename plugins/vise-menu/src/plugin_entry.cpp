@@ -109,6 +109,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
                 for (auto& t : toasts) {
                     raw->ui.push_toast(std::move(t));
                 }
+                raw->trainer.set_menu_input_state(raw->ui.is_open(), raw->ui.is_filter_active());
                 return raw->trainer.hud_snapshot();
             };
 

@@ -5576,6 +5576,392 @@ void test_ui_scale_persistence_clamping_and_rendering() {
     ImGui::DestroyContext(ctx);
 }
 
+void test_wave4_freecam_favorites_reset_and_timescale() {
+    using namespace vise_menu;
+
+    // 1. Pure clamping & preset helpers (Freecam FOV, Speed Scale, Time Scale)
+    CHECK(approx_eq(sanitize_freecam_fov(5.0f), 20.0f));
+    CHECK(approx_eq(sanitize_freecam_fov(20.0f), 20.0f));
+    CHECK(approx_eq(sanitize_freecam_fov(72.0f), 72.0f));
+    CHECK(approx_eq(sanitize_freecam_fov(110.0f), 110.0f));
+    CHECK(approx_eq(sanitize_freecam_fov(180.0f), 110.0f));
+    CHECK(approx_eq(sanitize_freecam_fov(std::numeric_limits<float>::quiet_NaN()), 60.0f));
+    CHECK(approx_eq(sanitize_freecam_fov(std::numeric_limits<float>::infinity()), 60.0f));
+
+    CHECK(approx_eq(sanitize_freecam_speed_mult(0.0f), 0.25f));
+    CHECK(approx_eq(sanitize_freecam_speed_mult(-2.0f), 0.25f));
+    CHECK(approx_eq(sanitize_freecam_speed_mult(0.25f), 0.25f));
+    CHECK(approx_eq(sanitize_freecam_speed_mult(2.5f), 2.5f));
+    CHECK(approx_eq(sanitize_freecam_speed_mult(5.0f), 5.0f));
+    CHECK(approx_eq(sanitize_freecam_speed_mult(99.0f), 5.0f));
+    CHECK(approx_eq(sanitize_freecam_speed_mult(std::numeric_limits<float>::quiet_NaN()), 1.0f));
+
+    CHECK(approx_eq(sanitize_time_scale(0.0f), 0.05f));
+    CHECK(approx_eq(sanitize_time_scale(-0.5f), 0.05f));
+    CHECK(approx_eq(sanitize_time_scale(0.1f), 0.1f));
+    CHECK(approx_eq(sanitize_time_scale(0.25f), 0.25f));
+    CHECK(approx_eq(sanitize_time_scale(0.5f), 0.5f));
+    CHECK(approx_eq(sanitize_time_scale(1.0f), 1.0f));
+    CHECK(approx_eq(sanitize_time_scale(3.0f), 1.0f));
+    CHECK(approx_eq(sanitize_time_scale(std::numeric_limits<float>::quiet_NaN()), 1.0f));
+    CHECK(approx_eq(sanitize_time_scale(std::numeric_limits<float>::infinity()), 1.0f));
+
+    CHECK(time_scale_to_preset_index(1.0f) == 0);
+    CHECK(time_scale_to_preset_index(0.5f) == 1);
+    CHECK(time_scale_to_preset_index(0.25f) == 2);
+    CHECK(time_scale_to_preset_index(0.1f) == 3);
+    CHECK(time_scale_to_preset_index(0.0f) == 3); // Clamps to 0.05f -> closest preset is 0.1x
+
+    // 2. Recent Vehicle Spawn History (max 10, MRU deduplication, JSON persistence, top_favorite)
+    {
+        VehicleFavoritesStore store{};
+        CHECK(!store.top_favorite().has_value());
+        CHECK(store.recent_spawns().empty());
+
+        store.toggle_favorite("banshee");
+        store.toggle_favorite("tempesta");
+        CHECK(store.top_favorite().has_value() && *store.top_favorite() == "banshee");
+
+        // Record 12 distinct models -> capped at 10, most recent at index 0.
+        for (int i = 1; i <= 12; ++i) {
+            store.record_recent_spawn("Model_" + std::to_string(i), "Vehicle " + std::to_string(i));
+        }
+        CHECK(store.recent_spawns().size() == VehicleFavoritesStore::kMaxRecentSpawns);
+        CHECK(store.recent_spawns().front().model == "model_12");
+        CHECK(store.recent_spawns().back().model == "model_3");
+
+        // Re-spawning an existing entry moves it to index 0 without duplicating.
+        store.record_recent_spawn("MODEL_5", "Vehicle 5");
+        CHECK(store.recent_spawns().size() == VehicleFavoritesStore::kMaxRecentSpawns);
+        CHECK(store.recent_spawns()[0].model == "model_5");
+        CHECK(store.recent_spawns()[1].model == "model_12");
+
+        // Blank model ignored.
+        store.record_recent_spawn("   ", "");
+        CHECK(store.recent_spawns().size() == VehicleFavoritesStore::kMaxRecentSpawns);
+
+        // JSON round-trip preserves favorites + recent spawns.
+        const std::string json = store.serialize_json();
+        VehicleFavoritesStore reloaded{};
+        CHECK(reloaded.parse_json(json));
+        CHECK(reloaded.top_favorite().has_value() && *reloaded.top_favorite() == "banshee");
+        CHECK(reloaded.recent_spawns().size() == VehicleFavoritesStore::kMaxRecentSpawns);
+        CHECK(reloaded.recent_spawns()[0].model == "model_5");
+        CHECK(reloaded.recent_spawns()[0].display_name == "Vehicle 5");
+
+        // Legacy JSON without "recent" still parses cleanly.
+        VehicleFavoritesStore legacy{};
+        CHECK(legacy.parse_json("{\"favorites\": [\"furia\"], \"presets\": []}"));
+        CHECK(legacy.is_favorite("furia"));
+        CHECK(legacy.recent_spawns().empty());
+
+        store.clear_recent_spawns();
+        CHECK(store.recent_spawns().empty());
+    }
+
+    // 3. Mock Host API tests for Freecam / Photo Mode, Player Quick-Reset, Recent Spawns & Time-Scale
+    struct CallLog {
+        uint64_t hash = 0;
+        uint32_t arg_count = 0;
+        std::array<uint64_t, 12> args{};
+    };
+    struct Wave4Mock {
+        std::vector<CallLog> calls;
+        int32_t active_cam = -1;
+        int32_t next_cam = 100;
+        bool in_veh = true;
+        uint64_t veh_model = 0x1234567890ABCDEFULL;
+        bool hud_enabled = true;
+        bool clock_paused = false;
+        float last_time_scale = 1.0f;
+
+        static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t VISE_CALL query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static vise_status_t VISE_CALL invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<Wave4Mock*>(ctx);
+            if (!st || !nc) return VISE_ERR_INVALID_ARG;
+
+            CallLog log{};
+            log.hash = hash;
+            log.arg_count = nc->arg_count;
+            for (uint32_t i = 0; i < nc->arg_count && i < log.args.size(); ++i) {
+                log.args[i] = nc->args[i];
+            }
+            st->calls.push_back(log);
+            nc->return_count = 0u;
+
+            auto write_vec3 = [&](float x, float y, float z) {
+                uint32_t bx = 0, by = 0, bz = 0;
+                std::memcpy(&bx, &x, sizeof(x));
+                std::memcpy(&by, &y, sizeof(y));
+                std::memcpy(&bz, &z, sizeof(z));
+                nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                nc->returns[1] = static_cast<uint64_t>(bz);
+                nc->return_count = 2u;
+            };
+            auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+            auto ret_f32 = [&](float f) {
+                uint32_t b = 0;
+                std::memcpy(&b, &f, sizeof(f));
+                nc->returns[0] = b;
+                nc->return_count = 1u;
+            };
+
+            switch (hash) {
+                case natives::hash::PLAYER_PED_ID:
+                    nc->returns[0] = 0x101u;
+                    nc->returns[1] = 0u;
+                    nc->return_count = 2u;
+                    break;
+                case natives::hash::PLAYER_ID:
+                    ret_u64(0u);
+                    break;
+                case natives::hash::DOES_ENTITY_EXIST:
+                    ret_u64((nc->arg_count >= 1u && nc->args[0] != 0u) ? 1u : 0u);
+                    break;
+                case natives::hash::GET_VEHICLE_PED_IS_USING:
+                    nc->returns[0] = st->in_veh ? 0x202u : 0u;
+                    nc->returns[1] = 0u;
+                    nc->return_count = 2u;
+                    break;
+                case natives::hash::GET_ENTITY_MODEL:
+                    ret_u64(st->veh_model);
+                    break;
+                case natives::hash::GET_ENTITY_COORDS:
+                    write_vec3(10.0f, 20.0f, 30.0f);
+                    break;
+                case natives::hash::GET_ENTITY_HEADING:
+                    ret_f32(0.5f);
+                    break;
+                case natives::hash::GET_PED_MAX_HEALTH:
+                    ret_u64(200u);
+                    break;
+                case natives::hash::GET_PED_MAX_ARMOUR_BODY_PART:
+                    ret_f32(100.0f);
+                    break;
+                case natives::hash::GET_GAMEPLAY_CAM_COORD:
+                    write_vec3(100.0f, 200.0f, 50.0f);
+                    break;
+                case natives::hash::GET_GAMEPLAY_CAM_ROT:
+                    write_vec3(-0.15f, 0.0f, 1.10f);
+                    break;
+                case natives::hash::CREATE_CAMERA_WITH_PARAMS:
+                    st->active_cam = st->next_cam++;
+                    ret_u64(static_cast<uint64_t>(st->active_cam));
+                    break;
+                case natives::hash::DOES_CAM_EXIST: {
+                    const int32_t h = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : -1;
+                    ret_u64((h >= 0 && h == st->active_cam) ? 1u : 0u);
+                    break;
+                }
+                case natives::hash::DESTROY_CAM:
+                    if (nc->arg_count >= 1u && static_cast<int32_t>(nc->args[0]) == st->active_cam) {
+                        st->active_cam = -1;
+                    }
+                    break;
+                case natives::hash::SET_HUD_ENABLED:
+                    if (nc->arg_count >= 1u) st->hud_enabled = (nc->args[0] != 0u);
+                    break;
+                case natives::hash::PAUSE_CLOCK:
+                    if (nc->arg_count >= 1u) st->clock_paused = (nc->args[0] != 0u);
+                    break;
+                case natives::hash::SET_TIME_SCALE:
+                    if (nc->arg_count >= 1u) {
+                        const uint32_t b = static_cast<uint32_t>(nc->args[0]);
+                        std::memcpy(&st->last_time_scale, &b, sizeof(float));
+                    }
+                    break;
+                case natives::hash::LOAD_SCENE_START_SPHERE:
+                case natives::hash::IS_LOAD_SCENE_LOADED:
+                case natives::hash::HAS_COLLISION_LOADED_AT_POS:
+                    ret_u64(1u);
+                    break;
+                default:
+                    break;
+            }
+            return VISE_OK;
+        }
+    };
+
+    Wave4Mock mock{};
+    CHECK(!kVehicleCatalog.empty());
+    mock.veh_model = kVehicleCatalog[0].expected_mm3_lo64;
+
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &Wave4Mock::log_fn;
+    host.query_capability = &Wave4Mock::query_cap_fn;
+    host.invoke_native = &Wave4Mock::invoke_fn;
+
+    auto find_row = [](const MenuPage& page, const std::string& label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+    auto has_call = [&](uint64_t h) -> bool {
+        for (const auto& c : mock.calls) {
+            if (c.hash == h) return true;
+        }
+        return false;
+    };
+    auto count_calls = [&](uint64_t h) -> int {
+        int n = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == h) ++n;
+        }
+        return n;
+    };
+
+    Trainer trainer{};
+    trainer.attach_host(&host);
+
+    // 3a. Freecam / Photo Mode submenu + FOV/Speed clamping + Freeze Time + Hide HUD + Safe Teleport + Search suppression
+    {
+        MenuPage cam_root = trainer.build_page("camera");
+        const MenuRow* photo_sub = find_row(cam_root, "Freecam / Photo Mode");
+        CHECK(photo_sub != nullptr && photo_sub->kind == RowKind::Submenu && photo_sub->target_menu == "camera_freecam");
+
+        MenuPage photo = trainer.build_page("camera_freecam");
+        const MenuRow* toggle_fc   = find_row(photo, "Freecam / Photo Mode");
+        const MenuRow* speed_row   = find_row(photo, "Freecam Speed");
+        const MenuRow* fov_row     = find_row(photo, "Freecam FOV");
+        const MenuRow* freeze_row  = find_row(photo, "Freeze World Time");
+        const MenuRow* hud_row     = find_row(photo, "Hide Game HUD");
+        const MenuRow* tp_row      = find_row(photo, "Teleport Player to Freecam");
+        CHECK(toggle_fc != nullptr && toggle_fc->on_toggle);
+        CHECK(speed_row != nullptr && speed_row->on_float && approx_eq(speed_row->float_min, 0.25f) && approx_eq(speed_row->float_max, 5.0f));
+        CHECK(fov_row != nullptr && fov_row->on_float && approx_eq(fov_row->float_min, 20.0f) && approx_eq(fov_row->float_max, 110.0f));
+        CHECK(freeze_row != nullptr && freeze_row->on_toggle);
+        CHECK(hud_row != nullptr && hud_row->on_toggle);
+        CHECK(tp_row != nullptr && tp_row->on_activate);
+
+        // Search-active suppression state
+        CHECK(!trainer.is_menu_search_active());
+        trainer.set_menu_input_state(true, true);
+        CHECK(trainer.is_menu_search_active());
+        trainer.set_menu_input_state(false, false);
+        CHECK(!trainer.is_menu_search_active());
+
+        // Turn Freecam ON, adjust speed & out-of-range FOV (clamped to 110), freeze time, hide HUD.
+        mock.calls.clear();
+        toggle_fc->on_toggle(true);
+        speed_row->on_float(10.0f); // clamps to 5.0x
+        fov_row->on_float(150.0f);  // clamps to 110 deg
+        freeze_row->on_toggle(true);
+        hud_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+
+        CHECK(trainer.is_freecam_active());
+        CHECK(mock.active_cam >= 0);
+        CHECK(mock.clock_paused);
+        CHECK(!mock.hud_enabled);
+
+        // Verify clamped slider values on rebuild.
+        MenuPage photo2 = trainer.build_page("camera_freecam");
+        const MenuRow* speed_row2 = find_row(photo2, "Freecam Speed");
+        const MenuRow* fov_row2 = find_row(photo2, "Freecam FOV");
+        CHECK(speed_row2 != nullptr && approx_eq(speed_row2->float_val, 5.0f));
+        CHECK(fov_row2 != nullptr && approx_eq(fov_row2->float_val, 110.0f));
+
+        // Verify Teleport Player to Freecam initiates safe ground-sweep teleport (LOAD_SCENE_START_SPHERE).
+        mock.calls.clear();
+        tp_row->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(has_call(natives::hash::LOAD_SCENE_START_SPHERE));
+        CHECK(has_call(natives::hash::REQUEST_COLLISION_AT_COORD));
+    }
+
+    // 3b. Player Quick-Reset at the top of Self
+    {
+        mock.calls.clear();
+        MenuPage self_page = trainer.build_page("self");
+        CHECK(!self_page.rows.empty());
+        CHECK(self_page.rows[0].label == "Full Player Reset (Heal + Armor + Clear Wanted + Clean)");
+        CHECK(self_page.rows[0].on_activate != nullptr);
+        self_page.rows[0].on_activate();
+        trainer.on_script_tick(0.016);
+
+        CHECK(has_call(natives::hash::SET_ENTITY_HEALTH));
+        CHECK(count_calls(natives::hash::FORCE_SET_PED_ARMOUR_ON_BODY_PART) == 6);
+        CHECK(has_call(natives::hash::CLEAR_PLAYER_WANTED_LEVEL));
+        CHECK(has_call(natives::hash::CLEAR_PED_BLOOD_DAMAGE));
+        CHECK(has_call(natives::hash::CLEAR_PED_WETNESS));
+    }
+
+    // 3c. Vehicle Menu: Pin/Unpin Current Vehicle, Quick-Spawn Top Favorite, Recently Spawned submenu & Spawn Options
+    {
+        trainer.record_recent_vehicle_spawn(kVehicleCatalog[0].model, kVehicleCatalog[0].display);
+        trainer.record_recent_vehicle_spawn(kVehicleCatalog[1].model, kVehicleCatalog[1].display);
+        CHECK(trainer.recent_vehicle_spawns().size() == 2u);
+        CHECK(trainer.recent_vehicle_spawns()[0].model == kVehicleCatalog[1].model);
+
+        MenuPage recent_page = trainer.build_page("veh_recent");
+        CHECK(find_row(recent_page, kVehicleCatalog[1].display) != nullptr);
+        CHECK(find_row(recent_page, kVehicleCatalog[0].display) != nullptr);
+        CHECK(find_row(recent_page, "Clear Recent Spawn History") != nullptr);
+
+        MenuPage veh_page = trainer.build_page("vehicle");
+        const MenuRow* pin_row = find_row(veh_page, "Pin / Unpin Current Vehicle to Favorites");
+        const MenuRow* quick_fav_row = find_row(veh_page, "Quick-Spawn Top Favorite");
+        CHECK(pin_row != nullptr && pin_row->on_activate);
+        CHECK(quick_fav_row != nullptr && quick_fav_row->on_activate);
+
+        // Pin current vehicle (mock.veh_model == kVehicleCatalog[0])
+        pin_row->on_activate();
+        trainer.on_script_tick(0.016);
+
+        MenuPage veh_page2 = trainer.build_page("vehicle");
+        const MenuRow* quick_fav_row2 = find_row(veh_page2, "Quick-Spawn Top Favorite");
+        CHECK(quick_fav_row2 != nullptr && quick_fav_row2->right_text == kVehicleCatalog[0].display);
+
+        // Spawn Options toggles
+        MenuPage opts_page = trainer.build_page("veh_spawn_opts");
+        CHECK(find_row(opts_page, "Auto-Warp Into Spawned Vehicle") != nullptr);
+        const MenuRow* upgraded_row = find_row(opts_page, "Spawn Upgraded / Pit-Stopped");
+        CHECK(upgraded_row != nullptr && upgraded_row->on_toggle);
+        CHECK(find_row(opts_page, "Delete Previous Spawned Vehicle") != nullptr);
+        upgraded_row->on_toggle(true);
+        MenuPage opts_page2 = trainer.build_page("veh_spawn_opts");
+        const MenuRow* upgraded_row2 = find_row(opts_page2, "Spawn Upgraded / Pit-Stopped");
+        CHECK(upgraded_row2 != nullptr && upgraded_row2->bool_val == true);
+    }
+
+    // 3d. Slow-Motion Presets (1.0x, 0.5x, 0.25x, 0.1x) + Shutdown Restore cleanup
+    {
+        MenuPage world_page = trainer.build_page("world");
+        const MenuRow* slowmo_row = find_row(world_page, "Slow-Motion Preset");
+        CHECK(slowmo_row != nullptr && slowmo_row->kind == RowKind::Choice && slowmo_row->choices.size() == 4u);
+        CHECK(slowmo_row->on_choice != nullptr);
+
+        slowmo_row->on_choice(2); // 0.25x
+        trainer.on_script_tick(0.016);
+        CHECK(approx_eq(mock.last_time_scale, 0.25f));
+
+        slowmo_row->on_choice(3); // 0.1x
+        trainer.on_script_tick(0.016);
+        CHECK(approx_eq(mock.last_time_scale, 0.1f));
+
+        // Shutdown restores Freecam, Time Scale (1.0f), Clock Pause (false), and Game HUD (true).
+        mock.calls.clear();
+        trainer.shutdown_restore();
+        CHECK(mock.active_cam == -1);
+        CHECK(has_call(natives::hash::RENDER_SCRIPT_CAMS));
+        CHECK(has_call(natives::hash::DESTROY_CAM));
+        CHECK(approx_eq(mock.last_time_scale, 1.0f));
+        CHECK(!mock.clock_paused);
+        CHECK(mock.hud_enabled);
+    }
+
+    trainer.detach_host();
+}
+
 } // namespace
 
 int main() {
@@ -5605,6 +5991,7 @@ int main() {
     test_round2_zones_vehicle_bodyguards_and_luau();
     test_plugin_menu_registry_and_json_bridge();
     test_ui_scale_persistence_clamping_and_rendering();
+    test_wave4_freecam_favorites_reset_and_timescale();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

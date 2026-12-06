@@ -551,7 +551,8 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
     const ImVec2 xyz_val_sz = body_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, coords_buf);
     const ImVec2 clk_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "TIME");
     const ImVec2 clk_val_sz = bold_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, clock_buf);
-    const ImVec2 nc_lbl_sz  = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "NOCLIP");
+    const char* mode_pill_label = hud.freecam_active ? "FREECAM" : "NOCLIP";
+    const ImVec2 nc_lbl_sz  = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, mode_pill_label);
     const ImVec2 fps_lbl_sz = bold_font->CalcTextSizeA(label_sz, FLT_MAX, 0.0f, "FPS");
     const ImVec2 fps_val_sz = bold_font->CalcTextSizeA(val_sz, FLT_MAX, 0.0f, fps_buf);
 
@@ -668,18 +669,20 @@ void draw_telemetry_hud(ImDrawList* dl, float screen_w, float screen_h,
 
     draw_divider();
 
-    // 4. Noclip Indicator Pill
+    // 4. Freecam / Noclip Indicator Pill
     const float nc_y0 = snap_px(cy - nc_pill_h * 0.5f);
     const float nc_y1 = nc_y0 + nc_pill_h;
-    const ImU32 nc_fill = hud.noclip_active ? scale_alpha(pal.toggle_on, 0.22f) : IM_COL32(255, 255, 255, 10);
-    const ImU32 nc_border = hud.noclip_active ? scale_alpha(pal.toggle_on, 0.90f) : IM_COL32(148, 163, 184, 65);
-    const ImU32 nc_txt = hud.noclip_active ? pal.toggle_on : IM_COL32(138, 152, 174, 175);
+    const bool mode_active = hud.freecam_active || hud.noclip_active;
+    const ImU32 mode_accent = hud.freecam_active ? pal.accent : pal.toggle_on;
+    const ImU32 nc_fill = mode_active ? scale_alpha(mode_accent, 0.22f) : IM_COL32(255, 255, 255, 10);
+    const ImU32 nc_border = mode_active ? scale_alpha(mode_accent, 0.90f) : IM_COL32(148, 163, 184, 65);
+    const ImU32 nc_txt = mode_active ? mode_accent : IM_COL32(138, 152, 174, 175);
     dl->AddRectFilled(ImVec2(snap_px(cx), nc_y0), ImVec2(snap_px(cx + nc_pill_w), nc_y1), nc_fill, 3.0f);
     dl->AddRect(ImVec2(snap_px(cx), nc_y0), ImVec2(snap_px(cx + nc_pill_w), nc_y1), nc_border, 3.0f, ImDrawFlags_None, 1.0f);
     dl->AddText(bold_font, label_sz,
                 ImVec2(snap_px(cx + (nc_pill_w - nc_lbl_sz.x) * 0.5f),
                        snap_px(nc_y0 + (nc_pill_h - nc_lbl_sz.y) * 0.5f)),
-                nc_txt, "NOCLIP");
+                nc_txt, mode_pill_label);
     cx += nc_pill_w;
 
     draw_divider();

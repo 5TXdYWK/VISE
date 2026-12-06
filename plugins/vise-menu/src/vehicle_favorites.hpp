@@ -9,12 +9,18 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace vise_menu {
+
+struct RecentVehicleEntry {
+    std::string model;
+    std::string display_name;
+};
 
 struct VehiclePreset {
     std::string name;
@@ -409,8 +415,9 @@ namespace detail {
 // (%LOCALAPPDATA%\VISE\favorites.json).
 class VehicleFavoritesStore {
 public:
-    static constexpr size_t kMaxFavorites = 64u;
-    static constexpr size_t kMaxPresets   = 32u;
+    static constexpr size_t kMaxFavorites    = 64u;
+    static constexpr size_t kMaxPresets      = 32u;
+    static constexpr size_t kMaxRecentSpawns = 10u;
 
     [[nodiscard]] bool is_favorite(std::string_view model) const {
         const std::string key = detail::to_lower_trimmed(model);
@@ -444,6 +451,43 @@ public:
 
     [[nodiscard]] const std::vector<std::string>& favorites() const noexcept {
         return favorites_;
+    }
+
+    [[nodiscard]] std::optional<std::string> top_favorite() const {
+        if (favorites_.empty()) {
+            return std::nullopt;
+        }
+        return favorites_.front();
+    }
+
+    // Records a recently spawned vehicle at the front (most recent first),
+    // deduplicating by normalized model name and capping at kMaxRecentSpawns (10).
+    void record_recent_spawn(std::string_view model, std::string_view display_name = {}) {
+        const std::string key = detail::to_lower_trimmed(model);
+        if (key.empty()) {
+            return;
+        }
+        std::string label(display_name);
+        if (label.empty()) {
+            label = key;
+        }
+        const auto it = std::find_if(recent_spawns_.begin(), recent_spawns_.end(),
+                                     [&key](const RecentVehicleEntry& e) { return e.model == key; });
+        if (it != recent_spawns_.end()) {
+            recent_spawns_.erase(it);
+        }
+        recent_spawns_.insert(recent_spawns_.begin(), RecentVehicleEntry{key, std::move(label)});
+        if (recent_spawns_.size() > kMaxRecentSpawns) {
+            recent_spawns_.resize(kMaxRecentSpawns);
+        }
+    }
+
+    void clear_recent_spawns() noexcept {
+        recent_spawns_.clear();
+    }
+
+    [[nodiscard]] const std::vector<RecentVehicleEntry>& recent_spawns() const noexcept {
+        return recent_spawns_;
     }
 
     void add_preset(VehiclePreset preset) {
@@ -511,6 +555,18 @@ public:
             }
             os << "\n";
         }
+        os << "  ],\n  \"recent\": [\n";
+        for (size_t i = 0; i < recent_spawns_.size(); ++i) {
+            const auto& r = recent_spawns_[i];
+            os << "    {"
+               << "\"model\": \"" << detail::escape_json_str(r.model) << "\", "
+               << "\"display_name\": \"" << detail::escape_json_str(r.display_name) << "\""
+               << "}";
+            if (i + 1 < recent_spawns_.size()) {
+                os << ",";
+            }
+            os << "\n";
+        }
         os << "  ]\n}\n";
         return os.str();
     }
@@ -518,6 +574,7 @@ public:
     bool parse_json(std::string_view text) {
         std::vector<std::string> parsed_favs;
         std::vector<VehiclePreset> parsed_presets;
+        std::vector<RecentVehicleEntry> parsed_recent;
 
         // Parse "favorites": [ ... ]
         const size_t fav_key = text.find("\"favorites\"");
@@ -589,12 +646,57 @@ public:
             }
         }
 
-        if (fav_key == std::string_view::npos && pre_key == std::string_view::npos) {
+        // Parse "recent": [ { "model": "...", "display_name": "..." }, ... ]
+        const size_t rec_key = text.find("\"recent\"");
+        if (rec_key != std::string_view::npos) {
+            const size_t arr_start = text.find('[', rec_key);
+            const size_t arr_end = (arr_start != std::string_view::npos) ? text.find(']', arr_start) : std::string_view::npos;
+            if (arr_start != std::string_view::npos && arr_end != std::string_view::npos && arr_end > arr_start) {
+                size_t pos = arr_start + 1;
+                while (pos < arr_end && parsed_recent.size() < kMaxRecentSpawns) {
+                    const size_t obj_start = text.find('{', pos);
+                    if (obj_start == std::string_view::npos || obj_start >= arr_end) {
+                        break;
+                    }
+                    const size_t obj_end = text.find('}', obj_start);
+                    if (obj_end == std::string_view::npos || obj_end > arr_end) {
+                        break;
+                    }
+                    const std::string_view obj = text.substr(obj_start, obj_end - obj_start + 1);
+                    pos = obj_end + 1;
+
+                    RecentVehicleEntry entry{};
+                    if (!detail::find_json_string(obj, "model", entry.model)) {
+                        continue;
+                    }
+                    entry.model = detail::to_lower_trimmed(entry.model);
+                    if (entry.model.empty()) {
+                        continue;
+                    }
+                    (void)detail::find_json_string(obj, "display_name", entry.display_name);
+                    if (entry.display_name.empty()) {
+                        entry.display_name = entry.model;
+                    }
+                    const bool dup = std::any_of(parsed_recent.begin(), parsed_recent.end(),
+                                                 [&](const RecentVehicleEntry& e) { return e.model == entry.model; });
+                    if (!dup) {
+                        parsed_recent.push_back(std::move(entry));
+                    }
+                }
+            }
+        }
+
+        if (fav_key == std::string_view::npos &&
+            pre_key == std::string_view::npos &&
+            rec_key == std::string_view::npos) {
             return false;
         }
 
         favorites_ = std::move(parsed_favs);
         presets_ = std::move(parsed_presets);
+        if (rec_key != std::string_view::npos) {
+            recent_spawns_ = std::move(parsed_recent);
+        }
         return true;
     }
 
@@ -633,6 +735,7 @@ public:
 private:
     std::vector<std::string> favorites_;
     std::vector<VehiclePreset> presets_;
+    std::vector<RecentVehicleEntry> recent_spawns_;
 };
 
 } // namespace vise_menu

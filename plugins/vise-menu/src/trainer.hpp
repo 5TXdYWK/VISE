@@ -26,6 +26,51 @@
 
 namespace vise_menu {
 
+inline constexpr float kMinSafeTimeScale     = 0.05f; // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
+inline constexpr float kMaxSafeTimeScale     = 1.0f;
+inline constexpr float kMinFreecamFovDeg     = 20.0f;
+inline constexpr float kMaxFreecamFovDeg     = 110.0f;
+inline constexpr float kMinFreecamSpeedMult  = 0.25f;
+inline constexpr float kMaxFreecamSpeedMult  = 5.0f;
+inline constexpr std::array<float, 4> kSlowMoTimeScalePresets = {
+    1.0f, 0.5f, 0.25f, 0.1f,
+};
+
+[[nodiscard]] inline float sanitize_time_scale(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return kMaxSafeTimeScale;
+    }
+    return std::clamp(value, kMinSafeTimeScale, kMaxSafeTimeScale);
+}
+
+[[nodiscard]] inline float sanitize_freecam_fov(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 60.0f;
+    }
+    return std::clamp(value, kMinFreecamFovDeg, kMaxFreecamFovDeg);
+}
+
+[[nodiscard]] inline float sanitize_freecam_speed_mult(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 1.0f;
+    }
+    return std::clamp(value, kMinFreecamSpeedMult, kMaxFreecamSpeedMult);
+}
+
+[[nodiscard]] inline int time_scale_to_preset_index(float value) noexcept {
+    const float clamped = sanitize_time_scale(value);
+    int best_idx = 0;
+    float best_diff = 999.0f;
+    for (std::size_t i = 0u; i < kSlowMoTimeScalePresets.size(); ++i) {
+        const float diff = std::fabs(clamped - kSlowMoTimeScalePresets[i]);
+        if (diff < best_diff) {
+            best_diff = diff;
+            best_idx = static_cast<int>(i);
+        }
+    }
+    return best_idx;
+}
+
 struct SavedLocation {
     std::string name;
     float x = 0.0f;
@@ -93,6 +138,15 @@ public:
     // Thread-safe quick action (F6) queuing a safe waypoint teleport.
     void trigger_quick_waypoint();
 
+    // Thread-safe overlay UI input state (used to suppress Freecam hotkeys during menu search).
+    void set_menu_input_state(bool menu_open, bool search_active) noexcept;
+    [[nodiscard]] bool is_menu_search_active() const noexcept;
+    [[nodiscard]] bool is_freecam_active() const noexcept;
+
+    // Thread-safe recent vehicle spawn history helpers (last 10 spawned vehicles).
+    void record_recent_vehicle_spawn(std::string_view model, std::string_view display_name);
+    [[nodiscard]] std::vector<RecentVehicleEntry> recent_vehicle_spawns() const;
+
     // Persistent trainer settings & custom teleport bookmarks (vise-menu-settings.json next to vise-menu.asi).
     void set_settings_file_path(std::filesystem::path path);
     [[nodiscard]] std::filesystem::path settings_file_path() const;
@@ -156,6 +210,7 @@ private:
         bool spawn_inside = true;
         bool unlock_on_spawn = true;
         bool delete_previous_spawn = true;
+        bool spawn_upgraded = false;
         bool spawn_godmode = false;
 
         bool god_mode = false;
@@ -244,6 +299,7 @@ private:
         bool freecam = false;
         bool freeze_player = true;
         float speed = 30.0f;
+        float speed_mult = 1.0f; // Photo Mode speed multiplier [0.25x..5.0x]
         float look_speed = 90.0f;
         float fov = 60.0f;
         float motion_blur = 0.0f;
@@ -404,6 +460,7 @@ private:
     MenuPage build_vehicle_extras_page();
     MenuPage build_vehicle_spawner_page();
     MenuPage build_vehicle_favorites_page();
+    MenuPage build_vehicle_recent_page();
     MenuPage build_vehicle_search_page();
     MenuPage build_vehicle_presets_page();
     MenuPage build_vehicle_category_page(const std::string& category_id);
@@ -417,6 +474,7 @@ private:
     MenuPage build_saved_positions_page();
     MenuPage build_saved_bookmarks_delete_page();
     MenuPage build_camera_page();
+    MenuPage build_camera_freecam_page();
     MenuPage build_world_page();
     MenuPage build_world_zones_page();
     MenuPage build_world_audio_page();
@@ -576,6 +634,8 @@ private:
     double uptime_seconds_ = 0.0;
     bool crash_guard_active_ = false;
     std::atomic<bool> shutting_down_{false};
+    std::atomic<bool> menu_open_{false};
+    std::atomic<bool> menu_search_active_{false};
 };
 
 } // namespace vise_menu

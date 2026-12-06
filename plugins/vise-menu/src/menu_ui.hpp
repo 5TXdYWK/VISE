@@ -137,6 +137,7 @@ struct HudState {
     int clock_min = 0;
     int wanted_level = 0;
     bool noclip_active = false;
+    bool freecam_active = false;
     bool natives_ready = false;
     float fps = 0.0f;
     std::string protagonist_name; // "Jason" / "Lucia" when known, empty otherwise
