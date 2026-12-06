@@ -19,6 +19,8 @@ if /I "%~1"=="-h" set "VISE_NONINTERACTIVE=1"
 if "%~1"=="/?" set "VISE_NONINTERACTIVE=1"
 set "PS_EXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PS_EXE%" set "PS_EXE=powershell.exe"
+rem Clear PSModulePath so Windows PowerShell 5.1 never loads incompatible PowerShell 7 modules when launched from pwsh.
+set "PSModulePath="
 "%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $p=$env:VISE_SCRIPT_PATH; $src=[System.IO.File]::ReadAllText($p); $m='#__VISE_'+'PS_START__'; $i=$src.IndexOf($m); if($i -lt 0){throw 'Installer payload marker not found.'}; $code=$src.Substring($i+$m.Length); & ([scriptblock]::Create($code))"
 set "VISE_EXIT=%ERRORLEVEL%"
 if not "%VISE_EXIT%"=="0" (
@@ -328,7 +330,18 @@ function Test-HasViseInstalled {
 
 function Get-FileSha256Lower {
     param([Parameter(Mandatory = $true)][string]$LiteralPath)
-    return (Get-FileHash -LiteralPath $LiteralPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = [System.IO.File]::OpenRead($LiteralPath)
+        try {
+            $hashBytes = $sha.ComputeHash($fs)
+            return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $fs.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
 }
 
 function Get-RunningRunners {
