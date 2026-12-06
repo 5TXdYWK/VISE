@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <unordered_set>
 
 namespace vise_menu::scarlett {
 
@@ -38,6 +39,7 @@ constexpr uintptr_t kRvaWeaponTxSubmit       = 0x02EE4C60u;
 constexpr uintptr_t kRvaWeaponInvalidTx      = 0x0AB3CD80u;
 constexpr uintptr_t kRvaVehicleCreateSubmit  = 0x04ABE250u;
 constexpr uintptr_t kRvaVehiclePoolPtr       = 0x0ABBE8C8u;
+constexpr uintptr_t kRvaPedPoolPtr           = 0x0ABB6918u;
 constexpr uintptr_t kRvaVehicleLockRecord    = 0x000F7490u;
 constexpr uintptr_t kRvaVisibilityComp       = 0x04FF0CE0u;
 constexpr uintptr_t kRvaVehicleModComp       = 0x04E681D0u;
@@ -54,6 +56,17 @@ constexpr uintptr_t kRvaWeatherFrozen        = 0x0AB461D0u;
 constexpr uintptr_t kRvaPlayerSwitchInProg   = 0x0A9515A0u;
 constexpr uintptr_t kRvaItemDatabaseBase     = 0x0AB83EC0u;
 constexpr uintptr_t kRvaModItemCatalog       = 0x0AB83EB8u;
+constexpr uintptr_t kRvaModelSlotArray       = 0x076D5C98u;
+constexpr uintptr_t kRvaModelSlotStride      = 0x076D5CA0u;
+constexpr uintptr_t kRvaModelMaxSlots        = 0x076D5CA8u;
+constexpr uintptr_t kRvaModelOccupiedBitmap  = 0x076D5CC0u;
+constexpr uintptr_t kRvaOutfitItemCatCount   = 0x0AB566BCu;
+constexpr uintptr_t kRvaOutfitItemCatPtr     = 0x0AB566C0u;
+constexpr uintptr_t kRvaOutfitKitCatCount    = 0x0AB5672Cu;
+constexpr uintptr_t kRvaOutfitKitCatPtr      = 0x0AB56730u;
+constexpr uintptr_t kRvaPresetOutfitGrpCount = 0x0AB567B8u;
+constexpr uintptr_t kRvaPresetOutfitGrpPtr   = 0x0AB567C0u;
+constexpr uint32_t  kPedBodyType0Key         = 0xF6A70676u;
 
 constexpr int64_t kMaxCashBalance = 999999999LL;
 
@@ -529,6 +542,36 @@ bool read_raw_vehicle_pool(uintptr_t base, RawVehiclePool& out) noexcept {
     return out.storage != 0u && out.slots != 0u && out.stride == 0x100u &&
            out.capacity > 0u && out.capacity <= 16384u && out.mask == 0x1FFFFu;
 }
+
+bool read_raw_ped_pool(uintptr_t base, RawVehiclePool& out) noexcept {
+    uintptr_t pool_ptr = 0u;
+    if (!safe_read(base + kRvaPedPoolPtr, pool_ptr) || pool_ptr < 0x10000u) {
+        return false;
+    }
+    if (!safe_read(pool_ptr, out)) {
+        return false;
+    }
+    return out.storage >= 0x10000u && out.slots >= 0x10000u &&
+           out.stride >= 0x40u && out.stride <= 0x4000u &&
+           out.capacity > 0u && out.capacity <= 16384u && out.mask != 0u;
+}
+
+struct RawOutfitCatalog {
+    uintptr_t vtable;         // +0x00
+    uint32_t  capacity;       // +0x08
+    uint32_t  count;          // +0x0C
+    uintptr_t dense_array;    // +0x10
+    uint32_t  swiss_groups_n; // +0x18
+    uint32_t  pad1c;          // +0x1C
+    uintptr_t swiss_groups;   // +0x20
+    uint8_t   is_ready;       // +0x28
+    uint8_t   pad29[7];       // +0x29
+};
+static_assert(sizeof(RawOutfitCatalog) == 0x30u);
+static_assert(offsetof(RawOutfitCatalog, dense_array) == 0x10u);
+static_assert(offsetof(RawOutfitCatalog, swiss_groups_n) == 0x18u);
+static_assert(offsetof(RawOutfitCatalog, swiss_groups) == 0x20u);
+static_assert(offsetof(RawOutfitCatalog, is_ready) == 0x28u);
 
 bool finite_vec3(vise::Vec3 v) noexcept {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -1327,6 +1370,532 @@ uint64_t pick_loaded_ped_model_hash64(size_t pick_index) noexcept {
         }
     }
     return first;
+}
+
+std::vector<LiveModelEntry> enumerate_loaded_ped_models(size_t max_entries) noexcept {
+    std::vector<LiveModelEntry> out;
+    if (max_entries == 0u) {
+        return out;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return out;
+    }
+    uintptr_t slot_base = 0u;
+    uint32_t stride = 0u;
+    uint32_t max_slots = 0u;
+    uintptr_t bitmap = 0u;
+    if (!safe_read(base + kRvaModelSlotArray, slot_base) ||
+        !safe_read(base + kRvaModelSlotStride, stride) ||
+        !safe_read(base + kRvaModelMaxSlots, max_slots) ||
+        !safe_read(base + kRvaModelOccupiedBitmap, bitmap)) {
+        return out;
+    }
+    if (slot_base < 0x10000u || stride == 0u || stride > 0x1000u ||
+        bitmap < 0x10000u || max_slots == 0u || max_slots > 0x3FFFFFu) {
+        return out;
+    }
+
+    try {
+        std::unordered_set<uint64_t> seen;
+        seen.reserve(std::min<size_t>(max_entries, 1024u));
+        for (uint32_t s = 0u; s < max_slots && out.size() < max_entries; ++s) {
+            uint8_t byte_val = 0u;
+            if (!safe_read(bitmap + static_cast<uintptr_t>(s >> 3u), byte_val)) {
+                break;
+            }
+            if (((byte_val >> (s & 7u)) & 1u) == 0u) {
+                continue;
+            }
+            uintptr_t info = 0u;
+            if (!safe_read(slot_base + static_cast<uintptr_t>(s) * stride, info) || info < 0x10000u) {
+                continue;
+            }
+            uint8_t type_byte = 0u;
+            if (!safe_read(info + 0x99u, type_byte) || (type_byte & 0x07u) != 6u) {
+                continue;
+            }
+            uint64_t h = 0u;
+            if (!safe_read(info + 0x60u, h) || h == 0u) {
+                continue;
+            }
+            if (!seen.insert(h).second) {
+                continue;
+            }
+            const char* known = lookup_known_ped_name(h);
+            LiveModelEntry entry{};
+            entry.hash64 = h;
+            entry.is_known = (known[0] != '\0');
+            entry.label = entry.is_known ? std::string(known) : ("Ped " + format_hash64(h));
+            out.push_back(std::move(entry));
+        }
+        std::sort(out.begin(), out.end(), [](const LiveModelEntry& a, const LiveModelEntry& b) {
+            if (a.is_known != b.is_known) {
+                return a.is_known > b.is_known;
+            }
+            return a.label < b.label;
+        });
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+std::vector<LiveModelEntry> enumerate_loaded_object_models(size_t max_entries) noexcept {
+    std::vector<LiveModelEntry> out;
+    if (max_entries == 0u) {
+        return out;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return out;
+    }
+    uintptr_t slot_base = 0u;
+    uint32_t stride = 0u;
+    uint32_t max_slots = 0u;
+    uintptr_t bitmap = 0u;
+    if (!safe_read(base + kRvaModelSlotArray, slot_base) ||
+        !safe_read(base + kRvaModelSlotStride, stride) ||
+        !safe_read(base + kRvaModelMaxSlots, max_slots) ||
+        !safe_read(base + kRvaModelOccupiedBitmap, bitmap)) {
+        return out;
+    }
+    if (slot_base < 0x10000u || stride == 0u || stride > 0x1000u ||
+        bitmap < 0x10000u || max_slots == 0u || max_slots > 0x3FFFFFu) {
+        return out;
+    }
+
+    try {
+        std::unordered_set<uint64_t> seen;
+        seen.reserve(std::min<size_t>(max_entries, 1024u));
+        for (uint32_t s = 0u; s < max_slots && out.size() < max_entries; ++s) {
+            uint8_t byte_val = 0u;
+            if (!safe_read(bitmap + static_cast<uintptr_t>(s >> 3u), byte_val)) {
+                break;
+            }
+            if (((byte_val >> (s & 7u)) & 1u) == 0u) {
+                continue;
+            }
+            uintptr_t info = 0u;
+            if (!safe_read(slot_base + static_cast<uintptr_t>(s) * stride, info) || info < 0x10000u) {
+                continue;
+            }
+            // Binary-verified 1.0.2.1 _IS_THIS_MODEL_AN_OBJECT (0x04482590):
+            // checks (info+0x52 & 2) != 0, excluding vehicles (type==5) and peds (type==6).
+            uint8_t flags52 = 0u;
+            uint8_t type_byte = 0u;
+            if (!safe_read(info + 0x52u, flags52) || (flags52 & 0x02u) == 0u ||
+                !safe_read(info + 0x99u, type_byte)) {
+                continue;
+            }
+            const uint8_t mi_type = static_cast<uint8_t>(type_byte & 0x07u);
+            if (mi_type == 5u || mi_type == 6u) {
+                continue;
+            }
+            uint64_t h = 0u;
+            if (!safe_read(info + 0x60u, h) || h == 0u) {
+                continue;
+            }
+            if (!seen.insert(h).second) {
+                continue;
+            }
+            const char* known = lookup_known_prop_name(h);
+            LiveModelEntry entry{};
+            entry.hash64 = h;
+            entry.is_known = (known[0] != '\0');
+            entry.label = entry.is_known ? std::string(known) : ("Prop " + format_hash64(h));
+            out.push_back(std::move(entry));
+        }
+        std::sort(out.begin(), out.end(), [](const LiveModelEntry& a, const LiveModelEntry& b) {
+            if (a.is_known != b.is_known) {
+                return a.is_known > b.is_known;
+            }
+            return a.label < b.label;
+        });
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+bool snapshot_ped_pool(PedPoolSnapshot& out) noexcept {
+    out = {};
+    const uintptr_t base = game_image_base();
+    RawVehiclePool raw{};
+    if (base == 0u || !read_raw_ped_pool(base, raw)) {
+        return false;
+    }
+    try {
+        out.storage = raw.storage;
+        out.stride = raw.stride;
+        out.capacity = raw.capacity;
+        out.slots = raw.slots;
+        out.mask = raw.mask;
+        out.states.resize(raw.capacity);
+        return safe_read_bytes(raw.slots, out.states.data(),
+                               out.states.size() * sizeof(uint32_t));
+    } catch (...) {
+        out = {};
+        return false;
+    }
+}
+
+int find_spawned_ped(const natives::Invoker& inv,
+                     const PedPoolSnapshot& before,
+                     uint64_t model_hash,
+                     vise::Vec3 target_pos,
+                     vise::NativeHandle& out_ped) noexcept {
+    out_ped = {};
+    const uintptr_t base = game_image_base();
+    RawVehiclePool raw{};
+    if (base == 0u || !is_exec_rva(kRvaEntityToGuid) || !read_raw_ped_pool(base, raw)) {
+        return -1;
+    }
+    if (raw.storage != before.storage || raw.slots != before.slots ||
+        raw.capacity != before.capacity || before.states.size() != raw.capacity) {
+        return -1;
+    }
+
+    std::vector<uint32_t> after;
+    try {
+        after.resize(raw.capacity);
+    } catch (...) {
+        return -1;
+    }
+    if (!safe_read_bytes(raw.slots, after.data(), after.size() * sizeof(uint32_t))) {
+        return -1;
+    }
+
+    int matches = 0;
+    float best_dist = 30.0f;
+    for (size_t i = 0u; i < after.size(); ++i) {
+        if (after[i] == before.states[i]) {
+            continue;
+        }
+        if ((after[i] & raw.mask) != raw.mask) {
+            continue;
+        }
+        const uintptr_t ped_addr = raw.storage + i * raw.stride;
+        uintptr_t archetype = 0u;
+        uint64_t ent_model = 0u;
+        if (!safe_read(ped_addr + 0x20u, archetype) || archetype < 0x10000u ||
+            !safe_read(archetype + 0x60u, ent_model) || ent_model == 0u) {
+            continue;
+        }
+        if (model_hash != 0u && ent_model != model_hash) {
+            continue;
+        }
+        const auto guid = seh_entity_to_guid(base, ped_addr);
+        if (!guid.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
+            continue;
+        }
+        const auto pos = inv.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, guid, true);
+        if (!finite_vec3(pos)) {
+            continue;
+        }
+        const float dist = std::hypot(pos.x - target_pos.x,
+                                      pos.y - target_pos.y,
+                                      pos.z - target_pos.z);
+        if (dist > 30.0f) {
+            continue;
+        }
+        if (matches == 0 || dist < best_dist) {
+            best_dist = dist;
+            out_ped = guid;
+        }
+        ++matches;
+    }
+    return (matches > 0) ? 1 : 0;
+}
+
+std::vector<NearbyPedEntry> find_nearby_peds(const natives::Invoker& inv,
+                                             vise::NativeHandle player_ped,
+                                             vise::Vec3 player_pos,
+                                             float max_distance,
+                                             size_t max_results) noexcept {
+    std::vector<NearbyPedEntry> out;
+    if (!inv.ready() || max_results == 0u || !finite_vec3(player_pos)) {
+        return out;
+    }
+    const uintptr_t base = game_image_base();
+    RawVehiclePool raw{};
+    if (base == 0u || !is_exec_rva(kRvaEntityToGuid) || !read_raw_ped_pool(base, raw)) {
+        return out;
+    }
+
+    try {
+        std::vector<uint32_t> states(raw.capacity);
+        if (!safe_read_bytes(raw.slots, states.data(), states.size() * sizeof(uint32_t))) {
+            return out;
+        }
+        const float safe_max = (std::isfinite(max_distance) && max_distance > 1.0f) ? max_distance : 120.0f;
+
+        for (size_t i = 0u; i < states.size(); ++i) {
+            if ((states[i] & raw.mask) != raw.mask) {
+                continue;
+            }
+            const uintptr_t ped_addr = raw.storage + i * raw.stride;
+            const auto guid = seh_entity_to_guid(base, ped_addr);
+            if (!guid.valid()) {
+                continue;
+            }
+            if (guid.lo == player_ped.lo && guid.hi == player_ped.hi) {
+                continue;
+            }
+            if (!inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
+                continue;
+            }
+            const auto pos = inv.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, guid, true);
+            if (!finite_vec3(pos)) {
+                continue;
+            }
+            const float dist = std::hypot(pos.x - player_pos.x,
+                                          pos.y - player_pos.y,
+                                          pos.z - player_pos.z);
+            if (!std::isfinite(dist) || dist > safe_max) {
+                continue;
+            }
+
+            uint64_t model64 = 0u;
+            uintptr_t archetype = 0u;
+            if (safe_read(ped_addr + 0x20u, archetype) && archetype >= 0x10000u) {
+                (void)safe_read(archetype + 0x60u, model64);
+            }
+            if (model64 == 0u) {
+                model64 = inv.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, guid);
+            }
+            if (model64 == 0u) {
+                continue;
+            }
+
+            const char* known = lookup_known_ped_name(model64);
+            NearbyPedEntry entry{};
+            entry.handle = guid;
+            entry.model_hash64 = model64;
+            entry.distance_m = dist;
+            entry.label = (known[0] != '\0') ? std::string(known) : ("NPC " + format_hash64(model64));
+            out.push_back(std::move(entry));
+        }
+
+        std::sort(out.begin(), out.end(), [](const NearbyPedEntry& a, const NearbyPedEntry& b) {
+            return a.distance_m < b.distance_m;
+        });
+        if (out.size() > max_results) {
+            out.resize(max_results);
+        }
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+bool read_ped_body_type(vise::NativeHandle ped, uint32_t& out_body_type) noexcept {
+    out_body_type = 0u;
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !ped.valid() || !is_exec_rva(kRvaPedResolve)) {
+        return false;
+    }
+    const uintptr_t cped = seh_resolve_entity(base, kRvaPedResolve, ped);
+    uintptr_t mi = 0u;
+    uint32_t body_key = 0u;
+    if (cped < 0x10000u ||
+        !safe_read(cped + 0x20u, mi) || mi < 0x10000u ||
+        !safe_read(mi + 0x264u, body_key)) {
+        return false;
+    }
+    out_body_type = (body_key == kPedBodyType0Key) ? 0u : 1u;
+    return true;
+}
+
+std::vector<LiveOutfitPresetEntry> enumerate_loaded_outfit_presets(size_t max_entries) noexcept {
+    std::vector<LiveOutfitPresetEntry> out;
+    if (max_entries == 0u) {
+        return out;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return out;
+    }
+    uint32_t group_count = 0u;
+    uintptr_t groups_ptr = 0u;
+    if (!safe_read(base + kRvaPresetOutfitGrpCount, group_count) ||
+        group_count == 0u || group_count > 65536u ||
+        !safe_read(base + kRvaPresetOutfitGrpPtr, groups_ptr) ||
+        groups_ptr < 0x10000u) {
+        return out;
+    }
+
+    try {
+        std::unordered_set<uint32_t> seen;
+        seen.reserve(std::min<size_t>(max_entries, 512u));
+        for (uint32_t g = 0u; g < group_count && out.size() < max_entries; ++g) {
+            const uintptr_t grp = groups_ptr + static_cast<uintptr_t>(g) * 0x210u;
+            uint8_t ctrl[16]{};
+            if (!safe_read_bytes(grp, ctrl, sizeof(ctrl))) {
+                break;
+            }
+            for (size_t s = 0u; s < 16u && out.size() < max_entries; ++s) {
+                if (ctrl[s] >= 0x80u) {
+                    continue;
+                }
+                uint32_t preset_hash = 0u;
+                if (!safe_read(grp + 0x10u + s * 0x20u, preset_hash) || preset_hash == 0u) {
+                    continue;
+                }
+                if (!seen.insert(preset_hash).second) {
+                    continue;
+                }
+                LiveOutfitPresetEntry entry{};
+                entry.preset_hash = preset_hash;
+                entry.label = "Preset " + format_hash32(preset_hash);
+                out.push_back(std::move(entry));
+            }
+        }
+        std::sort(out.begin(), out.end(), [](const LiveOutfitPresetEntry& a, const LiveOutfitPresetEntry& b) {
+            return a.preset_hash < b.preset_hash;
+        });
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+std::vector<LiveWardrobeItemEntry> enumerate_loaded_outfit_items(uint32_t body_type,
+                                                                 bool include_kits,
+                                                                 size_t max_entries) noexcept {
+    std::vector<LiveWardrobeItemEntry> out;
+    if (max_entries == 0u || body_type > 1u) {
+        return out;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        return out;
+    }
+
+    try {
+        std::unordered_set<uint32_t> seen;
+        seen.reserve(std::min<size_t>(max_entries, 1024u));
+
+        // 1. Outfit Kits first (each kit recursively expands into a full multi-piece outfit!)
+        if (include_kits) {
+            uint32_t kit_cat_count = 0u;
+            uintptr_t kit_cats_ptr = 0u;
+            if (safe_read(base + kRvaOutfitKitCatCount, kit_cat_count) &&
+                body_type < kit_cat_count && kit_cat_count <= 4u &&
+                safe_read(base + kRvaOutfitKitCatPtr, kit_cats_ptr) &&
+                kit_cats_ptr >= 0x10000u) {
+                RawOutfitCatalog kcat{};
+                if (safe_read(kit_cats_ptr + static_cast<uintptr_t>(body_type) * sizeof(RawOutfitCatalog), kcat) &&
+                    kcat.is_ready == 1u &&
+                    kcat.swiss_groups >= 0x10000u &&
+                    kcat.swiss_groups_n > 0u && kcat.swiss_groups_n <= 65536u &&
+                    kcat.dense_array >= 0x10000u && kcat.count > 0u) {
+                    const size_t kit_cap = std::min<size_t>(max_entries / 2u + 32u, max_entries);
+                    for (uint32_t g = 0u; g < kcat.swiss_groups_n && out.size() < kit_cap; ++g) {
+                        const uintptr_t grp = kcat.swiss_groups + static_cast<uintptr_t>(g) * 0xD0u;
+                        uint8_t ctrl[16]{};
+                        if (!safe_read_bytes(grp, ctrl, sizeof(ctrl))) {
+                            break;
+                        }
+                        for (size_t s = 0u; s < 16u && out.size() < kit_cap; ++s) {
+                            if (ctrl[s] >= 0x80u) {
+                                continue;
+                            }
+                            uint32_t slot_pair[2]{};
+                            if (!safe_read_bytes(grp + 0x10u + s * 12u, slot_pair, sizeof(slot_pair))) {
+                                continue;
+                            }
+                            const uint32_t kit_hash = slot_pair[0];
+                            const uint32_t dense_idx = slot_pair[1];
+                            if (kit_hash == 0u || dense_idx >= kcat.count) {
+                                continue;
+                            }
+                            if (!seen.insert(kit_hash).second) {
+                                continue;
+                            }
+                            uint32_t piece_count = 0u;
+                            const uintptr_t kit_ptr = kcat.dense_array + static_cast<uintptr_t>(dense_idx) * 0x50u;
+                            (void)safe_read(kit_ptr + 0x3Cu, piece_count);
+
+                            LiveWardrobeItemEntry entry{};
+                            entry.item_hash = kit_hash;
+                            entry.default_variant_hash = 0u;
+                            entry.slot_or_tag_hash = 0u;
+                            entry.variant_count = static_cast<int32_t>(std::min<uint32_t>(piece_count, 256u));
+                            entry.is_kit = true;
+                            entry.label = "Kit " + format_hash32(kit_hash) +
+                                          (piece_count > 0u ? (" (" + std::to_string(piece_count) + " pcs)") : "");
+                            out.push_back(std::move(entry));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Individual Clothing Items + default variants
+        uint32_t item_cat_count = 0u;
+        uintptr_t item_cats_ptr = 0u;
+        if (safe_read(base + kRvaOutfitItemCatCount, item_cat_count) &&
+            body_type < item_cat_count && item_cat_count <= 4u &&
+            safe_read(base + kRvaOutfitItemCatPtr, item_cats_ptr) &&
+            item_cats_ptr >= 0x10000u) {
+            RawOutfitCatalog icat{};
+            if (safe_read(item_cats_ptr + static_cast<uintptr_t>(body_type) * sizeof(RawOutfitCatalog), icat) &&
+                icat.is_ready == 1u &&
+                icat.swiss_groups >= 0x10000u &&
+                icat.swiss_groups_n > 0u && icat.swiss_groups_n <= 65536u &&
+                icat.dense_array >= 0x10000u && icat.count > 0u) {
+                for (uint32_t g = 0u; g < icat.swiss_groups_n && out.size() < max_entries; ++g) {
+                    const uintptr_t grp = icat.swiss_groups + static_cast<uintptr_t>(g) * 0xD0u;
+                    uint8_t ctrl[16]{};
+                    if (!safe_read_bytes(grp, ctrl, sizeof(ctrl))) {
+                        break;
+                    }
+                    for (size_t s = 0u; s < 16u && out.size() < max_entries; ++s) {
+                        if (ctrl[s] >= 0x80u) {
+                            continue;
+                        }
+                        uint32_t slot_pair[2]{};
+                        if (!safe_read_bytes(grp + 0x10u + s * 12u, slot_pair, sizeof(slot_pair))) {
+                            continue;
+                        }
+                        const uint32_t item_hash = slot_pair[0];
+                        const uint32_t dense_idx = slot_pair[1];
+                        if (item_hash == 0u || dense_idx >= icat.count) {
+                            continue;
+                        }
+                        if (!seen.insert(item_hash).second) {
+                            continue;
+                        }
+                        const uintptr_t item_ptr = icat.dense_array + static_cast<uintptr_t>(dense_idx) * 0x58u;
+                        int32_t var_count = 0;
+                        uintptr_t vars_ptr = 0u;
+                        uint32_t slot_tag = 0u;
+                        (void)safe_read(item_ptr + 0x0Cu, var_count);
+                        (void)safe_read(item_ptr + 0x10u, vars_ptr);
+                        (void)safe_read(item_ptr + 0x18u, slot_tag);
+
+                        uint32_t default_var = 0u;
+                        if (var_count > 0 && var_count <= 256 && vars_ptr >= 0x10000u) {
+                            (void)safe_read(vars_ptr, default_var);
+                        }
+
+                        LiveWardrobeItemEntry entry{};
+                        entry.item_hash = item_hash;
+                        entry.default_variant_hash = default_var;
+                        entry.slot_or_tag_hash = slot_tag;
+                        entry.variant_count = std::max<int32_t>(0, var_count);
+                        entry.is_kit = false;
+                        entry.label = "Item " + format_hash32(item_hash);
+                        out.push_back(std::move(entry));
+                    }
+                }
+            }
+        }
+    } catch (...) {
+        out.clear();
+    }
+    return out;
 }
 
 } // namespace vise_menu::scarlett

@@ -4,9 +4,10 @@ Packages a self-contained Windows x64 VISE drop-in runner bundle ZIP.
 
 .DESCRIPTION
 Builds <OutDir>\VISE-Runner-Bundle-0.1.0-windows-x64.zip containing the
-xinput1_4.dll proxy adapter, vise_core.dll, build profile and example native
-map catalog, sample plugins (and optional Luau runtime and starter script),
-default vise.ini, runner integration README, licenses, and SHA256SUMS.txt.
+1-click Windows installer (Install-VISE.cmd), xinput1_4.dll proxy adapter,
+vise_core.dll, build profile and example native map catalog, sample plugins
+(and optional Luau runtime and starter script), default vise.ini, runner
+integration README, licenses, and SHA256SUMS.txt.
 Verifies PE32+ x64 headers on all packaged binaries and validates the archive
 inventory and SHA-256 digests before finishing.
 #>
@@ -320,6 +321,12 @@ $items.Add([PSCustomObject]@{
 $items.Add([PSCustomObject]@{
     RelPath    = 'tools/vise-manage.sh'
     SourcePath = Join-Path $RepoRoot 'scripts/vise-manage.sh'
+    Bytes      = $null
+    IsPeX64    = $false
+})
+$items.Add([PSCustomObject]@{
+    RelPath    = 'Install-VISE.cmd'
+    SourcePath = Join-Path $RepoRoot 'scripts/Install-VISE.cmd'
     Bytes      = $null
     IsPeX64    = $false
 })

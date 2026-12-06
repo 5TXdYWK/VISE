@@ -131,6 +131,7 @@ enum class RowKind {
     Choice,
     SectionHeader,
     SearchTrigger,
+    TextInput,
 };
 
 struct MenuRow {
@@ -156,12 +157,16 @@ struct MenuRow {
     std::vector<std::string> choices;
     int choice_index = 0;
 
+    std::string input_prompt;
+    std::string input_initial;
+
     std::function<void()> on_activate;
     std::function<void()> on_secondary;
     std::function<void(bool)> on_toggle;
     std::function<void(int)> on_int;
     std::function<void(float)> on_float;
     std::function<void(int)> on_choice;
+    std::function<void(const std::string&)> on_text_submit;
 };
 
 struct MenuPage {
@@ -249,11 +254,24 @@ public:
     void filter_push_char(char ch);
     void filter_backspace();
     void clear_filter();
-    [[nodiscard]] bool is_filter_active() const noexcept { return filter_active_; }
+    [[nodiscard]] bool is_filter_active() const noexcept { return filter_active_ || text_input_active_; }
     [[nodiscard]] bool is_page_searchable() const noexcept;
     [[nodiscard]] const std::string& filter_text() const noexcept { return filter_text_; }
     [[nodiscard]] int filtered_row_count() const noexcept { return static_cast<int>(filtered_indices_.size()); }
     [[nodiscard]] const MenuRow* selected_row() const noexcept;
+
+    // Interactive text-entry prompt (activated via RowKind::TextInput; shares keyboard capture
+    // & game input suppression with filter mode via is_filter_active()/filter_push_char()).
+    void begin_text_input(std::string prompt,
+                          std::string initial_text,
+                          std::function<void(const std::string&)> on_submit);
+    void submit_text_input();
+    void cancel_text_input();
+    void text_input_push_char(char ch);
+    void text_input_backspace();
+    [[nodiscard]] bool is_text_input_active() const noexcept { return text_input_active_; }
+    [[nodiscard]] const std::string& text_input_text() const noexcept { return text_input_text_; }
+    [[nodiscard]] const std::string& text_input_prompt() const noexcept { return text_input_prompt_; }
 
     // Rebuilds the current page rows from the trainer builder before drawing.
     void set_page_builder(std::function<MenuPage(const std::string& menu_id)> builder);
@@ -294,6 +312,11 @@ private:
     std::string filter_text_;
     std::vector<int> filtered_indices_;
     float filter_blink_sec_ = 0.0f;
+
+    bool text_input_active_ = false;
+    std::string text_input_prompt_;
+    std::string text_input_text_;
+    std::function<void(const std::string&)> text_input_submit_;
 
     std::function<MenuPage(const std::string&)> page_builder_;
     std::function<void(MenuSoundEvent)> feedback_cb_;

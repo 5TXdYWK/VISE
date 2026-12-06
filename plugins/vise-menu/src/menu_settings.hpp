@@ -62,6 +62,12 @@ struct TrainerPreferences {
     int longarm_carry_limit = 2;
     float noclip_speed = 35.0f;
     float freecam_speed = 30.0f;
+    bool save_toggles = true;
+    bool godmode = false;
+    bool never_wanted = false;
+    bool infinite_ammo = false;
+    bool vehicle_godmode = false;
+    bool seatbelt = false;
 
     [[nodiscard]] int speedometer_mode() const noexcept {
         if (!speedometer_enabled) {
@@ -706,7 +712,7 @@ public:
                       ui.gamepad_combo,
                       ui.sound_haptics ? "true" : "false");
 
-        char tuning_buf[512]{};
+        char tuning_buf[768]{};
         std::snprintf(tuning_buf, sizeof(tuning_buf),
                       "  \"tuning\": {\n"
                       "    \"speedometer_enabled\": %s,\n"
@@ -716,7 +722,13 @@ public:
                       "    \"boost_speed\": %.1f,\n"
                       "    \"longarm_carry_limit\": %d,\n"
                       "    \"noclip_speed\": %.1f,\n"
-                      "    \"freecam_speed\": %.1f\n"
+                      "    \"freecam_speed\": %.1f,\n"
+                      "    \"save_toggles\": %s,\n"
+                      "    \"godmode\": %s,\n"
+                      "    \"never_wanted\": %s,\n"
+                      "    \"infinite_ammo\": %s,\n"
+                      "    \"vehicle_godmode\": %s,\n"
+                      "    \"seatbelt\": %s\n"
                       "  },\n",
                       pr.speedometer_enabled ? "true" : "false",
                       pr.speed_use_mph ? "true" : "false",
@@ -725,7 +737,13 @@ public:
                       static_cast<double>(pr.boost_speed),
                       pr.longarm_carry_limit,
                       static_cast<double>(pr.noclip_speed),
-                      static_cast<double>(pr.freecam_speed));
+                      static_cast<double>(pr.freecam_speed),
+                      pr.save_toggles ? "true" : "false",
+                      pr.godmode ? "true" : "false",
+                      pr.never_wanted ? "true" : "false",
+                      pr.infinite_ammo ? "true" : "false",
+                      pr.vehicle_godmode ? "true" : "false",
+                      pr.seatbelt ? "true" : "false");
 
         std::ostringstream os;
         os << "{\n"
@@ -864,6 +882,24 @@ public:
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "freecam_speed", num)) {
                 parsed.prefs.freecam_speed = static_cast<float>(num);
+            }
+            if (menu_settings_detail::find_json_bool(tuning_obj, "save_toggles", bval)) {
+                parsed.prefs.save_toggles = bval;
+            }
+            if (menu_settings_detail::find_json_bool(tuning_obj, "godmode", bval)) {
+                parsed.prefs.godmode = bval;
+            }
+            if (menu_settings_detail::find_json_bool(tuning_obj, "never_wanted", bval)) {
+                parsed.prefs.never_wanted = bval;
+            }
+            if (menu_settings_detail::find_json_bool(tuning_obj, "infinite_ammo", bval)) {
+                parsed.prefs.infinite_ammo = bval;
+            }
+            if (menu_settings_detail::find_json_bool(tuning_obj, "vehicle_godmode", bval)) {
+                parsed.prefs.vehicle_godmode = bval;
+            }
+            if (menu_settings_detail::find_json_bool(tuning_obj, "seatbelt", bval)) {
+                parsed.prefs.seatbelt = bval;
             }
         }
 

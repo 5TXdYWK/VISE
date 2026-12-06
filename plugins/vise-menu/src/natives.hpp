@@ -71,6 +71,8 @@ inline constexpr uint64_t GET_ENTITY_FORWARD_VECTOR          = 0xA44F6468DBED263
 inline constexpr uint64_t SET_ENTITY_VELOCITY                = 0x91692E90E3664484ULL; // (Entity, Vec3) -> void (4 -> 0)
 inline constexpr uint64_t GET_ENTITY_VELOCITY                = 0x27306B56B7FA2D4EULL; // (Entity, i32) -> Vec3 (3 -> 2)
 inline constexpr uint64_t GET_ENTITY_MODEL                   = 0x6DEF2C9A2589560CULL; // (Entity) -> u64 (2 -> 1)
+inline constexpr uint64_t ATTACH_ENTITY_TO_ENTITY            = 0x54F86920946442C7ULL; // (Entity, Entity, i32 bone, Vec3 pos, Vec3 rotRad, b, b, b, b, i32 rotOrder) -> void (14 -> 0, RADIANS!)
+inline constexpr uint64_t DETACH_ENTITY                      = 0x4071352C9B321629ULL; // (Entity, b dynamic, b collision) -> void (4 -> 0)
 inline constexpr uint64_t SET_PLAYER_CONTROL                 = 0xD9EE36D7A7D55161ULL; // (i32 playerIndex, b bHasControl, i32 flags) -> void (3 -> 0)
 
 // Ped & Tasks
@@ -132,6 +134,50 @@ inline constexpr uint64_t SET_PED_COMBAT_ABILITY             = 0xC94D0257389DD3F
 inline constexpr uint64_t SET_PED_ACCURACY                   = 0xE2B62149851047A3ULL; // (Ped, i32 0..100) -> void (3 -> 0)
 inline constexpr uint64_t BUDDY_ADD_PED                      = 0xCB3636BCC4F7AAC1ULL; // (Ped owner, Ped buddy) -> void (4 -> 0)
 inline constexpr uint64_t SET_ENABLE_BUDDY_MODE              = 0xBF113FA5B6CEF325ULL; // (Ped, b) -> void (3 -> 0)
+inline constexpr uint64_t GET_CLOSEST_PED                    = 0x58807E9B3CC54789ULL; // (Vec3, f32 rad, b, b, AlignedHandle* outPed, b, b, b, b) -> b (10 -> 1)
+
+// Binary-verified 1.0.2.1 Wardrobe, Outfit Collections, Grooming, Facial Mood & Ped Props
+// NOTE: PLAYER::SET_PLAYER_MODEL (0x895CEAF912BFC7FF) is a DEAD write-only ring buffer in 1.0.2.1 — NEVER call it.
+// NOTE: PED::KNOCK_OFF_PED_PROP has MANDATORY UNREAD padding at +0x10 (cell 2) — always pass 0!
+// NOTE: MISC::_GET_DEFAULT_OUTFIT_COLLECTION_FOR_PERSCHAR MUST receive a non-null u32* outCtx!
+inline constexpr uint64_t SET_PRESET_OUTFIT_FOR_PED          = 0x047A20AA90AD25A6ULL; // (Ped, u32 presetHash) -> b (3 -> 1)
+inline constexpr uint64_t GET_EQUIPPED_OUTFIT_FOR_PED        = 0xC876053467457493ULL; // (Ped) -> u32 (2 -> 1)
+inline constexpr uint64_t REMOVE_OUTFIT_KIT_FROM_PED         = 0xD91AA37E72B91618ULL; // (Ped, u32 itemOrKitHash) -> void (3 -> 0)
+inline constexpr uint64_t REQUEST_OUTFIT_COLLECTION          = 0xF3C87E2F9F2FF6B1ULL; // () -> u32 coll (0 -> 1; invalid if (coll & 0xFFFF) == 0xFFFF)
+inline constexpr uint64_t COPY_PED_OUTFIT_TO_COLLECTION      = 0xB50C7619AE6B8700ULL; // (Ped, u32 coll) -> b (3 -> 1)
+inline constexpr uint64_t COPY_APPEARANCE_OF_PED_TO_COLL     = 0xC4A66B60B1AB2291ULL; // (Ped, u32 coll) -> b (3 -> 1)
+inline constexpr uint64_t FORCE_APPLY_OUTFIT_FROM_COLL       = 0x445E49C55E96BD9EULL; // (u32 coll, u64 pairOr0, Ped, u32 flags0) -> b (5 -> 1)
+inline constexpr uint64_t FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL= 0xE8D8030504D180D3ULL; // (u32 coll, u64 pair0, Ped, u64 ov1, u64 ov2, u32 flags0) -> b (7 -> 1)
+inline constexpr uint64_t GET_DEFAULT_OUTFIT_COLL_PERSCHAR   = 0x9FB536C1F4096ED3ULL; // (u32 persChar, u32 subKey, u32* outCtxNonNull) -> u32 coll (3 -> 1)
+inline constexpr uint64_t RELEASE_OUTFIT_COLLECTION          = 0x8D7FC24751107432ULL; // (u32 coll) -> void (1 -> 0)
+inline constexpr uint64_t INSERT_OUTFIT_COLLECTION_ITEM      = 0x702229C7017811F7ULL; // (u32 coll, u64 packedPair[lo32=itemOrKit!=0, hi32=var]) -> b (2 -> 1)
+inline constexpr uint64_t REMOVE_OUTFIT_COLLECTION_ITEM      = 0x015459341C6A1F83ULL; // (u32 coll, u32 itemHash) -> b (2 -> 1)
+inline constexpr uint64_t REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG  = 0xE046A2B252AF148FULL; // (u32 coll, u32 tagHash) -> b (2 -> 1)
+inline constexpr uint64_t SET_OUTFIT_DIRT_LEVEL              = 0x93CA7214A2F6FBF2ULL; // (Ped, f32 [0..1]) -> void (3 -> 0)
+inline constexpr uint64_t CLEAR_PED_ENV_DIRT                 = 0x597BAD5A9A7A26AAULL; // (Ped) -> void (2 -> 0)
+inline constexpr uint64_t GET_PED_DIRT_LEVEL                 = 0xE9FD50E9639E69CCULL; // (Ped) -> f32 (2 -> 1)
+inline constexpr uint64_t SET_OUTFIT_WETNESS_LEVEL           = 0xF035151831499B64ULL; // (Ped, f32 [0..1]) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_WETNESS_AMOUNT             = 0x8F175D3406300A44ULL; // (Ped, f32 [0..1]) -> void (3 -> 0)
+inline constexpr uint64_t GET_PED_WETNESS_AMOUNT             = 0x4C68AA237855126AULL; // (Ped) -> f32 (2 -> 1)
+inline constexpr uint64_t SET_PED_HAIR_WETNESS               = 0x10128FD6A87EE4A5ULL; // (Ped, f32 [0..1]) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_SWEAT                      = 0xA69C82E0D84FBFA0ULL; // (Ped, f32) -> void (3 -> 0)
+inline constexpr uint64_t CLEAR_PED_SWEAT                    = 0xEBD9415696ACCF5CULL; // (Ped) -> void (2 -> 0)
+inline constexpr uint64_t GET_PED_SWEAT                      = 0x3EBFABE9D5A7677EULL; // (Ped) -> f32 (2 -> 1)
+inline constexpr uint64_t SET_PLAYER_FACIAL_MOOD             = 0x59791CA11BEAE9E6ULL; // (Ped, u32 moodHash, u32 prio 0..6) -> void (4 -> 0, scrThread TLS!)
+inline constexpr uint64_t CLEAR_PLAYER_FACIAL_MOOD           = 0xCFD4D778F92C407CULL; // (Ped) -> void (2 -> 0, scrThread TLS!)
+inline constexpr uint64_t KNOCK_OFF_PED_PROP                 = 0xC99EA0B790287E95ULL; // (Ped, u64 pad0, b hat, b glasses, b helmet) -> void (6 -> 0, +0x10 UNREAD!)
+inline constexpr uint64_t RESET_ALL_PED_PROPS_VISIBILITY     = 0xCAFC7CEBDD4BECF4ULL; // (Ped) -> void (2 -> 0)
+
+// Binary-verified 1.0.2.1 Object Spawner (OBJECT::)
+// NOTE: CREATE_OBJECT (10 cells) & CREATE_OBJECT_NO_OFFSET (11 cells) have MANDATORY UNREAD padding at +0x28 (cell 5),
+//       require active scrThread TLS, require scriptResourceId = 0 (NEVER -1!), and return u64 async task handle!
+// NOTE: GET_CLOSEST_OBJECT_OF_TYPE (6 cells) has MANDATORY UNREAD padding at +0x20 (cell 4)!
+// NOTE: DELETE_OBJECT zeroes 16 bytes via vmovups — always pass alignas(16) AlignedHandle*!
+inline constexpr uint64_t CREATE_OBJECT                      = 0x62D7F2A8EC299D67ULL; // (u64 model64, Vec3, b net, b host, u64 pad0, b forceObj, u32 flags, u64 cb0, i32 resId0) -> u64 (10 -> 1)
+inline constexpr uint64_t CREATE_OBJECT_NO_OFFSET            = 0xB5D931480F975EE7ULL; // (u64 model64, Vec3, b net, b host, u64 pad0, b dyn, b forceObj, u32 flags, u64 cb0, i32 resId0) -> u64 (11 -> 1)
+inline constexpr uint64_t DELETE_OBJECT                      = 0x78DD3D9C6CE6EBD9ULL; // (AlignedHandle*) -> void (1 -> 0, zeroes 16B!)
+inline constexpr uint64_t PLACE_OBJECT_ON_GROUND_PROPERLY    = 0x11DF055CA757AF15ULL; // (Object, b p1, b p2) -> b (4 -> 1)
+inline constexpr uint64_t GET_CLOSEST_OBJECT_OF_TYPE         = 0xB6C9BC961EBC05DDULL; // (Vec3, f32 rad, u64 model64, u64 pad0, b mission) -> Object (6 -> 2)
 
 // Vehicle (binary-verified GTA VI Xbox Series 1.0.2.1 VEHICLE:: ABI)
 inline constexpr uint64_t SET_VEHICLE_FIXED                  = 0x562E51A9867EED7DULL; // (Vehicle) -> void (2 -> 0)
@@ -249,7 +295,10 @@ inline constexpr uint64_t REQUEST_MODEL                      = 0x9DB903CF05D701C
 inline constexpr uint64_t HAS_MODEL_LOADED                   = 0x622A2E49ED7C4747ULL; // (u64) -> b (1 -> 1)
 inline constexpr uint64_t SET_MODEL_AS_NO_LONGER_NEEDED      = 0xD742B065B5269106ULL; // (u64) -> void (1 -> 0)
 inline constexpr uint64_t IS_MODEL_VALID                     = 0xF848F103C6D37271ULL; // (u64) -> b (1 -> 1)
+inline constexpr uint64_t IS_MODEL_A_PED                     = 0x292E82253C0F6216ULL; // (u64) -> b (1 -> 1)
 inline constexpr uint64_t IS_MODEL_A_VEHICLE                 = 0xD21824F5CAB09D98ULL; // (u64) -> b (1 -> 1)
+inline constexpr uint64_t IS_THIS_MODEL_AN_OBJECT            = 0xF3059961D8B11E46ULL; // (u64) -> b (1 -> 1)
+inline constexpr uint64_t REQUEST_MODEL_ASYNC                = 0x8D3BF9249A7145EEULL; // (u64, u64 cb0, i32 resId0) -> u64 (3 -> 1)
 inline constexpr uint64_t REQUEST_COLLISION_AT_COORD         = 0x9D5FCC36F5C8DF0EULL; // (Vec3) -> void (2 -> 0)
 inline constexpr uint64_t REQUEST_ADDITIONAL_COLLISION       = 0xAF2E76B07C5728E9ULL; // (Vec3) -> void (2 -> 0, live alias)
 inline constexpr uint64_t HAS_COLLISION_LOADED_AT_POS        = 0xEC63BA54940423B9ULL; // (Vec3) -> b (2 -> 1)
@@ -397,8 +446,8 @@ inline constexpr int32_t NEVER_LEAVES_GROUP                    = 222; // PCF_Nev
 inline constexpr int32_t INFINITE_STAMINA                      = 540; // PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina)
 } // namespace ped_config_flag
 
-// Case-insensitive 32-bit Jenkins One-At-A-Time hash (weather & weaponspec_* keys).
-[[nodiscard]] inline uint32_t joaat32(std::string_view text) noexcept {
+// Case-insensitive 32-bit Jenkins One-At-A-Time hash (weather, outfit & weaponspec_* keys).
+[[nodiscard]] constexpr uint32_t joaat32(std::string_view text) noexcept {
     uint32_t h = 0u;
     for (unsigned char ch : text) {
         if (ch >= 'A' && ch <= 'Z') {
@@ -603,5 +652,134 @@ public:
 private:
     const vise_host_api_v1* host_ = nullptr;
 };
+
+// ---------------------------------------------------------------------------
+// Binary-verified 1.0.2.1 cell-aligned wrapper helpers
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] constexpr bool is_valid_outfit_collection(uint32_t coll) noexcept {
+    return (coll & 0xFFFFu) != 0xFFFFu;
+}
+
+[[nodiscard]] constexpr uint64_t pack_outfit_item_pair(uint32_t item_or_kit_hash,
+                                                       uint32_t variant_hash = 0u) noexcept {
+    return (static_cast<uint64_t>(variant_hash) << 32u) | static_cast<uint64_t>(item_or_kit_hash);
+}
+
+// OBJECT::CREATE_OBJECT (10 cells, mandatory UNREAD padding at +0x28, scriptResId = 0).
+[[nodiscard]] inline uint64_t create_object_async(const Invoker& inv,
+                                                  uint64_t model_hash64,
+                                                  vise::Vec3 pos,
+                                                  bool force_object = false,
+                                                  uint32_t flags = 0u) noexcept {
+    return inv.call<uint64_t>(
+        hash::CREATE_OBJECT,
+        model_hash64,
+        pos,
+        false,                  // +0x18 bNet
+        false,                  // +0x20 bHost
+        uint64_t{0},            // +0x28 MANDATORY UNREAD padding cell 5
+        force_object,           // +0x30 bForceObj
+        flags,                  // +0x38 u32 flags
+        uint64_t{0},            // +0x40 cbHandle
+        static_cast<int32_t>(0) // +0x48 scriptResourceId = 0 (NEVER -1!)
+    );
+}
+
+// OBJECT::CREATE_OBJECT_NO_OFFSET (11 cells, mandatory UNREAD padding at +0x28, scriptResId = 0).
+[[nodiscard]] inline uint64_t create_object_no_offset_async(const Invoker& inv,
+                                                            uint64_t model_hash64,
+                                                            vise::Vec3 pos,
+                                                            bool dynamic = false,
+                                                            bool force_object = false,
+                                                            uint32_t flags = 0u) noexcept {
+    return inv.call<uint64_t>(
+        hash::CREATE_OBJECT_NO_OFFSET,
+        model_hash64,
+        pos,
+        false,                  // +0x18 bNet
+        false,                  // +0x20 bHost
+        uint64_t{0},            // +0x28 MANDATORY UNREAD padding cell 5
+        dynamic,                // +0x30 bDynamic
+        force_object,           // +0x38 bForceObj
+        flags,                  // +0x40 u32 flags
+        uint64_t{0},            // +0x48 cbHandle
+        static_cast<int32_t>(0) // +0x50 scriptResourceId = 0 (NEVER -1!)
+    );
+}
+
+// OBJECT::GET_CLOSEST_OBJECT_OF_TYPE (6 cells, mandatory UNREAD padding at +0x20).
+[[nodiscard]] inline vise::NativeHandle get_closest_object_of_type(const Invoker& inv,
+                                                                   vise::Vec3 pos,
+                                                                   float radius,
+                                                                   uint64_t model_hash64,
+                                                                   bool is_mission = false) noexcept {
+    return inv.call<vise::NativeHandle>(
+        hash::GET_CLOSEST_OBJECT_OF_TYPE,
+        pos,
+        radius,
+        model_hash64,
+        uint64_t{0}, // +0x20 MANDATORY UNREAD padding cell 4
+        is_mission);
+}
+
+// OBJECT::DELETE_OBJECT (1 cell, zeroes 16 bytes via vmovups — always pass alignas(16) AlignedHandle*).
+inline void delete_object_safe(const Invoker& inv, vise::NativeHandle object_handle) noexcept {
+    if (!object_handle.valid()) {
+        return;
+    }
+    AlignedHandle aligned(object_handle);
+    inv.call<void>(hash::DELETE_OBJECT, &aligned);
+}
+
+// ENTITY::ATTACH_ENTITY_TO_ENTITY (14 cells, 0 padding, rot_offset_rad in RADIANS!).
+inline void attach_entity_to_entity_rad(const Invoker& inv,
+                                        vise::NativeHandle entity1,
+                                        vise::NativeHandle entity2,
+                                        int32_t bone_index,
+                                        vise::Vec3 pos_offset,
+                                        vise::Vec3 rot_offset_rad,
+                                        bool soft_pinning = false,
+                                        bool collision = false,
+                                        bool is_ped = false,
+                                        int32_t rot_order = 2) noexcept {
+    inv.call<void>(
+        hash::ATTACH_ENTITY_TO_ENTITY,
+        entity1,
+        entity2,
+        bone_index,
+        pos_offset,
+        rot_offset_rad,
+        false,        // +0x48 bP5
+        soft_pinning, // +0x50 bSoftPin
+        collision,    // +0x58 bCollision
+        is_ped,       // +0x60 bIsPed
+        rot_order);   // +0x68 rotOrder
+}
+
+// PED::KNOCK_OFF_PED_PROP (6 cells, mandatory UNREAD padding at +0x10).
+inline void knock_off_ped_prop_safe(const Invoker& inv,
+                                    vise::NativeHandle ped,
+                                    bool hat,
+                                    bool glasses,
+                                    bool helmet) noexcept {
+    inv.call<void>(
+        hash::KNOCK_OFF_PED_PROP,
+        ped,
+        uint64_t{0}, // +0x10 MANDATORY UNREAD padding cell 2
+        hat,
+        glasses,
+        helmet);
+}
+
+// MISC::_GET_DEFAULT_OUTFIT_COLLECTION_FOR_PERSCHAR (3 cells, non-null u32* required!).
+[[nodiscard]] inline uint32_t get_default_outfit_collection_for_perschar(const Invoker& inv,
+                                                                         uint32_t perschar_hash,
+                                                                         uint32_t sub_key = 0u,
+                                                                         uint32_t* out_ctx = nullptr) noexcept {
+    uint32_t local_ctx = 0u;
+    uint32_t* ctx_ptr = (out_ctx != nullptr) ? out_ctx : &local_ctx;
+    return inv.call<uint32_t>(hash::GET_DEFAULT_OUTFIT_COLL_PERSCHAR, perschar_hash, sub_key, ctx_ptr);
+}
 
 } // namespace vise_menu::natives

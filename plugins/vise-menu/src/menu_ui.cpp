@@ -20,6 +20,7 @@ namespace {
 constexpr int kMaxVisibleRows = 12;
 constexpr int kAutoSearchableMinRows = 12;
 constexpr std::size_t kMaxFilterTextLen = 48u;
+constexpr std::size_t kMaxTextInputLen = 64u;
 constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kHalfPi = 1.57079632679489661923f;
 
@@ -147,19 +148,23 @@ bool contains_icase_ascii(std::string_view haystack, std::string_view needle) no
     return false;
 }
 
-std::string sanitize_filter_query(std::string_view raw) {
+std::string sanitize_printable_ascii(std::string_view raw, std::size_t max_len) {
     std::string out;
-    out.reserve(std::min<std::size_t>(raw.size(), kMaxFilterTextLen));
+    out.reserve(std::min<std::size_t>(raw.size(), max_len));
     for (char c : raw) {
         const auto uc = static_cast<unsigned char>(c);
         if (uc >= 0x20u && uc <= 0x7Eu) {
             out.push_back(c);
-            if (out.size() >= kMaxFilterTextLen) {
+            if (out.size() >= max_len) {
                 break;
             }
         }
     }
     return out;
+}
+
+std::string sanitize_filter_query(std::string_view raw) {
+    return sanitize_printable_ascii(raw, kMaxFilterTextLen);
 }
 
 std::string compact_crumb_label(const std::string& menu_id, const std::string& subtitle) {
@@ -819,6 +824,7 @@ void MenuUi::set_open(bool open) noexcept {
     } else {
         filter_active_ = false;
         filter_text_.clear();
+        cancel_text_input();
         rebuild_filtered_indices();
         emit_feedback(MenuSoundEvent::Close);
     }
@@ -869,7 +875,7 @@ MenuPanelBounds MenuUi::menu_panel_bounds(float screen_w, float screen_h) const 
 
     const float header_h = snap_px(std::clamp(0.095f * screen_h, 72.0f, 108.0f) * ui_scale);
     const float sub_h = snap_px(std::clamp(0.034f * screen_h, 26.0f, 38.0f) * ui_scale);
-    const bool show_filter = is_page_searchable() || filter_active_ || !filter_text_.empty();
+    const bool show_filter = text_input_active_ || is_page_searchable() || filter_active_ || !filter_text_.empty();
     const float filter_h = show_filter ? snap_px(std::clamp(0.030f * screen_h, 24.0f, 34.0f) * ui_scale) : 0.0f;
     const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f) * ui_scale);
     const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f) * ui_scale);
@@ -901,6 +907,7 @@ void MenuUi::reset_to_root() {
     smooth_scroll_frac_ = -1.0f;
     filter_active_ = false;
     filter_text_.clear();
+    cancel_text_input();
     ensure_page_loaded();
 }
 
@@ -933,6 +940,9 @@ const MenuRow* MenuUi::selected_row() const noexcept {
 
 void MenuUi::begin_filter() {
     ensure_page_loaded();
+    if (text_input_active_) {
+        return;
+    }
     if (!is_page_searchable() && !filter_active_ && filter_text_.empty()) {
         return;
     }
@@ -963,6 +973,10 @@ void MenuUi::set_filter_text(std::string text) {
 }
 
 void MenuUi::filter_push_char(char ch) {
+    if (text_input_active_) {
+        text_input_push_char(ch);
+        return;
+    }
     if (!filter_active_) {
         return;
     }
@@ -984,6 +998,10 @@ void MenuUi::filter_push_char(char ch) {
 }
 
 void MenuUi::filter_backspace() {
+    if (text_input_active_) {
+        text_input_backspace();
+        return;
+    }
     if (!filter_active_) {
         return;
     }
@@ -1001,6 +1019,10 @@ void MenuUi::filter_backspace() {
 }
 
 void MenuUi::clear_filter() {
+    if (text_input_active_) {
+        cancel_text_input();
+        return;
+    }
     const bool had_filter = filter_active_ || !filter_text_.empty();
     filter_active_ = false;
     filter_text_.clear();
@@ -1013,6 +1035,65 @@ void MenuUi::clear_filter() {
     }
     rebuild_filtered_indices();
     clamp_selection();
+}
+
+void MenuUi::begin_text_input(std::string prompt,
+                              std::string initial_text,
+                              std::function<void(const std::string&)> on_submit) {
+    filter_active_ = false;
+    text_input_active_ = true;
+    text_input_prompt_ = sanitize_printable_ascii(prompt, 32u);
+    text_input_text_ = sanitize_printable_ascii(initial_text, kMaxTextInputLen);
+    text_input_submit_ = std::move(on_submit);
+    filter_blink_sec_ = 0.0f;
+    emit_feedback(MenuSoundEvent::Select);
+}
+
+void MenuUi::submit_text_input() {
+    if (!text_input_active_) {
+        return;
+    }
+    std::string submitted = std::move(text_input_text_);
+    auto cb = std::move(text_input_submit_);
+    text_input_active_ = false;
+    text_input_prompt_.clear();
+    text_input_text_.clear();
+    text_input_submit_ = {};
+    if (cb) {
+        cb(submitted);
+    }
+    emit_feedback(MenuSoundEvent::Select);
+    ensure_page_loaded();
+}
+
+void MenuUi::cancel_text_input() {
+    text_input_active_ = false;
+    text_input_prompt_.clear();
+    text_input_text_.clear();
+    text_input_submit_ = {};
+}
+
+void MenuUi::text_input_push_char(char ch) {
+    if (!text_input_active_) {
+        return;
+    }
+    const auto uc = static_cast<unsigned char>(ch);
+    if (uc < 0x20u || uc > 0x7Eu) {
+        return;
+    }
+    if (text_input_text_.size() >= kMaxTextInputLen) {
+        return;
+    }
+    text_input_text_.push_back(ch);
+    filter_blink_sec_ = 0.0f;
+}
+
+void MenuUi::text_input_backspace() {
+    if (!text_input_active_ || text_input_text_.empty()) {
+        return;
+    }
+    text_input_text_.pop_back();
+    filter_blink_sec_ = 0.0f;
 }
 
 void MenuUi::rebuild_filtered_indices() {
@@ -1136,6 +1217,7 @@ void MenuUi::enter_submenu(const std::string& target_id) {
     }
     filter_active_ = false;
     filter_text_.clear();
+    cancel_text_input();
     nav_stack_.push_back(current_menu_id_);
     nav_titles_.push_back(compact_crumb_label(current_menu_id_, active_page_.subtitle));
     current_menu_id_ = target_id;
@@ -1149,6 +1231,9 @@ void MenuUi::enter_submenu(const std::string& target_id) {
 }
 
 void MenuUi::nav_up() {
+    if (text_input_active_) {
+        return;
+    }
     ensure_page_loaded();
     const int n = static_cast<int>(filtered_indices_.size());
     if (n <= 0) {
@@ -1172,6 +1257,9 @@ void MenuUi::nav_up() {
 }
 
 void MenuUi::nav_down() {
+    if (text_input_active_) {
+        return;
+    }
     ensure_page_loaded();
     const int n = static_cast<int>(filtered_indices_.size());
     if (n <= 0) {
@@ -1195,6 +1283,9 @@ void MenuUi::nav_down() {
 }
 
 void MenuUi::step_row_horizontal(int delta) {
+    if (text_input_active_) {
+        return;
+    }
     ensure_page_loaded();
     if (!is_selectable(selected_index_)) {
         return;
@@ -1255,6 +1346,7 @@ void MenuUi::step_row_horizontal(int delta) {
             }
             break;
         case RowKind::SearchTrigger:
+        case RowKind::TextInput:
         case RowKind::Submenu:
         case RowKind::SectionHeader:
         default:
@@ -1273,6 +1365,10 @@ void MenuUi::nav_right() {
 }
 
 void MenuUi::nav_select() {
+    if (text_input_active_) {
+        submit_text_input();
+        return;
+    }
     ensure_page_loaded();
     if (!is_selectable(selected_index_)) {
         return;
@@ -1283,6 +1379,12 @@ void MenuUi::nav_select() {
     switch (row.kind) {
         case RowKind::SearchTrigger:
             begin_filter();
+            break;
+        case RowKind::TextInput:
+            begin_text_input(
+                row.input_prompt.empty() ? row.label : row.input_prompt,
+                row.input_initial,
+                row.on_text_submit);
             break;
         case RowKind::Action:
             if (row.on_activate) {
@@ -1343,6 +1445,9 @@ void MenuUi::nav_select() {
 }
 
 void MenuUi::nav_secondary() {
+    if (text_input_active_) {
+        return;
+    }
     ensure_page_loaded();
     if (!is_selectable(selected_index_)) {
         return;
@@ -1357,6 +1462,11 @@ void MenuUi::nav_secondary() {
 }
 
 void MenuUi::nav_back() {
+    if (text_input_active_) {
+        cancel_text_input();
+        emit_feedback(MenuSoundEvent::Back);
+        return;
+    }
     if (filter_active_ || !filter_text_.empty()) {
         clear_filter();
         emit_feedback(MenuSoundEvent::Back);
@@ -1453,7 +1563,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
     if (open_) {
         ensure_page_loaded();
-        if (filter_active_) {
+        if (filter_active_ || text_input_active_) {
             filter_blink_sec_ += clamped_dt;
             if (filter_blink_sec_ >= 1.0f) {
                 filter_blink_sec_ -= 1.0f;
@@ -1466,7 +1576,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
         const float header_h = snap_px(std::clamp(0.095f * screen_h, 72.0f, 108.0f) * ui_scale);
         const float sub_h = snap_px(std::clamp(0.034f * screen_h, 26.0f, 38.0f) * ui_scale);
-        const bool show_filter_bar = is_page_searchable() || filter_active_ || !filter_text_.empty();
+        const bool show_filter_bar = text_input_active_ || is_page_searchable() || filter_active_ || !filter_text_.empty();
         const float filter_h = show_filter_bar ? snap_px(std::clamp(0.030f * screen_h, 24.0f, 34.0f) * ui_scale) : 0.0f;
         const float row_h = snap_px(std::clamp(0.035f * screen_h, 27.0f, 40.0f) * ui_scale);
         const float footer_h = snap_px(std::clamp(0.030f * screen_h, 22.0f, 34.0f) * ui_scale);
@@ -1635,11 +1745,12 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     IM_COL32(240, 244, 248, 250), counter_buf);
 
         // -----------------------------------------------------------------
-        // 2b. Compact Interactive Filter Bar (for searchable / long catalogs)
+        // 2b. Compact Interactive Filter / Text Prompt Bar
         // -----------------------------------------------------------------
         if (show_filter_bar) {
+            const bool bar_active = text_input_active_ || filter_active_;
             const ImU32 bar_bg = scale_alpha(
-                filter_active_
+                bar_active
                     ? IM_COL32(18, 28, 44, 248)
                     : IM_COL32(10, 15, 24, 242),
                 bg_opacity);
@@ -1647,7 +1758,7 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 ImVec2(menu_x, filter_y),
                 ImVec2(menu_x + menu_w, filter_y + filter_h),
                 bar_bg);
-            if (filter_active_) {
+            if (bar_active) {
                 dl->AddRectFilled(
                     ImVec2(menu_x, filter_y),
                     ImVec2(menu_x + 3.0f, filter_y + filter_h),
@@ -1664,20 +1775,27 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             }
 
             const float f_font_sz = std::clamp(body_size * 0.82f, 12.5f, 15.5f);
-            const char* right_badge = filter_active_
-                ? "ESC: CLEAR"
-                : (!filter_text_.empty() ? "ESC: CLEAR" : "/ or Ctrl+F");
+            const char* right_badge = text_input_active_
+                ? "ENTER / ESC"
+                : (filter_active_
+                    ? "ESC: CLEAR"
+                    : (!filter_text_.empty() ? "ESC: CLEAR" : "/ or Ctrl+F"));
             const ImVec2 badge_sz = f_bold->CalcTextSizeA(f_font_sz * 0.88f, FLT_MAX, 0.0f, right_badge);
             const float badge_x = snap_px(menu_x + menu_w - pad_x - badge_sz.x);
             const float badge_y = snap_px(filter_y + (filter_h - badge_sz.y) * 0.5f);
-            const ImU32 badge_col = (filter_active_ || !filter_text_.empty())
+            const ImU32 badge_col = (bar_active || !filter_text_.empty())
                 ? pal.accent
                 : IM_COL32(148, 163, 184, 165);
             dl->AddText(f_bold, f_font_sz * 0.88f, ImVec2(badge_x, badge_y), badge_col, right_badge);
 
             std::string display_filter;
             ImU32 filter_col = IM_COL32(148, 163, 184, 185);
-            if (filter_active_) {
+            if (text_input_active_) {
+                const bool caret_on = filter_blink_sec_ < 0.55f;
+                const std::string prompt_lbl = text_input_prompt_.empty() ? std::string("INPUT") : text_input_prompt_;
+                display_filter = prompt_lbl + ": " + text_input_text_ + (caret_on ? "_" : " ");
+                filter_col = IM_COL32(244, 248, 255, 255);
+            } else if (filter_active_) {
                 const bool caret_on = filter_blink_sec_ < 0.55f;
                 display_filter = "FILTER: " + filter_text_ + (caret_on ? "_" : " ");
                 filter_col = IM_COL32(244, 248, 255, 255);
@@ -1692,8 +1810,8 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             const ImVec2 fsz = f_body->CalcTextSizeA(f_font_sz, FLT_MAX, 0.0f, display_filter.c_str());
             const float fy = snap_px(filter_y + (filter_h - fsz.y) * 0.5f);
             dl->PushClipRect(ImVec2(menu_x + pad_x, filter_y), ImVec2(clip_right, filter_y + filter_h), true);
-            dl->AddText(filter_active_ ? f_bold : f_body, f_font_sz,
-                        ImVec2(snap_px(menu_x + pad_x + (filter_active_ ? 2.0f : 0.0f)), fy),
+            dl->AddText(bar_active ? f_bold : f_body, f_font_sz,
+                        ImVec2(snap_px(menu_x + pad_x + (bar_active ? 2.0f : 0.0f)), fy),
                         filter_col, display_filter.c_str());
             dl->PopClipRect();
         }
@@ -1800,6 +1918,9 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 switch (row.kind) {
                     case RowKind::Submenu:
                         right_reserve = 28.0f + scroll_reserve;
+                        if (!row.right_text.empty()) {
+                            right_reserve += f_body->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, row.right_text.c_str()).x + 10.0f;
+                        }
                         break;
                     case RowKind::Toggle:
                         right_reserve = 52.0f + scroll_reserve;
@@ -1831,6 +1952,11 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                             right_reserve = f_body->CalcTextSizeA(body_size, FLT_MAX, 0.0f, row.right_text.c_str()).x + 18.0f + scroll_reserve;
                         }
                         break;
+                    case RowKind::TextInput: {
+                        const char* hint = row.right_text.empty() ? "TYPE..." : row.right_text.c_str();
+                        right_reserve = f_bold->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, hint).x + 18.0f + scroll_reserve;
+                        break;
+                    }
                     case RowKind::SectionHeader:
                     default:
                         break;
@@ -1857,6 +1983,15 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                 const float right_edge = menu_x + menu_w - pad_x - scroll_reserve;
                 switch (row.kind) {
                     case RowKind::Submenu: {
+                        if (!row.right_text.empty()) {
+                            const float rsz_font = body_size * 0.86f;
+                            const ImVec2 rsz = f_body->CalcTextSizeA(rsz_font, FLT_MAX, 0.0f, row.right_text.c_str());
+                            const ImU32 rcol = is_sel ? IM_COL32(42, 52, 68, 225) : IM_COL32(158, 174, 198, 215);
+                            dl->AddText(f_body, rsz_font,
+                                        ImVec2(snap_px(right_edge - 16.0f * ui_scale - rsz.x),
+                                               snap_px(rcy - rsz.y * 0.5f)),
+                                        rcol, row.right_text.c_str());
+                        }
                         const ImU32 chev_col = is_sel ? IM_COL32(11, 14, 20, 235) : IM_COL32(205, 218, 236, 215);
                         draw_double_chevron_right(dl, right_edge, rcy, 10.0f * ui_scale, chev_col);
                         break;
@@ -1889,6 +2024,15 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                                         rcol, row.right_text.c_str());
                         }
                         break;
+                    case RowKind::TextInput: {
+                        const char* hint = row.right_text.empty() ? "TYPE..." : row.right_text.c_str();
+                        const ImVec2 rsz = f_bold->CalcTextSizeA(body_size * 0.86f, FLT_MAX, 0.0f, hint);
+                        const ImU32 rcol = is_sel ? IM_COL32(20, 28, 40, 235) : pal.accent;
+                        dl->AddText(f_bold, body_size * 0.86f,
+                                    ImVec2(snap_px(right_edge - rsz.x), snap_px(rcy - rsz.y * 0.5f)),
+                                    rcol, hint);
+                        break;
+                    }
                     case RowKind::SectionHeader:
                     default:
                         break;
@@ -1982,7 +2126,9 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
             desc_text = sel->description;
         }
         std::string hint_buf;
-        if (filter_active_) {
+        if (text_input_active_) {
+            hint_buf = "Type name or 0xHash | Enter: Confirm | Backspace: Del | Esc: Cancel";
+        } else if (filter_active_) {
             hint_buf = "Type to filter | Up/Down: Nav | Enter: Select | Backspace: Del | Esc: Clear";
         } else if (settings_.gamepad_enabled) {
             hint_buf = std::string("Arrows/D-Pad: Nav | Enter/A: Select | Back/B | F4/") +

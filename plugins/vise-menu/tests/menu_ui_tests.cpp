@@ -6,6 +6,7 @@
 #include "../src/menu_settings.hpp"
 #include "../src/menu_ui.hpp"
 #include "../src/natives.hpp"
+#include "../src/object_ped_catalog.hpp"
 #include "../src/plugin_menu_registry.hpp"
 #include "../src/saved_locations.hpp"
 #include "../src/scarlett_runtime.hpp"
@@ -6781,6 +6782,551 @@ void test_wave6_bookmarks_fun_and_input_suppression() {
     std::filesystem::remove_all(temp_root, ec);
 }
 
+void test_wave7_objects_models_wardrobe_and_text_input() {
+    using namespace vise_menu;
+
+    // 1. Catalog parser helpers (MM3-64 names, 64-bit 0xHex, JOAAT32 names, 32-bit 0xHex, invalid inputs).
+    {
+        uint64_t h64 = 0u;
+        std::string lbl;
+        CHECK(parse_model_name_or_hash64("0x2C99CD370F6D3C78", h64, lbl));
+        CHECK(h64 == 0x2C99CD370F6D3C78ULL);
+        CHECK(lbl == "Construction Lift");
+
+        CHECK(parse_model_name_or_hash64("  a_c_alligator_01  ", h64, lbl));
+        CHECK(h64 == 0xE16499EB1B7A6734ULL);
+        CHECK(lbl == "a_c_alligator_01");
+
+        CHECK(parse_model_name_or_hash64("0XDEADBEEFCAFEBABE", h64, lbl));
+        CHECK(h64 == 0xDEADBEEFCAFEBABEULL);
+        CHECK(lbl == "0xDEADBEEFCAFEBABE");
+
+        CHECK(!parse_model_name_or_hash64("", h64, lbl));
+        CHECK(!parse_model_name_or_hash64("0x", h64, lbl));
+        CHECK(!parse_model_name_or_hash64("0xZZZZ", h64, lbl));
+        CHECK(!parse_model_name_or_hash64("0x0", h64, lbl));
+
+        uint32_t h32 = 0u;
+        CHECK(parse_hash32_or_name("0x65D316E0", h32, lbl));
+        CHECK(h32 == 0x65D316E0u);
+        CHECK(parse_hash32_or_name("hats", h32, lbl));
+        CHECK(h32 == natives::joaat32("hats"));
+        CHECK(!parse_hash32_or_name("0x123456789", h32, lbl));
+        CHECK(!parse_hash32_or_name("   ", h32, lbl));
+    }
+
+    // 2. MenuUi RowKind::TextInput interactive typing, submit, cancel, and headless render.
+    {
+        std::string submitted_value;
+        int submit_count = 0;
+
+        MenuUi ui{};
+        ui.set_open(true);
+        ui.set_page_builder([&](const std::string& id) {
+            MenuPage page{};
+            page.id = id;
+            page.subtitle = "TEXT INPUT TEST";
+            MenuRow inp{};
+            inp.kind = RowKind::TextInput;
+            inp.label = "Custom Prop";
+            inp.description = "Enter prop name or 0xHash";
+            inp.input_prompt = "PROP";
+            inp.on_text_submit = [&](const std::string& text) {
+                submitted_value = text;
+                ++submit_count;
+            };
+            page.rows.push_back(std::move(inp));
+            page.rows.push_back(make_action("Second Row"));
+            return page;
+        });
+
+        CHECK(!ui.is_text_input_active());
+        CHECK(!ui.is_filter_active());
+
+        // Select TextInput row -> enters interactive prompt mode.
+        ui.nav_select();
+        CHECK(ui.is_text_input_active());
+        CHECK(ui.is_filter_active());
+        CHECK(ui.text_input_prompt() == "PROP");
+
+        // Up/Down ignored while typing; filter_push_char / filter_backspace route to text input.
+        ui.nav_down();
+        CHECK(ui.selected_index() == 0);
+        for (char c : std::string("0x2C99X")) {
+            ui.filter_push_char(c);
+        }
+        ui.filter_backspace();
+        ui.filter_push_char('A');
+        CHECK(ui.text_input_text() == "0x2C99A");
+
+        // Headless ImGui render while text input prompt bar is active.
+        IMGUI_CHECKVERSION();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1280.0f, 720.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        ImFont* font = io.Fonts->AddFontDefault();
+        unsigned char* pixels = nullptr;
+        int tw = 0, th = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &tw, &th);
+        ImGui::NewFrame();
+        ImDrawList* dl = ImGui::GetBackgroundDrawList();
+        const int vtx_before = dl->VtxBuffer.Size;
+        ui.render(dl, 1280.0f, 720.0f, font, font, font, HudState{}, 0.016f);
+        CHECK(dl->VtxBuffer.Size - vtx_before > 100);
+        ImGui::EndFrame();
+        ImGui::DestroyContext(ctx);
+
+        // Enter submits and exits text input mode.
+        ui.nav_select();
+        CHECK(!ui.is_text_input_active());
+        CHECK(!ui.is_filter_active());
+        CHECK(submit_count == 1);
+        CHECK(submitted_value == "0x2C99A");
+
+        // Escape (clear_filter) cancels without invoking submit callback.
+        ui.nav_select();
+        CHECK(ui.is_text_input_active());
+        ui.filter_push_char('z');
+        ui.clear_filter();
+        CHECK(!ui.is_text_input_active());
+        CHECK(submit_count == 1);
+
+        // Back (nav_back) cancels without closing menu.
+        ui.nav_select();
+        CHECK(ui.is_text_input_active());
+        ui.nav_back();
+        CHECK(!ui.is_text_input_active());
+        CHECK(ui.is_open());
+        CHECK(submit_count == 1);
+    }
+
+    // 3. Offline Trainer navigation across Object Spawner, Model Changer, and Wardrobe (zero crashes).
+    {
+        Trainer trainer;
+        MenuUi ui{};
+        ui.set_open(true);
+        ui.set_page_builder([&](const std::string& id) {
+            return trainer.build_page(id);
+        });
+
+        auto navigate_to_row_label = [&](std::string_view target_label) -> bool {
+            const int n = ui.filtered_row_count();
+            for (int step = 0; step < n + 4; ++step) {
+                const MenuRow* r = ui.selected_row();
+                if (r && r->label == target_label) {
+                    return true;
+                }
+                ui.nav_down();
+            }
+            return false;
+        };
+
+        // Main -> Object Spawner -> Verified Props Catalog (search filter + spawn offline)
+        CHECK(navigate_to_row_label("Object Spawner"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "obj_spawner");
+        CHECK(navigate_to_row_label("Verified Props Catalog"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "obj_verified");
+        CHECK(ui.is_page_searchable());
+        ui.set_filter_text("Bulldozer");
+        CHECK(ui.filtered_row_count() == 1);
+        CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Bulldozer (BatchLOD)");
+        ui.nav_select(); // Queues spawn safely in offline mode
+        ui.clear_filter();
+        ui.nav_back();
+        CHECK(ui.current_menu_id() == "obj_spawner");
+
+        // Custom Prop TextInput row -> submit offline
+        CHECK(navigate_to_row_label("Spawn Custom Prop (Name / 0xHash)"));
+        ui.nav_select();
+        CHECK(ui.is_text_input_active());
+        for (char c : std::string("digger_batchlod")) {
+            ui.filter_push_char(c);
+        }
+        ui.nav_select();
+        CHECK(!ui.is_text_input_active());
+
+        // Toggle Spawn Options
+        CHECK(navigate_to_row_label("Place On Ground"));
+        ui.nav_select();
+        CHECK(trainer.object_spawn_options().place_on_ground == false);
+        ui.nav_select();
+        CHECK(trainer.object_spawn_options().place_on_ground == true);
+
+        CHECK(navigate_to_row_label("Spawn Frozen"));
+        ui.nav_select();
+        CHECK(trainer.object_spawn_options().spawn_frozen == false);
+
+        CHECK(navigate_to_row_label("Dynamic Physics"));
+        ui.nav_select();
+        CHECK(trainer.object_spawn_options().dynamic == true);
+
+        // Enter Live World Props & Manage Spawned Objects (empty offline safety)
+        CHECK(navigate_to_row_label("Live Loaded World Props (CModelInfo)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "obj_live");
+        ui.nav_back();
+
+        CHECK(navigate_to_row_label("Manage Spawned Objects (0)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "obj_manage");
+        ui.nav_back();
+
+        // Out-of-bounds object inspector & nearby NPC action pages fail safely.
+        CHECK(!trainer.build_page("obj_inspect_99").rows.empty());
+        CHECK(!trainer.build_page("model_nearby_act_99").rows.empty());
+
+        // Return to Main -> Wardrobe & Model Changer -> Model Changer -> Verified Ped Models
+        ui.nav_back();
+        CHECK(ui.current_menu_id() == "main");
+        CHECK(navigate_to_row_label("Wardrobe & Model Changer"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_models");
+
+        CHECK(navigate_to_row_label("Model Changer (NPCs & Peds)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "model_changer");
+
+        CHECK(navigate_to_row_label("Verified Ped & Wildlife Models"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "model_verified");
+        ui.set_filter_text("Alligator");
+        CHECK(ui.filtered_row_count() == 1);
+        CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Leonida Alligator");
+        ui.nav_select();
+        ui.clear_filter();
+        ui.nav_back();
+
+        CHECK(navigate_to_row_label("Nearby NPCs (Refresh)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "model_nearby");
+        ui.nav_back();
+
+        CHECK(navigate_to_row_label("Live Loaded Ped Models (CModelInfo)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "model_live");
+        ui.nav_back();
+
+        CHECK(navigate_to_row_label("Morph by Custom Name / 0xHash"));
+        ui.nav_select();
+        CHECK(ui.is_text_input_active());
+        for (char c : std::string("a_c_sharktiger")) {
+            ui.filter_push_char(c);
+        }
+        ui.nav_select();
+        CHECK(!ui.is_text_input_active());
+
+        // Back to Wardrobe & Model Changer -> Character Customizer & Wardrobe
+        ui.nav_back();
+        CHECK(ui.current_menu_id() == "wardrobe_models");
+        CHECK(navigate_to_row_label("Character Customizer & Wardrobe"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_customizer");
+
+        // Submenus: Outfit Presets & Live Catalog Items + Strip by Slot Tag
+        CHECK(navigate_to_row_label("Outfit Presets & Live Catalog Items"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_catalog");
+        CHECK(ui.is_page_searchable());
+        ui.nav_back();
+
+        CHECK(navigate_to_row_label("Strip / Remove by Slot Tag"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_strip");
+        CHECK(ui.filtered_row_count() == static_cast<int>(kWardrobeStripTags.size()));
+        ui.nav_select(); // Remove Hat / Headwear
+        ui.nav_back();
+
+        // Grooming sliders + Facial Mood + Clean All
+        CHECK(navigate_to_row_label("Dirt Level"));
+        ui.nav_right();
+        CHECK(approx_eq(trainer.wardrobe_state_snapshot().outfit_dirt, 0.05f));
+
+        CHECK(navigate_to_row_label("Wetness Level"));
+        ui.nav_right();
+        CHECK(approx_eq(trainer.wardrobe_state_snapshot().outfit_wetness, 0.05f));
+
+        CHECK(navigate_to_row_label("Hair Wetness"));
+        ui.nav_right();
+        CHECK(approx_eq(trainer.wardrobe_state_snapshot().hair_wetness, 0.05f));
+
+        CHECK(navigate_to_row_label("Sweat Level"));
+        ui.nav_right();
+        CHECK(approx_eq(trainer.wardrobe_state_snapshot().ped_sweat, 0.05f));
+
+        CHECK(navigate_to_row_label("Clean All (Blood/Dirt/Wet/Sweat)"));
+        ui.nav_select();
+        {
+            const auto wst = trainer.wardrobe_state_snapshot();
+            CHECK(approx_eq(wst.outfit_dirt, 0.0f));
+            CHECK(approx_eq(wst.outfit_wetness, 0.0f));
+            CHECK(approx_eq(wst.hair_wetness, 0.0f));
+            CHECK(approx_eq(wst.ped_sweat, 0.0f));
+        }
+
+        CHECK(navigate_to_row_label("Facial Mood"));
+        ui.nav_right();
+        CHECK(trainer.wardrobe_state_snapshot().facial_mood_index == 1);
+
+        // Offline ticks drain queued actions cleanly without crashing.
+        trainer.on_script_tick(0.016);
+        trainer.shutdown_restore();
+    }
+
+    // 4. Mock-host verification: Object Spawner lifecycle + Object Inspector + Wardrobe Grooming natives + Fun Guns + Persistence.
+    struct Wave7Call {
+        uint64_t hash = 0u;
+        uint32_t argc = 0u;
+        std::array<uint64_t, 16> args{};
+    };
+    struct Wave7Mock {
+        vise::NativeHandle ped{0xA001ULL, 0xB001ULL};
+        vise::NativeHandle obj{0xC001ULL, 0xD001ULL};
+        vise::Vec3 ped_pos{10.0f, 20.0f, 5.0f};
+        vise::Vec3 obj_pos{14.0f, 20.0f, 5.0f};
+        vise::Vec3 obj_rot{0.0f, 0.0f, 0.0f};
+        bool obj_exists = false;
+        std::vector<Wave7Call> calls;
+
+        static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<Wave7Mock*>(ctx);
+            Wave7Call rec{};
+            rec.hash = hash;
+            rec.argc = nc->arg_count;
+            for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+
+            nc->return_count = 0u;
+            auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+            auto ret_handle = [&](vise::NativeHandle h) {
+                nc->returns[0] = h.lo;
+                nc->returns[1] = h.hi;
+                nc->return_count = 2u;
+            };
+            auto ret_vec3 = [&](vise::Vec3 v) {
+                uint32_t bx = 0u, by = 0u, bz = 0u;
+                std::memcpy(&bx, &v.x, sizeof(bx));
+                std::memcpy(&by, &v.y, sizeof(by));
+                std::memcpy(&bz, &v.z, sizeof(bz));
+                nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                nc->returns[1] = static_cast<uint64_t>(bz);
+                nc->return_count = 2u;
+            };
+
+            if (hash == natives::hash::PLAYER_PED_ID) {
+                ret_handle(st->ped);
+            } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                const bool is_ped = (nc->args[0] == st->ped.lo && nc->args[1] == st->ped.hi);
+                const bool is_obj = (nc->args[0] == st->obj.lo && nc->args[1] == st->obj.hi);
+                ret_u64((is_ped || (is_obj && st->obj_exists)) ? 1u : 0u);
+            } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                const bool is_obj = (nc->args[0] == st->obj.lo && nc->args[1] == st->obj.hi);
+                ret_vec3(is_obj ? st->obj_pos : st->ped_pos);
+            } else if (hash == natives::hash::GET_ENTITY_ROTATION) {
+                ret_vec3(st->obj_rot);
+            } else if (hash == natives::hash::GET_ENTITY_FORWARD_VECTOR) {
+                ret_vec3(vise::Vec3{1.0f, 0.0f, 0.0f});
+            } else if (hash == natives::hash::IS_MODEL_VALID || hash == natives::hash::HAS_MODEL_LOADED) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::CREATE_OBJECT || hash == natives::hash::CREATE_OBJECT_NO_OFFSET) {
+                st->obj_exists = true;
+                ret_u64(0x5555ULL);
+            } else if (hash == natives::hash::GET_CLOSEST_OBJECT_OF_TYPE) {
+                ret_handle(st->obj_exists ? st->obj : vise::NativeHandle{});
+            } else if (hash == natives::hash::DELETE_OBJECT) {
+                st->obj_exists = false;
+                if (nc->arg_count >= 1u && nc->args[0] != 0u) {
+                    auto* p = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(nc->args[0]));
+                    p[0] = 0u;
+                    p[1] = 0u;
+                }
+            } else if (hash == natives::hash::PLACE_OBJECT_ON_GROUND_PROPERLY) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::REQUEST_OUTFIT_COLLECTION) {
+                ret_u64(0x00010002u);
+            } else if (hash == natives::hash::COPY_PED_OUTFIT_TO_COLLECTION ||
+                       hash == natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL ||
+                       hash == natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG) {
+                ret_u64(1u);
+            }
+            return VISE_OK;
+        }
+    };
+
+    Wave7Mock mock{};
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &Wave7Mock::log_fn;
+    host.query_capability = &Wave7Mock::query_cap_fn;
+    host.invoke_native = &Wave7Mock::invoke_fn;
+
+    auto find_row = [](const MenuPage& p, std::string_view label) -> const MenuRow* {
+        for (const auto& r : p.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+    auto find_last_call = [&](uint64_t hash) -> const Wave7Call* {
+        for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+            if (it->hash == hash) return &(*it);
+        }
+        return nullptr;
+    };
+
+    {
+        Trainer trainer;
+        trainer.attach_host(&host);
+        trainer.on_script_tick(0.016);
+
+        // Spawn a verified prop and advance async pipeline until tracked.
+        trainer.spawn_object_by_hash(0x2C99CD370F6D3C78ULL, "Construction Lift", true, false, true);
+        trainer.on_script_tick(0.05);
+        trainer.on_script_tick(0.10);
+        trainer.on_script_tick(0.10);
+
+        const auto tracked = trainer.spawned_objects_snapshot();
+        CHECK(tracked.size() == 1u);
+        CHECK(tracked[0].label == "Construction Lift");
+
+        // Verify Manage Spawned Objects (1) and Object Inspector controls.
+        const MenuPage spawner_page = trainer.build_page("obj_spawner");
+        CHECK(find_row(spawner_page, "Manage Spawned Objects (1)") != nullptr);
+
+        const MenuPage manage_page = trainer.build_page("obj_manage");
+        const MenuRow* r_item = find_row(manage_page, "#1 Construction Lift");
+        CHECK(r_item != nullptr && r_item->target_menu == "obj_inspect_0");
+
+        const MenuPage insp = trainer.build_page("obj_inspect_0");
+        const MenuRow* r_bring  = find_row(insp, "Bring To Me");
+        const MenuRow* r_tp     = find_row(insp, "Teleport To Object");
+        const MenuRow* r_ground = find_row(insp, "Place On Ground");
+        const MenuRow* r_freeze = find_row(insp, "Freeze Position");
+        const MenuRow* r_col    = find_row(insp, "Collision");
+        const MenuRow* r_vis    = find_row(insp, "Visible");
+        const MenuRow* r_attach = find_row(insp, "Attach To Player");
+        const MenuRow* r_nx     = find_row(insp, "Nudge X (+0.5m)");
+        const MenuRow* r_ry     = find_row(insp, "Rotate Yaw (+15 deg)");
+        const MenuRow* r_del    = find_row(insp, "Delete Object");
+        CHECK(r_bring && r_tp && r_ground && r_freeze && r_col && r_vis && r_attach && r_nx && r_ry && r_del);
+
+        r_bring->on_activate();
+        r_tp->on_activate();
+        r_ground->on_activate();
+        r_freeze->on_toggle(false);
+        r_col->on_toggle(false);
+        r_vis->on_toggle(false);
+        r_attach->on_toggle(true);
+        r_nx->on_activate();
+        r_ry->on_activate();
+        trainer.on_script_tick(0.016);
+
+        CHECK(find_last_call(natives::hash::ATTACH_ENTITY_TO_ENTITY) != nullptr);
+        CHECK(find_last_call(natives::hash::SET_ENTITY_ROTATION) != nullptr);
+
+        // Detach then delete object cleanly.
+        r_attach->on_toggle(false);
+        r_del->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(find_last_call(natives::hash::DETACH_ENTITY) != nullptr);
+        CHECK(find_last_call(natives::hash::DELETE_OBJECT) != nullptr);
+        CHECK(trainer.spawned_objects_snapshot().empty());
+
+        // Grooming & wardrobe natives: dirt, wetness, hair, sweat, facial mood, knock off props (+0x10 pad=0).
+        mock.calls.clear();
+        const MenuPage ward = trainer.build_page("wardrobe_customizer");
+        const MenuRow* r_dirt  = find_row(ward, "Dirt Level");
+        const MenuRow* r_wet   = find_row(ward, "Wetness Level");
+        const MenuRow* r_hair  = find_row(ward, "Hair Wetness");
+        const MenuRow* r_sweat = find_row(ward, "Sweat Level");
+        const MenuRow* r_mood  = find_row(ward, "Facial Mood");
+        const MenuRow* r_knock = find_row(ward, "Knock Off Hat / Props");
+        const MenuRow* r_reset = find_row(ward, "Reset Props Visibility");
+        const MenuRow* r_snap  = find_row(ward, "Save Current Outfit Snapshot");
+        CHECK(r_dirt && r_wet && r_hair && r_sweat && r_mood && r_knock && r_reset && r_snap);
+
+        r_dirt->on_int(60);
+        r_wet->on_int(40);
+        r_hair->on_int(80);
+        r_sweat->on_int(50);
+        r_mood->on_choice(1);
+        r_knock->on_activate();
+        r_reset->on_activate();
+        r_snap->on_activate();
+        trainer.on_script_tick(0.016);
+
+        CHECK(find_last_call(natives::hash::SET_OUTFIT_DIRT_LEVEL) != nullptr);
+        CHECK(find_last_call(natives::hash::SET_OUTFIT_WETNESS_LEVEL) != nullptr);
+        CHECK(find_last_call(natives::hash::SET_PED_HAIR_WETNESS) != nullptr);
+        CHECK(find_last_call(natives::hash::SET_PED_SWEAT) != nullptr);
+        CHECK(find_last_call(natives::hash::SET_PLAYER_FACIAL_MOOD) != nullptr);
+        CHECK(find_last_call(natives::hash::RESET_ALL_PED_PROPS_VISIBILITY) != nullptr);
+        {
+            const auto* c_knock = find_last_call(natives::hash::KNOCK_OFF_PED_PROP);
+            CHECK(c_knock != nullptr && c_knock->argc == 6u && c_knock->args[2] == 0u);
+        }
+
+        // Verify Fun Guns rows in Weapon page.
+        const MenuPage weap = trainer.build_page("weapon");
+        CHECK(find_row(weap, "Teleport Gun") != nullptr);
+        CHECK(find_row(weap, "Delete Gun") != nullptr);
+        CHECK(find_row(weap, "Vehicle Cannon") != nullptr);
+        CHECK(find_row(weap, "Vehicle Cannon Ammo") != nullptr);
+        CHECK(find_row(weap, "Launch / Gravity Gun") != nullptr);
+
+        // Verify Settings -> Persist Core Gameplay Toggles row & backward-compatible JSON round-trip.
+        const MenuPage set_page = trainer.build_page("settings");
+        CHECK(find_row(set_page, "Persist Core Gameplay Toggles") != nullptr);
+
+        trainer.shutdown_restore();
+        trainer.detach_host();
+    }
+
+    // 5. Core toggle persistence JSON backward compatibility & round-trip.
+    {
+        MenuProfileData old_profile{};
+        CHECK(MenuSettingsStore::parse_json(
+            R"({"schema_version":1,"settings":{"theme":1},"trainer":{"auto_save":false},"bookmarks":[]})",
+            old_profile));
+        CHECK(old_profile.prefs.save_toggles == true);
+        CHECK(old_profile.prefs.godmode == false);
+        CHECK(old_profile.prefs.never_wanted == false);
+
+        MenuProfileData saved{};
+        saved.prefs.save_toggles = true;
+        saved.prefs.godmode = true;
+        saved.prefs.never_wanted = true;
+        saved.prefs.infinite_ammo = true;
+        saved.prefs.vehicle_godmode = true;
+        saved.prefs.seatbelt = true;
+
+        MenuSettingsStore store{};
+        store.set_data(saved);
+        const std::string json = store.serialize_json();
+        MenuProfileData reloaded{};
+        CHECK(MenuSettingsStore::parse_json(json, reloaded));
+        CHECK(reloaded.prefs.save_toggles == true);
+        CHECK(reloaded.prefs.godmode == true);
+        CHECK(reloaded.prefs.never_wanted == true);
+        CHECK(reloaded.prefs.infinite_ammo == true);
+        CHECK(reloaded.prefs.vehicle_godmode == true);
+        CHECK(reloaded.prefs.seatbelt == true);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -6813,6 +7359,7 @@ int main() {
     test_wave4_freecam_favorites_reset_and_timescale();
     test_wave5_kits_atmosphere_compass_and_opacity();
     test_wave6_bookmarks_fun_and_input_suppression();
+    test_wave7_objects_models_wardrobe_and_text_input();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

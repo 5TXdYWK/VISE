@@ -7,6 +7,7 @@
 #include "menu_settings.hpp"
 #include "menu_ui.hpp"
 #include "natives.hpp"
+#include "object_ped_catalog.hpp"
 #include "plugin_menu_registry.hpp"
 #include "saved_locations.hpp"
 #include "scarlett_runtime.hpp"
@@ -269,6 +270,81 @@ public:
     void set_extension_registry(PluginMenuRegistry* registry) noexcept;
     [[nodiscard]] PluginMenuRegistry& extension_registry() const noexcept;
 
+    // -----------------------------------------------------------------------
+    // Object Spawner (thread-safe; dispatches native work onto script tick)
+    // -----------------------------------------------------------------------
+    void set_object_spawn_options(const ObjectSpawnOptions& opts);
+    [[nodiscard]] ObjectSpawnOptions object_spawn_options() const;
+
+    void spawn_object_by_hash(uint64_t hash64, const std::string& label, bool place_on_ground, bool dynamic);
+    void spawn_object_by_hash(uint64_t hash64, const std::string& label, bool place_on_ground, bool dynamic, bool spawn_frozen);
+    void spawn_object_by_name(const std::string& name_or_hex);
+
+    void object_bring_to_player(std::size_t idx);
+    void object_teleport_to(std::size_t idx);
+    void object_place_on_ground(std::size_t idx);
+    void object_toggle_freeze(std::size_t idx);
+    void object_toggle_collision(std::size_t idx);
+    void object_toggle_visible(std::size_t idx);
+    void object_nudge(std::size_t idx, float dx, float dy, float dz);
+    void object_rotate(std::size_t idx, float dpitch_deg, float droll_deg, float dyaw_deg);
+    void object_attach_to_player(std::size_t idx);
+    void object_detach(std::size_t idx);
+    void object_delete(std::size_t idx);
+    void object_delete_all();
+    void refresh_live_object_models();
+
+    [[nodiscard]] std::vector<SpawnedObjectEntry> spawned_objects_snapshot() const;
+    [[nodiscard]] std::vector<LiveModelEntry> live_object_models_snapshot() const;
+
+    // -----------------------------------------------------------------------
+    // Manual Ped Model Changer (Become ANY NPC; verified _CREATE_PED_OUTFIT + _CHANGE_PLAYER_TO_PED)
+    // -----------------------------------------------------------------------
+    void change_player_model_hash(uint64_t hash64, const std::string& label);
+    void change_player_model_name(const std::string& name_or_hex);
+    void become_nearest_npc(bool copy_outfit = true);
+    void refresh_nearby_npcs();
+    void become_nearby_npc(std::size_t idx, bool copy_outfit = true);
+    void refresh_live_ped_models();
+    void restore_protagonist(bool lucia);
+
+    [[nodiscard]] std::vector<NearbyPedEntry> nearby_npcs_snapshot() const;
+    [[nodiscard]] std::vector<LiveModelEntry> live_ped_models_snapshot() const;
+    [[nodiscard]] uint64_t current_player_model_hash() const;
+
+    // -----------------------------------------------------------------------
+    // Character Customizer & Wardrobe (verified COutfitManager & MISC/PED outfit ABI)
+    // -----------------------------------------------------------------------
+    void copy_outfit_from_nearest_npc();
+    void copy_outfit_from_nearby_npc(std::size_t idx);
+    void apply_outfit_preset(uint32_t preset_hash, const std::string& label);
+    void equip_wardrobe_item(uint32_t item_hash, const std::string& label, uint32_t variant_hash = 0u);
+    void remove_wardrobe_item(uint32_t item_hash, const std::string& label = {});
+    void remove_wardrobe_tag(uint32_t tag_hash, const std::string& label = {});
+    void reset_default_protagonist_outfit();
+    void save_outfit_snapshot();
+    void apply_saved_outfit_snapshot();
+    void refresh_live_wardrobe_catalog();
+
+    void set_outfit_dirt_level(float level);
+    void set_outfit_wetness_level(float level);
+    void set_hair_wetness_level(float level);
+    void set_ped_sweat_level(float level);
+    void clean_character_all();
+    void knock_off_ped_props(bool hat = true, bool glasses = true, bool helmet = true);
+    void reset_ped_props_visibility();
+    void set_facial_mood(int idx);
+
+    [[nodiscard]] std::vector<LiveOutfitPresetEntry> live_outfit_presets_snapshot() const;
+    [[nodiscard]] std::vector<LiveWardrobeItemEntry> live_wardrobe_items_snapshot() const;
+    [[nodiscard]] WardrobeGroomingState wardrobe_state_snapshot() const;
+
+    // Core gameplay toggle persistence & Fun Guns helpers.
+    void set_save_toggles_enabled(bool enabled);
+    [[nodiscard]] bool save_toggles_enabled() const;
+    void set_vehicle_cannon_model_index(int idx);
+    [[nodiscard]] int vehicle_cannon_model_index() const;
+
 private:
     struct SelfState {
         bool god_mode = false;
@@ -357,6 +433,10 @@ private:
         bool teleport_gun = false;
         bool explosion_gun = false;
         bool airstrike_gun = false;
+        bool delete_gun = false;
+        bool vehicle_cannon = false;
+        bool launch_gun = false;
+        int vehicle_cannon_model_idx = 0;
         int explosion_type = kExplosionTagDefault; // Verified eExplosionTag range 0..67 (38 = Rocket)
     };
 
@@ -503,6 +583,60 @@ private:
         double elapsed_sec = 0.0;
     };
 
+    enum class ObjectSpawnPhase {
+        Idle,
+        WaitingModel,
+        WaitingEntity,
+    };
+
+    struct AsyncObjectSpawn {
+        ObjectSpawnPhase phase = ObjectSpawnPhase::Idle;
+        uint64_t model_hash = 0u;
+        std::string label;
+        vise::Vec3 spawn_pos{};
+        bool place_on_ground = true;
+        bool spawn_frozen = true;
+        bool dynamic = false;
+        double elapsed_sec = 0.0;
+        double poll_timer_sec = 0.0;
+    };
+
+    enum class PedMorphPhase {
+        Idle,
+        WaitingModel,
+        WaitingPoolResult,
+    };
+
+    struct AsyncPedMorph {
+        PedMorphPhase phase = PedMorphPhase::Idle;
+        uint64_t model_hash = 0u;
+        std::string label;
+        vise::Vec3 spawn_pos{};
+        float spawn_heading = 0.0f;
+        vise::NativeHandle source_outfit_ped{};
+        bool copy_outfit = false;
+        scarlett::PedPoolSnapshot pool_before{};
+        double elapsed_sec = 0.0;
+        double poll_timer_sec = 0.0;
+    };
+
+    enum class CannonVehiclePhase {
+        Idle,
+        WaitingModel,
+        WaitingPoolResult,
+    };
+
+    struct AsyncCannonVehicle {
+        CannonVehiclePhase phase = CannonVehiclePhase::Idle;
+        uint64_t model_hash = 0u;
+        vise::Vec3 spawn_pos{};
+        vise::Vec3 launch_dir{};
+        float spawn_heading = 0.0f;
+        scarlett::VehiclePoolSnapshot pool_before{};
+        double elapsed_sec = 0.0;
+        double poll_timer_sec = 0.0;
+    };
+
     // Internal helpers (thread-safe enqueue + logging/toast).
     void enqueue(std::function<void()> fn);
     void log(vise_log_level_t level, const std::string& msg) const;
@@ -530,6 +664,14 @@ private:
     void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
     void advance_weapon_acquire(vise::NativeHandle ped, double dt);
     void advance_teleport(vise::NativeHandle ped, double dt);
+    void advance_object_spawn(vise::NativeHandle ped, double dt);
+    void advance_ped_morph(vise::NativeHandle ped, double dt);
+    void advance_cannon_vehicle(vise::NativeHandle ped, double dt);
+    void prune_invalid_spawned_objects();
+    void sync_spawned_objects_cache();
+    bool copy_outfit_between_peds(vise::NativeHandle src_ped, vise::NativeHandle dst_ped) noexcept;
+    void begin_ped_morph_internal(uint64_t hash64, const std::string& label,
+                                  vise::NativeHandle source_outfit_ped, bool copy_outfit);
     void update_hud_snapshot(vise::NativeHandle ped);
 
     void begin_vehicle_spawn(const std::string& model_name, const std::string& display_name,
@@ -556,6 +698,9 @@ private:
     [[nodiscard]] std::string format_telemetry_snapshot_line() const;
     void teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo);
     bool raycast_from_camera(vise::NativeHandle ignore_ent, float max_dist, vise::Vec3& out_hit) const;
+    bool raycast_from_camera_ex(vise::NativeHandle ignore_ent, float max_dist,
+                                vise::Vec3& out_hit, vise::NativeHandle& out_entity,
+                                vise::Vec3* out_forward = nullptr) const;
     void try_swap_protagonist_path_a(uint32_t target_perschar_hash);
 
     // Menu page builders.
@@ -602,12 +747,27 @@ private:
     MenuPage build_loadouts_page();
     MenuPage build_loadouts_delete_page();
     MenuPage build_settings_page();
+    MenuPage build_object_spawner_page();
+    MenuPage build_object_verified_page();
+    MenuPage build_object_live_page();
+    MenuPage build_object_manage_page();
+    MenuPage build_object_inspector_page(std::size_t idx);
+    MenuPage build_wardrobe_models_hub_page();
+    MenuPage build_model_changer_page();
+    MenuPage build_model_nearby_page();
+    MenuPage build_model_nearby_action_page(std::size_t idx);
+    MenuPage build_model_verified_page();
+    MenuPage build_model_live_page();
+    MenuPage build_wardrobe_customizer_page();
+    MenuPage build_wardrobe_catalog_page();
+    MenuPage build_wardrobe_strip_page();
 
     void apply_loadout_preset(const LoadoutPreset& preset);
 
     // Profile persistence helpers (capture_profile_locked requires state_mutex_).
     [[nodiscard]] MenuProfileData capture_profile_locked() const;
     void maybe_auto_save_profile();
+    void maybe_auto_save_toggles();
 
     // Cached snapshot helper for Luau script discovery.
     LuauScriptSnapshot luau_snapshot(bool force_refresh = false);
@@ -651,6 +811,16 @@ private:
     MenuSettings settings_{};
     MenuSettingsStore settings_store_{};
     bool auto_save_enabled_ = false;
+    bool save_toggles_enabled_ = true;
+    ObjectSpawnOptions object_spawn_opts_{};
+    WardrobeGroomingState wardrobe_state_{};
+    std::vector<SpawnedObjectEntry> spawned_objects_cache_;
+    std::vector<LiveModelEntry> live_object_models_cache_;
+    std::vector<LiveModelEntry> live_ped_models_cache_;
+    std::vector<NearbyPedEntry> nearby_npcs_cache_;
+    std::vector<LiveOutfitPresetEntry> live_outfit_presets_cache_;
+    std::vector<LiveWardrobeItemEntry> live_wardrobe_items_cache_;
+    uint64_t cached_player_model_hash_ = 0u;
     VehicleFavoritesStore favorites_{};
     SavedLocationStore saved_locations_{};
     std::filesystem::path saved_locations_path_override_;
@@ -750,6 +920,14 @@ private:
     int pending_kit_granted_ = 0;
     AsyncTeleport pending_tp_{};
     NitrousRuntime nitrous_{};
+    AsyncObjectSpawn pending_obj_spawn_{};
+    AsyncPedMorph pending_ped_morph_{};
+    AsyncCannonVehicle pending_cannon_veh_{};
+    std::vector<SpawnedObjectEntry> spawned_objects_;
+    std::vector<vise::NativeHandle> morphed_temp_peds_;
+    std::deque<vise::NativeHandle> cannon_vehicles_;
+    uint32_t saved_outfit_collection_ = kInvalidOutfitCollection;
+    bool facial_mood_applied_ = false;
 
     double uptime_seconds_ = 0.0;
     bool crash_guard_active_ = false;

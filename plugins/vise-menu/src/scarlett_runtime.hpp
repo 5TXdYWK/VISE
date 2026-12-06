@@ -1,6 +1,7 @@
 #pragma once
 
 #include "natives.hpp"
+#include "object_ped_catalog.hpp"
 
 #include <array>
 #include <cstdint>
@@ -349,8 +350,52 @@ inline constexpr std::array<const char*, 6> kPlatePresets = {{
 [[nodiscard]] bool read_weather_frozen_flag(uint8_t& out_frozen) noexcept;
 
 // ---------------------------------------------------------------------------
-// Ped ModelInfo Lookup (picks a guaranteed-loaded 64-bit MM3-64 ped model)
+// Ped ModelInfo Lookup & Live CModelInfo / PedPool / COutfitManager Enumerators
 // ---------------------------------------------------------------------------
 [[nodiscard]] uint64_t pick_loaded_ped_model_hash64(size_t pick_index = 0u) noexcept;
+
+// SEH-guarded walk of CModelInfo (0x076D5C98..0x076D5CC0, MI_TYPE_PED == 6).
+[[nodiscard]] std::vector<LiveModelEntry> enumerate_loaded_ped_models(size_t max_entries = 512u) noexcept;
+
+// SEH-guarded walk of CModelInfo (0x076D5C98..0x076D5CC0, (info+0x52 & 2) != 0 and not ped/veh).
+[[nodiscard]] std::vector<LiveModelEntry> enumerate_loaded_object_models(size_t max_entries = 512u) noexcept;
+
+// Live g_RawPedPool (0x0ABB6918) snapshot/diff for PED::_CREATE_PED_OUTFIT -> PLAYER::_CHANGE_PLAYER_TO_PED.
+struct PedPoolSnapshot {
+    uintptr_t storage = 0;
+    uint32_t stride = 0;
+    uint32_t capacity = 0;
+    uintptr_t slots = 0;
+    uint32_t mask = 0;
+    std::vector<uint32_t> states;
+};
+
+[[nodiscard]] bool snapshot_ped_pool(PedPoolSnapshot& out) noexcept;
+
+// Compares current ped pool against `before` and returns:
+//   -1 if pool moved/invalid, 0 if still pending, 1 if unique match found, 2 if ambiguous.
+[[nodiscard]] int find_spawned_ped(const natives::Invoker& inv,
+                                   const PedPoolSnapshot& before,
+                                   uint64_t model_hash,
+                                   vise::Vec3 target_pos,
+                                   vise::NativeHandle& out_ped) noexcept;
+
+// SEH-guarded walk of g_RawPedPool (0x0ABB6918) returning nearby NPCs (excluding player_ped) sorted by distance.
+[[nodiscard]] std::vector<NearbyPedEntry> find_nearby_peds(const natives::Invoker& inv,
+                                                           vise::NativeHandle player_ped,
+                                                           vise::Vec3 player_pos,
+                                                           float max_distance = 120.0f,
+                                                           size_t max_results = 32u) noexcept;
+
+// Resolves ped bodyType (0 if *(u32*)(modelInfo+0x264) == 0xF6A70676 else 1).
+[[nodiscard]] bool read_ped_body_type(vise::NativeHandle ped, uint32_t& out_body_type) noexcept;
+
+// SEH-guarded walk of COutfitManager::g_PresetOutfitCatalog (0x0AB567B8 / 0x0AB567C0).
+[[nodiscard]] std::vector<LiveOutfitPresetEntry> enumerate_loaded_outfit_presets(size_t max_entries = 256u) noexcept;
+
+// SEH-guarded walk of COutfitManager::g_OutfitItemCatalogs (0x0AB566C0) & g_OutfitKitCatalogs (0x0AB56730).
+[[nodiscard]] std::vector<LiveWardrobeItemEntry> enumerate_loaded_outfit_items(uint32_t body_type,
+                                                                               bool include_kits = true,
+                                                                               size_t max_entries = 512u) noexcept;
 
 } // namespace vise_menu::scarlett

@@ -5,6 +5,7 @@
 <br/>
 
 [![Latest Release](https://img.shields.io/github/v/release/letilav0/VISE?style=flat-square&label=Download&color=ec4899)](https://github.com/letilav0/VISE/releases/latest)
+[![Fluxer Community](https://img.shields.io/badge/Fluxer-Join%20Community-5865F2?style=flat-square)](https://fluxer.gg/qVj9nZUv)
 [![Windows + Linux CI](https://img.shields.io/github/actions/workflow/status/letilav0/VISE/offline-smoke.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white)](https://github.com/letilav0/VISE/actions/workflows/offline-smoke.yml)
 [![Natives](https://img.shields.io/badge/1.0.2.1%20Natives-6%2C829%20Verified-f59e0b?style=flat-square)](https://letilav0.github.io/VISE/)
 [![Platforms](https://img.shields.io/badge/Windows%20%7C%20Linux-CNF--Larp%20%C2%B7%20LARPSLOP%20%C2%B7%20ReVIctory%20%C2%B7%20Vesper%20%C2%B7%20xmem-6366f1?style=flat-square)](#install-30-seconds)
@@ -17,6 +18,7 @@
 [Controls](#controls) &nbsp;&middot;&nbsp;
 [Installing Mods](#installing-mods) &nbsp;&middot;&nbsp;
 [Making Mods](#writing-a-mod) &nbsp;&middot;&nbsp;
+[Fluxer Community](https://fluxer.gg/qVj9nZUv) &nbsp;&middot;&nbsp;
 [Native DB Portal](https://letilav0.github.io/VISE/) &nbsp;&middot;&nbsp;
 [Changelog](CHANGELOG.md) &nbsp;&middot;&nbsp;
 [Technical Details](#technical-overview)
@@ -27,7 +29,7 @@
 
 **VISE** (*VI Script Extender*) is an open-source mod loader, scripting framework (**hot-reloadable Luau** + **C++ `.asi`/`.so`**), and built-in trainer menu (`vise-menu.asi`) for offline single-player GTA VI (`1.0.2.1`).
 
-It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, **Vesper**, **VIctory**, and **Linux (`xmem`)** — no patching the game exe, no extra dependencies, just drag and drop.
+It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, **Vesper**, **VIctory**, and **Linux (`xmem`)** — no patching the game exe, no extra dependencies, just drag and drop. Join the official [**VISE Fluxer Community**](https://fluxer.gg/qVj9nZUv) for mod releases, troubleshooting, and scripting discussion.
 
 ---
 
@@ -35,8 +37,8 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 
 ### Windows (CNF-Larp, Larp, LARPSLOP, ReVIctory, Vesper, VIctory)
 
-1. Go to [**Releases**](https://github.com/letilav0/VISE/releases/latest) and download **`VISE-Runner-Bundle-*-windows-x64.zip`** *(this is the one you want — it includes VISE + the built-in VISE Menu + Luau script loader)*.
-2. **Extract / drag-and-drop everything inside the zip next to your runner `.exe`** *(NOT into the GTA VI `.rpf` game files folder!)*:
+1. Go to [**Releases**](https://github.com/letilav0/VISE/releases/latest) and download **`VISE-Runner-Bundle-*-windows-x64.zip`** *(this is the one you want — it includes VISE + the built-in VISE Menu + Luau script loader + `Install-VISE.cmd`)*.
+2. **Extract the zip and double-click `Install-VISE.cmd`** *(1-click auto-detect installer + uninstaller)* — or manually drag-and-drop everything inside the zip next to your runner `.exe` *(NOT into the GTA VI `.rpf` game files folder!)*:
 
 | Runner | Where to drop the files |
 | :--- | :--- |
@@ -88,7 +90,7 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 
 ## VISE Menu Preview
 
-Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK — includes **329 vehicles** across 25 classes (+ mod shop, paints, plates, infinite nitrous/fuel), **106 weapons** (explosive/fire ammo, infinite ammo, one-hit kill, carry limit), **27 Leonida teleports**, **Jason <-> Lucia swap**, **6-star wanted**, **godmode / noclip / freecam**, **weather / time / ocean waves / flood**, **live telemetry HUD**, **5 themes**, and an **in-game Luau script manager**:
+Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK — includes **329 vehicles** across 25 classes (+ mod shop, paints, plates, infinite nitrous/fuel), **Object Spawner** (verified & live `CModelInfo` props, custom Name/`0xHash` input, nudge/rotate/attach/inspector), **Wardrobe & Model Changer** (become ANY nearby NPC or live ped model, copy NPC outfits, live `COutfitManager` presets/items, slot strip, snapshots, grooming & facial moods), **106 weapons** + **Fun Guns** (Teleport Gun, Delete Gun, Vehicle Cannon, Launch/Gravity Gun, explosive/fire ammo, one-hit kill), **27 Leonida teleports**, **Jason <-> Lucia swap**, **6-star wanted**, **godmode / noclip / freecam** with persistent core toggles, **weather / time / ocean waves / flood**, **live telemetry HUD**, **5 themes**, and an **in-game Luau script manager**:
 
 <table>
   <tr>
@@ -127,7 +129,7 @@ Built-in trainer (`plugins/vise-menu.asi`) written using VISE's own public SDK �
 | Pure Windows Core (`core/` + `adapters/xinput1_4/`) | **Live & Verified** | Script-thread inline detour (`0x03DE2550`), 128B AVX2 return buffer, `.pdata` native verification, mapped-PE scanner, `vise.ini`, Win32 fibers, Windows SEH plugin fault isolation with module+RVA+AV crash telemetry, 7-ordinal `xinput1_4.dll` proxy |
 | Native Linux Core & Luau (`adapters/linux_preload/`, `plugins/luau/`) | **CI Verified (`ubuntu-latest`)** | `libvise_core.so` & `libvise-luau.so` ELF64 `-Werror` builds & exported symbol checks, `/proc/self/maps` PE64 scanner, `ms_abi` + 128B AVX2 bridge, W^X `mmap` detour, zero-X11 `evdev` input backend, Linux POSIX (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`) fault isolation with `dladdr` telemetry, `vise.adapter.linux_portability` |
 | `1.0.2.1` Native Audit, 13 Deep RE Docs & ECS Map (`profiles/`, `docs/`) | **100.0% Audited** | **6,829 / 6,829** native audit across 58 namespaces + **13** deep RE subsystem references + **1,051** ABI diffs (`ragetools-diff-report.md`, `ragetools-pr-patches.json`) + **648** binary-proven unnamed native discoveries across 3 passes (`349` Pass 1 + `110` Pass 2 + `189` Pass 3) + **494** fixed-domain (159 IDs) & **357** polymorphic (68 global IDs) ECS accessors |
-| Live `vise-menu.asi` Trainer (`plugins/vise-menu/`) | **Built & Verified** | 6-star wanted, 6-zone body armour, Explosive/Fire Ammo native cheats, Infinite Ammo / No Reload, outgoing One-Hit Kill, Longarm Carry Limit `2..50`, Wallet/Bank/Stash cash, normalized `[0..1]` vehicle health/dirt + Infinite Nitrous/Fuel, Beaufort Ocean Waves & Flood Leonida, verified `ePedScriptConfigFlags`, **329** vehicles (25 classes), **106** weapons, **27** Leonida landmarks, **59** dual-hash-verified explosions, safe Path A swap, Vehicle Mod Shop & Paints, Freecam / Photo Mode, Weapon Kits & Atmosphere Presets, `vise_menu_ext_v1` & Luau custom menu bridge, input suppression while open, XInput gamepad nav, Live Telemetry HUD, Luau Script Manager; `vise.offline.menu_plugin_smoke` & `vise.offline.menu_ui_unit` |
+| Live `vise-menu.asi` Trainer (`plugins/vise-menu/`) | **Built & Verified** | 6-star wanted, 6-zone body armour, **Object Spawner** (verified + live `CModelInfo` props, custom Name/`0xHash`, Object Inspector), **Wardrobe & Model Changer** (become ANY NPC via `_CREATE_PED_OUTFIT` + `_CHANGE_PLAYER_TO_PED`, live `COutfitManager` presets/items, slot stripping, snapshots, grooming & facial moods), **Fun Guns** (Teleport/Delete/Vehicle Cannon/Launch), Explosive/Fire Ammo, Infinite Ammo, One-Hit Kill, persistent core gameplay toggles, Longarm Carry Limit `2..50`, Wallet/Bank/Stash cash, normalized `[0..1]` vehicle health/dirt + Infinite Nitrous/Fuel, Beaufort Ocean Waves & Flood Leonida, **329** vehicles (25 classes), **106** weapons, **27** Leonida landmarks, **59** dual-hash-verified explosions, safe Path A swap, Vehicle Mod Shop & Paints, Freecam / Photo Mode, Weapon Kits & Atmosphere Presets, `vise_menu_ext_v1` & Luau custom menu bridge, input suppression while open, XInput gamepad nav, Live Telemetry HUD, Luau Script Manager; `vise.offline.menu_plugin_smoke` & `vise.offline.menu_ui_unit` |
 | Luau Runtime, 27+ Strict-Validated Scripts & Validator (`plugins/luau/`, `scripts/`) | **Live & Verified** | `vise-luau.asi` (`KERNEL32.dll`-only static runtime) & `libvise-luau.so` (Luau `0.748`) with sandboxed `require()` (`scripts/lib/`), `vise.menu`, `vise.events`, `vise.storage`, `vise.input`, configurable `vise.ini` limits, **27** strict-validated `.luau` scripts (`validate-luau-scripts.py --strict --check`, **49** validator unit tests), Windows + Linux Luau CTests |
 | Tooling, Examples, Developer Portal & CI (`scripts/`, `examples/`, `site/`) | **CI Verified** | `vise-manage.{py,ps1,sh}` (`install`/`doctor`/`diff`/`plugins`/`scripts`/`new-mod`/`lookup`/`validate`), `create-vise-mod.{ps1,sh}`, [`examples/cpp-native-mod/`](examples/cpp-native-mod/), [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/), [`sdk/examples/custom_menu_plugin.cpp`](sdk/examples/custom_menu_plugin.cpp), GitHub Pages portal ([`site/`](site/)), **52+** offline/ABI/runtime-stress/unit CTest suites + repo integrity & Python unit suites |
 
@@ -504,6 +506,7 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [Deep RE 9: Weather, Wind, Wetness, Clock/Time & Water/Ocean Systems](docs/re-deep/weather-time-water-1.0.2.1.md) — 64 `MISC::` weather/wind/wetness natives, unified 7-arg `SET_WEATHER_TYPE`, orphaned `SET_RAIN`, misnamed `SET_WIND_DIRECTION` wetness override, 4-arg `CLOCK::SET_CLOCK_TIME` (2h default day), Beaufort ocean waves (`-1..12`), and Flood Leonida global water height offset
 - [Deep RE 10: Ped Config/Combat Flags, Ragdoll/Euphoria & Anim/Scenario Tasks](docs/re-deep/ped-flags-anims-tasks-1.0.2.1.md) — 1,116 `ePedScriptConfigFlags` (`6=Seatbelt`, `51=PreventAutoShuffle`, `209=NoCriticalHits`, `211=DrownsInWater`, `540=InfiniteStamina`), `SET_PED_RESET_FLAG` & `TASK_PLAY_ANIM` removals, `eCombatAttributes` (`163` entries), `JOAAT32` anim dicts, and scenario/task ABI traps
 - [RAGE9 `fiDevice` VFS, `RawStreamer` & `strPackfileManager` (`1.0.2.1`)](docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md) — Layer 1 `fiDevice::GetDevice` / 81-slot `fiDeviceLocal` vtable reference + Layer 2 `RawStreamer::sm_Instance`, `fiCollection`, and `strPackfileManager::RegisterStreamingFile` RVAs
+- [Wardrobe, Ped Models & Object Spawner (`1.0.2.1`)](docs/re-deep/wardrobe-ped-models-1.0.2.1.md) — Verified 36-native ABI reference, `g_RawPedPool` & `CModelInfo` object/ped enumerators, `COutfitManager` preset/item/kit catalogs, and dead `SET_PLAYER_MODEL` ring-buffer analysis
 - [GTA VI Native Catalog Sync (`ragetools/vi-natives`)](docs/ragetools-sync.md) — Sync workflow, confidence tiers, `vise_natives.hpp`, and `vise.d.luau`
 - [GTA VI `1.0.2.1` Disassembly-Verified Natives](docs/natives-verified-1.0.2.1.md) — Executive summary and index of all 9 subsystem disassembly shards in [`docs/re-shards/`](docs/re-shards/)
 
@@ -526,4 +529,5 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - **ragetools** ([vi-natives](https://github.com/ragetools/vi-natives) & [rage.tools](https://rage.tools/#/gta6/natives)) — Canonical GTA VI native naming alignment, namespaces, and confidence metadata synced across all 6,829 binary-verified `1.0.2.1` handlers.
 - **ikt32** ([GTAVMenuBase](https://github.com/ikt32/GTAVMenuBase), MIT) — Classic GTA interaction menu layout proportions and UX inspiration for VISE's clean-room [`vise-menu.asi`](plugins/vise-menu/) renderer.
 - **Dear ImGui** ([ocornut/imgui](https://github.com/ocornut/imgui), MIT) and **Luau** ([luau-lang/luau](https://github.com/luau-lang/luau), MIT) — Embedded UI rendering and sandboxed scripting runtimes.
+- **Community** — Join the official [VISE Fluxer Server](https://fluxer.gg/qVj9nZUv) for support, showcase scripts, and release updates.
 - VISE is built strictly for **offline, single-player use** under the [MIT License](LICENSE). This repository contains no game binaries, assets, dumps, keys, or compatibility layers. You must own a legal copy of the game.
