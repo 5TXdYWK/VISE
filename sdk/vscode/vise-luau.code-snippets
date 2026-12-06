@@ -348,5 +348,88 @@
       "-- pcall(vise.native.call, \"STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED\", \"u64->\", ${1:model_key})",
       "$0"
     ]
+  },
+  "VISE Math Helpers Module (require)": {
+    "scope": "luau,lua",
+    "prefix": ["vise-math-helpers", "vise-require-math", "vise-math"],
+    "description": "Import scripts/lib/math_helpers.luau via require('math_helpers') for clamp, lerp, remap, smoothstep, and Vec3 helpers",
+    "body": [
+      "local Math = require(\"math_helpers\")",
+      "",
+      "local ${1:clamped} = Math.clamp(${2:value}, ${3:0}, ${4:1})",
+      "local ${5:blended} = Math.lerp(${6:0}, ${7:100}, ${1:clamped})",
+      "local ${8:dist} = Math.vec3_dist(${9:ax}, ${10:ay}, ${11:az}, ${12:bx}, ${13:by}, ${14:bz})",
+      "local ${15:rad} = Math.deg_to_rad(${16:90})",
+      "$0"
+    ]
+  },
+  "VISE Custom Menu Bridge (require menu_bridge)": {
+    "scope": "luau,lua",
+    "prefix": ["vise-menu-bridge", "vise-require-menu", "vise-custom-menu"],
+    "description": "Register a custom vise-menu Extensions submenu via require('menu_bridge') (uses vise.menu.sync / vise.menu.poll_cmd)",
+    "body": [
+      "local MenuBridge = require(\"menu_bridge\")",
+      "",
+      "local ${1:feature_enabled}: boolean = false",
+      "local bridge = MenuBridge.new()",
+      "local page = bridge:add_menu(\"${2:my_mod}\", \"${3:My Mod}\", \"${4:Custom controls registered in vise-menu}\")",
+      "",
+      "page:add_toggle(\"${5:enabled}\", \"${6:Enable Feature}\", \"${7:Toggle mod feature}\", ${1:feature_enabled}, function(on: boolean)",
+      "\t${1:feature_enabled} = on",
+      "\tvise.storage.set(\"${5:enabled}\", on)",
+      "\tvise.log(\"${3:My Mod}: ${5:enabled}=\" .. tostring(on))",
+      "end)",
+      "",
+      "page:add_action(\"${8:run_action}\", \"${9:Run Action}\", \"${10:Trigger one-shot action}\", function()",
+      "\t$0",
+      "end)",
+      "",
+      "-- Syncs menu schema via vise.menu.sync() and polls commands via vise.menu.poll_cmd():",
+      "bridge:sync(true)",
+      "",
+      "vise.on_tick(function(_dt: number)",
+      "\tbridge:poll()",
+      "\tif bridge:is_dirty() then",
+      "\t\tbridge:sync()",
+      "\tend",
+      "end)"
+    ]
+  },
+  "VISE Storage Config Store (vise.storage)": {
+    "scope": "luau,lua",
+    "prefix": ["vise-storage-config", "vise-storage-table", "vise-persist"],
+    "description": "Load, update, enumerate, and reset persisted mod settings via vise.storage (get/set/remove/clear/keys)",
+    "body": [
+      "local CONFIG_KEY = \"${1:config}\"",
+      "local DEFAULTS = {",
+      "\tenabled = ${2:true},",
+      "\tscale = ${3:1.0},",
+      "}",
+      "",
+      "local function load_config()",
+      "\tlocal saved = vise.storage.get(CONFIG_KEY)",
+      "\tif type(saved) == \"table\" then",
+      "\t\treturn {",
+      "\t\t\tenabled = if type(saved.enabled) == \"boolean\" then saved.enabled else DEFAULTS.enabled,",
+      "\t\t\tscale = if type(saved.scale) == \"number\" then saved.scale else DEFAULTS.scale,",
+      "\t\t}",
+      "\tend",
+      "\treturn { enabled = DEFAULTS.enabled, scale = DEFAULTS.scale }",
+      "end",
+      "",
+      "local cfg = load_config()",
+      "",
+      "local function save_config()",
+      "\tvise.storage.set(CONFIG_KEY, cfg)",
+      "end",
+      "",
+      "local function reset_config()",
+      "\tvise.storage.remove(CONFIG_KEY)",
+      "\tcfg = { enabled = DEFAULTS.enabled, scale = DEFAULTS.scale }",
+      "end",
+      "",
+      "-- Inspect or wipe all stored keys: vise.storage.keys() / vise.storage.clear()",
+      "$0"
+    ]
   }
 }
