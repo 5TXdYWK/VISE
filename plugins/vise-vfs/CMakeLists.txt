@@ -7,6 +7,7 @@ if(WIN32)
     add_library(vise_vfs_asi SHARED
         src/plugin_entry.cpp
         src/fidevice_hook.cpp
+        src/stream_hook.cpp
     )
 
     set_target_properties(vise_vfs_asi PROPERTIES

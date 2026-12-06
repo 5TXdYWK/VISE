@@ -292,7 +292,13 @@ if ($IncludeVfs.IsPresent -or $IncludeVfs) {
         $items.Add([PSCustomObject]@{
             RelPath    = 'mods/README.txt'
             SourcePath = $null
-            Bytes      = $Utf8NoBom.GetBytes("Drop loose override files into subfolders matching RAGE mounts:`r`n  mods/common/data/handling.meta  ->  common:/data/handling.meta`r`n  mods/platform/data/...          ->  platform:/data/...`r`n  mods/g/common.rpf               ->  g:/common.rpf`r`n")
+            Bytes      = $Utf8NoBom.GetBytes("Drop loose override files into subfolders matching RAGE mounts:`r`n  mods/common/data/handling.meta  ->  common:/data/handling.meta`r`n  mods/platform/data/...          ->  platform:/data/...`r`n  mods/g/common.rpf               ->  g:/common.rpf`r`n`r`nFor single-file streaming overrides and brand-new add-on assets (zero .rpf copying), drop files into mods/stream/ (see mods/stream/README.txt).`r`n")
+            IsPeX64    = $false
+        })
+        $items.Add([PSCustomObject]@{
+            RelPath    = 'mods/stream/README.txt'
+            SourcePath = $null
+            Bytes      = $Utf8NoBom.GetBytes("VISE Layer 2 Streaming Overrides & Add-Ons (mods/stream/)`r`n=========================================================`r`nDrop individual RAGE9 streaming files (.zft, .zdr, .ztd, .zcd, .zdd, .zbn, .zmap, .ztyp, .zmt, etc.) directly into this folder (or any subfolder) to override stock streaming assets or register brand-new add-on assets without copying .rpf archives.`r`n`r`nExamples:`r`n  mods/stream/adder.zdr              -> overrides existing streaming drawable`r`n  mods/stream/my_pack/custom.ztd     -> registers brand-new add-on texture dictionary`r`n`r`nNotes:`r`n- Subfolders are scanned recursively.`r`n- README.txt, .txt, .md, and .ini files are ignored.`r`n- Symlinks, '..' traversal, and paths longer than 250 bytes are rejected.`r`n")
             IsPeX64    = $false
         })
     } else {

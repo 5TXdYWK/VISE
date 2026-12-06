@@ -16,7 +16,9 @@ namespace {
 
 struct SmokeLogState {
     int saw_scan = 0;
+    int saw_stream_scan = 0;
     int saw_defer = 0;
+    int saw_stream_defer = 0;
     int saw_unload = 0;
 };
 
@@ -26,8 +28,14 @@ void smoke_log(void* ctx, vise_log_level_t /*level*/, vise_str_view_t message) n
     if (text.find("[vise-vfs] initial scan") != std::string_view::npos) {
         ++st->saw_scan;
     }
+    if (text.find("[vise-vfs] initial stream scan") != std::string_view::npos) {
+        ++st->saw_stream_scan;
+    }
     if (text.find("[vise-vfs] deferring fiDevice hook") != std::string_view::npos) {
         ++st->saw_defer;
+    }
+    if (text.find("[vise-vfs] deferring stream hook") != std::string_view::npos) {
+        ++st->saw_stream_defer;
     }
     if (text.find("[vise-vfs] unloaded cleanly") != std::string_view::npos) {
         ++st->saw_unload;
@@ -100,8 +108,14 @@ int main(int argc, char** argv) {
     if (logs.saw_scan != 1) {
         return fail("expected initial scan log");
     }
+    if (logs.saw_stream_scan != 1) {
+        return fail("expected initial stream scan log");
+    }
     if (logs.saw_defer != 1) {
         return fail("expected deferred hook log in offline host");
+    }
+    if (logs.saw_stream_defer != 1) {
+        return fail("expected deferred stream hook log in offline host");
     }
     if (logs.saw_unload != 1) {
         return fail("expected clean shutdown log");

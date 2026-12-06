@@ -12,10 +12,12 @@ namespace vise_vfs {
 
 struct VfsConfig {
     bool enabled = true;
+    bool enable_stream_overrides = true;
     bool log_redirects = false;
     bool log_first_hits = true;
     bool allow_rpf_overrides = true;
     std::string mods_dir = "mods";
+    std::string stream_dir = "mods/stream";
     std::size_t max_files = 65536u;
 };
 
@@ -107,6 +109,8 @@ inline VfsConfig parse_config_text(std::string_view text) {
 
         if (key == "enabled") {
             cfg.enabled = detail::parse_bool(val, cfg.enabled);
+        } else if (key == "enable_stream_overrides") {
+            cfg.enable_stream_overrides = detail::parse_bool(val, cfg.enable_stream_overrides);
         } else if (key == "log_redirects") {
             cfg.log_redirects = detail::parse_bool(val, cfg.log_redirects);
         } else if (key == "log_first_hits") {
@@ -123,6 +127,17 @@ inline VfsConfig parse_config_text(std::string_view text) {
             }
             if (!cleaned.empty()) {
                 cfg.mods_dir.assign(cleaned);
+            }
+        } else if (key == "stream_dir" && !val.empty()) {
+            // Strip optional surrounding quotes
+            std::string_view cleaned = val;
+            if (cleaned.size() >= 2u &&
+                ((cleaned.front() == '"' && cleaned.back() == '"') ||
+                 (cleaned.front() == '\'' && cleaned.back() == '\''))) {
+                cleaned = cleaned.substr(1u, cleaned.size() - 2u);
+            }
+            if (!cleaned.empty()) {
+                cfg.stream_dir.assign(cleaned);
             }
         } else if (key == "max_files") {
             cfg.max_files = detail::parse_size(val, cfg.max_files, 16u, 524288u);

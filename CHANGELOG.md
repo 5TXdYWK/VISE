@@ -9,9 +9,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased] - v0.3.0
 
 ### Added
-- **Loose-File VFS Override Loader (`plugins/vise-vfs.asi`):**
-  - Runtime loose-file Virtual Filesystem redirection for GTA VI `1.0.2.1` (`rage::fiDevice::GetDevice` RVA `0x00968480` + 81-slot `fiDeviceLocal` vtable wrapper) allowing modders to drop loose overrides into `mods/<mount>/<path>` (e.g., `mods/common/data/handling.meta`, `mods/platform/...`, `mods/g/...`) with zero static `.rpf` patching.
-  - Thread-safe `O(1)` override index with traversal/symlink protection, optional `vise-vfs.ini` config, hot-rescan, and live `vise-menu` **Extensions & Custom Menus** controls, plus binary RE reference (`docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md`), cross-platform unit tests (`vise.offline.vfs_unit`), and offline smoke test (`vise.offline.vfs_plugin_smoke`).
+- **Loose-File VFS & Streaming Override Loader (`plugins/vise-vfs.asi`):**
+  - **Layer 1 (`mods/<mount>/<path>`):** Runtime loose-file Virtual Filesystem redirection for GTA VI `1.0.2.1` (`rage::fiDevice::GetDevice` RVA `0x00968480` + 81-slot `fiDeviceLocal` vtable wrapper) allowing modders to drop loose overrides into `mods/<mount>/<path>` (e.g., `mods/common/data/handling.meta`, `mods/platform/...`, `mods/g/...`) with zero static `.rpf` patching.
+  - **Layer 2 (`mods/stream/`):** Single-file RAGE9 streaming overrides and brand-new add-on asset registration (`.zft`, `.zdr`, `.ztd`, `.zcd`, `.zdd`, `.zbn`, `.zmap`, `.ztyp`, `.zmt`, etc., recursive subfolders) via `RawStreamer::sm_Instance` (`0x07BC7FC0`, collection `0`) and `strPackfileManager::RegisterStreamingFile` (`0x0258E220`) — zero `.rpf` copying, with safe `IsLoaded` (`0x04E51F40`) checks on late replacements to prevent `0x0258E3B2` crashes.
+  - Thread-safe `O(1)` mount & stream indexes with traversal/symlink protection, optional `vise-vfs.ini` config (`enable_stream_overrides`, `stream_dir`), hot-rescan, live `vise-menu` **Extensions & Custom Menus** toggles & stats, runner bundle `mods/stream/README.txt`, binary RE reference (`docs/re-deep/rage9-fidevice-vfs-1.0.2.1.md`), cross-platform unit tests (`vise.offline.vfs_unit`), and offline smoke test (`vise.offline.vfs_plugin_smoke`).
 - **Trainer (`vise-menu.asi`) Gameplay, Photo Mode & Extensibility:**
   - `PluginMenuRegistry` and append-only C11 extension vtable (`vise_menu_ext_v1`, exported via `vise_menu_get_ext_v1()`) plus Luau JSON bridge (`%LOCALAPPDATA%\VISE\custom_menu.json` -> `custom_menu_cmd.json`) powering the **"Extensions & Custom Menus"** submenu.
   - Curated Weapon Loadout Kits, One-Click Atmosphere Presets, 8-point Telemetry HUD Compass, and Menu Opacity presets.

@@ -1,4 +1,6 @@
 #include "fidevice_hook.hpp"
+#include "stream_hook.hpp"
+#include "stream_index.hpp"
 #include "vfs_config.hpp"
 #include "vfs_index.hpp"
 
@@ -87,16 +89,21 @@ struct VfsRuntime {
     std::filesystem::path plugin_dir;
     std::filesystem::path base_dir;
     std::filesystem::path mods_dir;
+    std::filesystem::path stream_dir;
     vise_vfs::VfsConfig config{};
     vise_vfs::VfsIndex index{};
     vise_vfs::FiDeviceHook hook{};
+    vise_vfs::StreamIndex stream_index{};
+    vise_vfs::StreamHook stream_hook{};
 
     std::atomic<bool> verbose_log{false};
     std::atomic<bool> log_first_hits{true};
     std::atomic<bool> rescan_requested{false};
     std::atomic<bool> status_dump_requested{false};
+    std::atomic<bool> stream_sync_needed{false};
     std::atomic<uint64_t> tick_counter{0u};
     bool hook_permanently_failed = false;
+    bool stream_hook_permanently_failed = false;
 
     std::mutex logged_hits_mutex{};
     std::unordered_set<std::string> logged_first_hits{};
@@ -105,6 +112,7 @@ struct VfsRuntime {
     const vise_menu_ext_v1* menu_ext = nullptr;
     vise_menu_ext_handle_t submenu_handle = 0u;
     vise_menu_ext_handle_t enable_toggle_handle = 0u;
+    vise_menu_ext_handle_t stream_enable_toggle_handle = 0u;
     vise_menu_ext_handle_t rescan_action_handle = 0u;
     vise_menu_ext_handle_t verbose_toggle_handle = 0u;
     vise_menu_ext_handle_t status_action_handle = 0u;
@@ -146,6 +154,105 @@ void on_redirect_hit(const char* vfs_path, const char* local_path, void* user) {
     line.append(" -> ");
     line.append(local_path);
     log_msg(rt->host, VISE_LOG_INFO, line);
+}
+
+void on_stream_event(vise_vfs::StreamEventKind kind,
+                     const char* asset_path,
+                     const char* detail,
+                     void* user) {
+    auto* rt = static_cast<VfsRuntime*>(user);
+    if (rt == nullptr || rt->host == nullptr) {
+        return;
+    }
+
+    const bool verbose = rt->verbose_log.load(std::memory_order_relaxed);
+    const bool first_only = rt->log_first_hits.load(std::memory_order_relaxed);
+    const bool is_warn = (kind == vise_vfs::StreamEventKind::BindFailed ||
+                          kind == vise_vfs::StreamEventKind::SyncError ||
+                          kind == vise_vfs::StreamEventKind::SkippedLoaded);
+
+    if (kind == vise_vfs::StreamEventKind::Bound && !verbose) {
+        return;
+    }
+    if (!is_warn && !verbose && !first_only) {
+        return;
+    }
+    if (!is_warn && !verbose && asset_path != nullptr) {
+        std::lock_guard lock(rt->logged_hits_mutex);
+        std::string key = "stream:";
+        key.append(vise_vfs::stream_event_kind_name(kind));
+        key.push_back(':');
+        key.append(asset_path);
+        if (rt->logged_first_hits.size() >= 1024u ||
+            !rt->logged_first_hits.emplace(std::move(key)).second) {
+            return;
+        }
+    }
+
+    std::string line = "[vise-vfs] [stream:";
+    line.append(vise_vfs::stream_event_kind_name(kind));
+    line.append("] ");
+    if (asset_path != nullptr) {
+        line.append(asset_path);
+    }
+    if (detail != nullptr && detail[0] != '\0') {
+        line.append(" (");
+        line.append(detail);
+        line.append(")");
+    }
+    log_msg(rt->host, is_warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
+}
+
+void format_stream_scan_summary(VfsRuntime& rt, const vise_vfs::StreamScanStats& st, const char* reason) {
+    const auto u8_root = rt.stream_dir.u8string();
+    const std::string root_str(reinterpret_cast<const char*>(u8_root.data()), u8_root.size());
+
+    if (!st.root_exists) {
+        log_msg(rt.host, VISE_LOG_INFO,
+                "[vise-vfs] " + std::string(reason) + ": stream folder not present at '" +
+                root_str + "' (drop single streaming assets into mods/stream/)");
+        return;
+    }
+
+    char buf[512];
+    std::snprintf(buf, sizeof(buf),
+                  "[vise-vfs] %s: %zu stream asset(s) (%llu KB, ignored=%zu)",
+                  reason,
+                  st.file_count,
+                  static_cast<unsigned long long>(st.total_bytes / 1024u),
+                  st.skipped_ignored);
+    log_msg(rt.host, VISE_LOG_INFO, buf);
+
+    if (st.skipped_long_paths > 0u) {
+        char warn[256];
+        std::snprintf(warn, sizeof(warn),
+                      "[vise-vfs] skipped %zu stream file(s) exceeding RAGE local path limit (%zu bytes)",
+                      st.skipped_long_paths, vise_vfs::kStreamMaxPathBytes);
+        log_msg(rt.host, VISE_LOG_WARN, warn);
+    }
+    if (st.skipped_symlinks > 0u) {
+        char warn[192];
+        std::snprintf(warn, sizeof(warn),
+                      "[vise-vfs] skipped %zu symlink(s) in mods/stream/ for safety",
+                      st.skipped_symlinks);
+        log_msg(rt.host, VISE_LOG_WARN, warn);
+    }
+}
+
+void log_stream_sync_summary(VfsRuntime& rt, const vise_vfs::StreamSyncSummary& s) {
+    if (s.bound_now == 0u && s.addons_registered == 0u &&
+        s.late_replacements == 0u && s.skipped_loaded == 0u && s.failures == 0u) {
+        return;
+    }
+    char buf[384];
+    std::snprintf(buf, sizeof(buf),
+                  "[vise-vfs] stream sync: bound=%zu addons=%zu late_replacements=%zu skipped_loaded=%zu failures=%zu",
+                  s.bound_now,
+                  s.addons_registered,
+                  s.late_replacements,
+                  s.skipped_loaded,
+                  s.failures);
+    log_msg(rt.host, (s.failures > 0u || s.skipped_loaded > 0u) ? VISE_LOG_WARN : VISE_LOG_INFO, buf);
 }
 
 void format_scan_summary(VfsRuntime& rt, const vise_vfs::ScanStats& st, const char* reason) {
@@ -200,16 +307,26 @@ void format_scan_summary(VfsRuntime& rt, const vise_vfs::ScanStats& st, const ch
 void log_status_snapshot(VfsRuntime& rt) {
     const auto st = rt.index.stats();
     const auto cnt = rt.index.counters();
-    char buf[512];
+    const auto stream_st = rt.stream_index.stats();
+    const auto stream_cnt = rt.stream_index.counters();
+    char buf[768];
     std::snprintf(buf, sizeof(buf),
-                  "[vise-vfs] status: hook=%s enabled=%s files=%zu mounts=%zu lookups=%llu hits=%llu rewrites=%llu",
+                  "[vise-vfs] status: hook=%s enabled=%s files=%zu mounts=%zu lookups=%llu hits=%llu rewrites=%llu | "
+                  "stream_hook=%s stream_enabled=%s stream_files=%zu mount_intercepts=%llu addons=%llu late_replacements=%llu skipped_loaded=%llu",
                   rt.hook.installed() ? "active" : "inactive",
                   rt.index.enabled() ? "on" : "off",
                   st.file_count,
                   st.mount_count,
                   static_cast<unsigned long long>(cnt.lookups_total),
                   static_cast<unsigned long long>(cnt.redirect_hits),
-                  static_cast<unsigned long long>(cnt.device_calls_rewritten));
+                  static_cast<unsigned long long>(cnt.device_calls_rewritten),
+                  rt.stream_hook.installed() ? "active" : "inactive",
+                  rt.stream_index.enabled() ? "on" : "off",
+                  stream_st.file_count,
+                  static_cast<unsigned long long>(stream_cnt.mount_intercepts),
+                  static_cast<unsigned long long>(stream_cnt.addons_registered),
+                  static_cast<unsigned long long>(stream_cnt.late_replacements),
+                  static_cast<unsigned long long>(stream_cnt.skipped_loaded));
     log_msg(rt.host, VISE_LOG_INFO, buf);
 }
 
@@ -253,6 +370,20 @@ void VISE_CALL menu_on_toggle_enabled(void* user, int32_t enabled) {
     rt->index.set_enabled(on);
     log_msg(rt->host, VISE_LOG_INFO,
             std::string("[vise-vfs] loose-file redirection ") + (on ? "ENABLED" : "DISABLED"));
+}
+
+void VISE_CALL menu_on_toggle_stream_enabled(void* user, int32_t enabled) {
+    auto* rt = static_cast<VfsRuntime*>(user);
+    if (rt == nullptr) {
+        return;
+    }
+    const bool on = (enabled != 0);
+    rt->stream_index.set_enabled(on);
+    if (on) {
+        rt->stream_sync_needed.store(true, std::memory_order_release);
+    }
+    log_msg(rt->host, VISE_LOG_INFO,
+            std::string("[vise-vfs] stream overrides (mods/stream/) ") + (on ? "ENABLED" : "DISABLED"));
 }
 
 void VISE_CALL menu_on_rescan(void* user) {
@@ -302,7 +433,7 @@ void try_attach_vise_menu(VfsRuntime& rt) {
     if (ext->register_submenu(
             kMenuPageId,
             "VFS Loose-File Loader (mods/)",
-            "Redirect RAGE virtual paths (common:/, platform:/, g:/) to loose files in mods/.",
+            "Redirect RAGE virtual paths (mods/) and single streaming assets (mods/stream/) without editing RPFs.",
             &rt.submenu_handle) != VISE_OK) {
         return;
     }
@@ -316,10 +447,19 @@ void try_attach_vise_menu(VfsRuntime& rt) {
         &rt,
         &rt.enable_toggle_handle);
 
+    (void)ext->register_toggle(
+        kMenuPageId,
+        "Enable Stream Overrides (mods/stream/)",
+        "Toggle Layer 2 mods/stream/ single-file streaming overrides and add-on assets.",
+        rt.stream_index.enabled() ? 1 : 0,
+        &menu_on_toggle_stream_enabled,
+        &rt,
+        &rt.stream_enable_toggle_handle);
+
     (void)ext->register_action(
         kMenuPageId,
-        "Rescan mods/ Folder",
-        "Hot-reload the mods/ override index to pick up newly added or removed files.",
+        "Rescan mods/ & mods/stream/",
+        "Hot-reload both mods/ loose overrides and mods/stream/ streaming assets.",
         &menu_on_rescan,
         &rt,
         &rt.rescan_action_handle);
@@ -327,7 +467,7 @@ void try_attach_vise_menu(VfsRuntime& rt) {
     (void)ext->register_toggle(
         kMenuPageId,
         "Verbose Redirect Logging",
-        "Log every redirected VFS file open to vise.log for mod debugging.",
+        "Log every redirected VFS file open and Layer 2 stream event to vise.log.",
         rt.verbose_log.load(std::memory_order_relaxed) ? 1 : 0,
         &menu_on_toggle_verbose,
         &rt,
@@ -336,7 +476,7 @@ void try_attach_vise_menu(VfsRuntime& rt) {
     (void)ext->register_action(
         kMenuPageId,
         "Log VFS Status & Hit Stats",
-        "Write active mount count, override count, and redirect hit counters to vise.log.",
+        "Write active mounts, loose overrides, stream asset stats, and hit counters to vise.log.",
         &menu_on_dump_status,
         &rt,
         &rt.status_action_handle);
@@ -356,6 +496,9 @@ void detach_vise_menu(VfsRuntime& rt) noexcept {
         if (rt.enable_toggle_handle != 0u) {
             (void)rt.menu_ext->unregister_item(rt.enable_toggle_handle);
         }
+        if (rt.stream_enable_toggle_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.stream_enable_toggle_handle);
+        }
         if (rt.rescan_action_handle != 0u) {
             (void)rt.menu_ext->unregister_item(rt.rescan_action_handle);
         }
@@ -371,6 +514,7 @@ void detach_vise_menu(VfsRuntime& rt) noexcept {
     } catch (...) {
     }
     rt.enable_toggle_handle = 0u;
+    rt.stream_enable_toggle_handle = 0u;
     rt.rescan_action_handle = 0u;
     rt.verbose_toggle_handle = 0u;
     rt.status_action_handle = 0u;
@@ -400,6 +544,30 @@ void try_install_hook(VfsRuntime& rt, bool is_init) {
     }
 }
 
+void try_install_stream_hook(VfsRuntime& rt, bool is_init) {
+    if (rt.stream_hook.installed() || rt.stream_hook_permanently_failed) {
+        return;
+    }
+    std::string detail;
+    const auto res = rt.stream_hook.install(&rt.stream_index, &on_stream_event, &rt, &detail);
+    if (res == vise_vfs::StreamHookInstallResult::Installed) {
+        rt.stream_sync_needed.store(true, std::memory_order_release);
+        log_msg(rt.host, VISE_LOG_INFO, "[vise-vfs] [stream] " + detail);
+    } else if (res == vise_vfs::StreamHookInstallResult::PrologueMismatch ||
+               res == vise_vfs::StreamHookInstallResult::TrampolineAllocFailed ||
+               res == vise_vfs::StreamHookInstallResult::ProtectFailed ||
+               res == vise_vfs::StreamHookInstallResult::UnsupportedPlatform) {
+        rt.stream_hook_permanently_failed = true;
+        log_msg(rt.host, VISE_LOG_WARN,
+                std::string("[vise-vfs] stream hook inactive (") +
+                vise_vfs::stream_hook_result_name(res) + "): " + detail);
+    } else if (is_init) {
+        log_msg(rt.host, VISE_LOG_INFO,
+                std::string("[vise-vfs] deferring stream hook (") +
+                vise_vfs::stream_hook_result_name(res) + "); will attach when RawStreamer initializes");
+    }
+}
+
 void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     auto* rt = static_cast<VfsRuntime*>(user);
     if (rt == nullptr) {
@@ -407,10 +575,16 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     }
     const uint64_t tick = rt->tick_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
 
-    // Retry deferred hook attachment early during boot (every 30 ticks for first 600 ticks)
+    // Retry deferred Layer 1 hook attachment early during boot (every 30 ticks for first 600 ticks)
     if (!rt->hook.installed() && !rt->hook_permanently_failed &&
         tick <= 600u && (tick % 30u) == 0u) {
         try_install_hook(*rt, false);
+    }
+
+    // Retry deferred Layer 2 stream hook attachment lazily until RawStreamer::sm_Instance initializes
+    if (!rt->stream_hook.installed() && !rt->stream_hook_permanently_failed &&
+        tick <= 1800u && (tick % 30u) == 0u) {
+        try_install_stream_hook(*rt, false);
     }
 
     // Retry vise-menu extension registration if vise-vfs loaded before vise-menu
@@ -426,6 +600,24 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
         const auto st = rt->index.scan(
             rt->mods_dir, rt->config.max_files, rt->config.allow_rpf_overrides);
         format_scan_summary(*rt, st, "hot-rescan");
+
+        const auto stream_st = rt->stream_index.scan(rt->stream_dir, rt->config.max_files);
+        format_stream_scan_summary(*rt, stream_st, "hot-rescan stream");
+        rt->stream_sync_needed.store(true, std::memory_order_release);
+    }
+
+    // Reconcile pending/bound Layer 2 stream overrides & add-ons safely on the title thread
+    if (rt->stream_hook.installed() && rt->stream_index.enabled()) {
+        const bool forced_sync = rt->stream_sync_needed.exchange(false, std::memory_order_acq_rel);
+        const bool periodic_sync = ((tick % 60u) == 0u);
+        if (forced_sync || periodic_sync) {
+            const auto sc = rt->stream_index.state_counts();
+            if (sc.pending > 0u || sc.bound_to_raw > 0u) {
+                const auto sync_res = rt->stream_hook.sync_pending_on_main_thread(
+                    &rt->stream_index, &on_stream_event, rt);
+                log_stream_sync_summary(*rt, sync_res);
+            }
+        }
     }
 
     if (rt->status_dump_requested.exchange(false, std::memory_order_acq_rel)) {
@@ -460,7 +652,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         std::filesystem::path mods_rel(rt->config.mods_dir);
         rt->mods_dir = mods_rel.is_absolute() ? mods_rel : (rt->base_dir / mods_rel);
 
+        std::filesystem::path stream_rel(rt->config.stream_dir);
+        rt->stream_dir = stream_rel.is_absolute() ? stream_rel : (rt->base_dir / stream_rel);
+
         rt->index.set_enabled(rt->config.enabled);
+        rt->stream_index.set_enabled(rt->config.enable_stream_overrides);
         rt->verbose_log.store(rt->config.log_redirects, std::memory_order_relaxed);
         rt->log_first_hits.store(rt->config.log_first_hits, std::memory_order_relaxed);
 
@@ -468,12 +664,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             rt->mods_dir, rt->config.max_files, rt->config.allow_rpf_overrides);
         format_scan_summary(*rt, scan_stats, "initial scan");
 
+        const auto stream_stats = rt->stream_index.scan(rt->stream_dir, rt->config.max_files);
+        format_stream_scan_summary(*rt, stream_stats, "initial stream scan");
+
         try_install_hook(*rt, true);
+        try_install_stream_hook(*rt, true);
         try_attach_vise_menu(*rt);
 
         const auto tick_status = api.register_tick(&on_tick, rt.get(), &rt->tick_handle);
         if (tick_status != VISE_OK) {
             detach_vise_menu(*rt);
+            rt->stream_hook.uninstall();
             rt->hook.uninstall();
             return tick_status;
         }
@@ -500,8 +701,13 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
             rt->tick_handle = {};
         }
 
-        if (rt->hook.installed()) {
+        if (rt->hook.installed() || rt->stream_hook.installed()) {
             log_status_snapshot(*rt);
+        }
+        if (rt->stream_hook.installed()) {
+            rt->stream_hook.uninstall();
+        }
+        if (rt->hook.installed()) {
             rt->hook.uninstall();
         }
         log_msg(active_host, VISE_LOG_INFO, "[vise-vfs] unloaded cleanly");

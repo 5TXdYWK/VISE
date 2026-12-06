@@ -1,3 +1,4 @@
+#include "stream_index.hpp"
 #include "vfs_config.hpp"
 #include "vfs_device_wrapper.hpp"
 #include "vfs_index.hpp"
@@ -9,6 +10,8 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 namespace {
 
@@ -64,11 +67,19 @@ void test_path_normalization() {
 }
 
 void test_config_parser() {
+    const vise_vfs::VfsConfig defaults{};
+    check(defaults.enabled, "default cfg.enabled == true");
+    check(defaults.enable_stream_overrides, "default cfg.enable_stream_overrides == true");
+    check(defaults.mods_dir == "mods", "default cfg.mods_dir == mods");
+    check(defaults.stream_dir == "mods/stream", "default cfg.stream_dir == mods/stream");
+
     const char* sample = R"(
 # VISE VFS config
 [vfs]
 enabled = true
+enable_stream_overrides = false
 mods_dir = "custom_mods"
+stream_dir = 'custom_mods/stream_assets'
 log_redirects = yes ; verbose
 log_first_hits = false
 allow_rpf_overrides = 0
@@ -76,7 +87,9 @@ max_files = 1024
 )";
     const auto cfg = vise_vfs::parse_config_text(sample);
     check(cfg.enabled, "cfg.enabled == true");
+    check(!cfg.enable_stream_overrides, "cfg.enable_stream_overrides == false");
     check(cfg.mods_dir == "custom_mods", "cfg.mods_dir parsed with quotes stripped");
+    check(cfg.stream_dir == "custom_mods/stream_assets", "cfg.stream_dir parsed with quotes stripped");
     check(cfg.log_redirects, "cfg.log_redirects == true");
     check(!cfg.log_first_hits, "cfg.log_first_hits == false");
     check(!cfg.allow_rpf_overrides, "cfg.allow_rpf_overrides == false");
@@ -298,6 +311,393 @@ void test_loose_device_vtable_routing() {
     loose.unbind();
 }
 
+void test_stream_index_scan_and_lookup() {
+    // Path parser & ignored file checks
+    std::string stem;
+    std::string ext;
+    check(vise_vfs::parse_stream_relative_path(std::filesystem::path("vehicles") / "Banshee.ZFT", stem, ext) &&
+              stem == "banshee" && ext == "zft",
+          "parse_stream_relative_path lowercases stem and ext without dot");
+    check(vise_vfs::parse_stream_relative_path(std::filesystem::path("props.hi.ZDR"), stem, ext) &&
+              stem == "props.hi" && ext == "zdr",
+          "parse_stream_relative_path handles multi-dot stems");
+    check(!vise_vfs::parse_stream_relative_path(std::filesystem::path("..") / "escape.zft", stem, ext),
+          "parse_stream_relative_path rejects .. traversal");
+    check(!vise_vfs::parse_stream_relative_path(std::filesystem::path("vehicles") / ".." / "bad.zft", stem, ext),
+          "parse_stream_relative_path rejects nested .. traversal");
+    check(!vise_vfs::parse_stream_relative_path(std::filesystem::path(".hidden"), stem, ext),
+          "parse_stream_relative_path rejects empty stem");
+    check(!vise_vfs::parse_stream_relative_path(std::filesystem::path("README"), stem, ext),
+          "parse_stream_relative_path rejects extensionless file");
+    check(vise_vfs::is_ignored_stream_file("README", "txt"), "ignores README.txt");
+    check(vise_vfs::is_ignored_stream_file("notes", ".MD"), "ignores .md");
+    check(vise_vfs::is_ignored_stream_file("settings", "ini"), "ignores .ini");
+    check(vise_vfs::is_ignored_stream_file("README", ""), "ignores extensionless README");
+    check(!vise_vfs::is_ignored_stream_file("banshee", "zft"), "does not ignore .zft");
+
+    // Recursive scan of a temporary mods/stream/ directory
+    const auto tmp = std::filesystem::temp_directory_path() / "vise_vfs_unit_stream_test";
+    const auto external_target = std::filesystem::temp_directory_path() / "vise_vfs_unit_stream_ext.zft";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::remove(external_target, ec);
+
+    std::filesystem::create_directories(tmp / "vehicles", ec);
+    std::filesystem::create_directories(tmp / "weapons" / "rifles", ec);
+
+    {
+        std::ofstream(tmp / "README.txt") << "Layer 2 stream folder readme\n";
+        std::ofstream(tmp / "README") << "extensionless readme\n";
+        std::ofstream(tmp / "vehicles" / "notes.md") << "# ignored markdown\n";
+        std::ofstream(tmp / "vehicles" / "overrides.ini") << "[ignored]\n";
+        std::ofstream(tmp / "vehicles" / "Banshee.ZFT") << "RSC8_BANSHEE";
+        std::ofstream(tmp / "vehicles" / "banshee.ztd") << "RSC8_BANSHEE_TEX";
+        std::ofstream(tmp / "weapons" / "rifles" / "w_ar_carbine.zdr") << "RSC8_CARBINE";
+        std::ofstream(external_target) << "EXTERNAL_SYMLINK_TARGET";
+    }
+
+    // Attempt symlink creation (may be unprivileged on Windows; verify if supported)
+    std::error_code sym_ec;
+    std::filesystem::create_symlink(external_target, tmp / "vehicles" / "linked_car.zft", sym_ec);
+    const bool symlink_created = !sym_ec;
+
+    vise_vfs::StreamIndex index;
+    const auto stats = index.scan(tmp, 1024u);
+    check(stats.root_exists, "stream scan found root");
+    check(stats.file_count == 3u, "stream scan indexed 3 streaming assets (ignoring README/md/ini)");
+    check(stats.skipped_ignored == 4u, "stream scan counted 4 ignored files");
+    if (symlink_created) {
+        check(stats.skipped_symlinks == 1u, "stream scan rejected symlink for safety");
+    }
+
+    // Reject traversal, ignored extensions, and overlong paths in add_entry
+    check(!index.add_entry("C:/mods/stream/../escape.zft", "escape", "zft"),
+          "StreamIndex::add_entry rejects .. traversal");
+    check(!index.add_entry("C:/mods/stream/README.txt", "README", "txt"),
+          "StreamIndex::add_entry rejects ignored README.txt");
+    check(!index.add_entry(std::string(vise_vfs::kStreamMaxPathBytes + 5u, 'a'), "long", "zft"),
+          "StreamIndex::add_entry rejects overlong path");
+
+    // Bind entries and verify O(1) lookup by (typeId, hash32) and (typeId, hash64)
+    const auto entries = index.snapshot_entries();
+    check(entries.size() == 3u, "snapshot_entries returned 3 entries");
+
+    std::size_t idx_zft = entries.size();
+    std::size_t idx_ztd = entries.size();
+    std::size_t idx_zdr = entries.size();
+    for (std::size_t i = 0u; i < entries.size(); ++i) {
+        if (entries[i].stem == "banshee" && entries[i].ext == "zft") {
+            idx_zft = i;
+        } else if (entries[i].stem == "banshee" && entries[i].ext == "ztd") {
+            idx_ztd = i;
+        } else if (entries[i].stem == "w_ar_carbine" && entries[i].ext == "zdr") {
+            idx_zdr = i;
+        }
+    }
+    check(idx_zft < entries.size() && idx_ztd < entries.size() && idx_zdr < entries.size(),
+          "parsed lowercase stems and extensions for all 3 scanned stream files");
+
+    check(index.bind_entry(idx_zft, 10u, 7u, 0x11223344u, 0xAAAABBBBCCCCDDDDULL, true),
+          "bind_entry succeeded for banshee.zft");
+    check(index.bind_entry(idx_ztd, 11u, 8u, 0x55667788u, 0ULL, true),
+          "bind_entry succeeded for banshee.ztd (hash32-only)");
+    check(index.bind_entry(idx_zdr, 12u, 9u, 0u, 0x123456789ABCDEF0ULL, false),
+          "bind_entry succeeded for w_ar_carbine.zdr (hash64-only)");
+    check(index.has_bound_entries(), "has_bound_entries is true after binding");
+
+    uint16_t raw_idx = vise_vfs::kInvalidRawEntryIndex;
+    std::size_t entry_idx = 999u;
+    check(index.lookup_by_hash32(7u, 0x11223344u, &raw_idx, &entry_idx) &&
+              raw_idx == 10u && entry_idx == idx_zft,
+          "lookup_by_hash32 matches (typeId=7, hash32)");
+    check(!index.lookup_by_hash32(8u, 0x11223344u, &raw_idx, &entry_idx),
+          "lookup_by_hash32 rejects mismatched typeId");
+
+    check(index.lookup_by_hash64(7u, 0xAAAABBBBCCCCDDDDULL, &raw_idx, &entry_idx) &&
+              raw_idx == 10u && entry_idx == idx_zft,
+          "lookup_by_hash64 matches (typeId=7, hash64)");
+    check(index.lookup_by_hash64(9u, 0x123456789ABCDEF0ULL, &raw_idx, &entry_idx) &&
+              raw_idx == 12u && entry_idx == idx_zdr,
+          "lookup_by_hash64 matches hash64-only entry");
+
+    // Combined lookup_override: prefers hash64, falls back to hash32
+    std::string matched_path;
+    check(index.lookup_override(8u, 0x55667788u, 0xDEADBEEFCAFEBABEULL, &raw_idx, &entry_idx, &matched_path) &&
+              raw_idx == 11u && entry_idx == idx_ztd && matched_path.find("banshee.ztd") != std::string::npos,
+          "lookup_override falls back to hash32 when hash64 misses");
+
+    // Disabled index suppresses all lookups cleanly
+    index.set_enabled(false);
+    check(!index.lookup_by_hash32(7u, 0x11223344u), "disabled StreamIndex suppresses lookup_by_hash32");
+    check(!index.lookup_by_hash64(7u, 0xAAAABBBBCCCCDDDDULL), "disabled StreamIndex suppresses lookup_by_hash64");
+    check(!index.lookup_override(7u, 0x11223344u, 0xAAAABBBBCCCCDDDDULL), "disabled StreamIndex suppresses lookup_override");
+    index.set_enabled(true);
+
+    std::filesystem::remove_all(tmp, ec);
+    std::filesystem::remove(external_target, ec);
+}
+
+class MockStreamBackend final : public vise_vfs::IStreamBackend {
+public:
+    struct RawBindSpec {
+        uint16_t raw_idx = vise_vfs::kInvalidRawEntryIndex;
+        vise_vfs::StreamAssetMeta meta{};
+    };
+
+    struct ExistingSlotSpec {
+        bool module_ready = true;
+        uint32_t local_idx = vise_vfs::kInvalidLocalSlot;
+        uint32_t str_index = vise_vfs::kInvalidStrIndex;
+        bool loaded = false;
+    };
+
+    struct ReplaceCall {
+        uint32_t str_index = 0u;
+        uint32_t raw_handle = 0u;
+        bool is_resource = false;
+    };
+
+    std::unordered_map<std::string, RawBindSpec> raw_files{};
+    std::unordered_map<uint32_t, vise_vfs::StreamAssetMeta> rpf_assets{};
+    std::unordered_map<uint64_t, ExistingSlotSpec> existing_slots{};
+
+    std::vector<uint32_t> registered_handles{};
+    std::vector<ReplaceCall> replace_calls{};
+    uint32_t next_str_index = 5000u;
+
+    static uint64_t slot_key(uint32_t type_id, uint32_t hash32) noexcept {
+        return (static_cast<uint64_t>(type_id) << 32u) | static_cast<uint64_t>(hash32);
+    }
+
+    uint16_t bind_raw_file(const char* local_utf8_path,
+                           vise_vfs::StreamAssetMeta& out_meta) override {
+        const auto it = raw_files.find(local_utf8_path ? local_utf8_path : "");
+        if (it == raw_files.end()) {
+            out_meta = {};
+            return vise_vfs::kInvalidRawEntryIndex;
+        }
+        out_meta = it->second.meta;
+        return it->second.raw_idx;
+    }
+
+    bool query_collection_asset(uint32_t handle,
+                                vise_vfs::StreamAssetMeta& out_meta) override {
+        const auto it = rpf_assets.find(handle);
+        if (it == rpf_assets.end()) {
+            out_meta = {};
+            return false;
+        }
+        out_meta = it->second;
+        return true;
+    }
+
+    bool call_register_streaming_file(uint32_t handle,
+                                      uint32_t& out_str_index) override {
+        registered_handles.push_back(handle);
+        out_str_index = next_str_index++;
+        return true;
+    }
+
+    bool find_existing_slot(uint32_t file_type_id,
+                            uint32_t hash32,
+                            uint64_t /*hash64*/,
+                            uint32_t& out_local_idx,
+                            uint32_t& out_str_index) override {
+        const auto it = existing_slots.find(slot_key(file_type_id, hash32));
+        if (it == existing_slots.end()) {
+            out_local_idx = vise_vfs::kInvalidLocalSlot;
+            out_str_index = vise_vfs::kInvalidStrIndex;
+            return true; // module ready, slot miss -> brand-new add-on
+        }
+        if (!it->second.module_ready) {
+            return false; // module not initialized yet -> keep BoundToRaw
+        }
+        out_local_idx = it->second.local_idx;
+        out_str_index = it->second.str_index;
+        return true;
+    }
+
+    bool is_loaded(uint32_t str_index) override {
+        for (const auto& [k, spec] : existing_slots) {
+            (void)k;
+            if (spec.str_index == str_index) {
+                return spec.loaded;
+            }
+        }
+        return false;
+    }
+
+    void replace_object_handle(uint32_t str_index,
+                               uint32_t raw_handle,
+                               bool is_resource) override {
+        replace_calls.push_back(ReplaceCall{str_index, raw_handle, is_resource});
+    }
+};
+
+void mock_stream_log_collector(vise_vfs::StreamEventKind kind,
+                               const char* /*asset_path*/,
+                               const char* /*detail*/,
+                               void* user) {
+    auto* events = static_cast<std::vector<vise_vfs::StreamEventKind>*>(user);
+    if (events != nullptr) {
+        events->push_back(kind);
+    }
+}
+
+void test_stream_router_scenarios() {
+    vise_vfs::StreamIndex index;
+    MockStreamBackend backend;
+    std::vector<vise_vfs::StreamEventKind> events;
+
+    // 5 synthetic entries covering every Layer 2 outcome:
+    //   0: boot-time RPF mount intercept
+    //   1: brand-new add-on registration (FindSlotFromHashKey miss)
+    //   2: safe late replacement (existing slot && !IsLoaded)
+    //   3: safe SkippedLoaded (existing slot && IsLoaded)
+    //   4: unknown file failing RawStreamer::GetEntryIndex
+    std::size_t idx_mount = 0u;
+    std::size_t idx_addon = 0u;
+    std::size_t idx_late = 0u;
+    std::size_t idx_loaded = 0u;
+    std::size_t idx_bad = 0u;
+
+    check(index.add_entry("F:/mods/stream/mount_car.zft", "mount_car", "zft", 2048u, &idx_mount),
+          "add mount_car.zft");
+    check(index.add_entry("F:/mods/stream/addon_car.zft", "addon_car", "zft", 4096u, &idx_addon),
+          "add addon_car.zft");
+    check(index.add_entry("F:/mods/stream/late_tex.ztd", "late_tex", "ztd", 1024u, &idx_late),
+          "add late_tex.ztd");
+    check(index.add_entry("F:/mods/stream/resident_ped.zdd", "resident_ped", "zdd", 8192u, &idx_loaded),
+          "add resident_ped.zdd");
+    check(index.add_entry("F:/mods/stream/unknown.foo", "unknown", "foo", 64u, &idx_bad),
+          "add unknown.foo");
+
+    backend.raw_files["F:/mods/stream/mount_car.zft"]    = {101u, {7u, 0x1001u, 0xA001ULL, true}};
+    backend.raw_files["F:/mods/stream/addon_car.zft"]    = {102u, {7u, 0x2002u, 0xA002ULL, true}};
+    backend.raw_files["F:/mods/stream/late_tex.ztd"]     = {103u, {8u, 0x3003u, 0xA003ULL, true}};
+    backend.raw_files["F:/mods/stream/resident_ped.zdd"] = {104u, {9u, 0x4004u, 0xA004ULL, false}};
+    // unknown.foo intentionally omitted from raw_files -> returns kInvalidRawEntryIndex
+
+    // RPF handles (collectionId != 0)
+    constexpr uint32_t kRpfMountCarHandle = (3u << 16u) | 42u;
+    constexpr uint32_t kRpfUnmoddedHandle = (3u << 16u) | 99u;
+    backend.rpf_assets[kRpfMountCarHandle] = {7u, 0x1001u, 0xA001ULL, true};
+    backend.rpf_assets[kRpfUnmoddedHandle] = {7u, 0x9999u, 0xF999ULL, true};
+
+    // Existing slot setup for sync_pending():
+    // - addon_car initially module_ready=false to test retry, then flipped to true (miss -> RegisterAddon)
+    backend.existing_slots[MockStreamBackend::slot_key(7u, 0x2002u)] = {
+        false, vise_vfs::kInvalidLocalSlot, vise_vfs::kInvalidStrIndex, false};
+    // - late_tex exists in module 8, str_index=777, NOT loaded -> ReplaceLate
+    backend.existing_slots[MockStreamBackend::slot_key(8u, 0x3003u)] = {true, 55u, 777u, false};
+    // - resident_ped exists in module 9, str_index=888, ALREADY loaded -> SkipLoaded
+    backend.existing_slots[MockStreamBackend::slot_key(9u, 0x4004u)] = {true, 66u, 888u, true};
+
+    vise_vfs::StreamRouter router(&index, &backend, &mock_stream_log_collector, &events);
+
+    // Step 1: bind_pending()
+    std::size_t bind_failures = 0u;
+    const std::size_t bound = router.bind_pending(&bind_failures);
+    check(bound == 4u && bind_failures == 1u,
+          "bind_pending bound 4 valid entries and recorded 1 failure");
+
+    vise_vfs::StreamEntry e{};
+    check(index.get_entry(idx_bad, e) && e.state == vise_vfs::StreamEntryState::Failed,
+          "unknown.foo marked Failed on bind failure");
+
+    // Step 2: (a) Boot-time RPF handle swap to RawStreamer collection 0
+    uint32_t mount_str_idx = vise_vfs::kInvalidStrIndex;
+    check(router.on_register_streaming_file(kRpfMountCarHandle, mount_str_idx) &&
+              mount_str_idx == 5000u &&
+              backend.registered_handles.size() == 1u &&
+              backend.registered_handles.back() == 101u,
+          "(a) boot-time mount intercept swapped RPF handle to RawStreamer collection 0 (rawIdx=101)");
+    check(index.get_entry(idx_mount, e) &&
+              e.state == vise_vfs::StreamEntryState::InterceptedAtMount &&
+              e.str_index == 5000u,
+          "mount_car.zft transitioned to InterceptedAtMount with assigned str_index");
+
+    // Non-overridden RPF handle passes through unchanged
+    uint32_t unmodded_str_idx = vise_vfs::kInvalidStrIndex;
+    check(router.on_register_streaming_file(kRpfUnmoddedHandle, unmodded_str_idx) &&
+              backend.registered_handles.back() == kRpfUnmoddedHandle,
+          "non-overridden RPF handle passed through untouched");
+
+    // Collection-0 handle passes through untouched
+    uint32_t raw_pass_str_idx = vise_vfs::kInvalidStrIndex;
+    check(router.on_register_streaming_file(250u, raw_pass_str_idx) &&
+              backend.registered_handles.back() == 250u,
+          "collection 0 RawStreamer handle passed through untouched");
+
+    // Step 3: First sync_pending() -> late_tex replaced, resident_ped skipped, addon_car deferred (module not ready)
+    const auto sync1 = router.sync_pending();
+    check(sync1.addons_registered == 0u &&
+              sync1.late_replacements == 1u &&
+              sync1.skipped_loaded == 1u &&
+              sync1.failures == 0u,
+          "first sync_pending executed 1 late replacement, 1 SkippedLoaded, deferred not-ready addon");
+
+    // Verify (c) Safe late replacement
+    check(backend.replace_calls.size() == 1u &&
+              backend.replace_calls[0].str_index == 777u &&
+              backend.replace_calls[0].raw_handle == 103u &&
+              backend.replace_calls[0].is_resource,
+          "(c) late replacement called replace_object_handle with rawIdx=103 and is_resource=true");
+    check(index.get_entry(idx_late, e) &&
+              e.state == vise_vfs::StreamEntryState::ReplacedLate &&
+              e.str_index == 777u,
+          "late_tex.ztd marked ReplacedLate");
+
+    // Verify (d) Safe SkippedLoaded (never mutated!)
+    check(index.get_entry(idx_loaded, e) &&
+              e.state == vise_vfs::StreamEntryState::SkippedLoaded &&
+              e.str_index == 888u,
+          "(d) resident_ped.zdd marked SkippedLoaded without mutating loaded slot");
+    check(backend.replace_calls.size() == 1u,
+          "replace_object_handle NOT called for already-loaded asset");
+
+    // addon_car should still be BoundToRaw waiting for module init
+    check(index.get_entry(idx_addon, e) && e.state == vise_vfs::StreamEntryState::BoundToRaw,
+          "addon_car.zft remained BoundToRaw while module was not ready");
+
+    // Step 4: Module becomes ready -> second sync_pending() registers brand-new add-on
+    backend.existing_slots.erase(MockStreamBackend::slot_key(7u, 0x2002u));
+    const auto sync2 = router.sync_pending();
+    check(sync2.addons_registered == 1u &&
+              sync2.late_replacements == 0u &&
+              sync2.skipped_loaded == 0u &&
+              sync2.failures == 0u,
+          "(b) second sync_pending registered brand-new add-on when FindSlotFromHashKey missed");
+    check(backend.registered_handles.back() == 102u,
+          "add-on registration invoked original RegisterStreamingFile with rawIdx=102");
+    check(index.get_entry(idx_addon, e) &&
+              e.state == vise_vfs::StreamEntryState::RegisteredAddon &&
+              e.str_index != vise_vfs::kInvalidStrIndex,
+          "addon_car.zft transitioned to RegisteredAddon with assigned str_index");
+
+    // Verify counters & state counts
+    const auto cnt = index.counters();
+    check(cnt.register_calls_seen == 3u &&
+              cnt.mount_intercepts == 1u &&
+              cnt.addons_registered == 1u &&
+              cnt.late_replacements == 1u &&
+              cnt.skipped_loaded == 1u &&
+              cnt.bind_failures == 1u,
+          "StreamCounters accurately tracked all Layer 2 events");
+
+    const auto sc = index.state_counts();
+    check(sc.total == 5u &&
+              sc.pending == 0u &&
+              sc.bound_to_raw == 0u &&
+              sc.intercepted_at_mount == 1u &&
+              sc.registered_addon == 1u &&
+              sc.replaced_late == 1u &&
+              sc.skipped_loaded == 1u &&
+              sc.failed == 1u,
+          "StreamStateCounts reflects final states of all 5 entries");
+    check(events.size() >= 8u, "StreamLogFn received lifecycle events");
+}
+
 } // namespace
 
 int main() {
@@ -305,6 +705,8 @@ int main() {
     test_config_parser();
     test_directory_scan_and_hot_rescan();
     test_loose_device_vtable_routing();
+    test_stream_index_scan_and_lookup();
+    test_stream_router_scenarios();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_vfs_tests FAILED (%d failure(s))\n", g_failures);

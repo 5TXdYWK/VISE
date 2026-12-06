@@ -72,3 +72,50 @@ Cross-checked against both `fiDeviceRelative` (`0x062FC810`) and every `fiDevice
 | 62 | `+0x1F0` | `GetDebugName()` | `0x028C86F0` | Overridden to `"ViseVfs"` |
 
 All remaining 63 slots (including `Read`, `ReadBulk`, `Write`, `Seek`, `Seek64`, `Close`, `CloseBulk`, `Size`, `Size64`, `FindFileNext`, `FindFileEnd`, `GetResourceInfo`, and DirectStorage/async helpers `66..80`) operate on file handles or delegate virtually through the overridden slots above.
+
+---
+
+## Layer 2: RAGE9 `RawStreamer` & `strPackfileManager` (`1.0.2.1`)
+
+Layer 2 enables FiveM `stream/`-style single-file streaming asset overrides and brand-new add-on registration directly from local disk (`mods/stream/`), without modifying or copying multi-GB `.rpf` archives.
+
+### `RawStreamer` & `fiCollection` Entry Points
+
+| Symbol | RVA | Notes |
+| :--- | :---: | :--- |
+| `rage::RawStreamer::sm_Instance` | `0x07BC7FC0` | Global pointer to the `RawStreamer` singleton (`collectionId = 0`). Primary vtable `0x0631CDD0`, `fiCollection` secondary vtable `0x0631D1E0`. Validates resource headers against `RSC8` magic (`0x38435352`). |
+| `rage::fiCollection` registry | `0x098D4B30` | Global pointer to the active collection table indexed by `(handle >> 16)`. |
+| `rage::fiCollection::GetCollection` | `0x04EFC9F0` | `fiCollection* GetCollection(void* registry, uint32_t handle)` — resolves both `fiPackfile` (collection ID `> 0`) and `RawStreamer` (collection ID `0`) collections sharing identical virtual slot offsets. |
+
+### `RawStreamer` / `fiCollection` Virtual Slots (`0x0631CDD0`)
+
+| Offset | Method | `RawStreamer` RVA | Notes |
+| :---: | :--- | :---: | :--- |
+| `+0x2A8` | `GetEntryIndex(this, const char* filename)` | `0x013DEF20` | Registers a local UTF-8 disk path in `RawStreamer` and returns a `uint16_t` entry index (`0xFFFF` on failure); forms a collection-`0` handle (`raw_entry_idx`). |
+| `+0x2B0` | `GetHash32(this, uint32_t handle)` | `0x009ED480` | Returns the JOAAT32 hash of the lowercase filename stem. |
+| `+0x2B8` | `GetHash64(this, uint32_t handle)` | `0x01FBF160` | Returns the MurmurHash3_64 hash of the lowercase filename stem. |
+| `+0x2C0` | `GetFileTypeId(this, uint32_t handle)` | `0x02A89930` | Returns the `uint32_t` streaming file type ID (`0..254`; `0xFF` = unknown extension). |
+| `+0x2E8` | `GetEntrySize(this, uint32_t handle)` | — | Returns the byte size of the streaming entry (shared across `fiPackfile` and `RawStreamer`). |
+| `+0x308` | `IsResource(this, uint32_t handle)` | `0x000F63B0` | Returns `uint8_t` non-zero when the file starts with `RSC8` magic (`0x38435352`). |
+| `+0x318` | `GetResourceInfo(this, uint32_t* outInfo2x32, uint32_t handle)` | `0x02A89A40` | Writes two `uint32_t` resource descriptor fields (virtual/physical flags). |
+
+### `strPackfileManager` & Streaming Module Helpers
+
+| Symbol | RVA | Signature / Notes |
+| :--- | :---: | :--- |
+| `strPackfileManager::RegisterStreamingFile` | `0x0258E220` | `uint32_t* RegisterStreamingFile(uint32_t* outStrIndex, uint32_t handle)`. Exact 16-byte position-independent prologue (zero RIP-relative instructions): `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 48` (followed by `49 89 CE` at `+0x10`). **Hazard:** triggers `int3` at `0x0258E3B2` if invoked on an already-loaded existing asset. |
+| `strPackfileManager::RegisterIndividualFile` | `0x0258E470` | Registers an individual loose streaming file through the packfile manager pipeline. |
+| `GetStreamingModuleByTypeId` | `0x055AEC90` | `void* GetStreamingModuleByTypeId(uint32_t typeId)`. Module fields: `+0x08` = `uint32_t baseIndex`, `+0x2C` = `uint32_t expectedVersion`; `vtable[+0xC8]()` -> `uint8_t usesHash64`; `vtable[+0x10](module, uint32_t* outLocalIdx, const LookupKey* key)` (`FindSlotFromHashKey`, where `LookupKey = { uint32_t kind /* 3=hash32, 4=hash64 */; uint32_t pad; uint64_t hash; }`, returning `0x3FFFFF` on miss); `vtable[+0x08](module, uint32_t localIdx, uint32_t totalSize)`. |
+| `MakeStrIndex` | `0x04D9EDB0` | `uint32_t* MakeStrIndex(uint32_t baseIndex, uint32_t* outStrIndex, uint32_t localIdx)` — composes global streaming index from module base and local slot. |
+| `IsLoaded` | `0x04E51F40` | `uint8_t IsLoaded(uint32_t strIndex)` — must be checked before mutating an existing asset handle to avoid `0x0258E3B2`. |
+| `SetObjectHandle` | `0x05561790` | `void SetObjectHandle(uint32_t* strIndex, uint32_t handle)` — rebinds an unloaded streaming slot to a `RawStreamer` collection-`0` handle. |
+| `SetResourceFlag` | `0x055AEC40` | `void SetResourceFlag(uint32_t strIndex, uint8_t isResource)` — updates the slot's `RSC8` resource flag to match the replacement file. |
+
+### Layer 2 Runtime Routing Flow (`vise-vfs.asi`)
+
+1. **Pre-Bind:** Scanned files under `mods/stream/` are registered with `RawStreamer::sm_Instance->GetEntryIndex` (`+0x2A8`), populating `(fileTypeId, hash32, hash64, rawEntryIdx)` in an `O(1)` thread-safe index.
+2. **Mount-Time Interception (`0x0258E220`):** When an `.rpf` archive mounts (`(handle >> 16) != 0`), the detour queries `fiCollection::GetCollection` (`0x04EFC9F0`) for `(typeId, hash32, hash64)`. On match, it swaps `handle = rawEntryIdx` (collection `0`) before forwarding to the original trampoline.
+3. **Main-Thread Sync (Add-Ons & Late Replacements):** For bound files not yet intercepted at mount, the title-thread tick checks `GetStreamingModuleByTypeId` -> `FindSlotFromHashKey` -> `MakeStrIndex` -> `IsLoaded`:
+   - **Miss (`localIdx == 0x3FFFFF`):** Brand-new add-on asset — calls original `RegisterStreamingFile(&outStrIndex, rawEntryIdx)`.
+   - **Existing & `!IsLoaded`:** Safe late replacement — calls `SetObjectHandle(&strIndex, rawEntryIdx)` and `SetResourceFlag(strIndex, isResource)`.
+   - **Existing & `IsLoaded`:** Skipped safely (`SkippedLoaded`) without touching the loaded slot (prevents `0x0258E3B2` crashes).
