@@ -84,6 +84,10 @@ jobs:
           python3 scripts/validate-luau-scripts.py scripts/ --strict --check
           python3 scripts/check-repo-integrity.py
           python3 scripts/test-repo-integrity.py
+          python3 scripts/generate-ragetools-prs.py --check
+          python3 scripts/test-generate-ragetools-prs.py
+          python3 scripts/promote-discovered-natives.py --check
+          python3 scripts/test-profile-diff.py
           if [ -f scripts/test-luau-stubs.py ]; then
             python3 scripts/test-luau-stubs.py
           fi

@@ -938,6 +938,12 @@ p code, li code, .section-desc code, .stat-meta code, .banner-caption code, .eye
   box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.16);
 }
 
+.filter-pill.pill-teal.active {
+  background: rgba(20, 184, 166, 0.22);
+  border-color: #2dd4bf;
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.16);
+}
+
 .filter-pill.pill-pink.active {
   background: rgba(255, 46, 147, 0.22);
   border-color: var(--accent-pink);
@@ -1210,6 +1216,18 @@ mark.hl {
   color: #67e8f9;
   background: rgba(0, 229, 255, 0.14);
   border: 1px solid rgba(0, 229, 255, 0.36);
+}
+
+.chip-disc-p3-high {
+  color: #5eead4;
+  background: rgba(20, 184, 166, 0.2);
+  border: 1px solid rgba(45, 212, 191, 0.48);
+}
+
+.chip-disc-p3-med {
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.4);
 }
 
 .chip-contradict {
@@ -1887,6 +1905,11 @@ mark.hl {
 .discovery-panel.is-contradict {
   background: linear-gradient(180deg, rgba(245, 158, 11, 0.1), rgba(16, 22, 40, 0.94));
   border-color: rgba(245, 158, 11, 0.48);
+}
+
+.discovery-panel.is-pass3 {
+  background: linear-gradient(180deg, rgba(20, 184, 166, 0.11), rgba(16, 22, 40, 0.94));
+  border-color: rgba(45, 212, 191, 0.46);
 }
 
 .discovery-name-row {
