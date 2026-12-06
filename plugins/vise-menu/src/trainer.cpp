@@ -560,13 +560,41 @@ void erase_runtime_ext(const Trainer* self) {
     g_trainer_exts.erase(self);
 }
 
-void restore_entity_noclip_state(const natives::Invoker& inv, vise::NativeHandle ent) noexcept {
+void restore_entity_noclip_state(const natives::Invoker& inv,
+                                 vise::NativeHandle ent,
+                                 bool is_ped = false,
+                                 bool safe_lift_from_geometry = true) noexcept {
     if (!inv.ready() || !ent.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ent)) {
         return;
     }
-    inv.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, vise::Vec3{0.0f, 0.0f, 0.0f});
-    inv.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, ent, true, true);
+    if (safe_lift_from_geometry) {
+        // Lift the entity cleanly above any intersecting roof/floor surface BEFORE re-enabling
+        // collision so RAGE9's physics collider never resolves deep leg/hull penetration on exit.
+        const auto cur = inv.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ent, true);
+        if (std::isfinite(cur.x) && std::isfinite(cur.y) && std::isfinite(cur.z)) {
+            const vise::Vec3 probe{cur.x, cur.y, cur.z + 2.2f};
+            natives::AlignedVec3 normal{};
+            float gz = 0.0f;
+            if (inv.call<bool>(natives::hash::GET_GROUND_Z_AND_NORMAL, probe, &gz, &normal) &&
+                std::isfinite(gz) && gz > -150.0f &&
+                gz >= (cur.z - 0.15f) && gz <= (cur.z + 1.95f)) {
+                const vise::Vec3 safe_pos{cur.x, cur.y, gz + (is_ped ? 1.05f : 1.35f)};
+                inv.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                               ent, safe_pos, false, false, false, 0.0f);
+            }
+        }
+    }
+    inv.call<void>(natives::hash::SET_ENTITY_COLLISION, ent, true, true, false);
     inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ent, false);
+    if (is_ped) {
+        inv.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ent, true);
+    } else {
+        inv.call<void>(natives::hash::SET_VEHICLE_GRAVITY, ent, true);
+    }
+    const vise::Vec3 wake_vel = safe_lift_from_geometry
+                                    ? vise::Vec3{0.0f, 0.0f, -0.05f}
+                                    : vise::Vec3{0.0f, 0.0f, 0.0f};
+    inv.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, wake_vel);
 }
 
 void restore_ped_visibility_state(const natives::Invoker& inv, vise::NativeHandle ped) noexcept {
@@ -838,7 +866,14 @@ void Trainer::detach_host() {
     pending_tp_ = {};
     nitrous_ = {};
     noclip_target_ = {};
+    noclip_pos_ = {};
+    noclip_last_set_pos_ = {};
     noclip_has_pos_ = false;
+    noclip_force_release_ = false;
+    noclip_release_ticks_ = 0;
+    noclip_land_ent_ = {};
+    noclip_land_ped_ = {};
+    noclip_land_grace_sec_ = 0.0;
     freecam_handle_ = -1;
     freecam_pos_ = {};
     freecam_rot_ = {};
@@ -1042,6 +1077,7 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
         ext.noclip_entity = {};
         noclip_target_ = {};
         noclip_has_pos_ = false;
+        noclip_release_ticks_ = 0;
         return;
     }
 
@@ -1061,6 +1097,7 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
         }
     };
 
+    const vise::NativeHandle tracked = ext.noclip_entity.valid() ? ext.noclip_entity : noclip_target_;
     push_unique(ext.noclip_entity);
     push_unique(noclip_target_);
     push_unique(target);
@@ -1070,8 +1107,13 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
     }
 
     for (std::size_t i = 0u; i < count; ++i) {
-        restore_entity_noclip_state(inv_, candidates[i]);
+        const bool is_ped = ped.valid() && handles_equal(candidates[i], ped);
+        restore_entity_noclip_state(inv_, candidates[i], is_ped, /*safe_lift_from_geometry=*/true);
     }
+
+    noclip_land_ent_ = tracked.valid() ? tracked : target;
+    noclip_land_ped_ = ped;
+    noclip_land_grace_sec_ = 4.0;
 
     ext.noclip_entity = {};
     noclip_target_ = {};
@@ -1083,22 +1125,64 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     bool noclip_enabled = false;
     float noclip_speed = 35.0f;
     bool freecam_enabled = false;
+    bool force_release = false;
+    bool god_mode_on = false;
+    bool veh_god_on = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         noclip_enabled = self_.noclip;
         noclip_speed = self_.noclip_speed;
         freecam_enabled = camera_.freecam;
+        force_release = noclip_force_release_;
+        noclip_force_release_ = false;
+        god_mode_on = self_.god_mode;
+        veh_god_on = vehicle_.god_mode;
     }
 
     const auto target = get_move_target(ped);
 
     if (!noclip_enabled) {
-        if (prev_noclip_ || noclip_target_.valid() || ext.noclip_entity.valid()) {
+        if (prev_noclip_ || noclip_target_.valid() || ext.noclip_entity.valid() || force_release) {
             stop_noclip_unconditionally(target, ped);
             prev_noclip_ = false;
+            noclip_release_ticks_ = 3;
+        } else if (noclip_release_ticks_ > 0) {
+            // Reinforce unfreeze + collision restore across consecutive ticks so physics never sticks.
+            if (target.valid()) {
+                restore_entity_noclip_state(inv_, target, handles_equal(target, ped),
+                                            /*safe_lift_from_geometry=*/false);
+            }
+            if (ped.valid() && !handles_equal(target, ped)) {
+                restore_entity_noclip_state(inv_, ped, true, /*safe_lift_from_geometry=*/false);
+            }
+            --noclip_release_ticks_;
+        }
+
+        if (noclip_land_grace_sec_ > 0.0) {
+            noclip_land_grace_sec_ -= std::clamp(dt, 0.0, 0.25);
+            if (noclip_land_grace_sec_ <= 0.0) {
+                noclip_land_grace_sec_ = 0.0;
+                if (noclip_land_ent_.valid() &&
+                    inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ent_)) {
+                    const bool is_player_ped = ped.valid() && handles_equal(noclip_land_ent_, ped);
+                    if ((is_player_ped && !god_mode_on) || (!is_player_ped && !veh_god_on)) {
+                        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ent_, false);
+                    }
+                }
+                if (noclip_land_ped_.valid() && !handles_equal(noclip_land_ped_, noclip_land_ent_) &&
+                    !god_mode_on &&
+                    inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ped_)) {
+                    inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ped_, false);
+                }
+                noclip_land_ent_ = {};
+                noclip_land_ped_ = {};
+            }
         }
         return;
     }
+
+    noclip_release_ticks_ = 0;
+    noclip_land_grace_sec_ = 0.0;
 
     if (pending_tp_.active) {
         return;
@@ -1106,7 +1190,8 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
 
     const vise::NativeHandle tracked = ext.noclip_entity.valid() ? ext.noclip_entity : noclip_target_;
     if (tracked.valid() && !handles_equal(tracked, target)) {
-        restore_entity_noclip_state(inv_, tracked);
+        const bool tracked_is_ped = ped.valid() && handles_equal(tracked, ped);
+        restore_entity_noclip_state(inv_, tracked, tracked_is_ped, /*safe_lift_from_geometry=*/true);
         ext.noclip_entity = {};
         noclip_target_ = {};
         noclip_has_pos_ = false;
@@ -1115,15 +1200,35 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     const bool entering_noclip = !prev_noclip_ || !noclip_has_pos_;
     if (entering_noclip) {
         noclip_pos_ = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+        noclip_last_set_pos_ = noclip_pos_;
         noclip_has_pos_ = finite_vec3(noclip_pos_);
-        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, target, false, true);
-        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, target, vise::Vec3{0.0f, 0.0f, 0.0f});
+        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, target, true);
+        if (ped.valid() && !handles_equal(target, ped)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, true);
+        }
+    } else if (noclip_has_pos_) {
+        // Adopt external teleports (bookmarks / waypoint / script) smoothly.
+        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+        if (finite_vec3(cur_pos) && finite_vec3(noclip_last_set_pos_)) {
+            const float drift = std::hypot(cur_pos.x - noclip_last_set_pos_.x,
+                                           cur_pos.y - noclip_last_set_pos_.y,
+                                           cur_pos.z - noclip_last_set_pos_.z);
+            if (drift > 2.5f) {
+                noclip_pos_ = cur_pos;
+                noclip_last_set_pos_ = cur_pos;
+            }
+        }
     }
 
     ext.noclip_entity = target;
     noclip_target_ = target;
     prev_noclip_ = true;
+
+    // Maintain freeze + standard collision-off every tick (NEVER SET_ENTITY_COMPLETELY_DISABLE_COL,
+    // which corrupts physics state across repeated toggles and crashes when re-enabled near roofs).
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
+    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, target, false, false, false);
+    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, target, vise::Vec3{0.0f, 0.0f, 0.0f});
 
     // Scarlett's GET_GAMEPLAY_CAM_ROT(2) returns Euler angles in RADIANS.
     const auto cam_rot = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2));
@@ -1168,8 +1273,15 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         noclip_pos_.x += move.x * step;
         noclip_pos_.y += move.y * step;
         noclip_pos_.z += move.z * step;
-        inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
-                        target, noclip_pos_, false, false, false, 0.0f);
+    }
+    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                    target, noclip_pos_, false, false, false, 0.0f);
+    if (len > 0.001f) {
+        inv_.call<void>(natives::hash::SET_ENTITY_HEADING, target, cam_rot.z);
+    }
+    noclip_last_set_pos_ = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
+    if (!finite_vec3(noclip_last_set_pos_)) {
+        noclip_last_set_pos_ = noclip_pos_;
     }
 }
 
@@ -3878,7 +3990,14 @@ void Trainer::shutdown_restore() {
         pending_tp_ = {};
         nitrous_ = {};
         noclip_target_ = {};
+        noclip_pos_ = {};
+        noclip_last_set_pos_ = {};
         noclip_has_pos_ = false;
+        noclip_force_release_ = false;
+        noclip_release_ticks_ = 0;
+        noclip_land_ent_ = {};
+        noclip_land_ped_ = {};
+        noclip_land_grace_sec_ = 0.0;
         freecam_handle_ = -1;
         prev_freecam_ = false;
         freecam_has_state_ = false;
@@ -4950,7 +5069,13 @@ MenuPage Trainer::build_self_page() {
 
     p.rows.push_back(make_toggle("Noclip", "Fly freely with WASD, Space/Ctrl, Shift turbo, Alt slow.", st.noclip,
         [this](bool v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); self_.noclip = v; }
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                self_.noclip = v;
+                if (!v) {
+                    noclip_force_release_ = true;
+                }
+            }
             notify(v ? "Noclip ON (WASD / Space / Ctrl)" : "Noclip OFF");
         }));
 
@@ -11485,7 +11610,7 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
             if (handles_equal(old_ped, original_protagonist_ped_)) {
                 // Hide & freeze story protagonist safely without deleting it!
                 inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, old_ped, true);
-                inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, old_ped, false, true);
+                inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, old_ped, false, false, false);
                 inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, old_ped, false, false);
                 original_protagonist_hidden_ = true;
             } else {
@@ -11682,7 +11807,6 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
     if (handles_equal(cur_ped, original_protagonist_ped_)) {
         if (original_protagonist_hidden_) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, original_protagonist_ped_, false);
-            inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, original_protagonist_ped_, true, true);
             inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, original_protagonist_ped_, true, true, false);
             inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, original_protagonist_ped_, true, false);
             original_protagonist_hidden_ = false;
@@ -11704,7 +11828,6 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
 
     const auto orig = original_protagonist_ped_;
     inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, orig, false);
-    inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, orig, true, true);
     inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, orig, true, true, false);
     inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, orig, true, false);
     original_protagonist_hidden_ = false;

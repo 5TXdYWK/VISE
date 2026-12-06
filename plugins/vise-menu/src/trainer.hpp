@@ -962,7 +962,13 @@ private:
 
     vise::NativeHandle noclip_target_{};
     vise::Vec3 noclip_pos_{};
+    vise::Vec3 noclip_last_set_pos_{};
     bool noclip_has_pos_ = false;
+    bool noclip_force_release_ = false;
+    int noclip_release_ticks_ = 0;
+    vise::NativeHandle noclip_land_ent_{};
+    vise::NativeHandle noclip_land_ped_{};
+    double noclip_land_grace_sec_ = 0.0;
 
     int32_t freecam_handle_ = -1;
     vise::Vec3 freecam_pos_{};
