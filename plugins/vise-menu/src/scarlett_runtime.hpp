@@ -360,6 +360,144 @@ inline constexpr std::array<const char*, 6> kPlatePresets = {{
 // SEH-guarded walk of CModelInfo (0x076D5C98..0x076D5CC0, (info+0x52 & 2) != 0 and not ped/veh).
 [[nodiscard]] std::vector<LiveModelEntry> enumerate_loaded_object_models(size_t max_entries = 512u) noexcept;
 
+// Pure AABB human-scale prop evaluator (credit: MIT joeplenty/menyoo-dx12).
+// Rejects giant building/terrain shells (max_dim > 14.0m) and microscopic markers (max_dim < 0.08m).
+// For CModelInfo-only entries (from_world_pool == false), restricts to [0.25m, 12.0m].
+// Returns true iff accepted; assigns out_tier (0 = sweet-spot solid 0.55..4.5m prop, 1 = medium, 2 = large)
+// and out_score (higher is preferred within the same tier).
+[[nodiscard]] bool evaluate_human_scale_prop_aabb(float dx,
+                                                  float dy,
+                                                  float dz,
+                                                  bool from_world_pool,
+                                                  int& out_tier,
+                                                  float& out_score) noexcept;
+
+// SEH-guarded human-scale prop enumerator (credit: MIT joeplenty/menyoo-dx12).
+// Scans live world CObject instances in g_ObjectPool (0x0ABBE2E8, active draw_handler != 0,
+// (mi+0x99 & 7) == 1, readable AABB [mi+0x30]/[mi+0x40]) first, rejecting all >14m shells and
+// <0.08m markers and prioritizing 0.55..4.5m solid human-scale props, then fills remaining slots
+// from CModelInfo (0.25..12.0m). Offline-safe (returns empty vector when game image is not mapped).
+[[nodiscard]] std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results = 256u) noexcept;
+
+// ---------------------------------------------------------------------------
+// 1.0.2.1 TLS Script-Program Task-Token Async Spawner
+// Attribution (MIT License): ACDevkit/Kerosene (src/spawn.cpp) & ACDevkit/ViceHook (src/spawn.cpp).
+// Non-blocking frame-polled design for VISE on_tick (never blocks with Sleep/WAIT).
+// ---------------------------------------------------------------------------
+inline constexpr uint64_t kPedTaskTypeHash     = 0x50C400F33D4A0D55ULL;
+inline constexpr uint64_t kVehicleTaskTypeHash = 0xB160382E3F59FF92ULL;
+inline constexpr uint64_t kObjectTaskTypeHash  = 0x5A67CA801EB43EC7ULL;
+
+struct AsyncEntityTask {
+    bool active = false;
+    bool is_item_task = false;
+    uint64_t holder[4]{};
+    uint32_t strong_handle = 0u;
+    int32_t tls_slot = -1;
+    int32_t frames_polled = 0;
+    int32_t max_frames = 300;
+};
+
+[[nodiscard]] bool async_task_spawner_ready() noexcept;
+[[nodiscard]] int32_t current_game_tls_slot() noexcept;
+[[nodiscard]] uint32_t find_script_task_token(uint64_t type_hash) noexcept;
+
+// Submits PED::_CREATE_PED_OUTFIT_VARIANT (0x84FAC91ED5FE7B56, 14 cells) with the active script
+// program's kPedTaskTypeHash token and pins the returned task handle. Never blocks.
+[[nodiscard]] bool submit_ped_create_task(const natives::Invoker& inv,
+                                          uint64_t model64,
+                                          vise::Vec3 pos,
+                                          float heading_rad,
+                                          AsyncEntityTask& out_task) noexcept;
+
+// Submits OBJECT::CREATE_OBJECT_NO_OFFSET (0xB5D931480F975EE7, 11 cells) with the active script
+// program's kObjectTaskTypeHash token and pins the returned task handle. Never blocks.
+[[nodiscard]] bool submit_object_create_task(const natives::Invoker& inv,
+                                             uint64_t model64,
+                                             vise::Vec3 pos,
+                                             bool dynamic,
+                                             bool force_object,
+                                             uint32_t flags,
+                                             AsyncEntityTask& out_task) noexcept;
+
+// Submits VI_GIVE_ITEM_TO_PED_ASYNC (0xF6B90B9A3B4F8493, 10 cells) with kVehicleTaskTypeHash token
+// and pins the returned task handle. Never blocks.
+[[nodiscard]] bool submit_give_item_task(const natives::Invoker& inv,
+                                         vise::NativeHandle ped,
+                                         uint32_t item_hash,
+                                         int count,
+                                         AsyncEntityTask& out_task) noexcept;
+
+// Non-blocking per-tick poller for an active AsyncEntityTask.
+// Returns:
+//   0  -> still running (call again next tick)
+//   1  -> finished cleanly (task unpinned; out_handle populated for entity tasks)
+//  -1  -> failed, refused (out_refused = true), or timed out (timed-out running tasks stay pinned to avoid heap corruption)
+[[nodiscard]] int poll_async_entity_task(AsyncEntityTask& task,
+                                         vise::NativeHandle& out_handle,
+                                         bool& out_refused) noexcept;
+
+// ---------------------------------------------------------------------------
+// Story Character Inventory Wardrobe (Jason / Lucia)
+// Attribution (MIT License): ACDevkit/Kerosene (src/wardrobe.cpp).
+// ---------------------------------------------------------------------------
+struct WardrobeOwnedItem {
+    uint32_t item_hash = 0u;
+    uint32_t slot_hash = 0u;
+    bool worn = false;
+    uint64_t guid[2]{};
+};
+
+struct PlayerWardrobeState {
+    int32_t inventory_id = -1;
+    uint32_t character_slot = 0u;
+    uint64_t wardrobe_guid[2]{};
+    bool is_male = true; // true = Jason, false = Lucia
+    std::vector<WardrobeOwnedItem> items;
+
+    [[nodiscard]] const WardrobeOwnedItem* find_owned(uint32_t item_hash) const noexcept {
+        for (const auto& entry : items) {
+            if (entry.item_hash == item_hash) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+};
+
+enum class WardrobeEquipStatus : int {
+    Failed = 0,
+    EquippedImmediately = 1, // Owned -> _INVENTORY_EQUIP_ITEM_WITH_GUID executed immediately
+    EnqueuedGiveItem = 2,    // Unowned -> out_give_task submitted; poll until done, then reload & equip
+    NotWorn = 3,             // Unequip requested for an item not currently worn
+};
+
+// Reads Jason's (want_male == 1), Lucia's (want_male == 0), or the active protagonist's (want_male < 0)
+// live inventory wardrobe tree (owned items, worn flags, and 16-byte GUIDs). Offline-safe.
+[[nodiscard]] bool load_player_wardrobe(const natives::Invoker& inv,
+                                        vise::NativeHandle ped,
+                                        PlayerWardrobeState& out_state,
+                                        int want_male = -1) noexcept;
+
+// Low-level wrapper around _INVENTORY_EQUIP_ITEM_WITH_GUID (0x7AD89F2F8CBCEE1D).
+[[nodiscard]] int32_t set_wardrobe_guid_equipped(const natives::Invoker& inv,
+                                                 int32_t inventory_id,
+                                                 const uint64_t guid[2],
+                                                 bool equip_on,
+                                                 uint32_t reason = 0u) noexcept;
+
+// Equips or unequips a wardrobe item by hash for the character represented by `state`.
+// - equip_on == true & owned  -> unequips worn items in the same catalog category, equips item immediately.
+// - equip_on == true & !owned -> calls submit_give_item_task(..., out_give_task) and returns EnqueuedGiveItem.
+// - equip_on == false         -> unequips item if currently worn (else returns NotWorn).
+[[nodiscard]] WardrobeEquipStatus equip_wardrobe_inventory_item(
+    const natives::Invoker& inv,
+    vise::NativeHandle ped,
+    const PlayerWardrobeState& state,
+    uint32_t item_hash,
+    bool equip_on,
+    AsyncEntityTask& out_give_task) noexcept;
+
 // Live g_RawPedPool (0x0ABB6918) snapshot/diff for PED::_CREATE_PED_OUTFIT -> PLAYER::_CHANGE_PLAYER_TO_PED.
 struct PedPoolSnapshot {
     uintptr_t storage = 0;

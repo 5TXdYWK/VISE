@@ -24,8 +24,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -443,7 +445,87 @@ bool is_process_foreground() noexcept {
 }
 
 bool is_device_lost_hr(HRESULT hr) noexcept {
-    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET;
+    return hr == DXGI_ERROR_DEVICE_REMOVED ||
+           hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DEVICE_HUNG ||
+           hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
+void log_overlay_fault(const char* stage, const char* detail, DWORD seh_code = 0u) noexcept {
+    char buf[256]{};
+    if (seh_code != 0u) {
+        std::snprintf(buf, sizeof(buf),
+                      "[vise-menu] overlay fault in %s (SEH 0x%08lX): %s\n",
+                      stage ? stage : "unknown",
+                      static_cast<unsigned long>(seh_code),
+                      detail ? detail : "");
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "[vise-menu] overlay exception in %s: %s\n",
+                      stage ? stage : "unknown",
+                      detail ? detail : "unknown");
+    }
+    OutputDebugStringA(buf);
+}
+
+// Plain non-unwinding SEH trampoline compatible with MSVC /EHsc /W4 /WX.
+bool invoke_seh_guarded(void (*fn)(void*) noexcept, void* ctx, DWORD& out_seh_code) noexcept {
+    out_seh_code = 0u;
+#ifdef _MSC_VER
+    __try {
+        fn(ctx);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        out_seh_code = GetExceptionCode();
+        return false;
+    }
+#else
+    fn(ctx);
+    return true;
+#endif
+}
+
+template <typename Fn>
+bool run_guarded_phase(const char* stage, Fn&& fn) noexcept {
+    struct State {
+        Fn* fn_ptr;
+        bool cpp_failed = false;
+        char err_msg[160]{};
+    };
+    State st{&fn};
+    auto trampoline = [](void* raw) noexcept {
+        auto* s = static_cast<State*>(raw);
+        try {
+            (*s->fn_ptr)();
+        } catch (const std::exception& e) {
+            s->cpp_failed = true;
+            std::snprintf(s->err_msg, sizeof(s->err_msg), "%s", e.what() ? e.what() : "std::exception");
+        } catch (...) {
+            s->cpp_failed = true;
+            std::snprintf(s->err_msg, sizeof(s->err_msg), "unknown C++ exception");
+        }
+    };
+    DWORD seh_code = 0u;
+    if (!invoke_seh_guarded(trampoline, &st, seh_code)) {
+        log_overlay_fault(stage, "hardware/SEH exception caught; recovering", seh_code);
+        return false;
+    }
+    if (st.cpp_failed) {
+        log_overlay_fault(stage, st.err_msg, 0u);
+        return false;
+    }
+    return true;
+}
+
+template <typename Fn>
+void run_noexcept_action(const char* stage, Fn&& fn) noexcept {
+    try {
+        fn();
+    } catch (const std::exception& e) {
+        log_overlay_fault(stage, e.what(), 0u);
+    } catch (...) {
+        log_overlay_fault(stage, "unknown exception", 0u);
+    }
 }
 
 struct InputPoller {
@@ -451,6 +533,10 @@ struct InputPoller {
     RepeatButtonState waypoint{};
     RepeatButtonState up{};
     RepeatButtonState down{};
+    RepeatButtonState page_up{};
+    RepeatButtonState page_down{};
+    RepeatButtonState home{};
+    RepeatButtonState end{};
     RepeatButtonState left{};
     RepeatButtonState right{};
     RepeatButtonState select{};
@@ -480,6 +566,10 @@ struct InputPoller {
     void reset_kbd_nav() noexcept {
         up.reset();
         down.reset();
+        page_up.reset();
+        page_down.reset();
+        home.reset();
+        end.reset();
         left.reset();
         right.reset();
         select.reset();
@@ -538,7 +628,7 @@ struct InputPoller {
         const bool filter_typing = ui->is_open() && ui->is_filter_active();
         if (!filter_typing && waypoint.poll(vk_down(VK_F6), now_ms, false)) {
             if (on_quick_waypoint) {
-                on_quick_waypoint();
+                run_noexcept_action("input.quick_waypoint", [&]() { on_quick_waypoint(); });
             }
         }
 
@@ -554,13 +644,13 @@ struct InputPoller {
                 if (pad.toggle) {
                     ui->toggle_open();
                 } else if (ui->is_open()) {
-                    if (pad.up)        ui->nav_up();
-                    if (pad.down)      ui->nav_down();
-                    if (pad.left)      ui->nav_left();
-                    if (pad.right)     ui->nav_right();
-                    if (pad.select)    ui->nav_select();
-                    if (pad.back)      ui->nav_back();
-                    if (pad.secondary) ui->nav_secondary();
+                    if (pad.up)        run_noexcept_action("pad.up", [&]() { ui->nav_up(); });
+                    if (pad.down)      run_noexcept_action("pad.down", [&]() { ui->nav_down(); });
+                    if (pad.left)      run_noexcept_action("pad.left", [&]() { ui->nav_left(); });
+                    if (pad.right)     run_noexcept_action("pad.right", [&]() { ui->nav_right(); });
+                    if (pad.select)    run_noexcept_action("pad.select", [&]() { ui->nav_select(); });
+                    if (pad.back)      run_noexcept_action("pad.back", [&]() { ui->nav_back(); });
+                    if (pad.secondary) run_noexcept_action("pad.secondary", [&]() { ui->nav_secondary(); });
                 }
             } else {
                 gamepad.reset_all();
@@ -583,7 +673,7 @@ struct InputPoller {
         if (filter_activate.poll(activate_down, now_ms, false)) {
             if (ui->is_page_searchable() && !ui->is_filter_active()) {
                 last_input_was_gamepad = false;
-                ui->begin_filter();
+                run_noexcept_action("kbd.begin_filter", [&]() { ui->begin_filter(); });
                 reset_filter_keys();
                 // Pre-arm 'F' if Ctrl+F was used so 'f' isn't typed immediately.
                 if (ctrl_f_chord) {
@@ -597,7 +687,7 @@ struct InputPoller {
         if (filter_esc.poll(vk_down(VK_ESCAPE), now_ms, false)) {
             if (ui->is_filter_active() || !ui->filter_text().empty()) {
                 last_input_was_gamepad = false;
-                ui->clear_filter();
+                run_noexcept_action("kbd.clear_filter", [&]() { ui->clear_filter(); });
                 reset_filter_keys();
                 return;
             }
@@ -606,19 +696,27 @@ struct InputPoller {
         if (ui->is_filter_active()) {
             if (up.poll(vk_down(VK_UP), now_ms, true)) {
                 last_input_was_gamepad = false;
-                ui->nav_up();
+                run_noexcept_action("kbd.filter_up", [&]() { ui->nav_up(); });
             }
             if (down.poll(vk_down(VK_DOWN), now_ms, true)) {
                 last_input_was_gamepad = false;
-                ui->nav_down();
+                run_noexcept_action("kbd.filter_down", [&]() { ui->nav_down(); });
+            }
+            if (page_up.poll(vk_down(VK_PRIOR), now_ms, true)) {
+                last_input_was_gamepad = false;
+                run_noexcept_action("kbd.filter_page_up", [&]() { ui->nav_page_up(); });
+            }
+            if (page_down.poll(vk_down(VK_NEXT), now_ms, true)) {
+                last_input_was_gamepad = false;
+                run_noexcept_action("kbd.filter_page_down", [&]() { ui->nav_page_down(); });
             }
             if (select.poll(vk_down(VK_RETURN), now_ms, false)) {
                 last_input_was_gamepad = false;
-                ui->nav_select();
+                run_noexcept_action("kbd.filter_select", [&]() { ui->nav_select(); });
             }
             if (filter_bs.poll(vk_down(VK_BACK), now_ms, true)) {
                 last_input_was_gamepad = false;
-                ui->filter_backspace();
+                run_noexcept_action("kbd.filter_bs", [&]() { ui->filter_backspace(); });
             }
             if (!ctrl_held) {
                 static constexpr int kPrintableVks[] = {
@@ -632,7 +730,7 @@ struct InputPoller {
                         const char ch = vk_to_filter_char(vk, shift_held);
                         if (ch != '\0') {
                             last_input_was_gamepad = false;
-                            ui->filter_push_char(ch);
+                            run_noexcept_action("kbd.filter_char", [&]() { ui->filter_push_char(ch); });
                         }
                     }
                 }
@@ -644,31 +742,47 @@ struct InputPoller {
 
         if (up.poll(vk_down(VK_UP) || vk_down(VK_NUMPAD8), now_ms, true)) {
             last_input_was_gamepad = false;
-            ui->nav_up();
+            run_noexcept_action("kbd.up", [&]() { ui->nav_up(); });
         }
         if (down.poll(vk_down(VK_DOWN) || vk_down(VK_NUMPAD2), now_ms, true)) {
             last_input_was_gamepad = false;
-            ui->nav_down();
+            run_noexcept_action("kbd.down", [&]() { ui->nav_down(); });
+        }
+        if (page_up.poll(vk_down(VK_PRIOR), now_ms, true)) {
+            last_input_was_gamepad = false;
+            run_noexcept_action("kbd.page_up", [&]() { ui->nav_page_up(); });
+        }
+        if (page_down.poll(vk_down(VK_NEXT), now_ms, true)) {
+            last_input_was_gamepad = false;
+            run_noexcept_action("kbd.page_down", [&]() { ui->nav_page_down(); });
+        }
+        if (home.poll(vk_down(VK_HOME), now_ms, false)) {
+            last_input_was_gamepad = false;
+            run_noexcept_action("kbd.home", [&]() { ui->nav_home(); });
+        }
+        if (end.poll(vk_down(VK_END), now_ms, false)) {
+            last_input_was_gamepad = false;
+            run_noexcept_action("kbd.end", [&]() { ui->nav_end(); });
         }
         if (left.poll(vk_down(VK_LEFT) || vk_down(VK_NUMPAD4), now_ms, true)) {
             last_input_was_gamepad = false;
-            ui->nav_left();
+            run_noexcept_action("kbd.left", [&]() { ui->nav_left(); });
         }
         if (right.poll(vk_down(VK_RIGHT) || vk_down(VK_NUMPAD6), now_ms, true)) {
             last_input_was_gamepad = false;
-            ui->nav_right();
+            run_noexcept_action("kbd.right", [&]() { ui->nav_right(); });
         }
         if (select.poll(vk_down(VK_RETURN) || vk_down(VK_NUMPAD5), now_ms, false)) {
             last_input_was_gamepad = false;
-            ui->nav_select();
+            run_noexcept_action("kbd.select", [&]() { ui->nav_select(); });
         }
         if (back.poll(vk_down(VK_BACK) || vk_down(VK_NUMPAD0), now_ms, false)) {
             last_input_was_gamepad = false;
-            ui->nav_back();
+            run_noexcept_action("kbd.back", [&]() { ui->nav_back(); });
         }
         if (secondary.poll(vk_down(VK_F7) || vk_down(VK_MULTIPLY), now_ms, false)) {
             last_input_was_gamepad = false;
-            ui->nav_secondary();
+            run_noexcept_action("kbd.secondary", [&]() { ui->nav_secondary(); });
         }
     }
 };
@@ -855,6 +969,12 @@ bool file_exists_ansi(const char* path) noexcept {
 }
 
 ImFont* load_first_font(ImGuiIO& io, const char* const* candidates, std::size_t count, float size_px) {
+    static constexpr ImWchar kOverlayGlyphRanges[] = {
+        0x0020, 0x00FF, // Basic Latin + Latin-1 Supplement
+        0x2010, 0x2027, // General Punctuation (en-dash, em-dash, quotes, bullet, ellipsis)
+        0,
+    };
+
     ImFontConfig cfg{};
     cfg.OversampleH = 2;
     cfg.OversampleV = 1;
@@ -862,7 +982,7 @@ ImFont* load_first_font(ImGuiIO& io, const char* const* candidates, std::size_t 
 
     for (std::size_t i = 0; i < count; ++i) {
         if (file_exists_ansi(candidates[i])) {
-            if (ImFont* f = io.Fonts->AddFontFromFileTTF(candidates[i], size_px, &cfg)) {
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(candidates[i], size_px, &cfg, kOverlayGlyphRanges)) {
                 return f;
             }
         }
@@ -882,7 +1002,9 @@ LRESULT CALLBACK overlay_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
             // Overlay geometry tracks the game window's physical client rect directly.
             return 0;
         case WM_CLOSE:
-            // Defer DestroyWindow until after D3D11/ImGui shutdown in thread_main().
+            // Hide immediately so no frame ever lingers, and defer DestroyWindow
+            // until after D3D11/ImGui shutdown in thread_main().
+            ShowWindow(hwnd, SW_HIDE);
             PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
@@ -1326,6 +1448,9 @@ void OverlayD3D11::stop() {
 
     const HWND hwnd = reinterpret_cast<HWND>(overlay_hwnd_.load(std::memory_order_acquire));
     if (hwnd && IsWindow(hwnd)) {
+        // Non-blocking async hide ensures a topmost overlay HWND never lingers on screen
+        // even if shutdown races with a busy frame.
+        ShowWindowAsync(hwnd, SW_HIDE);
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 
@@ -1489,12 +1614,80 @@ void OverlayD3D11::thread_main() {
     bool overlay_visible = false;
     bool graphics_ready = false;
     bool seen_target_ready = false;
+    int consecutive_render_faults = 0;
     const auto start_time = Clock::now();
     auto first_target_ready_time = start_time;
     auto last_frame_time = start_time;
     auto last_window_scan = Clock::time_point{};
     auto next_device_retry = Clock::time_point{};
 
+    // Unconditional RAII teardown guard: guarantees that on ANY exit path (normal stop,
+    // C++ exception, or early return) the overlay HWND is hidden and destroyed, input
+    // suppression is cleared, and D3D11/ImGui resources are released cleanly.
+    struct ThreadCleanupGuard {
+        OverlayD3D11* self;
+        MenuUi* ui;
+        HostKeyIatGuard* key_guard;
+        XInputDynamic* xinput;
+        HWND* hwnd_ptr;
+        ImGuiContext** ctx_ptr;
+        HINSTANCE hinst;
+        bool registered_class;
+        std::function<void()> shutdown_d3d;
+
+        ~ThreadCleanupGuard() {
+            if (ui) {
+                try { ui->set_feedback_callback({}); } catch (...) {}
+            }
+            if (key_guard) {
+                key_guard->uninstall();
+            }
+            if (xinput) {
+                xinput->set_suppress_mask(0u);
+                xinput->stop_vibration();
+            }
+            if (hwnd_ptr && *hwnd_ptr && IsWindow(*hwnd_ptr)) {
+                ShowWindow(*hwnd_ptr, SW_HIDE);
+            }
+            if (shutdown_d3d) {
+                run_guarded_phase("cleanup.d3d", [&]() { shutdown_d3d(); });
+            }
+            if (ctx_ptr && *ctx_ptr) {
+                run_guarded_phase("cleanup.imgui_ctx", [&]() {
+                    ImGui::DestroyContext(*ctx_ptr);
+                });
+                *ctx_ptr = nullptr;
+            }
+            if (self) {
+                self->overlay_hwnd_.store(0, std::memory_order_release);
+            }
+            if (hwnd_ptr && *hwnd_ptr) {
+                if (IsWindow(*hwnd_ptr)) {
+                    ShowWindow(*hwnd_ptr, SW_HIDE);
+                    DestroyWindow(*hwnd_ptr);
+                }
+                *hwnd_ptr = nullptr;
+            }
+            if (registered_class) {
+                UnregisterClassW(kOverlayClassName, hinst);
+            }
+            if (self) {
+                self->running_.store(false, std::memory_order_release);
+            }
+        }
+    } cleanup_guard{
+        this,
+        ui_,
+        &host_key_guard,
+        &xinput,
+        &hwnd,
+        &ctx,
+        hinst,
+        registered_class,
+        shutdown_d3d_backends,
+    };
+
+    try {
     bool quit = false;
     while (!quit && !stop_requested_.load(std::memory_order_acquire)) {
         MSG msg{};
@@ -1570,11 +1763,19 @@ void OverlayD3D11::thread_main() {
 
         // Poll keyboard/gamepad input and drain queued toasts/settings BEFORE touching
         // any overlay HWND or D3D11 device so idle gameplay stays completely untouched.
-        input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
+        // Guarded against C++ and SEH faults so F4 / Backspace / gamepad toggle stay alive.
+        HudState hud{};
+        (void)run_guarded_phase("frame.input", [&]() {
+            input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
+        });
         const bool menu_open_now = ui_->is_open();
         host_key_guard.update(menu_open_now, menu_open_now && ui_->is_filter_active());
         xinput.set_suppress_mask(menu_open_now ? kXInputMenuSuppressMask : 0u);
-        const HudState hud = hud_provider_ ? hud_provider_() : HudState{};
+        if (hud_provider_) {
+            (void)run_guarded_phase("frame.hud_provider", [&]() {
+                hud = hud_provider_();
+            });
+        }
 
         const bool any_content = ui_->has_visible_content(hud);
         const bool should_show = graphics_ready
@@ -1599,7 +1800,11 @@ void OverlayD3D11::thread_main() {
                 Sleep(16);
                 continue;
             }
-            if (init_graphics(target_x, target_y, target_w, target_h)) {
+            bool init_ok = false;
+            (void)run_guarded_phase("frame.init_graphics", [&]() {
+                init_ok = init_graphics(target_x, target_y, target_w, target_h);
+            });
+            if (init_ok) {
                 graphics_ready = true;
                 last_overlay_rect = RECT{0, 0, 0, 0};
                 if (d3d.mode == RenderMode::HwndFallback && !ui_->is_open()) {
@@ -1608,6 +1813,10 @@ void OverlayD3D11::thread_main() {
                     continue;
                 }
             } else {
+                if (hwnd && IsWindow(hwnd)) {
+                    ShowWindow(hwnd, SW_HIDE);
+                    overlay_visible = false;
+                }
                 next_device_retry = now + std::chrono::milliseconds(500);
                 Sleep(16);
                 continue;
@@ -1664,9 +1873,13 @@ void OverlayD3D11::thread_main() {
 
         if (desired_w != d3d.width || desired_h != d3d.height || d3d.rtv == nullptr) {
             bool resize_device_lost = false;
-            if (!d3d.resize(desired_w, desired_h, resize_device_lost)) {
-                if (resize_device_lost) {
-                    shutdown_d3d_backends();
+            bool resize_ok = false;
+            const bool resize_no_fault = run_guarded_phase("frame.resize", [&]() {
+                resize_ok = d3d.resize(desired_w, desired_h, resize_device_lost);
+            });
+            if (!resize_no_fault || !resize_ok) {
+                if (!resize_no_fault || resize_device_lost) {
+                    run_guarded_phase("frame.resize_reset", [&]() { shutdown_d3d_backends(); });
                     graphics_ready = false;
                     if (overlay_visible && hwnd) {
                         ShowWindow(hwnd, SW_HIDE);
@@ -1687,85 +1900,106 @@ void OverlayD3D11::thread_main() {
             continue;
         }
 
-        ImGui_ImplDX11_NewFrame();
-        ImGui_ImplWin32_NewFrame();
-        if (d3d.mode == RenderMode::HwndFallback) {
-            // Render menu using full game dimensions so MenuUi layout math is identical,
-            // then crop/project onto the compact HWND swapchain via DisplayPos/DisplaySize.
-            ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(target_w), static_cast<float>(target_h));
+        bool in_imgui_frame = false;
+        ImDrawData* draw_data = nullptr;
+        const bool ui_render_ok = run_guarded_phase("frame.ui_render", [&]() {
+            ImGui_ImplDX11_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            if (d3d.mode == RenderMode::HwndFallback) {
+                // Render menu using full game dimensions so MenuUi layout math is identical,
+                // then crop/project onto the compact HWND swapchain via DisplayPos/DisplaySize.
+                ImGui::GetIO().DisplaySize = ImVec2(static_cast<float>(target_w), static_cast<float>(target_h));
+            }
+            ImGui::NewFrame();
+            in_imgui_frame = true;
+
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            ui_->render(
+                dl,
+                static_cast<float>(target_w),
+                static_cast<float>(target_h),
+                title_font,
+                body_font,
+                bold_font,
+                hud,
+                dt_sec);
+
+            ImGui::Render();
+            in_imgui_frame = false;
+            draw_data = ImGui::GetDrawData();
+            if (d3d.mode == RenderMode::HwndFallback && draw_data) {
+                draw_data->DisplayPos = ImVec2(panel_bounds.x, panel_bounds.y);
+                draw_data->DisplaySize = ImVec2(static_cast<float>(d3d.width), static_cast<float>(d3d.height));
+            }
+        });
+
+        if (!ui_render_ok) {
+            if (in_imgui_frame) {
+                (void)run_guarded_phase("frame.imgui_endframe_recover", [&]() {
+                    ImGui::EndFrame();
+                });
+            }
+            ++consecutive_render_faults;
+            if (consecutive_render_faults >= 3) {
+                // Repeated faults on the active page: reset back to root and close so
+                // a broken page can never trap the overlay on screen.
+                run_noexcept_action("frame.recover_reset_root", [&]() {
+                    ui_->reset_to_root();
+                    ui_->set_open(false);
+                    ui_->push_toast("Overlay recovered from render error (press F4 to reopen)");
+                });
+                if (overlay_visible && hwnd) {
+                    ShowWindow(hwnd, SW_HIDE);
+                    overlay_visible = false;
+                }
+                consecutive_render_faults = 0;
+            }
+            Sleep(16);
+            continue;
         }
-        ImGui::NewFrame();
+        consecutive_render_faults = 0;
 
-        ImDrawList* dl = ImGui::GetBackgroundDrawList();
-        ui_->render(
-            dl,
-            static_cast<float>(target_w),
-            static_cast<float>(target_h),
-            title_font,
-            body_font,
-            bold_font,
-            hud,
-            dt_sec);
+        HRESULT present_hr = S_OK;
+        const bool present_ok = run_guarded_phase("frame.d3d_present", [&]() {
+            const float bg_rgba[4] = {
+                d3d.mode == RenderMode::HwndFallback ? 0.045f : 0.0f,
+                d3d.mode == RenderMode::HwndFallback ? 0.065f : 0.0f,
+                d3d.mode == RenderMode::HwndFallback ? 0.105f : 0.0f,
+                d3d.mode == RenderMode::HwndFallback ? 1.0f : 0.0f,
+            };
+            d3d.context->OMSetRenderTargets(1, &d3d.rtv, nullptr);
+            D3D11_VIEWPORT vp{};
+            vp.TopLeftX = 0.0f;
+            vp.TopLeftY = 0.0f;
+            vp.Width = static_cast<float>(d3d.width);
+            vp.Height = static_cast<float>(d3d.height);
+            vp.MinDepth = 0.0f;
+            vp.MaxDepth = 1.0f;
+            d3d.context->RSSetViewports(1, &vp);
+            d3d.context->ClearRenderTargetView(d3d.rtv, bg_rgba);
+            if (draw_data) {
+                ImGui_ImplDX11_RenderDrawData(draw_data);
+            }
+            present_hr = d3d.swap_chain->Present(1, 0);
+        });
 
-        ImGui::Render();
-        ImDrawData* draw_data = ImGui::GetDrawData();
-        if (d3d.mode == RenderMode::HwndFallback && draw_data) {
-            draw_data->DisplayPos = ImVec2(panel_bounds.x, panel_bounds.y);
-            draw_data->DisplaySize = ImVec2(static_cast<float>(d3d.width), static_cast<float>(d3d.height));
-        }
-
-        const float bg_rgba[4] = {
-            d3d.mode == RenderMode::HwndFallback ? 0.045f : 0.0f,
-            d3d.mode == RenderMode::HwndFallback ? 0.065f : 0.0f,
-            d3d.mode == RenderMode::HwndFallback ? 0.105f : 0.0f,
-            d3d.mode == RenderMode::HwndFallback ? 1.0f : 0.0f,
-        };
-        d3d.context->OMSetRenderTargets(1, &d3d.rtv, nullptr);
-        D3D11_VIEWPORT vp{};
-        vp.TopLeftX = 0.0f;
-        vp.TopLeftY = 0.0f;
-        vp.Width = static_cast<float>(d3d.width);
-        vp.Height = static_cast<float>(d3d.height);
-        vp.MinDepth = 0.0f;
-        vp.MaxDepth = 1.0f;
-        d3d.context->RSSetViewports(1, &vp);
-        d3d.context->ClearRenderTargetView(d3d.rtv, bg_rgba);
-        if (draw_data) {
-            ImGui_ImplDX11_RenderDrawData(draw_data);
-        }
-
-        const HRESULT present_hr = d3d.swap_chain->Present(1, 0);
-        if (is_device_lost_hr(present_hr)) {
-            shutdown_d3d_backends();
+        if (!present_ok || is_device_lost_hr(present_hr)) {
+            run_guarded_phase("frame.present_reset", [&]() { shutdown_d3d_backends(); });
             graphics_ready = false;
             if (overlay_visible && hwnd) {
                 ShowWindow(hwnd, SW_HIDE);
                 overlay_visible = false;
             }
-            next_device_retry = Clock::now() + std::chrono::milliseconds(150);
+            next_device_retry = Clock::now() + std::chrono::milliseconds(present_ok ? 150 : 250);
         } else if (present_hr == DXGI_STATUS_OCCLUDED) {
             Sleep(16);
         }
     }
-
-    ui_->set_feedback_callback({});
-    host_key_guard.uninstall();
-    xinput.set_suppress_mask(0u);
-    xinput.stop_vibration();
-
-    shutdown_d3d_backends();
-    if (ctx) {
-        ImGui::DestroyContext(ctx);
+    } catch (const std::exception& e) {
+        log_overlay_fault("thread_main", e.what(), 0u);
+    } catch (...) {
+        log_overlay_fault("thread_main", "unhandled C++ exception", 0u);
     }
-
-    overlay_hwnd_.store(0, std::memory_order_release);
-    if (hwnd && IsWindow(hwnd)) {
-        DestroyWindow(hwnd);
-    }
-    if (registered_class) {
-        UnregisterClassW(kOverlayClassName, hinst);
-    }
-    running_.store(false, std::memory_order_release);
 }
 
 } // namespace vise_menu

@@ -6924,31 +6924,38 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
             return false;
         };
 
-        // Main -> Object Spawner -> Verified Props Catalog (search filter + spawn offline)
+        // Main -> Object Spawner -> Nearby / Live World Props (Human-Scale, Auto-Loaded)
         CHECK(navigate_to_row_label("Object Spawner"));
         ui.nav_select();
         CHECK(ui.current_menu_id() == "obj_spawner");
-        CHECK(navigate_to_row_label("Verified Props Catalog"));
+        CHECK(navigate_to_row_label("Nearby / Live World Props (Human-Scale)"));
         ui.nav_select();
-        CHECK(ui.current_menu_id() == "obj_verified");
+        CHECK(ui.current_menu_id() == "obj_live");
         CHECK(ui.is_page_searchable());
-        ui.set_filter_text("Bulldozer");
-        CHECK(ui.filtered_row_count() == 1);
-        CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Bulldozer (BatchLOD)");
-        ui.nav_select(); // Queues spawn safely in offline mode
-        ui.clear_filter();
         ui.nav_back();
         CHECK(ui.current_menu_id() == "obj_spawner");
 
-        // Custom Prop TextInput row -> submit offline
-        CHECK(navigate_to_row_label("Spawn Custom Prop (Name / 0xHash)"));
-        ui.nav_select();
-        CHECK(ui.is_text_input_active());
-        for (char c : std::string("digger_batchlod")) {
-            ui.filter_push_char(c);
+        // Verify the ugly 4 *_batchlod giant shells were removed from default kVerifiedPropCatalog
+        CHECK(kVerifiedPropCatalog.size() == 2u);
+        for (const auto& prop : kVerifiedPropCatalog) {
+            CHECK(std::string(prop.internal_name).find("batchlod") == std::string::npos);
         }
+
+        // Verify human-scale AABB prop filter rejects >14m shells and <0.08m markers, accepts furniture/crates
+        {
+            int tier = -1;
+            float score = 0.0f;
+            CHECK(scarlett::evaluate_human_scale_prop_aabb(1.2f, 0.8f, 0.9f, true, tier, score));
+            CHECK(tier == 0);
+            CHECK(!scarlett::evaluate_human_scale_prop_aabb(25.0f, 18.0f, 12.0f, true, tier, score));
+            CHECK(!scarlett::evaluate_human_scale_prop_aabb(0.02f, 0.02f, 0.02f, true, tier, score));
+        }
+
+        // Manage Spawned Objects (empty offline safety)
+        CHECK(navigate_to_row_label("Manage Spawned Objects (0)"));
         ui.nav_select();
-        CHECK(!ui.is_text_input_active());
+        CHECK(ui.current_menu_id() == "obj_manage");
+        ui.nav_back();
 
         // Toggle Spawn Options
         CHECK(navigate_to_row_label("Place On Ground"));
@@ -6965,22 +6972,23 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         ui.nav_select();
         CHECK(trainer.object_spawn_options().dynamic == true);
 
-        // Enter Live World Props & Manage Spawned Objects (empty offline safety)
-        CHECK(navigate_to_row_label("Live Loaded World Props (CModelInfo)"));
+        // Custom Prop TextInput row (secondary at bottom) -> submit offline
+        CHECK(navigate_to_row_label("Custom Prop (Name / 0xHash)"));
         ui.nav_select();
-        CHECK(ui.current_menu_id() == "obj_live");
-        ui.nav_back();
-
-        CHECK(navigate_to_row_label("Manage Spawned Objects (0)"));
+        CHECK(ui.is_text_input_active());
+        for (char c : std::string("0x2C99CD370F6D3C78")) {
+            ui.filter_push_char(c);
+        }
         ui.nav_select();
-        CHECK(ui.current_menu_id() == "obj_manage");
-        ui.nav_back();
+        CHECK(!ui.is_text_input_active());
 
-        // Out-of-bounds object inspector & nearby NPC action pages fail safely.
+        // Out-of-bounds object inspector, nearby NPC action, ped & wardrobe category pages fail safely.
         CHECK(!trainer.build_page("obj_inspect_99").rows.empty());
         CHECK(!trainer.build_page("model_nearby_act_99").rows.empty());
+        CHECK(!trainer.build_page("model_cat_99").rows.empty());
+        CHECK(!trainer.build_page("wardrobe_cat_99").rows.empty());
 
-        // Return to Main -> Wardrobe & Model Changer -> Model Changer -> Verified Ped Models
+        // Return to Main -> Wardrobe & Model Changer -> Model Changer (2,319 named peds across 9 categories)
         ui.nav_back();
         CHECK(ui.current_menu_id() == "main");
         CHECK(navigate_to_row_label("Wardrobe & Model Changer"));
@@ -6991,13 +6999,32 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         ui.nav_select();
         CHECK(ui.current_menu_id() == "model_changer");
 
-        CHECK(navigate_to_row_label("Verified Ped & Wildlife Models"));
+        // Verify all 9 Ped Categories are present and total 2,319 named peds
+        CHECK(ped_catalog::kPedCategories.size() == 9u);
+        CHECK(ped_catalog::kPedCatalog.size() == 2319u);
+        for (const auto& cat : ped_catalog::kPedCategories) {
+            CHECK(navigate_to_row_label(cat.name));
+        }
+
+        // Enter Animals category and filter for alligator / shark
+        CHECK(navigate_to_row_label("Animals"));
         ui.nav_select();
-        CHECK(ui.current_menu_id() == "model_verified");
-        ui.set_filter_text("Alligator");
-        CHECK(ui.filtered_row_count() == 1);
-        CHECK(ui.selected_row() != nullptr && ui.selected_row()->label == "Leonida Alligator");
+        CHECK(ui.current_menu_id() == "model_cat_4");
+        CHECK(ui.is_page_searchable());
+        ui.set_filter_text("gator");
+        CHECK(ui.filtered_row_count() >= 1);
+        ui.nav_select(); // Queues ped morph safely in offline mode
+        ui.clear_filter();
+        ui.nav_back();
+        CHECK(ui.current_menu_id() == "model_changer");
+
+        // Search All 2,300+ Peds page
+        CHECK(navigate_to_row_label("Search All 2,300+ Peds"));
         ui.nav_select();
+        CHECK(ui.current_menu_id() == "model_all");
+        CHECK(ui.is_page_searchable());
+        ui.set_filter_text("shark");
+        CHECK(ui.filtered_row_count() >= 1);
         ui.clear_filter();
         ui.nav_back();
 
@@ -7011,7 +7038,7 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         CHECK(ui.current_menu_id() == "model_live");
         ui.nav_back();
 
-        CHECK(navigate_to_row_label("Morph by Custom Name / 0xHash"));
+        CHECK(navigate_to_row_label("Custom Name / 0xHash"));
         ui.nav_select();
         CHECK(ui.is_text_input_active());
         for (char c : std::string("a_c_sharktiger")) {
@@ -7020,11 +7047,60 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         ui.nav_select();
         CHECK(!ui.is_text_input_active());
 
-        // Back to Wardrobe & Model Changer -> Character Customizer & Wardrobe
+        // Back to Wardrobe & Model Changer -> Character Customizer & Wardrobe (6,311 named items, 43 categories)
         ui.nav_back();
         CHECK(ui.current_menu_id() == "wardrobe_models");
         CHECK(navigate_to_row_label("Character Customizer & Wardrobe"));
         ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_customizer");
+
+        // Verify Clothing Categories (31) + entering a category + equip/unequip offline
+        CHECK(wardrobe_catalog::kWardrobeCategories.size() == 43u);
+        CHECK(wardrobe_catalog::kWardrobeItems.size() == 6311u);
+        CHECK(navigate_to_row_label("Clothing Categories (31)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_clothing");
+        CHECK(ui.is_page_searchable());
+        CHECK(navigate_to_row_label("T-Shirts & Tops"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_cat_0");
+        CHECK(ui.is_page_searchable());
+        CHECK(ui.filtered_row_count() > 10);
+        ui.nav_down(); // Skip search trigger
+        ui.nav_down(); // Skip Show All Genders toggle -> first item
+        ui.nav_select(); // Equip offline
+        ui.nav_secondary(); // Unequip offline
+        ui.nav_back();
+        ui.nav_back();
+        CHECK(ui.current_menu_id() == "wardrobe_customizer");
+
+        // Verify Hair & Body Categories (12) + entering Hairstyles
+        CHECK(navigate_to_row_label("Hair & Body Categories (12)"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_hair_body");
+        CHECK(ui.is_page_searchable());
+        CHECK(navigate_to_row_label("Hairstyles"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_cat_31");
+        CHECK(ui.is_page_searchable());
+        ui.nav_back();
+        ui.nav_back();
+        CHECK(ui.current_menu_id() == "wardrobe_customizer");
+
+        // Verify Search All Wardrobe Items + gender filter toggle
+        CHECK(navigate_to_row_label("Show All Genders"));
+        CHECK(!trainer.wardrobe_show_all_genders());
+        ui.nav_select();
+        CHECK(trainer.wardrobe_show_all_genders());
+        CHECK(navigate_to_row_label("Search All Wardrobe Items"));
+        ui.nav_select();
+        CHECK(ui.current_menu_id() == "wardrobe_all");
+        CHECK(ui.is_page_searchable());
+        CHECK(ui.filtered_row_count() >= static_cast<int>(wardrobe_catalog::kWardrobeItems.size()));
+        ui.set_filter_text("Hoodie");
+        CHECK(ui.filtered_row_count() >= 1);
+        ui.clear_filter();
+        ui.nav_back();
         CHECK(ui.current_menu_id() == "wardrobe_customizer");
 
         // Submenus: Outfit Presets & Live Catalog Items + Strip by Slot Tag
@@ -7139,6 +7215,8 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
                 ret_vec3(vise::Vec3{1.0f, 0.0f, 0.0f});
             } else if (hash == natives::hash::IS_MODEL_VALID || hash == natives::hash::HAS_MODEL_LOADED) {
                 ret_u64(1u);
+            } else if (hash == natives::hash::IS_MODEL_A_PED) {
+                ret_u64((nc->arg_count >= 1u && nc->args[0] == 0x6B13B6B43F959856ULL) ? 1u : 0u);
             } else if (hash == natives::hash::CREATE_OBJECT || hash == natives::hash::CREATE_OBJECT_NO_OFFSET) {
                 st->obj_exists = true;
                 ret_u64(0x5555ULL);
@@ -7286,6 +7364,20 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         CHECK(find_row(weap, "Vehicle Cannon") != nullptr);
         CHECK(find_row(weap, "Vehicle Cannon Ammo") != nullptr);
         CHECK(find_row(weap, "Launch / Gravity Gun") != nullptr);
+
+        // Verify lazy IS_MODEL_A_PED category filtering hides unavailable entries unless Show All is ON.
+        {
+            const std::size_t before_rows = trainer.build_page("model_cat_0").rows.size();
+            CHECK(before_rows == 2u + ped_catalog::kPedCategories[0].count);
+            trainer.validate_ped_category(0u);
+            trainer.on_script_tick(0.016);
+            const MenuPage filtered_cat0 = trainer.build_page("model_cat_0");
+            CHECK(filtered_cat0.rows.size() == 3u); // search + toggle + 1 valid model (player_story000_00)
+            CHECK(find_row(filtered_cat0, "player_story000_00") != nullptr);
+            trainer.set_ped_show_all_models(true);
+            CHECK(trainer.build_page("model_cat_0").rows.size() == 2u + ped_catalog::kPedCategories[0].count);
+            trainer.set_ped_show_all_models(false);
+        }
 
         // Verify Settings -> Persist Core Gameplay Toggles row & backward-compatible JSON round-trip.
         const MenuPage set_page = trainer.build_page("settings");

@@ -8,10 +8,12 @@
 #include "menu_ui.hpp"
 #include "natives.hpp"
 #include "object_ped_catalog.hpp"
+#include "ped_catalog_data.hpp"
 #include "plugin_menu_registry.hpp"
 #include "saved_locations.hpp"
 #include "scarlett_runtime.hpp"
 #include "vehicle_favorites.hpp"
+#include "wardrobe_catalog_data.hpp"
 
 #include <vise.hpp>
 
@@ -24,6 +26,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace vise_menu {
@@ -293,12 +296,13 @@ public:
     void object_delete(std::size_t idx);
     void object_delete_all();
     void refresh_live_object_models();
+    void ensure_live_object_models_loaded();
 
     [[nodiscard]] std::vector<SpawnedObjectEntry> spawned_objects_snapshot() const;
     [[nodiscard]] std::vector<LiveModelEntry> live_object_models_snapshot() const;
 
     // -----------------------------------------------------------------------
-    // Manual Ped Model Changer (Become ANY NPC; verified _CREATE_PED_OUTFIT + _CHANGE_PLAYER_TO_PED)
+    // Manual Ped Model Changer (Crash-free TLS task-token spawner + 2,319 named peds)
     // -----------------------------------------------------------------------
     void change_player_model_hash(uint64_t hash64, const std::string& label);
     void change_player_model_name(const std::string& name_or_hex);
@@ -306,6 +310,10 @@ public:
     void refresh_nearby_npcs();
     void become_nearby_npc(std::size_t idx, bool copy_outfit = true);
     void refresh_live_ped_models();
+    void validate_ped_category(std::size_t category_idx);
+    void set_ped_show_all_models(bool show_all);
+    [[nodiscard]] bool ped_show_all_models() const;
+    void restore_original_protagonist();
     void restore_protagonist(bool lucia);
 
     [[nodiscard]] std::vector<NearbyPedEntry> nearby_npcs_snapshot() const;
@@ -313,8 +321,14 @@ public:
     [[nodiscard]] uint64_t current_player_model_hash() const;
 
     // -----------------------------------------------------------------------
-    // Character Customizer & Wardrobe (verified COutfitManager & MISC/PED outfit ABI)
+    // Character Customizer & Wardrobe (6,311 named items across 43 categories + COutfitManager)
     // -----------------------------------------------------------------------
+    void refresh_player_wardrobe(bool silent = false);
+    void equip_catalog_wardrobe_item(uint32_t item_hash, const std::string& label, bool equip_on);
+    void set_wardrobe_show_all_genders(bool show_all);
+    [[nodiscard]] bool wardrobe_show_all_genders() const;
+    [[nodiscard]] bool wardrobe_is_male() const;
+
     void copy_outfit_from_nearest_npc();
     void copy_outfit_from_nearby_npc(std::size_t idx);
     void apply_outfit_preset(uint32_t preset_hash, const std::string& label);
@@ -597,6 +611,8 @@ private:
         bool place_on_ground = true;
         bool spawn_frozen = true;
         bool dynamic = false;
+        bool use_task_spawner = false;
+        scarlett::AsyncEntityTask spawn_task{};
         double elapsed_sec = 0.0;
         double poll_timer_sec = 0.0;
     };
@@ -604,20 +620,52 @@ private:
     enum class PedMorphPhase {
         Idle,
         WaitingModel,
-        WaitingPoolResult,
+        WaitingSpawnTask,
+        WaitingPlayerSwap,
     };
 
     struct AsyncPedMorph {
         PedMorphPhase phase = PedMorphPhase::Idle;
         uint64_t model_hash = 0u;
         std::string label;
+        vise::Vec3 target_pos{};
+        float target_heading = 0.0f;
         vise::Vec3 spawn_pos{};
         float spawn_heading = 0.0f;
+        vise::NativeHandle old_ped{};
+        vise::NativeHandle new_ped{};
+        vise::NativeHandle target_veh{};
+        int32_t target_seat = -2;
         vise::NativeHandle source_outfit_ped{};
         bool copy_outfit = false;
-        scarlett::PedPoolSnapshot pool_before{};
+        scarlett::AsyncEntityTask spawn_task{};
         double elapsed_sec = 0.0;
         double poll_timer_sec = 0.0;
+    };
+
+    enum class WardrobeOpPhase {
+        Idle,
+        WaitingGiveTask,
+        WaitingEquipAfterGive,
+        WaitingPersCharDespawn,
+        WaitingPersCharRespawn,
+    };
+
+    struct AsyncWardrobeOp {
+        WardrobeOpPhase phase = WardrobeOpPhase::Idle;
+        uint32_t item_hash = 0u;
+        std::string label;
+        bool equip_on = true;
+        bool is_male = true;
+        scarlett::AsyncEntityTask give_task{};
+        vise::NativeHandle perschar{};
+        vise::NativeHandle respawned_ped{};
+        vise::Vec3 saved_pos{};
+        float saved_heading = 0.0f;
+        vise::NativeHandle saved_veh{};
+        int32_t saved_seat = -2;
+        int wait_ticks = 0;
+        double elapsed_sec = 0.0;
     };
 
     enum class CannonVehiclePhase {
@@ -666,9 +714,14 @@ private:
     void advance_teleport(vise::NativeHandle ped, double dt);
     void advance_object_spawn(vise::NativeHandle ped, double dt);
     void advance_ped_morph(vise::NativeHandle ped, double dt);
+    void advance_wardrobe_op(vise::NativeHandle ped, double dt);
     void advance_cannon_vehicle(vise::NativeHandle ped, double dt);
     void prune_invalid_spawned_objects();
     void sync_spawned_objects_cache();
+    void sync_player_wardrobe_cache(const scarlett::PlayerWardrobeState& state);
+    [[nodiscard]] int32_t find_ped_vehicle_seat(vise::NativeHandle ped, vise::NativeHandle veh) const noexcept;
+    void begin_wardrobe_perschar_rebuild(vise::NativeHandle ped, bool is_male, const std::string& label);
+    bool restore_original_protagonist_internal(bool quiet_if_not_morphed);
     bool copy_outfit_between_peds(vise::NativeHandle src_ped, vise::NativeHandle dst_ped) noexcept;
     void begin_ped_morph_internal(uint64_t hash64, const std::string& label,
                                   vise::NativeHandle source_outfit_ped, bool copy_outfit);
@@ -754,11 +807,17 @@ private:
     MenuPage build_object_inspector_page(std::size_t idx);
     MenuPage build_wardrobe_models_hub_page();
     MenuPage build_model_changer_page();
+    MenuPage build_model_all_page();
+    MenuPage build_model_category_page(std::size_t category_idx);
     MenuPage build_model_nearby_page();
     MenuPage build_model_nearby_action_page(std::size_t idx);
     MenuPage build_model_verified_page();
     MenuPage build_model_live_page();
     MenuPage build_wardrobe_customizer_page();
+    MenuPage build_wardrobe_clothing_categories_page();
+    MenuPage build_wardrobe_hair_body_categories_page();
+    MenuPage build_wardrobe_category_page(std::size_t category_idx);
+    MenuPage build_wardrobe_all_page();
     MenuPage build_wardrobe_catalog_page();
     MenuPage build_wardrobe_strip_page();
 
@@ -820,6 +879,14 @@ private:
     std::vector<NearbyPedEntry> nearby_npcs_cache_;
     std::vector<LiveOutfitPresetEntry> live_outfit_presets_cache_;
     std::vector<LiveWardrobeItemEntry> live_wardrobe_items_cache_;
+    bool live_objects_auto_loaded_ = false;
+    bool ped_show_all_models_ = false;
+    std::array<bool, ped_catalog::kPedCategories.size()> ped_cat_validated_{};
+    std::array<uint8_t, ped_catalog::kPedCatalog.size()> ped_model_valid_cache_{};
+    bool wardrobe_show_all_genders_ = false;
+    bool wardrobe_inventory_loaded_ = false;
+    bool wardrobe_is_male_ = true;
+    std::unordered_map<uint32_t, bool> wardrobe_owned_map_;
     uint64_t cached_player_model_hash_ = 0u;
     VehicleFavoritesStore favorites_{};
     SavedLocationStore saved_locations_{};
@@ -922,8 +989,12 @@ private:
     NitrousRuntime nitrous_{};
     AsyncObjectSpawn pending_obj_spawn_{};
     AsyncPedMorph pending_ped_morph_{};
+    AsyncWardrobeOp pending_wardrobe_op_{};
     AsyncCannonVehicle pending_cannon_veh_{};
     std::vector<SpawnedObjectEntry> spawned_objects_;
+    vise::NativeHandle original_protagonist_ped_{};
+    uint64_t original_protagonist_model_hash_ = 0u;
+    bool original_protagonist_hidden_ = false;
     std::vector<vise::NativeHandle> morphed_temp_peds_;
     std::deque<vise::NativeHandle> cannon_vehicles_;
     uint32_t saved_outfit_collection_ = kInvalidOutfitCollection;

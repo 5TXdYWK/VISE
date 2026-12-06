@@ -1023,6 +1023,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     advance_weapon_acquire(ped, dt);
     advance_object_spawn(ped, dt);
     advance_ped_morph(ped, dt);
+    advance_wardrobe_op(ped, dt);
     advance_cannon_vehicle(ped, dt);
     apply_self_tick(ped, dt);
     apply_camera_tick(ped, dt);
@@ -3975,7 +3976,14 @@ void Trainer::shutdown_restore() {
         }
     }
     cannon_vehicles_.clear();
+    if (original_protagonist_hidden_ && original_protagonist_ped_.valid()) {
+        (void)restore_original_protagonist_internal(true);
+    }
     morphed_temp_peds_.clear();
+    original_protagonist_ped_ = {};
+    original_protagonist_model_hash_ = 0u;
+    original_protagonist_hidden_ = false;
+    pending_wardrobe_op_ = {};
 
     if (pending_obj_spawn_.phase != ObjectSpawnPhase::Idle && pending_obj_spawn_.model_hash != 0u) {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_obj_spawn_.model_hash);
@@ -4729,6 +4737,13 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     }
     if (menu_id == "wardrobe_models")     return build_wardrobe_models_hub_page();
     if (menu_id == "model_changer")       return build_model_changer_page();
+    if (menu_id == "model_all")           return build_model_all_page();
+    {
+        std::size_t ped_cat_idx = 0u;
+        if (parse_menu_suffix_index(menu_id, "model_cat_", ped_cat_idx)) {
+            return build_model_category_page(ped_cat_idx);
+        }
+    }
     if (menu_id == "model_nearby")        return build_model_nearby_page();
     {
         std::size_t npc_idx = 0u;
@@ -4739,6 +4754,15 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "model_verified")      return build_model_verified_page();
     if (menu_id == "model_live")          return build_model_live_page();
     if (menu_id == "wardrobe_customizer") return build_wardrobe_customizer_page();
+    if (menu_id == "wardrobe_clothing")   return build_wardrobe_clothing_categories_page();
+    if (menu_id == "wardrobe_hair_body")  return build_wardrobe_hair_body_categories_page();
+    if (menu_id == "wardrobe_all")        return build_wardrobe_all_page();
+    {
+        std::size_t ward_cat_idx = 0u;
+        if (parse_menu_suffix_index(menu_id, "wardrobe_cat_", ward_cat_idx)) {
+            return build_wardrobe_category_page(ward_cat_idx);
+        }
+    }
     if (menu_id == "wardrobe_catalog")    return build_wardrobe_catalog_page();
     if (menu_id == "wardrobe_strip")      return build_wardrobe_strip_page();
     return build_main_page();
@@ -4754,9 +4778,16 @@ MenuPage Trainer::build_main_page() {
                                   "wardrobe_models"));
     p.rows.push_back(make_submenu("Wanted Level",    "Adjust or freeze wanted stars and crime response.",             "wanted"));
     p.rows.push_back(make_submenu("Vehicle Menu",    "Spawn vehicles, unlock, warp, repair, boost, nitrous, doors.",  "vehicle"));
-    p.rows.push_back(make_submenu("Object Spawner",
-                                  "Spawn verified/live world props or custom 0xHash objects, nudge, rotate, attach, and manage.",
-                                  "obj_spawner"));
+    {
+        MenuRow obj_row = make_submenu(
+            "Object Spawner",
+            "Auto-loaded human-scale world props, inspector (move/rotate/freeze/attach), and custom 0xHash spawning.",
+            "obj_spawner");
+        obj_row.on_activate = [this]() {
+            ensure_live_object_models_loaded();
+        };
+        p.rows.push_back(std::move(obj_row));
+    }
     p.rows.push_back(make_submenu("Weapon Menu",     "Acquire/equip individual weapons, infinite ammo, fun guns.",    "weapon"));
     p.rows.push_back(make_submenu("Teleport Menu",   "Waypoint warp (F6), verified landmarks, hops, saved spots.",    "teleport"));
     p.rows.push_back(make_submenu("Camera & Freecam","6-DoF freecam, live FOV, motion blur, and camera warp.",        "camera"));
@@ -10804,7 +10835,11 @@ void Trainer::advance_object_spawn(vise::NativeHandle ped, double dt) {
         abort_obj("Prop spawn timed out: " + pending_obj_spawn_.label);
         return;
     }
-    if (pending_obj_spawn_.poll_timer_sec < 0.08) {
+
+    // Poll every tick when waiting on a live TLS async object task; throttle legacy polling to 80ms.
+    const bool fast_poll = (pending_obj_spawn_.phase == ObjectSpawnPhase::WaitingEntity &&
+                            pending_obj_spawn_.use_task_spawner);
+    if (!fast_poll && pending_obj_spawn_.poll_timer_sec < 0.08) {
         return;
     }
     pending_obj_spawn_.poll_timer_sec = 0.0;
@@ -10813,34 +10848,62 @@ void Trainer::advance_object_spawn(vise::NativeHandle ped, double dt) {
         if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_obj_spawn_.model_hash)) {
             return;
         }
-        // Binary-verified 11-cell OBJECT::CREATE_OBJECT_NO_OFFSET (+0x28 pad=0, resId=0).
-        const uint64_t task = natives::create_object_no_offset_async(
-            inv_,
-            pending_obj_spawn_.model_hash,
-            pending_obj_spawn_.spawn_pos,
-            pending_obj_spawn_.dynamic,
-            false,
-            0u);
-        (void)task;
+        // Prefer the binary-verified TLS object task token spawner on live GTA VI 1.0.2.1;
+        // fall back cleanly to create_object_no_offset_async + closest-object lookup when offline/mocked.
+        if (scarlett::async_task_spawner_ready() &&
+            scarlett::submit_object_create_task(
+                inv_,
+                pending_obj_spawn_.model_hash,
+                pending_obj_spawn_.spawn_pos,
+                pending_obj_spawn_.dynamic,
+                false,
+                0u,
+                pending_obj_spawn_.spawn_task)) {
+            pending_obj_spawn_.use_task_spawner = true;
+        } else {
+            pending_obj_spawn_.use_task_spawner = false;
+            const uint64_t task = natives::create_object_no_offset_async(
+                inv_,
+                pending_obj_spawn_.model_hash,
+                pending_obj_spawn_.spawn_pos,
+                pending_obj_spawn_.dynamic,
+                false,
+                0u);
+            (void)task;
+        }
         pending_obj_spawn_.phase = ObjectSpawnPhase::WaitingEntity;
         pending_obj_spawn_.elapsed_sec = 0.0;
         return;
     }
 
     if (pending_obj_spawn_.phase == ObjectSpawnPhase::WaitingEntity) {
-        if (pending_obj_spawn_.elapsed_sec > 4.0) {
-            abort_obj("Prop spawned (handle not captured): " + pending_obj_spawn_.label);
-            return;
-        }
-        // Binary-verified 6-cell OBJECT::GET_CLOSEST_OBJECT_OF_TYPE (+0x20 pad=0).
-        const auto obj = natives::get_closest_object_of_type(
-            inv_, pending_obj_spawn_.spawn_pos, 6.0f, pending_obj_spawn_.model_hash, false);
-        if (!obj.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, obj)) {
-            return;
-        }
-        for (const auto& existing : spawned_objects_) {
-            if (handles_equal(existing.handle, obj)) {
+        vise::NativeHandle obj{};
+        if (pending_obj_spawn_.use_task_spawner) {
+            bool refused = false;
+            const int poll = scarlett::poll_async_entity_task(pending_obj_spawn_.spawn_task, obj, refused);
+            if (poll == 0) {
                 return;
+            }
+            if (poll < 0 || !obj.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, obj)) {
+                abort_obj(refused ? ("Prop spawn refused by engine: " + pending_obj_spawn_.label)
+                                  : ("Prop spawn failed: " + pending_obj_spawn_.label));
+                return;
+            }
+        } else {
+            if (pending_obj_spawn_.elapsed_sec > 4.0) {
+                abort_obj("Prop spawned (handle not captured): " + pending_obj_spawn_.label);
+                return;
+            }
+            // Binary-verified 6-cell OBJECT::GET_CLOSEST_OBJECT_OF_TYPE (+0x20 pad=0).
+            obj = natives::get_closest_object_of_type(
+                inv_, pending_obj_spawn_.spawn_pos, 6.0f, pending_obj_spawn_.model_hash, false);
+            if (!obj.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, obj)) {
+                return;
+            }
+            for (const auto& existing : spawned_objects_) {
+                if (handles_equal(existing.handle, obj)) {
+                    return;
+                }
             }
         }
 
@@ -11122,14 +11185,39 @@ void Trainer::object_delete_all() {
 
 void Trainer::refresh_live_object_models() {
     enqueue([this]() {
-        auto live = scarlett::enumerate_loaded_object_models(512u);
+        auto live = scarlett::enumerate_human_scale_props(256u);
         const std::size_t n = live.size();
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             live_object_models_cache_ = std::move(live);
+            live_objects_auto_loaded_ = true;
         }
-        notify("Discovered " + std::to_string(n) + " loaded world prop model(s)");
+        notify("Loaded " + std::to_string(n) + " human-scale world prop(s)");
     });
+}
+
+void Trainer::ensure_live_object_models_loaded() {
+    bool should_load = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (!live_objects_auto_loaded_ || live_object_models_cache_.empty()) {
+            live_objects_auto_loaded_ = true;
+            should_load = true;
+        }
+    }
+    if (should_load) {
+        enqueue([this]() {
+            auto live = scarlett::enumerate_human_scale_props(256u);
+            const std::size_t n = live.size();
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                live_object_models_cache_ = std::move(live);
+            }
+            if (n > 0u) {
+                notify("Auto-loaded " + std::to_string(n) + " human-scale world prop(s)");
+            }
+        });
+    }
 }
 
 std::vector<SpawnedObjectEntry> Trainer::spawned_objects_snapshot() const {
@@ -11143,9 +11231,23 @@ std::vector<LiveModelEntry> Trainer::live_object_models_snapshot() const {
 }
 
 // ---------------------------------------------------------------------------
-// Manual Ped Model Changer (Become ANY NPC — _CREATE_PED_OUTFIT + _CHANGE_PLAYER_TO_PED)
-// NOTE: PLAYER::SET_PLAYER_MODEL (0x895CEAF912BFC7FF) is DEAD in 1.0.2.1 (write-only queue).
+// Manual Ped Model Changer (Crash-free TLS script-program task-token spawner
+// + PLAYER::_CHANGE_PLAYER_TO_PED + 2,319 categorized named peds)
+// NOTE: PLAYER::SET_PLAYER_MODEL (0x895CEAF912BFC7FF) is DEAD in 1.0.2.1.
 // ---------------------------------------------------------------------------
+
+int32_t Trainer::find_ped_vehicle_seat(vise::NativeHandle ped, vise::NativeHandle veh) const noexcept {
+    if (!inv_.ready() || !ped.valid() || !veh.valid()) {
+        return -2;
+    }
+    for (int32_t seat = -1; seat <= 7; ++seat) {
+        const auto occupant = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_IN_VEHICLE_SEAT, veh, seat);
+        if (handles_equal(occupant, ped)) {
+            return seat;
+        }
+    }
+    return -1;
+}
 
 void Trainer::begin_ped_morph_internal(uint64_t hash64, const std::string& label,
                                        vise::NativeHandle source_outfit_ped, bool copy_outfit) {
@@ -11165,7 +11267,7 @@ void Trainer::begin_ped_morph_internal(uint64_t hash64, const std::string& label
     if (hash64 == 0u ||
         !inv_.call<bool>(natives::hash::IS_MODEL_VALID, hash64) ||
         !inv_.call<bool>(natives::hash::IS_MODEL_A_PED, hash64)) {
-        notify("Invalid ped model: " + label);
+        notify("Invalid or unshipped ped model: " + label);
         return;
     }
 
@@ -11176,17 +11278,25 @@ void Trainer::begin_ped_morph_internal(uint64_t hash64, const std::string& label
         return;
     }
     const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
+    const auto veh = get_player_vehicle(ped);
+    const int32_t seat = veh.valid() ? find_ped_vehicle_seat(ped, veh) : -2;
+    const float spawn_offset = veh.valid() ? 3.0f : 1.5f;
 
     pending_ped_morph_ = {};
     pending_ped_morph_.phase = PedMorphPhase::WaitingModel;
     pending_ped_morph_.model_hash = hash64;
     pending_ped_morph_.label = label.empty() ? format_hash64(hash64) : label;
+    pending_ped_morph_.target_pos = pos;
+    pending_ped_morph_.target_heading = safe_hdg;
     pending_ped_morph_.spawn_pos = {
-        pos.x - std::sin(safe_hdg) * 1.5f,
-        pos.y + std::cos(safe_hdg) * 1.5f,
+        pos.x - std::sin(safe_hdg) * spawn_offset,
+        pos.y + std::cos(safe_hdg) * spawn_offset,
         pos.z,
     };
     pending_ped_morph_.spawn_heading = safe_hdg;
+    pending_ped_morph_.old_ped = ped;
+    pending_ped_morph_.target_veh = veh;
+    pending_ped_morph_.target_seat = seat;
     pending_ped_morph_.source_outfit_ped = source_outfit_ped;
     pending_ped_morph_.copy_outfit = copy_outfit;
 
@@ -11215,90 +11325,104 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         abort_morph("Ped model morph timed out: " + pending_ped_morph_.label);
         return;
     }
-    if (pending_ped_morph_.poll_timer_sec < 0.08) {
-        return;
-    }
-    pending_ped_morph_.poll_timer_sec = 0.0;
 
     if (pending_ped_morph_.phase == PedMorphPhase::WaitingModel) {
+        if (pending_ped_morph_.poll_timer_sec < 0.05) {
+            return;
+        }
+        pending_ped_morph_.poll_timer_sec = 0.0;
         if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_ped_morph_.model_hash)) {
             return;
         }
-        if (!scarlett::snapshot_ped_pool(pending_ped_morph_.pool_before)) {
-            abort_morph("Ped pool unavailable for model morph");
-            return;
-        }
-        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
-        const float cur_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+
+        const auto cur_ped = ped.valid() ? ped : get_player_ped();
+        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, cur_ped, true);
+        const float cur_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, cur_ped);
+        const auto cur_veh = cur_ped.valid() ? get_player_vehicle(cur_ped) : vise::NativeHandle{};
+        const int32_t cur_seat = cur_veh.valid() ? find_ped_vehicle_seat(cur_ped, cur_veh) : -2;
         if (finite_vec3(cur_pos)) {
             const float safe_hdg = std::isfinite(cur_hdg) ? cur_hdg : pending_ped_morph_.spawn_heading;
+            const float offset = cur_veh.valid() ? 3.0f : 1.5f;
+            pending_ped_morph_.target_pos = cur_pos;
+            pending_ped_morph_.target_heading = safe_hdg;
             pending_ped_morph_.spawn_heading = safe_hdg;
             pending_ped_morph_.spawn_pos = {
-                cur_pos.x - std::sin(safe_hdg) * 1.5f,
-                cur_pos.y + std::cos(safe_hdg) * 1.5f,
+                cur_pos.x - std::sin(safe_hdg) * offset,
+                cur_pos.y + std::cos(safe_hdg) * offset,
                 cur_pos.z,
             };
         }
+        pending_ped_morph_.old_ped = cur_ped;
+        pending_ped_morph_.target_veh = cur_veh;
+        pending_ped_morph_.target_seat = cur_seat;
 
-        // Binary-verified 13-cell PED::_CREATE_PED_OUTFIT (+0x30 pad=0, heading RADIANS, resId=0).
-        (void)inv_.call<uint64_t>(
-            natives::hash::CREATE_PED_OUTFIT,
-            pending_ped_morph_.model_hash,
-            pending_ped_morph_.spawn_pos,
-            pending_ped_morph_.spawn_heading,
-            false,                  // +0x20 bNet
-            false,                  // +0x28 bHost
-            uint64_t{0},            // +0x30 MANDATORY UNREAD padding cell 6
-            uint64_t{0},            // +0x38 outfitSpec lo
-            uint64_t{0},            // +0x40 outfitSpec hi
-            true,                   // +0x48 bApplyGroundHeightOffset
-            uint64_t{0},            // +0x50 optionalMetaTags
-            uint64_t{0},            // +0x58 callbackHandle
-            static_cast<int32_t>(0) // +0x60 scriptResourceId = 0 (NEVER -1!)
-        );
-        pending_ped_morph_.phase = PedMorphPhase::WaitingPoolResult;
+        // Crash-free 1.0.2.1 TLS script-program task-token ped spawner (NEVER calls resId=0).
+        if (!scarlett::submit_ped_create_task(
+                inv_,
+                pending_ped_morph_.model_hash,
+                pending_ped_morph_.spawn_pos,
+                pending_ped_morph_.spawn_heading,
+                pending_ped_morph_.spawn_task)) {
+            abort_morph("Ped task spawner unavailable for: " + pending_ped_morph_.label);
+            return;
+        }
+        pending_ped_morph_.phase = PedMorphPhase::WaitingSpawnTask;
         pending_ped_morph_.elapsed_sec = 0.0;
         return;
     }
 
-    if (pending_ped_morph_.phase == PedMorphPhase::WaitingPoolResult) {
-        if (pending_ped_morph_.elapsed_sec > 5.0) {
-            abort_morph("Ped spawn timed out during morph: " + pending_ped_morph_.label);
-            return;
-        }
+    if (pending_ped_morph_.phase == PedMorphPhase::WaitingSpawnTask) {
         vise::NativeHandle new_ped{};
-        const int match = scarlett::find_spawned_ped(
-            inv_, pending_ped_morph_.pool_before,
-            pending_ped_morph_.model_hash, pending_ped_morph_.spawn_pos, new_ped);
-        if (match < 0) {
-            abort_morph("Ped pool changed during morph");
+        bool refused = false;
+        const int poll = scarlett::poll_async_entity_task(pending_ped_morph_.spawn_task, new_ped, refused);
+        if (poll == 0) {
             return;
         }
-        if (match == 0 || !new_ped.valid()) {
+        if (poll < 0 || !new_ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, new_ped)) {
+            abort_morph(refused ? ("Engine refused ped spawn: " + pending_ped_morph_.label)
+                                : ("Ped spawn failed/timed out: " + pending_ped_morph_.label));
             return;
         }
 
         const auto old_ped = get_player_ped();
         const auto old_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, old_ped, true);
         const float old_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, old_ped);
+        const auto old_veh = old_ped.valid() ? get_player_vehicle(old_ped) : vise::NativeHandle{};
+        const int32_t old_seat = old_veh.valid() ? find_ped_vehicle_seat(old_ped, old_veh) : -2;
+        if (finite_vec3(old_pos)) {
+            pending_ped_morph_.target_pos = old_pos;
+            pending_ped_morph_.target_heading = std::isfinite(old_hdg) ? old_hdg : pending_ped_morph_.target_heading;
+        }
+        pending_ped_morph_.old_ped = old_ped;
+        pending_ped_morph_.target_veh = old_veh;
+        pending_ped_morph_.target_seat = old_seat;
+        pending_ped_morph_.new_ped = new_ped;
 
+        // 1. Make newly spawned ped visible & mission entity.
+        inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, new_ped, true, false);
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, new_ped, true, true);
+
+        // 2. Copy outfit if requested (e.g. Become Nearest / Nearby NPC).
         if (pending_ped_morph_.copy_outfit && pending_ped_morph_.source_outfit_ped.valid() &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_ped_morph_.source_outfit_ped)) {
             (void)copy_outfit_between_peds(pending_ped_morph_.source_outfit_ped, new_ped);
         }
-        if (finite_vec3(old_pos)) {
-            inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
-                            new_ped, old_pos, std::isfinite(old_hdg) ? old_hdg : pending_ped_morph_.spawn_heading,
-                            false, false, 0.0f);
+
+        // 3. Preserve original story protagonist handle (NEVER delete Jason/Lucia!).
+        const bool old_is_temp = std::any_of(
+            morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
+            [&](vise::NativeHandle h) { return handles_equal(h, old_ped); });
+        if (old_ped.valid() && !old_is_temp && !original_protagonist_ped_.valid()) {
+            original_protagonist_ped_ = old_ped;
+            original_protagonist_model_hash_ = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, old_ped);
         }
 
-        // Binary-verified 6-cell PLAYER::_CHANGE_PLAYER_TO_PED (calls real swap core 0x01EBA830).
+        // 4. Switch player control cleanly to the new ped.
         const bool swapped = inv_.call<bool>(
             natives::hash::CHANGE_PLAYER_TO_PED,
             static_cast<int32_t>(0),
             new_ped,
-            false,
+            true,
             false,
             false);
 
@@ -11309,24 +11433,66 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
             return;
         }
 
+        pending_ped_morph_.phase = PedMorphPhase::WaitingPlayerSwap;
+        pending_ped_morph_.elapsed_sec = 0.0;
+        return;
+    }
+
+    if (pending_ped_morph_.phase == PedMorphPhase::WaitingPlayerSwap) {
+        const auto np = pending_ped_morph_.new_ped;
+        const auto cur_player = get_player_ped();
+        if (!handles_equal(cur_player, np)) {
+            if (pending_ped_morph_.elapsed_sec > 3.0) {
+                abort_morph("Player switch did not settle for: " + pending_ped_morph_.label);
+            }
+            return;
+        }
+
+        const auto old_ped = pending_ped_morph_.old_ped;
+        if (old_ped.valid() && !handles_equal(old_ped, np) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, old_ped)) {
+            if (handles_equal(old_ped, original_protagonist_ped_)) {
+                // Hide & freeze story protagonist safely without deleting it!
+                inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, old_ped, true);
+                inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, old_ped, false, true);
+                inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, old_ped, false, false);
+                original_protagonist_hidden_ = true;
+            } else {
+                auto old_it = std::find_if(
+                    morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
+                    [&](vise::NativeHandle h) { return handles_equal(h, old_ped); });
+                if (old_it != morphed_temp_peds_.end()) {
+                    morphed_temp_peds_.erase(old_it);
+                    natives::AlignedHandle aligned(old_ped);
+                    inv_.call<void>(natives::hash::DELETE_PED, &aligned);
+                }
+            }
+        }
+
+        if (!handles_equal(np, original_protagonist_ped_)) {
+            morphed_temp_peds_.push_back(np);
+        }
+
+        // Teleport new ped to exact prior position, heading, and vehicle seat if applicable.
+        if (pending_ped_morph_.target_veh.valid() &&
+            pending_ped_morph_.target_seat >= -1 &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_ped_morph_.target_veh)) {
+            inv_.call<void>(natives::hash::TASK_WARP_PED_INTO_VEHICLE,
+                            np, pending_ped_morph_.target_veh, pending_ped_morph_.target_seat);
+        } else if (finite_vec3(pending_ped_morph_.target_pos)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
+                            np,
+                            pending_ped_morph_.target_pos,
+                            pending_ped_morph_.target_heading,
+                            false,
+                            false,
+                            0.0f);
+        }
+
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_player_model_hash_ = pending_ped_morph_.model_hash;
         }
-
-        // Clean up any previous morphed temporary ped (never delete Jason/Lucia story peds!).
-        auto old_it = std::find_if(morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
-                                   [&](vise::NativeHandle h) { return handles_equal(h, old_ped); });
-        if (old_it != morphed_temp_peds_.end()) {
-            const auto to_delete = *old_it;
-            morphed_temp_peds_.erase(old_it);
-            if (to_delete.valid() && !handles_equal(to_delete, new_ped) &&
-                inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, to_delete)) {
-                natives::AlignedHandle aligned(to_delete);
-                inv_.call<void>(natives::hash::DELETE_PED, &aligned);
-            }
-        }
-        morphed_temp_peds_.push_back(new_ped);
 
         abort_morph("Morphed into " + pending_ped_morph_.label);
     }
@@ -11399,7 +11565,7 @@ void Trainer::become_nearby_npc(std::size_t idx, bool copy_outfit) {
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             if (idx >= nearby_npcs_cache_.size()) {
-                notify("Nearby NPC index out of range — refresh first");
+                notify("Nearby NPC index out of range - refresh first");
                 return;
             }
             target = nearby_npcs_cache_[idx];
@@ -11420,9 +11586,164 @@ void Trainer::refresh_live_ped_models() {
     });
 }
 
+void Trainer::validate_ped_category(std::size_t category_idx) {
+    if (category_idx >= ped_catalog::kPedCategories.size()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (ped_cat_validated_[category_idx]) {
+            return;
+        }
+    }
+    enqueue([this, category_idx]() {
+        if (!inv_.ready()) {
+            return;
+        }
+        const auto& cat = ped_catalog::kPedCategories[category_idx];
+        const std::size_t first = static_cast<std::size_t>(cat.first_index);
+        const std::size_t end = std::min(first + static_cast<std::size_t>(cat.count),
+                                         ped_catalog::kPedCatalog.size());
+        std::vector<uint8_t> results;
+        results.reserve(end - first);
+        for (std::size_t i = first; i < end; ++i) {
+            const uint64_t h = ped_catalog::kPedCatalog[i].model_hash64;
+            const bool ok = (h != 0u) && inv_.call<bool>(natives::hash::IS_MODEL_A_PED, h);
+            results.push_back(ok ? static_cast<uint8_t>(1u) : static_cast<uint8_t>(2u));
+        }
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            for (std::size_t j = 0u; j < results.size(); ++j) {
+                ped_model_valid_cache_[first + j] = results[j];
+            }
+            ped_cat_validated_[category_idx] = true;
+        }
+    });
+}
+
+void Trainer::set_ped_show_all_models(bool show_all) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    ped_show_all_models_ = show_all;
+}
+
+bool Trainer::ped_show_all_models() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return ped_show_all_models_;
+}
+
+bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
+    if (!inv_.ready()) {
+        if (!quiet_if_not_morphed) {
+            notify("Natives unavailable");
+        }
+        return false;
+    }
+    const auto cur_ped = get_player_ped();
+    if (!original_protagonist_ped_.valid() ||
+        !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, original_protagonist_ped_)) {
+        original_protagonist_ped_ = {};
+        original_protagonist_hidden_ = false;
+        if (!quiet_if_not_morphed) {
+            notify("Already on story protagonist ped");
+        }
+        return false;
+    }
+    if (handles_equal(cur_ped, original_protagonist_ped_)) {
+        if (original_protagonist_hidden_) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, original_protagonist_ped_, false);
+            inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, original_protagonist_ped_, true, true);
+            inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, original_protagonist_ped_, true, true, false);
+            inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, original_protagonist_ped_, true, false);
+            original_protagonist_hidden_ = false;
+        }
+        if (!quiet_if_not_morphed) {
+            notify("Already on original protagonist ped");
+        }
+        return true;
+    }
+
+    const auto pos = cur_ped.valid()
+                         ? inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, cur_ped, true)
+                         : vise::Vec3{};
+    const float hdg = cur_ped.valid()
+                          ? inv_.call<float>(natives::hash::GET_ENTITY_HEADING, cur_ped)
+                          : 0.0f;
+    const auto veh = cur_ped.valid() ? get_player_vehicle(cur_ped) : vise::NativeHandle{};
+    const int32_t seat = veh.valid() ? find_ped_vehicle_seat(cur_ped, veh) : -2;
+
+    const auto orig = original_protagonist_ped_;
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, orig, false);
+    inv_.call<void>(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL, orig, true, true);
+    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, orig, true, true, false);
+    inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, orig, true, false);
+    original_protagonist_hidden_ = false;
+
+    if (finite_vec3(pos)) {
+        inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
+                        orig, pos, std::isfinite(hdg) ? hdg : 0.0f, false, false, 0.0f);
+    }
+
+    const bool swapped = inv_.call<bool>(
+        natives::hash::CHANGE_PLAYER_TO_PED,
+        static_cast<int32_t>(0),
+        orig,
+        true,
+        false,
+        false);
+    if (!swapped) {
+        if (!quiet_if_not_morphed) {
+            notify("Failed to switch back to original protagonist ped");
+        }
+        return false;
+    }
+
+    if (veh.valid() && seat >= -1 && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, veh)) {
+        inv_.call<void>(natives::hash::TASK_WARP_PED_INTO_VEHICLE, orig, veh, seat);
+    }
+
+    // Delete temporary morphed ped cleanly now that control is back on original protagonist.
+    auto temp_it = std::find_if(
+        morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
+        [&](vise::NativeHandle h) { return handles_equal(h, cur_ped); });
+    if (temp_it != morphed_temp_peds_.end()) {
+        morphed_temp_peds_.erase(temp_it);
+        if (cur_ped.valid() && !handles_equal(cur_ped, orig) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, cur_ped)) {
+            natives::AlignedHandle aligned(cur_ped);
+            inv_.call<void>(natives::hash::DELETE_PED, &aligned);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cached_player_model_hash_ = original_protagonist_model_hash_;
+    }
+
+    if (!quiet_if_not_morphed) {
+        notify("Restored original protagonist ped");
+    }
+    return true;
+}
+
+void Trainer::restore_original_protagonist() {
+    enqueue([this]() {
+        (void)restore_original_protagonist_internal(false);
+    });
+}
+
 void Trainer::restore_protagonist(bool lucia) {
     enqueue([this, lucia]() {
-        try_swap_protagonist_path_a(lucia ? scarlett::kPersCharLucia : scarlett::kPersCharJason);
+        const uint32_t target_hash = lucia ? scarlett::kPersCharLucia : scarlett::kPersCharJason;
+        const bool restored_from_morph = restore_original_protagonist_internal(true);
+        if (restored_from_morph) {
+            const uint32_t cur_hash = inv_.call<uint32_t>(
+                natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+            if (cur_hash == target_hash) {
+                notify(lucia ? "Restored Lucia" : "Restored Jason");
+                return;
+            }
+        }
+        try_swap_protagonist_path_a(target_hash);
     });
 }
 
@@ -11442,8 +11763,331 @@ uint64_t Trainer::current_player_model_hash() const {
 }
 
 // ---------------------------------------------------------------------------
-// Character Customizer & Wardrobe (verified 1.0.2.1 COutfitManager + MISC/PED ABI)
+// Character Customizer & Wardrobe (6,311 named items across 43 categories
+// + Inventory Wardrobe runtime + PersChar rebuild + COutfitManager)
 // ---------------------------------------------------------------------------
+
+void Trainer::sync_player_wardrobe_cache(const scarlett::PlayerWardrobeState& state) {
+    std::unordered_map<uint32_t, bool> owned_map;
+    owned_map.reserve(state.items.size() * 2u + 16u);
+    for (const auto& item : state.items) {
+        auto it = owned_map.find(item.item_hash);
+        if (it == owned_map.end()) {
+            owned_map.emplace(item.item_hash, item.worn);
+        } else if (item.worn) {
+            it->second = true;
+        }
+    }
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    wardrobe_owned_map_ = std::move(owned_map);
+    wardrobe_is_male_ = state.is_male;
+    wardrobe_inventory_loaded_ = true;
+}
+
+void Trainer::refresh_player_wardrobe(bool silent) {
+    enqueue([this, silent]() {
+        if (!inv_.ready()) {
+            if (!silent) {
+                notify("Natives unavailable");
+            }
+            return;
+        }
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            if (!silent) {
+                notify("Local player not ready");
+            }
+            return;
+        }
+        scarlett::PlayerWardrobeState state{};
+        if (scarlett::load_player_wardrobe(inv_, ped, state, -1)) {
+            const std::size_t owned_cnt = state.items.size();
+            const bool is_male = state.is_male;
+            sync_player_wardrobe_cache(state);
+            if (!silent) {
+                notify(std::string(is_male ? "Jason" : "Lucia") + " wardrobe loaded (" +
+                       std::to_string(owned_cnt) + " owned items)");
+            }
+            return;
+        }
+        // Fallback gender detection from protagonist character hash if inventory tree unavailable.
+        const uint32_t ch = inv_.call<uint32_t>(
+            natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+        if (ch == scarlett::kPersCharJason || ch == scarlett::kPersCharLucia) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            wardrobe_is_male_ = (ch != scarlett::kPersCharLucia);
+        }
+        if (!silent) {
+            notify("Story wardrobe inventory unavailable (switch back to Jason/Lucia)");
+        }
+    });
+}
+
+void Trainer::begin_wardrobe_perschar_rebuild(vise::NativeHandle ped, bool is_male, const std::string& label) {
+    if (!inv_.ready() || !ped.valid()) {
+        return;
+    }
+    uint32_t char_hash = inv_.call<uint32_t>(natives::hash::PERSCHAR_GET_CHARACTER_HASH, ped);
+    if (char_hash != scarlett::kPersCharJason && char_hash != scarlett::kPersCharLucia) {
+        char_hash = is_male ? scarlett::kPersCharJason : scarlett::kPersCharLucia;
+    }
+    const auto pc = inv_.call<vise::NativeHandle>(
+        natives::hash::PERSCHAR_CREATE_PERSISTENT_CHARACTER, char_hash);
+    if (!pc.valid() || !inv_.call<bool>(natives::hash::PERSCHAR_IS_PERSISTENT_CHAR_VALID, pc)) {
+        return;
+    }
+
+    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+    const auto veh = get_player_vehicle(ped);
+    const int32_t seat = veh.valid() ? find_ped_vehicle_seat(ped, veh) : -2;
+
+    pending_wardrobe_op_ = {};
+    pending_wardrobe_op_.phase = WardrobeOpPhase::WaitingPersCharDespawn;
+    pending_wardrobe_op_.label = label;
+    pending_wardrobe_op_.is_male = is_male;
+    pending_wardrobe_op_.perschar = pc;
+    pending_wardrobe_op_.saved_pos = pos;
+    pending_wardrobe_op_.saved_heading = std::isfinite(hdg) ? hdg : 0.0f;
+    pending_wardrobe_op_.saved_veh = veh;
+    pending_wardrobe_op_.saved_seat = seat;
+    pending_wardrobe_op_.wait_ticks = 0;
+    pending_wardrobe_op_.elapsed_sec = 0.0;
+
+    inv_.call<void>(natives::hash::PERSCHAR_FORCE_DESPAWN, pc);
+}
+
+void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string& label, bool equip_on) {
+    if (item_hash == 0u) {
+        notify("Invalid wardrobe item hash");
+        return;
+    }
+    const std::string resolved = label.empty() ? format_hash32(item_hash) : label;
+    enqueue([this, item_hash, resolved, equip_on]() {
+        if (!inv_.ready()) {
+            notify("Natives unavailable");
+            return;
+        }
+        if (pending_wardrobe_op_.phase != WardrobeOpPhase::Idle) {
+            notify("Wardrobe update already in progress");
+            return;
+        }
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+
+        scarlett::PlayerWardrobeState state{};
+        if (!scarlett::load_player_wardrobe(inv_, ped, state, -1)) {
+            // Non-protagonist ped or offline mock: fall back to outfit collection API.
+            if (equip_on) {
+                const uint32_t coll = inv_.call<uint32_t>(natives::hash::REQUEST_OUTFIT_COLLECTION);
+                if (natives::is_valid_outfit_collection(coll)) {
+                    (void)inv_.call<bool>(natives::hash::COPY_PED_OUTFIT_TO_COLLECTION, ped, coll);
+                    const uint64_t pair = natives::pack_outfit_item_pair(item_hash, 0u);
+                    bool applied = false;
+                    if (inv_.call<bool>(natives::hash::INSERT_OUTFIT_COLLECTION_ITEM, coll, pair)) {
+                        applied = inv_.call<bool>(
+                            natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL,
+                            coll, uint64_t{0}, ped, uint64_t{0}, uint64_t{0}, uint32_t{0});
+                    }
+                    inv_.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
+                    notify(applied ? ("Equipped " + resolved) : ("Story wardrobe unavailable for " + resolved));
+                    return;
+                }
+            } else {
+                inv_.call<void>(natives::hash::REMOVE_OUTFIT_KIT_FROM_PED, ped, item_hash);
+            }
+            notify("Story wardrobe unavailable (switch to Jason or Lucia)");
+            return;
+        }
+
+        scarlett::AsyncEntityTask give_task{};
+        const auto st = scarlett::equip_wardrobe_inventory_item(
+            inv_, ped, state, item_hash, equip_on, give_task);
+
+        switch (st) {
+            case scarlett::WardrobeEquipStatus::EquippedImmediately: {
+                scarlett::PlayerWardrobeState refreshed{};
+                if (scarlett::load_player_wardrobe(inv_, ped, refreshed, state.is_male ? 1 : 0)) {
+                    sync_player_wardrobe_cache(refreshed);
+                }
+                begin_wardrobe_perschar_rebuild(ped, state.is_male, resolved);
+                notify((equip_on ? "Equipped: " : "Unequipped: ") + resolved);
+                break;
+            }
+            case scarlett::WardrobeEquipStatus::EnqueuedGiveItem: {
+                pending_wardrobe_op_ = {};
+                pending_wardrobe_op_.phase = WardrobeOpPhase::WaitingGiveTask;
+                pending_wardrobe_op_.item_hash = item_hash;
+                pending_wardrobe_op_.label = resolved;
+                pending_wardrobe_op_.equip_on = equip_on;
+                pending_wardrobe_op_.is_male = state.is_male;
+                pending_wardrobe_op_.give_task = give_task;
+                pending_wardrobe_op_.elapsed_sec = 0.0;
+                notify("Unlocking & equipping: " + resolved + "...");
+                break;
+            }
+            case scarlett::WardrobeEquipStatus::NotWorn:
+                notify("Not currently worn: " + resolved);
+                break;
+            case scarlett::WardrobeEquipStatus::Failed:
+            default:
+                notify("Failed to update wardrobe item: " + resolved);
+                break;
+        }
+    });
+}
+
+void Trainer::advance_wardrobe_op(vise::NativeHandle ped, double dt) {
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::Idle) {
+        return;
+    }
+    pending_wardrobe_op_.elapsed_sec += dt;
+
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingGiveTask) {
+        vise::NativeHandle dummy{};
+        bool refused = false;
+        const int poll = scarlett::poll_async_entity_task(pending_wardrobe_op_.give_task, dummy, refused);
+        if (poll == 0) {
+            return;
+        }
+        if (poll < 0) {
+            const std::string lbl = pending_wardrobe_op_.label;
+            pending_wardrobe_op_ = {};
+            notify(refused ? ("Engine refused wardrobe grant: " + lbl)
+                           : ("Failed to unlock wardrobe item: " + lbl));
+            return;
+        }
+        // Item granted; wait briefly for inventory tree to reflect the new GUID, then equip.
+        pending_wardrobe_op_.phase = WardrobeOpPhase::WaitingEquipAfterGive;
+        pending_wardrobe_op_.wait_ticks = 0;
+        pending_wardrobe_op_.elapsed_sec = 0.0;
+        return;
+    }
+
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingEquipAfterGive) {
+        ++pending_wardrobe_op_.wait_ticks;
+        const auto cur_ped = ped.valid() ? ped : get_player_ped();
+        scarlett::PlayerWardrobeState state{};
+        const bool loaded = cur_ped.valid() &&
+            scarlett::load_player_wardrobe(inv_, cur_ped, state, pending_wardrobe_op_.is_male ? 1 : 0);
+        if (loaded && state.find_owned(pending_wardrobe_op_.item_hash) != nullptr) {
+            scarlett::AsyncEntityTask unused_task{};
+            const auto st = scarlett::equip_wardrobe_inventory_item(
+                inv_, cur_ped, state, pending_wardrobe_op_.item_hash, true, unused_task);
+            scarlett::PlayerWardrobeState refreshed{};
+            if (scarlett::load_player_wardrobe(inv_, cur_ped, refreshed, state.is_male ? 1 : 0)) {
+                sync_player_wardrobe_cache(refreshed);
+            }
+            const std::string lbl = pending_wardrobe_op_.label;
+            const bool is_male = state.is_male;
+            pending_wardrobe_op_ = {};
+            if (st == scarlett::WardrobeEquipStatus::EquippedImmediately) {
+                begin_wardrobe_perschar_rebuild(cur_ped, is_male, lbl);
+                notify("Unlocked & equipped: " + lbl);
+            } else {
+                notify("Unlocked (equip failed): " + lbl);
+            }
+            return;
+        }
+        if (pending_wardrobe_op_.wait_ticks >= 30 || pending_wardrobe_op_.elapsed_sec > 2.5) {
+            const std::string lbl = pending_wardrobe_op_.label;
+            pending_wardrobe_op_ = {};
+            notify("Unlocked item (select again to equip): " + lbl);
+        }
+        return;
+    }
+
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingPersCharDespawn) {
+        ++pending_wardrobe_op_.wait_ticks;
+        if (pending_wardrobe_op_.wait_ticks < 2) {
+            return;
+        }
+        if (pending_wardrobe_op_.perschar.valid() &&
+            inv_.call<bool>(natives::hash::PERSCHAR_IS_PERSISTENT_CHAR_VALID, pending_wardrobe_op_.perschar)) {
+            pending_wardrobe_op_.respawned_ped = inv_.call<vise::NativeHandle>(
+                natives::hash::PERSCHAR_FORCE_SPAWN, pending_wardrobe_op_.perschar);
+            pending_wardrobe_op_.phase = WardrobeOpPhase::WaitingPersCharRespawn;
+            pending_wardrobe_op_.wait_ticks = 0;
+            pending_wardrobe_op_.elapsed_sec = 0.0;
+        } else {
+            pending_wardrobe_op_ = {};
+        }
+        return;
+    }
+
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingPersCharRespawn) {
+        ++pending_wardrobe_op_.wait_ticks;
+        vise::NativeHandle new_ped = pending_wardrobe_op_.respawned_ped;
+        if ((!new_ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, new_ped)) &&
+            pending_wardrobe_op_.perschar.valid()) {
+            new_ped = inv_.call<vise::NativeHandle>(
+                natives::hash::GET_PERSCHAR_PED_INDEX, pending_wardrobe_op_.perschar);
+        }
+
+        const bool exists = new_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, new_ped);
+        const bool ready = exists && (inv_.call<bool>(natives::hash::IS_PED_READY_TO_RENDER, new_ped) ||
+                                      pending_wardrobe_op_.elapsed_sec > 0.5);
+        if (!ready) {
+            if (pending_wardrobe_op_.elapsed_sec > 3.0) {
+                pending_wardrobe_op_ = {};
+            }
+            return;
+        }
+
+        if (!handles_equal(get_player_ped(), new_ped)) {
+            (void)inv_.call<bool>(
+                natives::hash::CHANGE_PLAYER_TO_PED,
+                static_cast<int32_t>(0),
+                new_ped,
+                true,
+                false,
+                false);
+        }
+        if (pending_wardrobe_op_.saved_veh.valid() &&
+            pending_wardrobe_op_.saved_seat >= -1 &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_wardrobe_op_.saved_veh)) {
+            inv_.call<void>(natives::hash::TASK_WARP_PED_INTO_VEHICLE,
+                            new_ped, pending_wardrobe_op_.saved_veh, pending_wardrobe_op_.saved_seat);
+        } else if (finite_vec3(pending_wardrobe_op_.saved_pos)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
+                            new_ped,
+                            pending_wardrobe_op_.saved_pos,
+                            pending_wardrobe_op_.saved_heading,
+                            false,
+                            false,
+                            0.0f);
+        }
+        if (original_protagonist_ped_.valid() && !original_protagonist_hidden_) {
+            original_protagonist_ped_ = new_ped;
+        }
+        scarlett::PlayerWardrobeState refreshed{};
+        if (scarlett::load_player_wardrobe(inv_, new_ped, refreshed, pending_wardrobe_op_.is_male ? 1 : 0)) {
+            sync_player_wardrobe_cache(refreshed);
+        }
+        pending_wardrobe_op_ = {};
+    }
+}
+
+void Trainer::set_wardrobe_show_all_genders(bool show_all) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    wardrobe_show_all_genders_ = show_all;
+}
+
+bool Trainer::wardrobe_show_all_genders() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return wardrobe_show_all_genders_;
+}
+
+bool Trainer::wardrobe_is_male() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    if (wardrobe_inventory_loaded_) {
+        return wardrobe_is_male_;
+    }
+    return cached_protagonist_hash_ != scarlett::kPersCharLucia;
+}
 
 bool Trainer::copy_outfit_between_peds(vise::NativeHandle src_ped, vise::NativeHandle dst_ped) noexcept {
     if (!inv_.ready() || !src_ped.valid() || !dst_ped.valid()) {
@@ -11889,40 +12533,45 @@ MenuPage Trainer::build_object_spawner_page() {
     p.id = "obj_spawner";
     p.subtitle = "OBJECT SPAWNER";
 
-    p.rows.push_back(make_section("SPAWN PROPS"));
-
-    p.rows.push_back(make_text_input(
-        "Spawn Custom Prop (Name / 0xHash)",
-        "Enter any prop archetype name (hashed via MM3-64) or 64-bit 0xHash, then press Enter to spawn in front of player.",
-        "PROP",
-        [this](const std::string& raw) {
-            spawn_object_by_name(raw);
-        }));
-
-    {
-        MenuRow verified_row = make_submenu(
-            "Verified Props Catalog",
-            "Searchable catalog of binary-verified GTA VI 1.0.2.1 prop archetypes — press Enter to spawn.",
-            "obj_verified");
-        verified_row.right_text = std::to_string(kVerifiedPropCatalog.size());
-        p.rows.push_back(std::move(verified_row));
-    }
+    p.rows.push_back(make_section("WORLD PROPS (HUMAN-SCALE)"));
 
     {
         MenuRow live_row = make_submenu(
-            "Live Loaded World Props (CModelInfo)",
-            "Enumerate and spawn live object/prop archetypes currently loaded in game RAM (CModelInfo).",
+            "Nearby / Live World Props (Human-Scale)",
+            "Auto-loaded human-scale chairs, crates, tables, barrels, barriers, cones, lamps & benches (zero giant >14m shells) - press Enter to spawn.",
             "obj_live");
-        if (!live_objs.empty()) {
-            live_row.right_text = std::to_string(live_objs.size());
-        }
+        live_row.right_text = live_objs.empty() ? "AUTO" : std::to_string(live_objs.size());
         live_row.on_activate = [this]() {
-            if (live_object_models_snapshot().empty()) {
-                refresh_live_object_models();
-            }
+            ensure_live_object_models_loaded();
         };
         p.rows.push_back(std::move(live_row));
     }
+
+    p.rows.push_back(make_action(
+        "Refresh Human-Scale World Props",
+        "Rescans live g_ObjectPool + CModelInfo for nearby human-scale props with exact [WxDxHm] dimensions.",
+        [this]() {
+            refresh_live_object_models();
+        },
+        "REFRESH"));
+
+    p.rows.push_back(make_section("MANAGE SPAWNED"));
+
+    {
+        MenuRow manage_row = make_submenu(
+            "Manage Spawned Objects (" + std::to_string(spawned.size()) + ")",
+            "Object Inspector: Bring, Teleport To, Place on Ground, Freeze, Collision, Visible, Nudge X/Y/Z, Rotate, Attach/Detach, Delete.",
+            "obj_manage");
+        p.rows.push_back(std::move(manage_row));
+    }
+
+    p.rows.push_back(make_action(
+        "Delete All Spawned Objects",
+        "Deletes every tracked spawned object safely via 16-byte aligned OBJECT::DELETE_OBJECT.",
+        [this]() {
+            object_delete_all();
+        },
+        std::to_string(spawned.size())));
 
     p.rows.push_back(make_section("SPAWN OPTIONS"));
 
@@ -11959,23 +12608,15 @@ MenuPage Trainer::build_object_spawner_page() {
             notify(v ? "Object Spawn: Dynamic Physics ON" : "Object Spawn: Dynamic Physics OFF");
         }));
 
-    p.rows.push_back(make_section("MANAGE SPAWNED"));
+    p.rows.push_back(make_section("CUSTOM PROP"));
 
-    {
-        MenuRow manage_row = make_submenu(
-            "Manage Spawned Objects (" + std::to_string(spawned.size()) + ")",
-            "Inspect, move, nudge, rotate, freeze, toggle collision/visibility, attach, or delete tracked props.",
-            "obj_manage");
-        p.rows.push_back(std::move(manage_row));
-    }
-
-    p.rows.push_back(make_action(
-        "Delete All Spawned Objects",
-        "Deletes every tracked spawned object safely via 16-byte aligned OBJECT::DELETE_OBJECT.",
-        [this]() {
-            object_delete_all();
-        },
-        std::to_string(spawned.size())));
+    p.rows.push_back(make_text_input(
+        "Custom Prop (Name / 0xHash)",
+        "Enter any prop archetype name (MM3-64) or 64-bit 0xHash, then press Enter to spawn in front of you.",
+        "PROP",
+        [this](const std::string& raw) {
+            spawn_object_by_name(raw);
+        }));
 
     return p;
 }
@@ -12012,25 +12653,26 @@ MenuPage Trainer::build_object_live_page() {
 
     MenuPage p{};
     p.id = "obj_live";
-    p.subtitle = "LIVE WORLD PROPS (" + std::to_string(live_objs.size()) + ")";
+    p.subtitle = "HUMAN-SCALE WORLD PROPS (" + std::to_string(live_objs.size()) + ")";
     p.searchable = true;
+    p.rows.reserve(live_objs.size() + 4u);
 
     p.rows.push_back(make_action(
-        "Refresh Live World Props (CModelInfo)",
-        "Scans loaded CModelInfo entries ((info+0x52 & 2) != 0) for spawnable world props.",
+        "Refresh Human-Scale World Props",
+        "Scans live g_ObjectPool & CModelInfo for human-scale props (rejecting >14m building shells).",
         [this]() {
             refresh_live_object_models();
         },
         "REFRESH"));
 
     p.rows.push_back(make_search_trigger(
-        "Filter Live Props (/ or Ctrl+F)",
-        "Type a name or 0xHash fragment to filter live CModelInfo prop models."));
+        "Filter World Props (/ or Ctrl+F)",
+        "Type dimensions, name, or 0xHash fragment to filter human-scale world props."));
 
     if (live_objs.empty()) {
         p.rows.push_back(make_action(
-            "No live props scanned yet (Select Refresh)",
-            "Press Enter to scan CModelInfo in live game RAM.",
+            "No live human-scale props scanned yet (Select Refresh)",
+            "Press Enter to scan nearby world props from live game RAM.",
             [this]() {
                 refresh_live_object_models();
             }));
@@ -12038,14 +12680,15 @@ MenuPage Trainer::build_object_live_page() {
         for (const auto& entry : live_objs) {
             const uint64_t hash = entry.hash64;
             const std::string lbl = entry.label;
+            const bool is_world = (lbl.rfind("World Prop", 0) == 0);
             p.rows.push_back(make_action(
                 lbl,
-                "Spawn live CModelInfo prop " + format_hash64(hash) + " in front of player.",
+                "Enter: Spawn right in front of you [" + format_hash64(hash) + "].",
                 [this, hash, lbl]() {
                     const ObjectSpawnOptions o = object_spawn_options();
                     spawn_object_by_hash(hash, lbl, o.place_on_ground, o.dynamic, o.spawn_frozen);
                 },
-                entry.is_known ? "KNOWN" : "LIVE"));
+                entry.is_known ? "KNOWN" : (is_world ? "WORLD" : "PROP")));
         }
     }
 
@@ -12191,19 +12834,30 @@ MenuPage Trainer::build_wardrobe_models_hub_page() {
     p.subtitle = "WARDROBE & MODEL CHANGER";
 
     p.rows.push_back(make_section("CUSTOMIZATION SUBMENUS"));
-    p.rows.push_back(make_submenu(
-        "Model Changer (NPCs & Peds)",
-        "Become nearest/nearby NPCs, morph into verified wildlife or ANY live loaded CModelInfo ped model, or restore Jason/Lucia.",
-        "model_changer"));
-    p.rows.push_back(make_submenu(
-        "Character Customizer & Wardrobe",
-        "Copy NPC outfits, equip live COutfitManager presets/items, strip slots, snapshots, facial moods, and grooming sliders.",
-        "wardrobe_customizer"));
+    {
+        MenuRow mc_row = make_submenu(
+            "Model Changer (NPCs & Peds)",
+            "2,319 categorized named peds (including Animals, Police, Gangs, Story), Become Nearest NPC, and safe Jason/Lucia restore.",
+            "model_changer");
+        mc_row.right_text = std::to_string(ped_catalog::kPedCatalog.size()) + " peds";
+        p.rows.push_back(std::move(mc_row));
+    }
+    {
+        MenuRow wc_row = make_submenu(
+            "Character Customizer & Wardrobe",
+            "6,311 named clothing, hair & body items across 43 categories, NPC outfit copy, snapshots, moods, and grooming.",
+            "wardrobe_customizer");
+        wc_row.right_text = std::to_string(wardrobe_catalog::kWardrobeItems.size()) + " items";
+        wc_row.on_activate = [this]() {
+            refresh_player_wardrobe(true);
+        };
+        p.rows.push_back(std::move(wc_row));
+    }
 
     p.rows.push_back(make_section("QUICK ACTIONS"));
     p.rows.push_back(make_action(
         "Become Nearest NPC (1-Click)",
-        "Instantly morphs into the nearest world NPC's model and copies their outfit.",
+        "Crash-free morph into the nearest world NPC's model and copies their outfit.",
         [this]() { become_nearest_npc(true); },
         "MORPH"));
     p.rows.push_back(make_action(
@@ -12233,22 +12887,23 @@ MenuPage Trainer::build_wardrobe_models_hub_page() {
 MenuPage Trainer::build_model_changer_page() {
     const auto nearby = nearby_npcs_snapshot();
     const auto live_peds = live_ped_models_snapshot();
+    const bool show_all = ped_show_all_models();
 
     MenuPage p{};
     p.id = "model_changer";
-    p.subtitle = "MODEL CHANGER (NPCS & PEDS)";
+    p.subtitle = "MODEL CHANGER (" + std::to_string(ped_catalog::kPedCatalog.size()) + " PEDS)";
 
     p.rows.push_back(make_section("BECOME LIVE NPCS"));
     p.rows.push_back(make_action(
         "Become Nearest NPC (1-Click)",
-        "Morphs player into the closest world NPC via verified _CREATE_PED_OUTFIT + _CHANGE_PLAYER_TO_PED.",
+        "Crash-free morph into the closest world NPC via TLS task spawner + _CHANGE_PLAYER_TO_PED.",
         [this]() { become_nearest_npc(true); },
         "MORPH"));
 
     {
         MenuRow nearby_row = make_submenu(
             "Nearby NPCs (Refresh)",
-            "Scan nearby live NPCs in g_RawPedPool with distance & model hash — Become NPC or Copy Outfit.",
+            "Scan nearby live NPCs in g_RawPedPool with distance & model hash - Become NPC or Copy Outfit.",
             "model_nearby");
         if (!nearby.empty()) {
             nearby_row.right_text = std::to_string(nearby.size());
@@ -12259,23 +12914,35 @@ MenuPage Trainer::build_model_changer_page() {
         p.rows.push_back(std::move(nearby_row));
     }
 
-    p.rows.push_back(make_text_input(
-        "Morph by Custom Name / 0xHash",
-        "Enter any ped model name (MM3-64) or 64-bit 0xHash, then press Enter to morph.",
-        "PED MODEL",
-        [this](const std::string& raw) {
-            change_player_model_name(raw);
-        }));
-
-    p.rows.push_back(make_section("PED MODEL CATALOGS"));
     {
-        MenuRow ver_row = make_submenu(
-            "Verified Ped & Wildlife Models",
-            "Jason, Lucia, protagonist archetypes, Leonida Alligator, and Tiger Shark.",
-            "model_verified");
-        ver_row.right_text = std::to_string(kVerifiedPedCatalog.size());
-        p.rows.push_back(std::move(ver_row));
+        MenuRow search_all_row = make_submenu(
+            "Search All 2,300+ Peds",
+            "Search across all " + std::to_string(ped_catalog::kPedCatalog.size()) +
+                " named GTA VI peds & animals using the / search bar - Enter to morph.",
+            "model_all");
+        search_all_row.right_text = std::to_string(ped_catalog::kPedCatalog.size());
+        p.rows.push_back(std::move(search_all_row));
     }
+
+    p.rows.push_back(make_section("PED CATEGORIES (9)"));
+    for (std::size_t ci = 0u; ci < ped_catalog::kPedCategories.size(); ++ci) {
+        const auto& cat = ped_catalog::kPedCategories[ci];
+        std::string desc = "Browse & search " + std::to_string(cat.count) + " named " + cat.name + " ped models.";
+        if (ci == 4u) {
+            desc = "Frog, Gator, Shark, Dog, Cat, Birds, Wildlife & more (" + std::to_string(cat.count) + " animals) - Enter to morph!";
+        }
+        MenuRow cat_row = make_submenu(
+            cat.name,
+            std::move(desc),
+            "model_cat_" + std::to_string(ci));
+        cat_row.right_text = std::to_string(cat.count);
+        cat_row.on_activate = [this, ci]() {
+            validate_ped_category(ci);
+        };
+        p.rows.push_back(std::move(cat_row));
+    }
+
+    p.rows.push_back(make_section("LIVE & CUSTOM"));
     {
         MenuRow live_row = make_submenu(
             "Live Loaded Ped Models (CModelInfo)",
@@ -12292,17 +12959,158 @@ MenuPage Trainer::build_model_changer_page() {
         p.rows.push_back(std::move(live_row));
     }
 
+    p.rows.push_back(make_text_input(
+        "Custom Name / 0xHash",
+        "Enter any ped model name (MM3-64) or 64-bit 0xHash, then press Enter to morph.",
+        "PED MODEL",
+        [this](const std::string& raw) {
+            change_player_model_name(raw);
+        }));
+
+    p.rows.push_back(make_toggle(
+        "Show Unshipped / Unavailable Models",
+        "When OFF, categories hide models that fail live IS_MODEL_A_PED checks. Turn ON to display every catalog entry.",
+        show_all,
+        [this](bool v) {
+            set_ped_show_all_models(v);
+            notify(v ? "Ped Catalog: Showing all entries" : "Ped Catalog: Hiding unshipped entries");
+        }));
+
     p.rows.push_back(make_section("PROTAGONIST RECOVERY"));
     p.rows.push_back(make_action(
+        "Restore Original Protagonist",
+        "Unhides and switches cleanly back to your saved original protagonist ped.",
+        [this]() { restore_original_protagonist(); },
+        "RESTORE"));
+    p.rows.push_back(make_action(
         "Restore Jason",
-        "1-click recovery back to Jason (Path A protagonist switch).",
+        "1-click safe recovery back to Jason protagonist ped.",
         [this]() { restore_protagonist(false); },
         "JASON"));
     p.rows.push_back(make_action(
         "Restore Lucia",
-        "1-click recovery back to Lucia (Path A protagonist switch).",
+        "1-click safe recovery back to Lucia protagonist ped.",
         [this]() { restore_protagonist(true); },
         "LUCIA"));
+
+    return p;
+}
+
+MenuPage Trainer::build_model_all_page() {
+    bool show_all = false;
+    std::array<uint8_t, ped_catalog::kPedCatalog.size()> valid_cache{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        show_all = ped_show_all_models_;
+        valid_cache = ped_model_valid_cache_;
+    }
+
+    MenuPage p{};
+    p.id = "model_all";
+    p.subtitle = "ALL PEDS (" + std::to_string(ped_catalog::kPedCatalog.size()) + ")";
+    p.searchable = true;
+    p.rows.reserve(ped_catalog::kPedCatalog.size() + 3u);
+
+    p.rows.push_back(make_search_trigger(
+        "Search All 2,300+ Peds (/ or Ctrl+F)",
+        "Type any ped or animal name (e.g. shark, gator, frog, dog, cop, lucia) to filter instantly."));
+
+    p.rows.push_back(make_toggle(
+        "Show Unshipped / Unavailable Models",
+        "Show models marked unavailable by live IS_MODEL_A_PED validation.",
+        show_all,
+        [this](bool v) { set_ped_show_all_models(v); }));
+
+    for (std::size_t i = 0u; i < ped_catalog::kPedCatalog.size(); ++i) {
+        const uint8_t vst = valid_cache[i];
+        if (!show_all && vst == 2u) {
+            continue;
+        }
+        const auto& entry = ped_catalog::kPedCatalog[i];
+        const uint64_t hash = entry.model_hash64;
+        const std::string name = entry.name;
+        const char* cat_name = (entry.category_idx < ped_catalog::kPedCategories.size())
+                                   ? ped_catalog::kPedCategories[entry.category_idx].name
+                                   : "Ped";
+        std::string badge = (vst == 1u) ? "VALID" : ((vst == 2u) ? "N/A" : cat_name);
+        p.rows.push_back(make_action(
+            name,
+            std::string(cat_name) + " | Enter to morph [" + format_hash64(hash) + "].",
+            [this, hash, name]() {
+                change_player_model_hash(hash, name);
+            },
+            std::move(badge)));
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_model_category_page(std::size_t category_idx) {
+    MenuPage p{};
+    p.id = "model_cat_" + std::to_string(category_idx);
+    if (category_idx >= ped_catalog::kPedCategories.size()) {
+        p.subtitle = "PED CATEGORY";
+        p.rows.push_back(make_action("Invalid ped category (Press Back)", "Press Back to return to Model Changer.", []() {}));
+        return p;
+    }
+
+    const auto& cat = ped_catalog::kPedCategories[category_idx];
+    const std::size_t first = static_cast<std::size_t>(cat.first_index);
+    const std::size_t end = std::min(first + static_cast<std::size_t>(cat.count),
+                                     ped_catalog::kPedCatalog.size());
+
+    bool show_all = false;
+    bool validated = false;
+    std::vector<uint8_t> cat_valid;
+    cat_valid.reserve(end - first);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        show_all = ped_show_all_models_;
+        validated = ped_cat_validated_[category_idx];
+        for (std::size_t i = first; i < end; ++i) {
+            cat_valid.push_back(ped_model_valid_cache_[i]);
+        }
+    }
+
+    std::size_t visible_count = 0u;
+    for (uint8_t v : cat_valid) {
+        if (show_all || v != 2u) {
+            ++visible_count;
+        }
+    }
+
+    p.subtitle = std::string(cat.name) + " (" + std::to_string(visible_count) + ")";
+    p.searchable = true;
+    p.rows.reserve(visible_count + 4u);
+
+    p.rows.push_back(make_search_trigger(
+        std::string("Filter ") + cat.name + " (/ or Ctrl+F)",
+        "Type a name fragment to filter this ped category."));
+
+    p.rows.push_back(make_toggle(
+        "Show Unshipped / Unavailable Models",
+        validated ? "Live IS_MODEL_A_PED filter active. Toggle ON to show unshipped entries too."
+                  : "Automatically checks IS_MODEL_A_PED on live game; toggle ON to show all entries.",
+        show_all,
+        [this](bool v) { set_ped_show_all_models(v); }));
+
+    for (std::size_t offset = 0u; offset < cat_valid.size(); ++offset) {
+        const uint8_t vst = cat_valid[offset];
+        if (!show_all && vst == 2u) {
+            continue;
+        }
+        const auto& entry = ped_catalog::kPedCatalog[first + offset];
+        const uint64_t hash = entry.model_hash64;
+        const std::string name = entry.name;
+        const char* badge = (vst == 1u) ? "VALID" : ((vst == 2u) ? "N/A" : "");
+        p.rows.push_back(make_action(
+            name,
+            std::string(cat.name) + " | Enter to morph [" + format_hash64(hash) + "].",
+            [this, hash, name]() {
+                change_player_model_hash(hash, name);
+            },
+            badge));
+    }
 
     return p;
 }
@@ -12334,7 +13142,7 @@ MenuPage Trainer::build_model_nearby_page() {
             MenuRow row = make_submenu(
                 npc.label,
                 "Distance: " + std::string(dist_buf) + " | Model: " + format_hash64(npc.model_hash64) +
-                    " — Select to Become NPC or Copy Outfit.",
+                    " - Select to Become NPC or Copy Outfit.",
                 "model_nearby_act_" + std::to_string(i));
             row.right_text = dist_buf;
             p.rows.push_back(std::move(row));
@@ -12452,45 +13260,73 @@ MenuPage Trainer::build_wardrobe_customizer_page() {
     const WardrobeGroomingState wst = wardrobe_state_snapshot();
     const auto presets = live_outfit_presets_snapshot();
     const auto items = live_wardrobe_items_snapshot();
+    const bool is_male = wardrobe_is_male();
+    const bool show_all_genders = wardrobe_show_all_genders();
+
+    std::size_t owned_count = 0u;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        owned_count = wardrobe_owned_map_.size();
+    }
 
     MenuPage p{};
     p.id = "wardrobe_customizer";
-    p.subtitle = "CHARACTER CUSTOMIZER & WARDROBE";
+    p.subtitle = std::string("WARDROBE (") + (is_male ? "JASON" : "LUCIA") + ")";
 
-    p.rows.push_back(make_section("OUTFITS & WARDROBE"));
+    p.rows.push_back(make_section("NAMED WARDROBE (6,311 ITEMS)"));
+    {
+        MenuRow cloth_row = make_submenu(
+            "Clothing Categories (31)",
+            "T-Shirts, Shirts, Hoodies, Jackets, Vests, Pants, Shorts, Dresses, Shoes, Hats, Helmets, Masks, Glasses, Watches, Bags, Armor & Outfits.",
+            "wardrobe_clothing");
+        cloth_row.right_text = "31 cats";
+        cloth_row.on_activate = [this]() {
+            refresh_player_wardrobe(true);
+        };
+        p.rows.push_back(std::move(cloth_row));
+    }
+    {
+        MenuRow hair_row = make_submenu(
+            "Hair & Body Categories (12)",
+            "Hairstyles, Hair Color, Facial Hair, Eyebrows, Makeup, Nails, Tattoos, Piercings & Earrings, Grills, Chest Hair.",
+            "wardrobe_hair_body");
+        hair_row.right_text = "12 cats";
+        hair_row.on_activate = [this]() {
+            refresh_player_wardrobe(true);
+        };
+        p.rows.push_back(std::move(hair_row));
+    }
+    {
+        MenuRow all_row = make_submenu(
+            "Search All Wardrobe Items",
+            "Search all 6,311 named clothing & cosmetic items via / - Enter to equip (auto-unlocks if unowned), Right/F7 to unequip.",
+            "wardrobe_all");
+        all_row.right_text = show_all_genders ? "ALL" : (is_male ? "JASON" : "LUCIA");
+        all_row.on_activate = [this]() {
+            refresh_player_wardrobe(true);
+        };
+        p.rows.push_back(std::move(all_row));
+    }
+    p.rows.push_back(make_toggle(
+        "Show All Genders",
+        "OFF filters automatically to current protagonist (Jason = Male/Unisex, Lucia = Female/Unisex). Turn ON to browse all items.",
+        show_all_genders,
+        [this](bool v) {
+            set_wardrobe_show_all_genders(v);
+            notify(v ? "Wardrobe: Showing all genders" : "Wardrobe: Auto-filtered to current protagonist");
+        }));
+    p.rows.push_back(make_action(
+        "Refresh Wardrobe Inventory",
+        "Reloads live owned & worn [WORN]/[OWNED] tags from your character's inventory.",
+        [this]() { refresh_player_wardrobe(false); },
+        owned_count > 0u ? (std::to_string(owned_count) + " owned") : "SYNC"));
+
+    p.rows.push_back(make_section("OUTFITS & SNAPSHOTS"));
     p.rows.push_back(make_action(
         "Copy Outfit from Nearest NPC",
         "Copies the nearest NPC's outfit collection onto your player ped.",
         [this]() { copy_outfit_from_nearest_npc(); },
         "COPY"));
-
-    {
-        MenuRow cat_row = make_submenu(
-            "Outfit Presets & Live Catalog Items",
-            "Browse live COutfitManager presets, clothing items, and kits — Enter to equip, Right/F7/X to remove.",
-            "wardrobe_catalog");
-        const std::size_t total = presets.size() + items.size();
-        if (total > 0u) {
-            cat_row.right_text = std::to_string(total);
-        }
-        cat_row.on_activate = [this]() {
-            if (live_outfit_presets_snapshot().empty() && live_wardrobe_items_snapshot().empty()) {
-                refresh_live_wardrobe_catalog();
-            }
-        };
-        p.rows.push_back(std::move(cat_row));
-    }
-
-    {
-        MenuRow strip_row = make_submenu(
-            "Strip / Remove by Slot Tag",
-            "Remove clothing items by slot tag (Hat, Glasses, Mask, Shirt, Jacket, Pants, Shoes, Bag, Jewelry).",
-            "wardrobe_strip");
-        strip_row.right_text = std::to_string(kWardrobeStripTags.size()) + " slots";
-        p.rows.push_back(std::move(strip_row));
-    }
-
-    p.rows.push_back(make_section("SNAPSHOTS & RECOVERY"));
     p.rows.push_back(make_action(
         "Save Current Outfit Snapshot",
         "Captures your current ped outfit into a persistent outfit collection snapshot.",
@@ -12506,6 +13342,30 @@ MenuPage Trainer::build_wardrobe_customizer_page() {
         "Restores Jason or Lucia's default outfit via _GET_DEFAULT_OUTFIT_COLLECTION_FOR_PERSCHAR.",
         [this]() { reset_default_protagonist_outfit(); },
         "RESET"));
+    {
+        MenuRow strip_row = make_submenu(
+            "Strip / Remove by Slot Tag",
+            "Remove clothing items by slot tag (Hat, Glasses, Mask, Shirt, Jacket, Pants, Shoes, Bag, Jewelry).",
+            "wardrobe_strip");
+        strip_row.right_text = std::to_string(kWardrobeStripTags.size()) + " slots";
+        p.rows.push_back(std::move(strip_row));
+    }
+    {
+        MenuRow cat_row = make_submenu(
+            "Outfit Presets & Live Catalog Items",
+            "Browse live COutfitManager presets, clothing items, and kits - Enter to equip, Right/F7/X to remove.",
+            "wardrobe_catalog");
+        const std::size_t total = presets.size() + items.size();
+        if (total > 0u) {
+            cat_row.right_text = std::to_string(total);
+        }
+        cat_row.on_activate = [this]() {
+            if (live_outfit_presets_snapshot().empty() && live_wardrobe_items_snapshot().empty()) {
+                refresh_live_wardrobe_catalog();
+            }
+        };
+        p.rows.push_back(std::move(cat_row));
+    }
 
     p.rows.push_back(make_section("GROOMING & APPEARANCE"));
 
@@ -12574,6 +13434,204 @@ MenuPage Trainer::build_wardrobe_customizer_page() {
         [this]() { reset_ped_props_visibility(); },
         "SHOW"));
 
+    return p;
+}
+
+MenuPage Trainer::build_wardrobe_clothing_categories_page() {
+    const bool is_male = wardrobe_is_male();
+    const bool show_all = wardrobe_show_all_genders();
+
+    std::array<std::size_t, wardrobe_catalog::kWardrobeCategories.size()> counts{};
+    for (const auto& item : wardrobe_catalog::kWardrobeItems) {
+        if (item.category_idx < counts.size() &&
+            wardrobe_catalog::item_matches_gender(item, is_male, show_all)) {
+            ++counts[item.category_idx];
+        }
+    }
+
+    MenuPage p{};
+    p.id = "wardrobe_clothing";
+    p.subtitle = std::string("CLOTHING CATEGORIES (31) - ") + (show_all ? "ALL" : (is_male ? "JASON" : "LUCIA"));
+    p.searchable = true;
+    p.rows.reserve(35u);
+
+    p.rows.push_back(make_search_trigger(
+        "Filter Clothing Categories (/ or Ctrl+F)",
+        "Type a clothing category name (e.g. Hoodie, Shoes, Hats, Glasses, Outfits)."));
+
+    for (std::size_t ci = 0u; ci < wardrobe_catalog::kWardrobeCategories.size(); ++ci) {
+        const auto& cat = wardrobe_catalog::kWardrobeCategories[ci];
+        if (cat.group != 0u) {
+            continue;
+        }
+        MenuRow row = make_submenu(
+            cat.name,
+            "Browse " + std::to_string(counts[ci]) + " " + cat.name + " item(s) - Enter to equip, Right/F7 to unequip.",
+            "wardrobe_cat_" + std::to_string(ci));
+        row.right_text = std::to_string(counts[ci]);
+        p.rows.push_back(std::move(row));
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_wardrobe_hair_body_categories_page() {
+    const bool is_male = wardrobe_is_male();
+    const bool show_all = wardrobe_show_all_genders();
+
+    std::array<std::size_t, wardrobe_catalog::kWardrobeCategories.size()> counts{};
+    for (const auto& item : wardrobe_catalog::kWardrobeItems) {
+        if (item.category_idx < counts.size() &&
+            wardrobe_catalog::item_matches_gender(item, is_male, show_all)) {
+            ++counts[item.category_idx];
+        }
+    }
+
+    MenuPage p{};
+    p.id = "wardrobe_hair_body";
+    p.subtitle = std::string("HAIR & BODY CATEGORIES (12) - ") + (show_all ? "ALL" : (is_male ? "JASON" : "LUCIA"));
+    p.searchable = true;
+    p.rows.reserve(16u);
+
+    p.rows.push_back(make_search_trigger(
+        "Filter Hair & Body Categories (/ or Ctrl+F)",
+        "Type a category name (e.g. Hairstyles, Tattoos, Makeup, Piercings, Grills)."));
+
+    for (std::size_t ci = 0u; ci < wardrobe_catalog::kWardrobeCategories.size(); ++ci) {
+        const auto& cat = wardrobe_catalog::kWardrobeCategories[ci];
+        if (cat.group != 1u) {
+            continue;
+        }
+        MenuRow row = make_submenu(
+            cat.name,
+            "Browse " + std::to_string(counts[ci]) + " " + cat.name + " item(s) - Enter to equip, Right/F7 to unequip.",
+            "wardrobe_cat_" + std::to_string(ci));
+        row.right_text = std::to_string(counts[ci]);
+        p.rows.push_back(std::move(row));
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_wardrobe_category_page(std::size_t category_idx) {
+    MenuPage p{};
+    p.id = "wardrobe_cat_" + std::to_string(category_idx);
+    if (category_idx >= wardrobe_catalog::kWardrobeCategories.size()) {
+        p.subtitle = "WARDROBE CATEGORY";
+        p.rows.push_back(make_action("Invalid wardrobe category (Press Back)", "Press Back to return to Wardrobe.", []() {}));
+        return p;
+    }
+
+    const bool is_male = wardrobe_is_male();
+    const bool show_all = wardrobe_show_all_genders();
+    std::unordered_map<uint32_t, bool> owned_map;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        owned_map = wardrobe_owned_map_;
+    }
+
+    const auto& cat = wardrobe_catalog::kWardrobeCategories[category_idx];
+    p.searchable = true;
+
+    std::vector<const wardrobe_catalog::WardrobeCatalogItem*> matched;
+    matched.reserve(256u);
+    for (const auto& item : wardrobe_catalog::kWardrobeItems) {
+        if (item.category_idx == static_cast<uint16_t>(category_idx) &&
+            wardrobe_catalog::item_matches_gender(item, is_male, show_all)) {
+            matched.push_back(&item);
+        }
+    }
+
+    p.subtitle = std::string(cat.name) + " (" + std::to_string(matched.size()) + ")";
+    p.rows.reserve(matched.size() + 4u);
+
+    p.rows.push_back(make_search_trigger(
+        std::string("Filter ") + cat.name + " (/ or Ctrl+F)",
+        "Type an item or color name to filter. Enter equips (auto-grants if unowned), Right/F7 unequips."));
+
+    p.rows.push_back(make_toggle(
+        "Show All Genders",
+        "Auto-filtered to " + std::string(is_male ? "Jason (Male/Any)" : "Lucia (Female/Any)") + " when OFF.",
+        show_all,
+        [this](bool v) { set_wardrobe_show_all_genders(v); }));
+
+    if (matched.empty()) {
+        p.rows.push_back(make_action(
+            "No items in this category for current protagonist",
+            "Toggle 'Show All Genders' ON above to view opposite-gender items.",
+            [this]() { set_wardrobe_show_all_genders(true); }));
+    } else {
+        for (const auto* item : matched) {
+            const uint32_t hash = item->item_hash;
+            const std::string lbl = wardrobe_catalog::format_wardrobe_item_label(*item);
+            std::string badge;
+            const auto oit = owned_map.find(hash);
+            if (oit != owned_map.end()) {
+                badge = oit->second ? "[WORN]" : "[OWNED]";
+            }
+            MenuRow row = make_action(
+                lbl,
+                "Enter: Equip (auto-unlocks if unowned) | Right / F7: Unequip [" + format_hash32(hash) + "].",
+                [this, hash, lbl]() { equip_catalog_wardrobe_item(hash, lbl, true); },
+                std::move(badge));
+            row.on_secondary = [this, hash, lbl]() { equip_catalog_wardrobe_item(hash, lbl, false); };
+            p.rows.push_back(std::move(row));
+        }
+    }
+
+    return p;
+}
+
+MenuPage Trainer::build_wardrobe_all_page() {
+    const bool is_male = wardrobe_is_male();
+    const bool show_all = wardrobe_show_all_genders();
+    std::unordered_map<uint32_t, bool> owned_map;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        owned_map = wardrobe_owned_map_;
+    }
+
+    MenuPage p{};
+    p.id = "wardrobe_all";
+    p.searchable = true;
+    p.rows.reserve(wardrobe_catalog::kWardrobeItems.size() + 3u);
+
+    p.rows.push_back(make_search_trigger(
+        "Search All Wardrobe Items (/ or Ctrl+F)",
+        "Type any clothing, hair, tattoo, or color name - Enter to equip, Right/F7 to unequip."));
+
+    p.rows.push_back(make_toggle(
+        "Show All Genders",
+        "Auto-filtered to " + std::string(is_male ? "Jason (Male/Any)" : "Lucia (Female/Any)") + " when OFF.",
+        show_all,
+        [this](bool v) { set_wardrobe_show_all_genders(v); }));
+
+    std::size_t shown = 0u;
+    for (const auto& item : wardrobe_catalog::kWardrobeItems) {
+        if (!wardrobe_catalog::item_matches_gender(item, is_male, show_all)) {
+            continue;
+        }
+        ++shown;
+        const uint32_t hash = item.item_hash;
+        const std::string lbl = wardrobe_catalog::format_wardrobe_item_label(item);
+        const char* cat_name = (item.category_idx < wardrobe_catalog::kWardrobeCategories.size())
+                                   ? wardrobe_catalog::kWardrobeCategories[item.category_idx].name
+                                   : "Wardrobe";
+        std::string badge;
+        const auto oit = owned_map.find(hash);
+        if (oit != owned_map.end()) {
+            badge = oit->second ? "[WORN]" : "[OWNED]";
+        }
+        MenuRow row = make_action(
+            lbl,
+            std::string(cat_name) + " | Enter: Equip | Right / F7: Unequip [" + format_hash32(hash) + "].",
+            [this, hash, lbl]() { equip_catalog_wardrobe_item(hash, lbl, true); },
+            std::move(badge));
+        row.on_secondary = [this, hash, lbl]() { equip_catalog_wardrobe_item(hash, lbl, false); };
+        p.rows.push_back(std::move(row));
+    }
+
+    p.subtitle = "ALL WARDROBE ITEMS (" + std::to_string(shown) + ")";
     return p;
 }
 

@@ -26,7 +26,9 @@ param(
 
     [switch]$IncludeMenu = $true,
 
-    [switch]$IncludeVfs = $true
+    [switch]$IncludeVfs = $true,
+
+    [switch]$IncludeMnk = $true
 )
 
 Set-StrictMode -Version Latest
@@ -304,6 +306,19 @@ if ($IncludeVfs.IsPresent -or $IncludeVfs) {
         })
     } else {
         Write-Warning "vise-vfs.asi not found at '$vfsPluginPath'; omitting from runner bundle."
+    }
+}
+if ($IncludeMnk.IsPresent -or $IncludeMnk) {
+    $mnkPluginPath = Join-Path $BuildRoot "plugins/vise-mnk/$Config/vise-mnk.asi"
+    if (Test-Path -LiteralPath $mnkPluginPath -PathType Leaf) {
+        $items.Add([PSCustomObject]@{
+            RelPath    = 'plugins/vise-mnk.asi'
+            SourcePath = $mnkPluginPath
+            Bytes      = $null
+            IsPeX64    = $true
+        })
+    } else {
+        Write-Warning "vise-mnk.asi not found at '$mnkPluginPath'; omitting from runner bundle."
     }
 }
 $items.Add([PSCustomObject]@{

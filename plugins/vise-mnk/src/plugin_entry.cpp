@@ -1,0 +1,903 @@
+#include "mnk_config.hpp"
+#include "mnk_mapper.hpp"
+#include "xinput_bridge.hpp"
+
+#include <vise.hpp>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <Windows.h>
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace {
+
+// Optional vise-menu.asi C11 extension ABI v1.0
+constexpr uint16_t kMenuExtAbiMajor = 1u;
+
+using vise_menu_ext_handle_t = uint64_t;
+using vise_menu_action_fn = void (VISE_CALL*)(void* user);
+using vise_menu_toggle_fn = void (VISE_CALL*)(void* user, int32_t enabled);
+
+struct vise_menu_ext_v1 {
+    uint32_t size;
+    uint16_t abi_major;
+    uint16_t abi_minor;
+
+    vise_status_t (VISE_CALL* register_submenu)(
+        const char* page_id,
+        const char* title,
+        const char* description,
+        vise_menu_ext_handle_t* out_handle);
+
+    vise_status_t (VISE_CALL* unregister_submenu)(
+        vise_menu_ext_handle_t handle);
+
+    vise_status_t (VISE_CALL* register_action)(
+        const char* page_id,
+        const char* label,
+        const char* description,
+        vise_menu_action_fn fn,
+        void* user,
+        vise_menu_ext_handle_t* out_handle);
+
+    vise_status_t (VISE_CALL* register_toggle)(
+        const char* page_id,
+        const char* label,
+        const char* description,
+        int32_t initial_value,
+        vise_menu_toggle_fn fn,
+        void* user,
+        vise_menu_ext_handle_t* out_handle);
+
+    vise_status_t (VISE_CALL* unregister_item)(
+        vise_menu_ext_handle_t handle);
+
+    vise_status_t (VISE_CALL* set_toggle_state)(
+        vise_menu_ext_handle_t handle,
+        int32_t enabled);
+};
+
+using vise_menu_get_ext_v1_fn = const vise_menu_ext_v1* (VISE_CALL*)(void);
+
+bool menu_ext_compatible(const vise_menu_ext_v1* ext) noexcept {
+    return ext != nullptr &&
+           ext->size >= sizeof(vise_menu_ext_v1) &&
+           ext->abi_major == kMenuExtAbiMajor;
+}
+
+constexpr const char* kMenuPageId = "vise_mnk";
+
+#ifdef _WIN32
+constexpr wchar_t kRawInputWndClass[] = L"ViseMnkRawInputMsgWnd";
+
+struct RawMouseAccumulator {
+    long dx = 0;
+    long dy = 0;
+    int wheel = 0;
+};
+
+LRESULT CALLBACK raw_input_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) noexcept {
+    if (msg == WM_INPUT) {
+        auto* acc = reinterpret_cast<RawMouseAccumulator*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (acc != nullptr) {
+            alignas(8) std::uint8_t buf[128]{};
+            UINT size = sizeof(buf);
+            const UINT copied = GetRawInputData(
+                reinterpret_cast<HRAWINPUT>(lparam),
+                RID_INPUT,
+                buf,
+                &size,
+                sizeof(RAWINPUTHEADER));
+            if (copied != static_cast<UINT>(-1) && copied >= sizeof(RAWINPUTHEADER)) {
+                const auto* raw = reinterpret_cast<const RAWINPUT*>(buf);
+                if (raw->header.dwType == RIM_TYPEMOUSE) {
+                    if ((raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0u) {
+                        acc->dx += raw->data.mouse.lLastX;
+                        acc->dy += raw->data.mouse.lLastY;
+                    }
+                    if ((raw->data.mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0u) {
+                        const auto delta = static_cast<SHORT>(raw->data.mouse.usButtonData);
+                        if (delta > 0) {
+                            acc->wheel = 1;
+                        } else if (delta < 0) {
+                            acc->wheel = -1;
+                        }
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+HMODULE current_module_handle() noexcept {
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&current_module_handle),
+            &mod)) {
+        return nullptr;
+    }
+    return mod;
+}
+
+std::filesystem::path current_module_dir() {
+    HMODULE mod = current_module_handle();
+    if (mod == nullptr) {
+        return std::filesystem::current_path();
+    }
+    wchar_t path_buf[MAX_PATH * 4u]{};
+    const DWORD len = GetModuleFileNameW(mod, path_buf, static_cast<DWORD>(std::size(path_buf)));
+    if (len == 0u || len >= std::size(path_buf)) {
+        return std::filesystem::current_path();
+    }
+    return std::filesystem::path(path_buf).parent_path();
+}
+
+bool get_window_client_screen_rect(HWND hwnd, RECT& out_rect) noexcept {
+    RECT client{};
+    if (hwnd == nullptr || !GetClientRect(hwnd, &client)) {
+        return false;
+    }
+    POINT pts[2] = {
+        {client.left, client.top},
+        {client.right, client.bottom},
+    };
+    if (MapWindowPoints(hwnd, nullptr, pts, 2) == 0 && GetLastError() != 0u) {
+        return false;
+    }
+    out_rect.left = pts[0].x;
+    out_rect.top = pts[0].y;
+    out_rect.right = pts[1].x;
+    out_rect.bottom = pts[1].y;
+    return out_rect.right > out_rect.left && out_rect.bottom > out_rect.top;
+}
+#endif
+
+std::filesystem::path resolve_base_dir(const std::filesystem::path& plugin_dir) {
+    const auto leaf = plugin_dir.filename().string();
+    const std::string lower = vise_mnk::detail::to_lower_ascii(leaf);
+    if (lower == "plugins" && plugin_dir.has_parent_path()) {
+        return plugin_dir.parent_path();
+    }
+    return plugin_dir;
+}
+
+struct MnkRuntime {
+    const vise_host_api_v1* host = nullptr;
+    vise_handle_t tick_handle{};
+    std::filesystem::path plugin_dir;
+    std::filesystem::path base_dir;
+    std::filesystem::path config_path;
+
+    std::mutex config_mutex{};
+    vise_mnk::MnkConfig config{};
+
+    vise_mnk::XInputVirtualBridge bridge{};
+    std::atomic<bool> mouse_look_desired{false};
+    std::atomic<bool> menu_mouse_look_sync_needed{false};
+    std::atomic<bool> status_dump_requested{false};
+    std::atomic<uint64_t> tick_counter{0u};
+
+#ifdef _WIN32
+    HANDLE stop_event = nullptr;
+    std::thread poll_thread{};
+    std::atomic<bool> poll_running{false};
+#endif
+
+    // Optional vise-menu extension handles
+    const vise_menu_ext_v1* menu_ext = nullptr;
+    vise_menu_ext_handle_t submenu_handle = 0u;
+    vise_menu_ext_handle_t enable_toggle_handle = 0u;
+    vise_menu_ext_handle_t mouse_look_toggle_handle = 0u;
+    vise_menu_ext_handle_t sens_up_action_handle = 0u;
+    vise_menu_ext_handle_t sens_down_action_handle = 0u;
+    vise_menu_ext_handle_t sens_reset_action_handle = 0u;
+    vise_menu_ext_handle_t invert_y_toggle_handle = 0u;
+    vise_menu_ext_handle_t status_action_handle = 0u;
+};
+
+std::unique_ptr<MnkRuntime> g_rt;
+
+void log_msg(const vise_host_api_v1* host, vise_log_level_t level, const std::string& msg) noexcept {
+    if (host == nullptr) {
+        return;
+    }
+    try {
+        vise::Host(host).log(level, msg);
+    } catch (...) {
+    }
+}
+
+vise_mnk::MnkConfig snapshot_config(MnkRuntime& rt) {
+    std::lock_guard lock(rt.config_mutex);
+    return rt.config;
+}
+
+void persist_config(MnkRuntime& rt, const vise_mnk::MnkConfig& cfg) {
+    if (!rt.config_path.empty()) {
+        (void)vise_mnk::save_config_file(rt.config_path, cfg);
+    }
+}
+
+void log_status_snapshot(MnkRuntime& rt) {
+    const auto cfg = snapshot_config(rt);
+    char buf[512]{};
+    std::snprintf(
+        buf,
+        sizeof(buf),
+        "[vise-mnk] status: bridge=%s enabled=%s physical_pad=%s mouse_look=%s sens=%.2f aim_sens=%.2f invert_y=%s",
+        rt.bridge.available() ? "connected" : "standby",
+        cfg.enabled ? "on" : "off",
+        rt.bridge.has_physical_pad(0u) ? "detected" : "none",
+        rt.mouse_look_desired.load(std::memory_order_acquire) ? "locked" : "unlocked",
+        static_cast<double>(cfg.sensitivity),
+        static_cast<double>(cfg.aim_sensitivity),
+        cfg.invert_y ? "on" : "off");
+    log_msg(rt.host, VISE_LOG_INFO, buf);
+}
+
+#ifdef _WIN32
+void poll_thread_main(MnkRuntime* rt) {
+    if (rt == nullptr) {
+        return;
+    }
+
+    const HINSTANCE hinst = current_module_handle();
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = &raw_input_wnd_proc;
+    wc.hInstance = hinst;
+    wc.lpszClassName = kRawInputWndClass;
+    const bool registered_class = (RegisterClassExW(&wc) != 0u) ||
+                                  (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+
+    RawMouseAccumulator raw_acc{};
+    HWND msg_hwnd = nullptr;
+    bool raw_mouse_registered = false;
+    if (registered_class) {
+        msg_hwnd = CreateWindowExW(
+            0u,
+            kRawInputWndClass,
+            L"",
+            0u,
+            0, 0, 0, 0,
+            HWND_MESSAGE,
+            nullptr,
+            hinst,
+            nullptr);
+        if (msg_hwnd != nullptr) {
+            SetWindowLongPtrW(msg_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&raw_acc));
+            RAWINPUTDEVICE rid{};
+            rid.usUsagePage = 0x01u; // Generic Desktop Controls
+            rid.usUsage = 0x02u;     // Mouse
+            rid.dwFlags = RIDEV_INPUTSINK;
+            rid.hwndTarget = msg_hwnd;
+            raw_mouse_registered = (RegisterRawInputDevices(&rid, 1u, sizeof(rid)) != FALSE);
+        }
+    }
+
+    const DWORD self_pid = GetCurrentProcessId();
+    vise_mnk::MnkMapper mapper{};
+    bool f2_was_down = false;
+    bool cursor_clipped = false;
+    bool virtual_pad_active = false;
+
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kStepInterval = std::chrono::milliseconds(8);
+    auto next_step = Clock::now();
+
+    auto key_down = [](int vk) noexcept -> bool {
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    };
+
+    for (;;) {
+        const auto now = Clock::now();
+        DWORD wait_ms = 0u;
+        if (next_step > now) {
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(next_step - now);
+            wait_ms = static_cast<DWORD>(std::clamp<long long>(rem.count(), 1, 8));
+        }
+
+        const DWORD wait_res = MsgWaitForMultipleObjects(
+            1u,
+            &rt->stop_event,
+            FALSE,
+            wait_ms,
+            QS_ALLINPUT);
+        if (wait_res == WAIT_OBJECT_0) {
+            break;
+        }
+
+        if (msg_hwnd != nullptr) {
+            MSG msg{};
+            while (PeekMessageW(&msg, msg_hwnd, 0u, 0u, PM_REMOVE)) {
+                DispatchMessageW(&msg);
+            }
+        }
+
+        const auto step_now = Clock::now();
+        if (step_now < next_step) {
+            continue;
+        }
+        next_step = step_now + kStepInterval;
+
+        // Consume raw mouse deltas collected during this 8 ms window.
+        const long sample_dx = raw_acc.dx;
+        const long sample_dy = raw_acc.dy;
+        const int sample_wheel = raw_acc.wheel;
+        raw_acc.dx = 0;
+        raw_acc.dy = 0;
+        raw_acc.wheel = 0;
+
+        const vise_mnk::MnkConfig cfg = snapshot_config(*rt);
+        const bool physical_pad = rt->bridge.has_physical_pad(0u);
+        const bool menu_open = (rt->bridge.suppress_mask() != 0u);
+
+        const HWND fg = GetForegroundWindow();
+        DWORD fg_pid = 0u;
+        if (fg != nullptr) {
+            GetWindowThreadProcessId(fg, &fg_pid);
+        }
+        const bool focused = (fg != nullptr && fg_pid == self_pid);
+
+        // Auto-release mouse lock on Alt-Tab so cursor is never trapped when switching windows.
+        if (!focused && rt->mouse_look_desired.load(std::memory_order_acquire)) {
+            rt->mouse_look_desired.store(false, std::memory_order_release);
+            rt->menu_mouse_look_sync_needed.store(true, std::memory_order_release);
+        }
+
+        // F2 toggles Mouse Look Lock while game window is focused and vise-menu is closed.
+        const bool f2_down = focused && !menu_open && cfg.enabled && !physical_pad && key_down(VK_F2);
+        if (f2_down && !f2_was_down) {
+            const bool next_lock = !rt->mouse_look_desired.load(std::memory_order_acquire);
+            rt->mouse_look_desired.store(next_lock, std::memory_order_release);
+            rt->menu_mouse_look_sync_needed.store(true, std::memory_order_release);
+            log_msg(rt->host, VISE_LOG_INFO,
+                    std::string("[vise-mnk] mouse look ") + (next_lock ? "LOCKED (F2)" : "UNLOCKED (F2)"));
+        }
+        f2_was_down = f2_down;
+
+        const bool mouse_look_active =
+            cfg.enabled && !physical_pad && focused && !menu_open &&
+            rt->mouse_look_desired.load(std::memory_order_acquire);
+
+        RECT client_rect{};
+        const bool has_client_rect = focused && get_window_client_screen_rect(fg, client_rect);
+
+        // Manage ClipCursor cleanly: lock ONLY when actively mouse-looking in focused gameplay;
+        // release IMMEDIATELY on Alt-Tab, vise-menu open, F2 unlock, disable, or physical pad.
+        bool skip_mouse_delta_this_tick = false;
+        if (mouse_look_active && has_client_rect) {
+            const int cx = (client_rect.left + client_rect.right) / 2;
+            const int cy = (client_rect.top + client_rect.bottom) / 2;
+            ClipCursor(&client_rect);
+            if (!cursor_clipped) {
+                SetCursorPos(cx, cy);
+                cursor_clipped = true;
+                skip_mouse_delta_this_tick = true;
+            } else {
+                POINT pt{};
+                if (GetCursorPos(&pt)) {
+                    const int dist_x = std::abs(pt.x - cx);
+                    const int dist_y = std::abs(pt.y - cy);
+                    if (dist_x > 24 || dist_y > 24) {
+                        SetCursorPos(cx, cy);
+                    }
+                }
+            }
+        } else if (cursor_clipped) {
+            ClipCursor(nullptr);
+            cursor_clipped = false;
+        }
+
+        if (!cfg.enabled || physical_pad) {
+            mapper.reset();
+            if (virtual_pad_active) {
+                rt->bridge.set_virtual_pad(nullptr, false);
+                virtual_pad_active = false;
+            }
+            continue;
+        }
+
+        vise_mnk::MnkInputSnapshot snap{};
+        snap.focused = focused;
+        snap.menu_open = menu_open;
+        snap.mouse_look_active = mouse_look_active;
+
+        if (focused && !menu_open) {
+            if (mouse_look_active) {
+                snap.mouse_buttons_allowed = true;
+            } else if (has_client_rect) {
+                POINT cursor_pt{};
+                snap.mouse_buttons_allowed =
+                    (GetCursorPos(&cursor_pt) != FALSE) && (PtInRect(&client_rect, cursor_pt) != FALSE);
+            } else {
+                snap.mouse_buttons_allowed = false;
+            }
+
+            // Left Stick (WASD + Left Alt walk)
+            snap.key_w = key_down('W');
+            snap.key_s = key_down('S');
+            snap.key_a = key_down('A');
+            snap.key_d = key_down('D');
+            snap.key_left_alt = key_down(VK_LMENU);
+
+            // Keyboard camera fallback (I/J/K/L)
+            snap.key_i = key_down('I');
+            snap.key_j = key_down('J');
+            snap.key_k = key_down('K');
+            snap.key_l = key_down('L');
+
+            // Mouse buttons + hardware relative deltas
+            snap.mouse_lmb = key_down(VK_LBUTTON);
+            snap.mouse_rmb = key_down(VK_RBUTTON);
+            snap.mouse_mmb = key_down(VK_MBUTTON);
+            if (mouse_look_active && !skip_mouse_delta_this_tick) {
+                snap.mouse_dx = static_cast<float>(sample_dx);
+                snap.mouse_dy = static_cast<float>(sample_dy);
+            }
+            snap.mouse_wheel = sample_wheel;
+
+            // Face buttons (X key -> Xbox X ONLY, fixing QTEs!)
+            snap.key_x = key_down('X');
+            snap.key_space = key_down(VK_SPACE);
+            snap.key_shift = key_down(VK_LSHIFT) || key_down(VK_RSHIFT);
+            snap.key_enter = key_down(VK_RETURN);
+            snap.key_r = key_down('R');
+            snap.key_backspace = key_down(VK_BACK);
+            snap.key_f = key_down('F');
+
+            // Bumpers & stick clicks
+            snap.key_tab = key_down(VK_TAB);
+            snap.key_q = key_down('Q');
+            snap.key_left_ctrl = key_down(VK_LCONTROL);
+            snap.key_c = key_down('C');
+
+            // Menu & D-Pad
+            snap.key_v = key_down('V');
+            snap.key_esc = key_down(VK_ESCAPE);
+            snap.key_p = key_down('P');
+            snap.key_e = key_down('E');
+            snap.key_z = key_down('Z');
+            snap.key_up = key_down(VK_UP);
+            snap.key_down = key_down(VK_DOWN);
+            snap.key_left = key_down(VK_LEFT);
+            snap.key_right = key_down(VK_RIGHT);
+        }
+
+        const vise_mnk::VirtualGamepad pad = mapper.update(snap, cfg);
+        rt->bridge.set_virtual_pad(&pad, true);
+        virtual_pad_active = true;
+    }
+
+    if (cursor_clipped) {
+        ClipCursor(nullptr);
+    }
+    if (virtual_pad_active) {
+        rt->bridge.set_virtual_pad(nullptr, false);
+    }
+
+    if (raw_mouse_registered) {
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x01u;
+        rid.usUsage = 0x02u;
+        rid.dwFlags = RIDEV_REMOVE;
+        rid.hwndTarget = nullptr;
+        (void)RegisterRawInputDevices(&rid, 1u, sizeof(rid));
+    }
+    if (msg_hwnd != nullptr) {
+        DestroyWindow(msg_hwnd);
+    }
+    if (registered_class) {
+        UnregisterClassW(kRawInputWndClass, hinst);
+    }
+}
+
+void start_poll_thread(MnkRuntime& rt) {
+    if (rt.poll_running.load(std::memory_order_acquire) || !rt.bridge.available()) {
+        return;
+    }
+    if (rt.stop_event == nullptr) {
+        rt.stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (rt.stop_event == nullptr) {
+            return;
+        }
+    } else {
+        ResetEvent(rt.stop_event);
+    }
+    rt.poll_running.store(true, std::memory_order_release);
+    rt.poll_thread = std::thread(&poll_thread_main, &rt);
+}
+
+void stop_poll_thread(MnkRuntime& rt) noexcept {
+    if (rt.poll_running.exchange(false, std::memory_order_acq_rel)) {
+        if (rt.stop_event != nullptr) {
+            SetEvent(rt.stop_event);
+        }
+        if (rt.poll_thread.joinable()) {
+            rt.poll_thread.join();
+        }
+    }
+    if (rt.stop_event != nullptr) {
+        CloseHandle(rt.stop_event);
+        rt.stop_event = nullptr;
+    }
+}
+#endif
+
+void VISE_CALL menu_on_toggle_enabled(void* user, int32_t enabled) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt == nullptr) {
+        return;
+    }
+    vise_mnk::MnkConfig updated{};
+    {
+        std::lock_guard lock(rt->config_mutex);
+        rt->config.enabled = (enabled != 0);
+        updated = rt->config;
+    }
+    persist_config(*rt, updated);
+    log_msg(rt->host, VISE_LOG_INFO,
+            std::string("[vise-mnk] PC Mouse & Keyboard ") + (updated.enabled ? "ENABLED" : "DISABLED"));
+}
+
+void VISE_CALL menu_on_toggle_mouse_look(void* user, int32_t enabled) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt == nullptr) {
+        return;
+    }
+    const bool on = (enabled != 0);
+    rt->mouse_look_desired.store(on, std::memory_order_release);
+    log_msg(rt->host, VISE_LOG_INFO,
+            std::string("[vise-mnk] mouse look ") + (on ? "LOCKED (via menu)" : "UNLOCKED (via menu)"));
+}
+
+void adjust_sensitivity(MnkRuntime& rt, float delta, bool reset_default) {
+    vise_mnk::MnkConfig updated{};
+    {
+        std::lock_guard lock(rt.config_mutex);
+        if (reset_default) {
+            rt.config.sensitivity = 1.0f;
+        } else {
+            const float raw = rt.config.sensitivity + delta;
+            rt.config.sensitivity = std::clamp(std::round(raw * 20.0f) / 20.0f, 0.2f, 5.0f);
+        }
+        updated = rt.config;
+    }
+    persist_config(rt, updated);
+    char buf[160]{};
+    std::snprintf(buf, sizeof(buf), "[vise-mnk] mouse sensitivity set to %.2f",
+                  static_cast<double>(updated.sensitivity));
+    log_msg(rt.host, VISE_LOG_INFO, buf);
+}
+
+void VISE_CALL menu_on_sens_up(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr) {
+        adjust_sensitivity(*rt, 0.20f, false);
+    }
+}
+
+void VISE_CALL menu_on_sens_down(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr) {
+        adjust_sensitivity(*rt, -0.20f, false);
+    }
+}
+
+void VISE_CALL menu_on_sens_reset(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr) {
+        adjust_sensitivity(*rt, 0.0f, true);
+    }
+}
+
+void VISE_CALL menu_on_toggle_invert_y(void* user, int32_t enabled) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt == nullptr) {
+        return;
+    }
+    vise_mnk::MnkConfig updated{};
+    {
+        std::lock_guard lock(rt->config_mutex);
+        rt->config.invert_y = (enabled != 0);
+        updated = rt->config;
+    }
+    persist_config(*rt, updated);
+    log_msg(rt->host, VISE_LOG_INFO,
+            std::string("[vise-mnk] invert mouse Y ") + (updated.invert_y ? "ON" : "OFF"));
+}
+
+void VISE_CALL menu_on_dump_status(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr) {
+        rt->status_dump_requested.store(true, std::memory_order_release);
+    }
+}
+
+void try_attach_vise_menu(MnkRuntime& rt) {
+    if (rt.menu_ext != nullptr) {
+        return;
+    }
+#ifdef _WIN32
+    HMODULE menu_mod = GetModuleHandleW(L"vise-menu.asi");
+    if (menu_mod == nullptr) {
+        return;
+    }
+    auto getter = reinterpret_cast<vise_menu_get_ext_v1_fn>(
+        GetProcAddress(menu_mod, "vise_menu_get_ext_v1"));
+    if (getter == nullptr) {
+        return;
+    }
+    const vise_menu_ext_v1* ext = getter();
+    if (!menu_ext_compatible(ext)) {
+        return;
+    }
+
+    if (ext->register_submenu(
+            kMenuPageId,
+            "PC Mouse & Keyboard (vise-mnk)",
+            "Universal PC MnK -> virtual XInput gamepad across all runners (X=Xbox X QTE fix, F2=Mouse Look).",
+            &rt.submenu_handle) != VISE_OK) {
+        return;
+    }
+
+    const auto cfg = snapshot_config(rt);
+
+    (void)ext->register_toggle(
+        kMenuPageId,
+        "Enable PC Mouse & Keyboard",
+        "Inject virtual XInput slot 0 from keyboard & mouse when no physical controller is connected.",
+        cfg.enabled ? 1 : 0,
+        &menu_on_toggle_enabled,
+        &rt,
+        &rt.enable_toggle_handle);
+
+    (void)ext->register_toggle(
+        kMenuPageId,
+        "Mouse Look Lock [F2]",
+        "Toggle cursor lock and raw-mouse Right Stick camera look (also toggled with F2).",
+        rt.mouse_look_desired.load(std::memory_order_acquire) ? 1 : 0,
+        &menu_on_toggle_mouse_look,
+        &rt,
+        &rt.mouse_look_toggle_handle);
+
+    (void)ext->register_action(
+        kMenuPageId,
+        "Mouse Sensitivity +0.20",
+        "Increase mouse look sensitivity by 0.20 (range 0.20 - 5.00) and save to vise-mnk.ini.",
+        &menu_on_sens_up,
+        &rt,
+        &rt.sens_up_action_handle);
+
+    (void)ext->register_action(
+        kMenuPageId,
+        "Mouse Sensitivity -0.20",
+        "Decrease mouse look sensitivity by 0.20 (range 0.20 - 5.00) and save to vise-mnk.ini.",
+        &menu_on_sens_down,
+        &rt,
+        &rt.sens_down_action_handle);
+
+    (void)ext->register_action(
+        kMenuPageId,
+        "Reset Mouse Sensitivity (1.00)",
+        "Reset mouse look sensitivity back to 1.00 and save to vise-mnk.ini.",
+        &menu_on_sens_reset,
+        &rt,
+        &rt.sens_reset_action_handle);
+
+    (void)ext->register_toggle(
+        kMenuPageId,
+        "Invert Mouse Y-Axis",
+        "Invert vertical mouse look direction and save to vise-mnk.ini.",
+        cfg.invert_y ? 1 : 0,
+        &menu_on_toggle_invert_y,
+        &rt,
+        &rt.invert_y_toggle_handle);
+
+    (void)ext->register_action(
+        kMenuPageId,
+        "Log MnK Status",
+        "Write active MnK configuration, physical pad detection, and lock state to vise.log.",
+        &menu_on_dump_status,
+        &rt,
+        &rt.status_action_handle);
+
+    rt.menu_ext = ext;
+    log_msg(rt.host, VISE_LOG_INFO, "[vise-mnk] registered submenu inside vise-menu Extensions");
+#else
+    (void)rt;
+#endif
+}
+
+void detach_vise_menu(MnkRuntime& rt) noexcept {
+    if (rt.menu_ext == nullptr) {
+        return;
+    }
+    try {
+        if (rt.enable_toggle_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.enable_toggle_handle);
+        }
+        if (rt.mouse_look_toggle_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.mouse_look_toggle_handle);
+        }
+        if (rt.sens_up_action_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.sens_up_action_handle);
+        }
+        if (rt.sens_down_action_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.sens_down_action_handle);
+        }
+        if (rt.sens_reset_action_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.sens_reset_action_handle);
+        }
+        if (rt.invert_y_toggle_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.invert_y_toggle_handle);
+        }
+        if (rt.status_action_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.status_action_handle);
+        }
+        if (rt.submenu_handle != 0u) {
+            (void)rt.menu_ext->unregister_submenu(rt.submenu_handle);
+        }
+    } catch (...) {
+    }
+    rt.enable_toggle_handle = 0u;
+    rt.mouse_look_toggle_handle = 0u;
+    rt.sens_up_action_handle = 0u;
+    rt.sens_down_action_handle = 0u;
+    rt.sens_reset_action_handle = 0u;
+    rt.invert_y_toggle_handle = 0u;
+    rt.status_action_handle = 0u;
+    rt.submenu_handle = 0u;
+    rt.menu_ext = nullptr;
+}
+
+void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt == nullptr) {
+        return;
+    }
+    const uint64_t tick = rt->tick_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+
+    // Retry xinput1_4 virtual pad bridge attachment if loaded lazily.
+    if (!rt->bridge.available() && tick <= 300u && (tick % 30u) == 0u) {
+        if (rt->bridge.attach()) {
+#ifdef _WIN32
+            start_poll_thread(*rt);
+#endif
+            log_msg(rt->host, VISE_LOG_INFO, "[vise-mnk] attached to xinput1_4 virtual pad bridge");
+        }
+    }
+
+    // Retry vise-menu extension registration if vise-mnk loaded before vise-menu.
+    if (rt->menu_ext == nullptr && tick <= 300u && (tick % 30u) == 0u) {
+        try_attach_vise_menu(*rt);
+    }
+
+    if (rt->menu_ext != nullptr &&
+        rt->mouse_look_toggle_handle != 0u &&
+        rt->menu_mouse_look_sync_needed.exchange(false, std::memory_order_acq_rel)) {
+        const bool locked = rt->mouse_look_desired.load(std::memory_order_acquire);
+        (void)rt->menu_ext->set_toggle_state(rt->mouse_look_toggle_handle, locked ? 1 : 0);
+    }
+
+    if (rt->status_dump_requested.exchange(false, std::memory_order_acq_rel)) {
+        log_status_snapshot(*rt);
+    }
+}
+
+} // namespace
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
+    try {
+        vise::Host api(host);
+        if (const auto st = api.check(); st != VISE_OK) {
+            return st;
+        }
+        if (const auto st = vise::fill_info(info, "vise-mnk", "0.1.0", "VISE"); st != VISE_OK) {
+            return st;
+        }
+
+        auto rt = std::make_unique<MnkRuntime>();
+        rt->host = host;
+#ifdef _WIN32
+        rt->plugin_dir = current_module_dir();
+#else
+        rt->plugin_dir = std::filesystem::current_path();
+#endif
+        rt->base_dir = resolve_base_dir(rt->plugin_dir);
+        rt->config_path = rt->plugin_dir / "vise-mnk.ini";
+
+        bool found_cfg = false;
+        rt->config = vise_mnk::load_config_file(rt->config_path, &found_cfg);
+        if (!found_cfg) {
+            const auto alt_cfg = rt->base_dir / "vise-mnk.ini";
+            rt->config = vise_mnk::load_config_file(alt_cfg, &found_cfg);
+            if (found_cfg) {
+                rt->config_path = alt_cfg;
+            }
+        }
+        rt->mouse_look_desired.store(rt->config.mouse_look_on_start, std::memory_order_release);
+
+        const bool bridge_ok = rt->bridge.attach();
+        if (bridge_ok) {
+#ifdef _WIN32
+            start_poll_thread(*rt);
+#endif
+            char buf[320]{};
+            std::snprintf(
+                buf,
+                sizeof(buf),
+                "[vise-mnk] active: universal PC MnK -> virtual XInput slot 0 "
+                "(enabled=%s, sens=%.2f, invert_y=%s, F2=Mouse Look, X=Xbox X QTE fix)",
+                rt->config.enabled ? "on" : "off",
+                static_cast<double>(rt->config.sensitivity),
+                rt->config.invert_y ? "on" : "off");
+            log_msg(rt->host, VISE_LOG_INFO, buf);
+        } else {
+            log_msg(rt->host, VISE_LOG_INFO,
+                    "[vise-mnk] xinput1_4 virtual pad bridge not present (standby mode)");
+        }
+
+        try_attach_vise_menu(*rt);
+
+        const auto tick_status = api.register_tick(&on_tick, rt.get(), &rt->tick_handle);
+        if (tick_status != VISE_OK) {
+            detach_vise_menu(*rt);
+#ifdef _WIN32
+            stop_poll_thread(*rt);
+#endif
+            rt->bridge.detach();
+            return tick_status;
+        }
+
+        g_rt = std::move(rt);
+        return VISE_OK;
+    } catch (...) {
+        return VISE_ERR_INTERNAL;
+    }
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
+    try {
+        if (!g_rt) {
+            return;
+        }
+        auto rt = std::move(g_rt);
+
+        detach_vise_menu(*rt);
+
+        const vise_host_api_v1* active_host = (host != nullptr) ? host : rt->host;
+        if (active_host != nullptr && vise_handle_valid(rt->tick_handle)) {
+            vise::Host(active_host).unregister_tick(rt->tick_handle);
+            rt->tick_handle = {};
+        }
+
+#ifdef _WIN32
+        stop_poll_thread(*rt);
+        ClipCursor(nullptr);
+#endif
+        rt->bridge.detach();
+        log_msg(active_host, VISE_LOG_INFO, "[vise-mnk] unloaded cleanly");
+    } catch (...) {
+    }
+}

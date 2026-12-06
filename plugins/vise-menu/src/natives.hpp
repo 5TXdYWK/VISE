@@ -37,9 +37,17 @@ inline constexpr uint64_t GET_PARTNER_PED                    = 0xDA47D31E9BE2996
 inline constexpr uint64_t CHANGE_PLAYER_TO_PED               = 0x0AB768C90340657CULL; // (i32, Ped, b, b, b) -> b (6 -> 1)
 inline constexpr uint64_t GET_PLAYER_CHARACTER_SWAP_ACTIVE   = 0xDDDB538E4C474272ULL; // () -> b (0 -> 1)
 inline constexpr uint64_t IS_PROTAGONIST_PED_READY_FOR_SWITCH = 0x317FC19343F91A7BULL; // (Ped) -> b (2 -> 1)
-inline constexpr uint64_t QUERY_PERSCHAR_INDEX_FROM_HASH     = 0xCFF4391AEED220A9ULL; // (u32) -> PersChar (1 -> 2)
-inline constexpr uint64_t GET_PERSCHAR_PED_INDEX             = 0x9351E011CE38F58EULL; // (PersChar) -> Ped (2 -> 2)
+inline constexpr uint64_t QUERY_PERSCHAR_INDEX_FROM_HASH       = 0xCFF4391AEED220A9ULL; // (u32) -> PersChar (1 -> 2)
+inline constexpr uint64_t GET_PERSCHAR_PED_INDEX               = 0x9351E011CE38F58EULL; // (PersChar) -> Ped (2 -> 2)
 inline constexpr uint64_t IS_PERSISTENT_CHARACTER_ENTITY_READY = 0xCD0642905E055F22ULL; // (u32) -> b (1 -> 1)
+inline constexpr uint64_t PERSCHAR_GET_CHARACTER_HASH          = 0xE14D40F7F7B2B95DULL; // (Ped) -> u32 (2 -> 1)
+inline constexpr uint64_t PERSCHAR_CREATE_PERSISTENT_CHARACTER = 0x9A7C26AEB0891C98ULL; // (u32) -> PersChar (1 -> 2)
+inline constexpr uint64_t PERSCHAR_IS_PERSISTENT_CHAR_VALID    = 0x6ECCAA0C7FF20C03ULL; // (PersChar) -> b (2 -> 1)
+inline constexpr uint64_t PERSCHAR_FORCE_DESPAWN               = 0x093C2D7884DFB077ULL; // (PersChar) -> void (2 -> 0)
+inline constexpr uint64_t PERSCHAR_FORCE_SPAWN                 = 0x88668B8DF3523C56ULL; // (PersChar) -> Entity (2 -> 2)
+inline constexpr uint64_t PERSCHAR_GET_OUTFIT                  = 0x8213FCAC2369AA2BULL; // (u32 charHash) -> u32 (1 -> 1)
+inline constexpr uint64_t PERSCHAR_SET_OUTFIT                  = 0x12E2F421D207632DULL; // (u32 charHash, u32 outfitHash) -> void (2 -> 0)
+inline constexpr uint64_t IS_PED_READY_TO_RENDER               = 0x273014C35F437051ULL; // (Ped) -> b (2 -> 1)
 
 // Entity
 inline constexpr uint64_t DOES_ENTITY_EXIST                  = 0xD1F0E9882BD42914ULL; // (Entity) -> b (2 -> 1)
@@ -111,11 +119,15 @@ inline constexpr uint64_t GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE = 0xF5F81D30CBD8EC
 inline constexpr uint64_t CREATE_GRAVITY_WELL                = 0xCF8DF71A16CBEA4CULL; // (i32, Entity, 6x f32, b) -> i32 (10 -> 1)
 
 // Binary-verified 1.0.2.1 Ped Spawning, Bodyguards, Groups, Relationships & Combat
-// NOTE: PED::_CREATE_PED_OUTFIT takes 13 cells with UNREAD padding at +0x30 (cell 6),
-//       heading in RADIANS (-pi, +pi], 64-bit MM3-64 modelHash, and scriptResourceId = 0 (NEVER -1!).
+// NOTE: PED::_CREATE_PED_OUTFIT (0xC3A8018F37C83A00) crashes at +0x4BEC3CD if called with scriptResourceId=0.
+//       ALWAYS use PED::_CREATE_PED_OUTFIT_VARIANT (0x84FAC91ED5FE7B56, 14 cells) with the calling script
+//       program's TLS task-type token via scarlett::submit_ped_create_task / poll_async_entity_task!
 // NOTE: PED::DELETE_PED zeroes 16 bytes at *pPedGuid via vmovups — always pass alignas(16) AlignedHandle*.
 // NOTE: NEVER use PLAYER::GET_PLAYER_GROUP (0xCF9B81F4F8A39054) — it returns an interaction int32, NOT CPedGroup!
-inline constexpr uint64_t CREATE_PED_OUTFIT                  = 0xC3A8018F37C83A00ULL; // (u64 model64, Vec3, f32 rad, b, b, u64 pad0, u64, u64, b, u64, u64, i32 resId=0) -> u64 (13 -> 1)
+inline constexpr uint64_t CREATE_PED_OUTFIT                  = 0xC3A8018F37C83A00ULL; // Legacy (do not call with resId=0)
+inline constexpr uint64_t CREATE_PED_OUTFIT_VARIANT          = 0x84FAC91ED5FE7B56ULL; // (14 cells incl. ped task token) -> u64 async task
+inline constexpr uint64_t CREATE_VEHICLE_ASYNC               = 0xE964952958DEF7B3ULL; // (14 cells incl. vehicle task token) -> u64 async task
+inline constexpr uint64_t GIVE_ITEM_TO_PED_ASYNC             = 0xF6B90B9A3B4F8493ULL; // (Ped, 6x u64 block, u64 cancel0, u32 vehTaskToken) -> u64 async task
 inline constexpr uint64_t DELETE_PED                         = 0x066C9A3A33F10EBFULL; // (AlignedHandle*) -> void (1 -> 0, zeroes 16B!)
 inline constexpr uint64_t GET_PED_GROUP_INDEX                = 0x4B18598A0E9D1ECCULL; // (Ped) -> PedGroup (2 -> 2)
 inline constexpr uint64_t CREATE_GROUP                       = 0xF011E5C26FC8F141ULL; // () -> PedGroup (0 -> 2)
@@ -284,8 +296,12 @@ inline constexpr uint64_t REMOVE_ALL_PED_WEAPONS_OF_CATEGORY = 0xB6BD7F776A5B4AE
 inline constexpr uint64_t REFILL_CURRENT_WEAPON_AMMO         = 0x543FAA0BF5D54848ULL; // (Ped) -> b (2 -> 1)
 inline constexpr uint64_t ADD_EXPLOSION                      = 0x6256DACF8290A709ULL; // (Vec3, i32, f32, b, b, f32) -> void (7 -> 0)
 
-// Inventory (binary-verified 1.0.2.1 plain-arg INVENTORY:: natives)
+// Inventory (binary-verified 1.0.2.1 INVENTORY:: natives including Story Wardrobe tree)
 inline constexpr uint64_t INVENTORY_GET_INVENTORY_ID_FROM_PED    = 0x5C09919CEC2DCB5DULL; // (Ped) -> i32 (2 -> 1)
+inline constexpr uint64_t INVENTORY_GUID_FROM_ITEM               = 0xE7A37576779202C1ULL; // (i32 inv, const u64* parentGuid, u32 item, u32 slot, u64* outGuid) -> b (5 -> 1)
+inline constexpr uint64_t INVENTORY_GET_INVENTORY_ITEM           = 0x3B546F7668FF1710ULL; // (i32 inv, const u64* guid, void* outRec128, b p3=false) -> b (4 -> 1)
+inline constexpr uint64_t INVENTORY_GET_ITEM_CHILD               = 0xD4C7C4BB3265B7A0ULL; // (i32 inv, const u64* guid, i32 index, void* outRec128) -> b (4 -> 1)
+inline constexpr uint64_t INVENTORY_EQUIP_ITEM_WITH_GUID         = 0x7AD89F2F8CBCEE1DULL; // (i32 inv, const u64* guid, b on, u32 reason) -> i32 (4 -> 1)
 inline constexpr uint64_t INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET = 0xF130826A5222E183ULL; // (i32, u32, u32) -> i64 (3 -> 1)
 inline constexpr uint64_t SET_LONGARM_CARRY_LIMIT                = 0x8534B36C6846E0EFULL; // (i32 invId, u32 limit [0..50]) -> b (2 -> 1)
 inline constexpr uint64_t RESET_LONGARM_CARRY_LIMIT              = 0xE099B0504524EC04ULL; // (i32 invId) -> b (1 -> 1)
@@ -298,6 +314,7 @@ inline constexpr uint64_t IS_MODEL_VALID                     = 0xF848F103C6D3727
 inline constexpr uint64_t IS_MODEL_A_PED                     = 0x292E82253C0F6216ULL; // (u64) -> b (1 -> 1)
 inline constexpr uint64_t IS_MODEL_A_VEHICLE                 = 0xD21824F5CAB09D98ULL; // (u64) -> b (1 -> 1)
 inline constexpr uint64_t IS_THIS_MODEL_AN_OBJECT            = 0xF3059961D8B11E46ULL; // (u64) -> b (1 -> 1)
+inline constexpr uint64_t GET_MODEL_DIMENSIONS               = 0x2FAB58182347222AULL; // (u64 model64, AlignedVec3* minOut, AlignedVec3* maxOut) -> void (3 -> 0)
 inline constexpr uint64_t REQUEST_MODEL_ASYNC                = 0x8D3BF9249A7145EEULL; // (u64, u64 cb0, i32 resId0) -> u64 (3 -> 1)
 inline constexpr uint64_t REQUEST_COLLISION_AT_COORD         = 0x9D5FCC36F5C8DF0EULL; // (Vec3) -> void (2 -> 0)
 inline constexpr uint64_t REQUEST_ADDITIONAL_COLLISION       = 0xAF2E76B07C5728E9ULL; // (Vec3) -> void (2 -> 0, live alias)

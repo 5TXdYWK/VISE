@@ -264,6 +264,21 @@ public:
                 continue;
             }
 
+            if (entry.is_directory(entry_ec) && !entry_ec && it.depth() == 0) {
+                const auto u8_name = entry.path().filename().u8string();
+                std::string dir_name(
+                    reinterpret_cast<const char*>(u8_name.data()), u8_name.size());
+                for (char& ch : dir_name) {
+                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                }
+                if (dir_name == "stream") {
+                    // Reserved exclusively for Layer 2 StreamIndex (mods/stream/*).
+                    it.disable_recursion_pending();
+                    it.increment(ec);
+                    continue;
+                }
+            }
+
             if (entry.is_regular_file(entry_ec) && !entry_ec) {
                 if (next_map.size() >= max_files) {
                     stats.hit_file_limit = true;
@@ -283,6 +298,12 @@ public:
                 std::string mount;
                 if (!relative_disk_path_to_vfs_key(rel, key, &mount)) {
                     // Files directly in mods/ (like README.txt) are skipped silently
+                    it.increment(ec);
+                    continue;
+                }
+
+                if (mount == "stream") {
+                    // Reserved exclusively for Layer 2 StreamIndex (mods/stream/*).
                     it.increment(ec);
                     continue;
                 }

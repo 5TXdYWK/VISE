@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -43,9 +44,46 @@ using ViseCoreBootstrapFn = int(__cdecl*)(const wchar_t* root_dir);
 using ViseCoreShutdownFn = void(__cdecl*)(void);
 using ViseCoreGetStatusFn = int(__cdecl*)(CoreStatusInfo* out_status);
 
+struct XInputGamepadRaw {
+    std::uint16_t wButtons;
+    std::uint8_t bLeftTrigger;
+    std::uint8_t bRightTrigger;
+    std::int16_t sThumbLX;
+    std::int16_t sThumbLY;
+    std::int16_t sThumbRX;
+    std::int16_t sThumbRY;
+};
+
+static_assert(sizeof(XInputGamepadRaw) == 12, "XInputGamepadRaw must match XINPUT_GAMEPAD");
+
+struct XInputStateRaw {
+    std::uint32_t dwPacketNumber;
+    XInputGamepadRaw Gamepad;
+};
+
+static_assert(sizeof(XInputStateRaw) == 16, "XInputStateRaw must match XINPUT_STATE");
+
+struct XInputVibrationRaw {
+    std::uint16_t wLeftMotorSpeed;
+    std::uint16_t wRightMotorSpeed;
+};
+
+static_assert(sizeof(XInputVibrationRaw) == 4, "XInputVibrationRaw must match XINPUT_VIBRATION");
+
+struct XInputCapabilitiesRaw {
+    std::uint8_t Type;
+    std::uint8_t SubType;
+    std::uint16_t Flags;
+    XInputGamepadRaw Gamepad;
+    XInputVibrationRaw Vibration;
+};
+
+static_assert(sizeof(XInputCapabilitiesRaw) == 20, "XInputCapabilitiesRaw must match XINPUT_CAPABILITIES");
+
 struct RealXInput {
     HMODULE module = nullptr;
     XInputGetStateFn get_state = nullptr;
+    XInputGetStateFn get_state_ex = nullptr;
     XInputSetStateFn set_state = nullptr;
     XInputGetCapabilitiesFn get_capabilities = nullptr;
     XInputEnableFn enable = nullptr;
@@ -65,6 +103,16 @@ std::atomic<std::uint16_t> g_suppress_button_mask{0u};
 std::atomic<HMODULE> g_core_module{nullptr};
 std::atomic<ViseCoreShutdownFn> g_core_shutdown{nullptr};
 std::atomic<ViseCoreGetStatusFn> g_core_get_status{nullptr};
+
+constexpr std::uint32_t kMaxXInputSlots = 4u;
+constexpr std::uint64_t kPhysicalPadFreshWindowMs = 2000u;
+
+SRWLOCK g_virtual_pad_lock = SRWLOCK_INIT;
+XInputGamepadRaw g_virtual_pad_state{};
+std::uint32_t g_virtual_pad_packet = 1u;
+std::atomic<bool> g_virtual_pad_enabled{false};
+std::atomic<bool> g_physical_pad_connected[kMaxXInputSlots]{false, false, false, false};
+std::atomic<std::uint64_t> g_physical_pad_last_seen_ms[kMaxXInputSlots]{0u, 0u, 0u, 0u};
 
 template <typename Fn>
 Fn resolve_proc(HMODULE module, const char* name) noexcept
@@ -109,6 +157,8 @@ BOOL CALLBACK init_real_xinput(PINIT_ONCE, PVOID, PVOID*) noexcept
 
     g_real_xinput.module = module;
     g_real_xinput.get_state = resolve_proc<XInputGetStateFn>(module, "XInputGetState");
+    g_real_xinput.get_state_ex = reinterpret_cast<XInputGetStateFn>(
+        GetProcAddress(module, reinterpret_cast<LPCSTR>(static_cast<std::uintptr_t>(100u))));
     g_real_xinput.set_state = resolve_proc<XInputSetStateFn>(module, "XInputSetState");
     g_real_xinput.get_capabilities = resolve_proc<XInputGetCapabilitiesFn>(module, "XInputGetCapabilities");
     g_real_xinput.enable = resolve_proc<XInputEnableFn>(module, "XInputEnable");
@@ -351,6 +401,61 @@ DWORD WINAPI bootstrap_thread_proc(LPVOID)
     return 0;
 }
 
+void record_physical_poll(DWORD user_index, DWORD res) noexcept
+{
+    if (user_index >= kMaxXInputSlots) {
+        return;
+    }
+    if (res == ERROR_SUCCESS) {
+        g_physical_pad_last_seen_ms[user_index].store(GetTickCount64(), std::memory_order_release);
+        g_physical_pad_connected[user_index].store(true, std::memory_order_release);
+    } else {
+        g_physical_pad_connected[user_index].store(false, std::memory_order_release);
+    }
+}
+
+void apply_suppress_mask(XInputStateRaw* state) noexcept
+{
+    if (state == nullptr) {
+        return;
+    }
+    const std::uint16_t mask = g_suppress_button_mask.load(std::memory_order_acquire);
+    if (mask != 0u) {
+        state->Gamepad.wButtons =
+            static_cast<std::uint16_t>(state->Gamepad.wButtons & static_cast<std::uint16_t>(~mask));
+    }
+}
+
+DWORD query_xinput_state_impl(XInputGetStateFn real_fn, DWORD dwUserIndex, void* pState) noexcept
+{
+    DWORD res = ERROR_DEVICE_NOT_CONNECTED;
+    if (real_fn != nullptr) {
+        res = real_fn(dwUserIndex, pState);
+        record_physical_poll(dwUserIndex, res);
+    }
+
+    if (res == ERROR_SUCCESS) {
+        apply_suppress_mask(static_cast<XInputStateRaw*>(pState));
+        return ERROR_SUCCESS;
+    }
+
+    if (dwUserIndex == 0u && g_virtual_pad_enabled.load(std::memory_order_acquire)) {
+        if (pState == nullptr) {
+            return ERROR_BAD_ARGUMENTS;
+        }
+        XInputStateRaw out{};
+        AcquireSRWLockShared(&g_virtual_pad_lock);
+        out.dwPacketNumber = g_virtual_pad_packet;
+        out.Gamepad = g_virtual_pad_state;
+        ReleaseSRWLockShared(&g_virtual_pad_lock);
+        apply_suppress_mask(&out);
+        *static_cast<XInputStateRaw*>(pState) = out;
+        return ERROR_SUCCESS;
+    }
+
+    return res;
+}
+
 } // namespace
 
 extern "C" {
@@ -358,18 +463,16 @@ extern "C" {
 DWORD WINAPI vise_proxy_XInputGetState(DWORD dwUserIndex, void* pState)
 {
     ensure_real_xinput_loaded();
-    if (g_real_xinput.get_state != nullptr) {
-        const DWORD res = g_real_xinput.get_state(dwUserIndex, pState);
-        if (res == ERROR_SUCCESS && pState != nullptr) {
-            const std::uint16_t mask = g_suppress_button_mask.load(std::memory_order_acquire);
-            if (mask != 0u) {
-                auto* buttons = reinterpret_cast<std::uint16_t*>(static_cast<std::uint8_t*>(pState) + 4);
-                *buttons = static_cast<std::uint16_t>(*buttons & static_cast<std::uint16_t>(~mask));
-            }
-        }
-        return res;
-    }
-    return ERROR_DEVICE_NOT_CONNECTED;
+    return query_xinput_state_impl(g_real_xinput.get_state, dwUserIndex, pState);
+}
+
+DWORD WINAPI vise_proxy_XInputGetStateEx(DWORD dwUserIndex, void* pState)
+{
+    ensure_real_xinput_loaded();
+    XInputGetStateFn fn = (g_real_xinput.get_state_ex != nullptr)
+        ? g_real_xinput.get_state_ex
+        : g_real_xinput.get_state;
+    return query_xinput_state_impl(fn, dwUserIndex, pState);
 }
 
 void WINAPI vise_proxy_set_suppress_mask(std::uint16_t mask)
@@ -377,31 +480,111 @@ void WINAPI vise_proxy_set_suppress_mask(std::uint16_t mask)
     g_suppress_button_mask.store(mask, std::memory_order_release);
 }
 
+std::uint32_t __cdecl vise_proxy_get_suppress_mask(void)
+{
+    return static_cast<std::uint32_t>(g_suppress_button_mask.load(std::memory_order_acquire));
+}
+
 DWORD WINAPI vise_proxy_get_raw_state(DWORD dwUserIndex, void* pState)
 {
     ensure_real_xinput_loaded();
     if (g_real_xinput.get_state != nullptr) {
-        return g_real_xinput.get_state(dwUserIndex, pState);
+        const DWORD res = g_real_xinput.get_state(dwUserIndex, pState);
+        record_physical_poll(dwUserIndex, res);
+        return res;
     }
     return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+void __cdecl vise_proxy_set_virtual_pad(const XInputGamepadRaw* pad, std::int32_t enabled)
+{
+    const bool enable_flag = (enabled != 0);
+    XInputGamepadRaw next{};
+    if (enable_flag && pad != nullptr) {
+        next = *pad;
+    }
+
+    AcquireSRWLockExclusive(&g_virtual_pad_lock);
+    const bool prev_enabled = g_virtual_pad_enabled.load(std::memory_order_relaxed);
+    const bool changed = (prev_enabled != enable_flag) ||
+                         (std::memcmp(&g_virtual_pad_state, &next, sizeof(next)) != 0);
+    if (changed) {
+        g_virtual_pad_state = next;
+        ++g_virtual_pad_packet;
+        if (g_virtual_pad_packet == 0u) {
+            g_virtual_pad_packet = 1u;
+        }
+    }
+    g_virtual_pad_enabled.store(enable_flag, std::memory_order_release);
+    ReleaseSRWLockExclusive(&g_virtual_pad_lock);
+}
+
+std::int32_t __cdecl vise_proxy_has_physical_pad(std::uint32_t user_index)
+{
+    if (user_index >= kMaxXInputSlots) {
+        return 0;
+    }
+    if (!g_physical_pad_connected[user_index].load(std::memory_order_acquire)) {
+        return 0;
+    }
+    const std::uint64_t last_seen = g_physical_pad_last_seen_ms[user_index].load(std::memory_order_acquire);
+    if (last_seen == 0u) {
+        return 0;
+    }
+    const std::uint64_t now = GetTickCount64();
+    if (now < last_seen || (now - last_seen) > kPhysicalPadFreshWindowMs) {
+        return 0;
+    }
+    return 1;
 }
 
 DWORD WINAPI vise_proxy_XInputSetState(DWORD dwUserIndex, void* pVibration)
 {
     ensure_real_xinput_loaded();
+    DWORD res = ERROR_DEVICE_NOT_CONNECTED;
     if (g_real_xinput.set_state != nullptr) {
-        return g_real_xinput.set_state(dwUserIndex, pVibration);
+        res = g_real_xinput.set_state(dwUserIndex, pVibration);
+        if (res == ERROR_SUCCESS) {
+            return ERROR_SUCCESS;
+        }
     }
-    return ERROR_DEVICE_NOT_CONNECTED;
+    if (dwUserIndex == 0u && g_virtual_pad_enabled.load(std::memory_order_acquire)) {
+        return ERROR_SUCCESS;
+    }
+    return res;
 }
 
 DWORD WINAPI vise_proxy_XInputGetCapabilities(DWORD dwUserIndex, DWORD dwFlags, void* pCapabilities)
 {
     ensure_real_xinput_loaded();
+    DWORD res = ERROR_DEVICE_NOT_CONNECTED;
     if (g_real_xinput.get_capabilities != nullptr) {
-        return g_real_xinput.get_capabilities(dwUserIndex, dwFlags, pCapabilities);
+        res = g_real_xinput.get_capabilities(dwUserIndex, dwFlags, pCapabilities);
+        if (res == ERROR_SUCCESS) {
+            return ERROR_SUCCESS;
+        }
     }
-    return ERROR_DEVICE_NOT_CONNECTED;
+    if (dwUserIndex == 0u && g_virtual_pad_enabled.load(std::memory_order_acquire)) {
+        if (pCapabilities == nullptr) {
+            return ERROR_BAD_ARGUMENTS;
+        }
+        XInputCapabilitiesRaw caps{};
+        caps.Type = 0x01u;    // XINPUT_DEVTYPE_GAMEPAD
+        caps.SubType = 0x01u; // XINPUT_DEVSUBTYPE_GAMEPAD
+        caps.Flags = 0u;
+        caps.Gamepad.wButtons = 0xF3FFu;
+        caps.Gamepad.bLeftTrigger = 0xFFu;
+        caps.Gamepad.bRightTrigger = 0xFFu;
+        caps.Gamepad.sThumbLX = static_cast<std::int16_t>(-64);
+        caps.Gamepad.sThumbLY = static_cast<std::int16_t>(-64);
+        caps.Gamepad.sThumbRX = static_cast<std::int16_t>(-64);
+        caps.Gamepad.sThumbRY = static_cast<std::int16_t>(-64);
+        caps.Vibration.wLeftMotorSpeed = 0u;
+        caps.Vibration.wRightMotorSpeed = 0u;
+        *static_cast<XInputCapabilitiesRaw*>(pCapabilities) = caps;
+        return ERROR_SUCCESS;
+    }
+    return res;
 }
 
 void WINAPI vise_proxy_XInputEnable(BOOL enable)

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -241,11 +242,16 @@ public:
     // Navigation input actions (driven by Keyboard or Xbox XInput Gamepad).
     void nav_up();
     void nav_down();
+    void nav_page_up();
+    void nav_page_down();
+    void nav_home();
+    void nav_end();
     void nav_left();
     void nav_right();
     void nav_select();
     void nav_back();
     void nav_secondary();
+    void mark_page_dirty() noexcept { page_dirty_.store(true, std::memory_order_release); }
 
     // Interactive catalog search / filter controls (activated via '/' or Ctrl+F or SearchTrigger row).
     void begin_filter();
@@ -288,7 +294,7 @@ public:
     [[nodiscard]] float current_fps() const noexcept { return smoothed_fps_; }
 
 private:
-    void ensure_page_loaded();
+    void ensure_page_loaded(bool force = true);
     void rebuild_filtered_indices();
     [[nodiscard]] bool is_selectable(int index) const noexcept;
     void clamp_selection();
@@ -311,6 +317,8 @@ private:
     bool filter_active_ = false;
     std::string filter_text_;
     std::vector<int> filtered_indices_;
+    std::vector<int> selectable_ordinals_;
+    int selectable_total_ = 0;
     float filter_blink_sec_ = 0.0f;
 
     bool text_input_active_ = false;
@@ -321,6 +329,9 @@ private:
     std::function<MenuPage(const std::string&)> page_builder_;
     std::function<void(MenuSoundEvent)> feedback_cb_;
     MenuPage active_page_{};
+    bool page_loaded_ = false;
+    std::atomic<bool> page_dirty_{true};
+    float page_refresh_accum_sec_ = 0.0f;
 
     std::string toast_text_;
     double toast_remaining_sec_ = 0.0;

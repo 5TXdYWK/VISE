@@ -1,6 +1,7 @@
 #pragma once
 
 #include "natives.hpp"
+#include "ped_catalog_data.hpp"
 
 #include <vise.hpp>
 
@@ -27,19 +28,12 @@ struct VerifiedPropEntry {
     const char* description;
 };
 
-// Binary-verified GTA VI 1.0.2.1 prop/object archetypes from game_scarlett_master.exe .rdata/.text.
-// Additional live world props are discovered dynamically from CModelInfo (info+0x52 & 2).
-inline constexpr std::array<VerifiedPropEntry, 6> kVerifiedPropCatalog = {{
+// Binary-verified GTA VI 1.0.2.1 non-giant prop/object archetypes.
+// Primary Object Spawner workflow uses scarlett::enumerate_human_scale_props() from g_ObjectPool + CModelInfo
+// (rejecting all >14m giant building/construction shells).
+inline constexpr std::array<VerifiedPropEntry, 2> kVerifiedPropCatalog = {{
     {0x2C99CD370F6D3C78ULL, "Prop_Am_CS_Construction_Lift_01a_Anim", "Construction Lift",
      "Construction", "Binary-verified 1.0.2.1 ElevatorManager construction lift prop (.rdata:0x0677FB3B)."},
-    {0x0F828B7EB52D3D7FULL, "digger_batchlod", "Excavator / Digger (BatchLOD)",
-     "Equipment", "Binary-verified 1.0.2.1 construction digger BatchLOD prop (.rdata:0x06783EB9)."},
-    {0xEF24DB635D63C5D7ULL, "bulldozer_batchlod", "Bulldozer (BatchLOD)",
-     "Equipment", "Binary-verified 1.0.2.1 construction bulldozer BatchLOD prop (.rdata:0x06783EA6)."},
-    {0x192FE84A3ACCA51CULL, "dump_batchlod", "Dump Truck Prop (BatchLOD)",
-     "Equipment", "Binary-verified 1.0.2.1 construction dump BatchLOD prop (.rdata:0x06783EC9)."},
-    {0xD046F493065B4D13ULL, "crane_batchlod", "Construction Crane (BatchLOD)",
-     "Equipment", "Binary-verified 1.0.2.1 construction crane BatchLOD prop (.rdata:0x06783ED7)."},
     {0x0C686280B006F6B0ULL, "0x0C686280B006F6B0", "World Prop (0x0C686280B006F6B0)",
      "World", "Binary-verified 1.0.2.1 CModelInfo archetype referenced at 0x02E7BF40."},
 }};
@@ -192,7 +186,7 @@ struct WardrobeGroomingState {
             return entry.display_name;
         }
     }
-    return "";
+    return ped_catalog::lookup_ped_catalog_name(hash64);
 }
 
 [[nodiscard]] inline std::string_view trim_ascii_view(std::string_view raw) noexcept {
