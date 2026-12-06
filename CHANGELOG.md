@@ -11,25 +11,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Trainer (`vise-menu.asi`) Gameplay, Photo Mode & Extensibility:**
   - `PluginMenuRegistry` and append-only C11 extension vtable (`vise_menu_ext_v1`, exported via `vise_menu_get_ext_v1()`) plus Luau JSON bridge (`%LOCALAPPDATA%\VISE\custom_menu.json` -> `custom_menu_cmd.json`) powering the **"Extensions & Custom Menus"** submenu.
+  - Curated Weapon Loadout Kits, One-Click Atmosphere Presets, 8-point Telemetry HUD Compass, and Menu Opacity presets.
   - UI scale presets and overlay DPI / Wine hardening.
   - Freecam / Photo Mode, Vehicle Recent Spawns & Favorites, Player Quick-Reset, and Slow-Mo time-scale presets.
   - Catalog Search, GTA VI `1.0.2.1` vehicle paints & cosmetics, weapon loadouts, and pre-swap teleport safety.
   - Zones & Pathfind utilities, Vehicle Quick-Actions (Pit Stop), Bodyguards & Companions, and In-Game Luau Script Manager polish.
 - **Sandboxed Luau Runtime, Module Loader & Showcase Mods:**
-  - Sandboxed `require()` loader resolving modules strictly inside `<scripts_dir>/lib/<module>.luau` (rejecting path traversal, reserved names, and symlinks), shipped with `scripts/lib/math_helpers.luau` and `scripts/lib/vise_helpers.luau`.
+  - Sandboxed `require()` loader resolving modules strictly inside `<scripts_dir>/lib/<module>.luau` (rejecting path traversal, reserved names, and symlinks), shipped with `scripts/lib/math_helpers.luau`, `scripts/lib/vise_helpers.luau`, `scripts/lib/menu_bridge.luau`, and `scripts/lib/vehicle_helpers.luau`.
+  - Native Luau menu bridge API (`vise.menu.sync` / `vise.menu.poll_cmd`) for zero-boilerplate custom submenus in `vise-menu`.
   - Configurable `vise.ini` Luau limits (`max_scripts`, `max_source_bytes`, `max_storage_bytes`) with safe clamping.
   - Zero-X11 Linux `evdev` input backend for `vise.input`.
-  - Full-catalog **6,829-native** `sdk/luau/vise.d.luau` definitions across all 58 namespaces, stub auditor (`scripts/sync-luau-stubs.py` + `scripts/test-luau-stubs.py`), and expanded VS Code Modder Kit (`sdk/vscode/tasks.json`, `sdk/vscode/vise.ini.schema.json`, `vise-manage.py new-mod --with-vscode`).
-  - New showcase Luau scripts: `scripts/examples/vehicle_telemetry.luau`, `scripts/examples/speed_trap.luau`, and `scripts/examples/quick_bookmarks.luau` (using `require("math_helpers")`).
-- **C++20 SDK & Multi-Build Profile Diff Pipeline:**
-  - Multi-build profile diff CLI (`scripts/profile-diff.py` + `scripts/test-profile-diff.py`) comparing `vise.profile.v1` and `vise.native_map.v1` profiles for added/removed/renamed/rehashed/RVA-shifted natives, hook/pattern shifts, and ABI breakage warnings (`--markdown-out`, `--json-out`, `--fail-on-breaking`).
+  - Full-catalog **6,829-native** `sdk/luau/vise.d.luau` definitions across all 58 namespaces, stub auditor (`scripts/sync-luau-stubs.py` + `scripts/test-luau-stubs.py`), and expanded VS Code Modder Kit (`sdk/vscode/tasks.json`, `sdk/vscode/vise.ini.schema.json`, `vise-manage.py new-mod --with-vscode`, plus 3 new VS Code snippets bringing the kit to 16 total).
+  - New showcase Luau scripts: `scripts/examples/vehicle_telemetry.luau`, `scripts/examples/speed_trap.luau`, `scripts/examples/quick_bookmarks.luau`, `scripts/examples/vehicle_cruise_control.luau`, and `scripts/examples/auto_pitstop_hud.luau`.
+- **C++20 SDK, CLI & Multi-Build Profile Diff Pipeline:**
+  - Standalone C++20 `vise_menu_ext_v1` sample plugin (`sdk/examples/custom_menu_plugin.cpp`) demonstrating pure C11 ABI 1.1 runtime attachment into `vise-menu` with headless graceful degradation.
+  - Multi-build profile diff CLI (`scripts/profile-diff.py`, `scripts/test-profile-diff.py`, and `vise-manage.py diff`) comparing `vise.profile.v1` and `vise.native_map.v1` profiles for added/removed/renamed/rehashed/RVA-shifted natives, hook/pattern shifts, and ABI breakage warnings (`--markdown-out`, `--json-out`, `--fail-on-breaking`).
+  - Enhanced `vise-manage.py doctor` with `scripts/lib/` verification and `vise.ini` limit clamping checks.
   - New C++20 `<vise_game.hpp>` helpers for `Pathfind`, `Zones`, and `Freecam`.
-- **Binary Reverse Engineering (Passes 2 & 3) & Upstream PR Packager:**
+- **Binary Reverse Engineering (Passes 2 & 3), Developer Portal & Upstream PR Packager:**
   - Pass 2 binary-proven unnamed native discovery across 36 secondary namespaces (`scripts/discover-unnamed-natives-pass2.py`).
   - Pass 3 unnamed native discovery adding 189 newly discovered natives, plus a 648-native `v0.3` promotion triage bundle (`scripts/discover-unnamed-natives-pass3.py`, `scripts/promote-discovered-natives.py`).
   - Phased `ragetools/vi-natives` PR packager (`scripts/generate-ragetools-prs.py` + `scripts/test-generate-ragetools-prs.py`).
-  - Developer Portal (`site/`) integration for Pass 2 & Pass 3 discoveries, severity/hazard filters, ECS cross-references, and UI polish.
-- **Runtime Hardening, CI Integrity & Roadmap:**
+  - Developer Portal (`site/`) integration for Pass 2 & Pass 3 discoveries with a Pass 3 filter pill (648 total binary-proven unnamed natives), 1-click Copy Luau/C++/Hash snippets, `/` keyboard search navigation, severity/hazard filters, ECS cross-references, and UI polish.
+- **Runtime Hardening, ABI Regression Tests, CI Integrity & Roadmap:**
+  - Expanded `native_abi_regression_tests.cpp` (+784 lines covering 16B–80B AVX2 returns, 16B handles, packed Vec2, u64 hashes, and 32-arg boundaries).
   - Windows/Linux runtime hardening (W^X protection and runtime edge cases) with a dedicated runtime stress CTest suite.
   - Repository integrity checker (`scripts/check-repo-integrity.py` + `scripts/test-repo-integrity.py`) wired into CI (`offline-smoke.yml`) verifying native maps, `docs/re-deep/*.json`, `ragetools-pr-patches.json`, Luau input key parity, and the 64 KiB watcher source cap.
   - Added `ROADMAP.md` and GitHub native RE triage issue template.
@@ -38,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added 5-minute Modder Quickstart Guide (`docs/modder-quickstart.md`) and this `CHANGELOG.md`.
 
 ### Fixed
+- **Trainer (`vise-menu.asi`) Input Suppression (Issue #10):** Suppressed game keyboard (`WM_KEYDOWN`/`WM_CHAR` + Raw Input) and XInput D-Pad/A/B/X inputs while `vise-menu` is open so menu navigation no longer leaks into gameplay.
 - Removed unsafe same-tick post-swap teleport in `vise-menu` that caused protagonist switch crashes.
 - Prevented D3D11 overlay fallback self-quit, restored full ped flags on reset/unload, and hardened Luau float and storage edge cases.
 
