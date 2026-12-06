@@ -2733,6 +2733,169 @@ bool linux_evdev_input_tests()
     return true;
 }
 
+bool menu_bridge_and_libs_tests()
+{
+    // 1. Unit tests for sandboxed C++ menu bridge helpers (in isolated TempDir).
+    {
+        TempDir bridge_dir("menu-bridge-io");
+        CHECK(!bridge_dir.path.empty());
+
+        CHECK(!vise::luau::write_menu_bridge_json("", bridge_dir.path));
+        CHECK(!vise::luau::write_menu_bridge_json("{bad json", bridge_dir.path));
+        CHECK(!vise::luau::write_menu_bridge_json("[1,2,3]", bridge_dir.path));
+        const std::string with_nul("{\"menus\":[]}\0", 13);
+        CHECK(!vise::luau::write_menu_bridge_json(with_nul, bridge_dir.path));
+        const std::string oversized =
+            "{\"pad\":\"" + std::string(vise::luau::max_menu_bridge_bytes + 64u, 'x') + "\"}";
+        CHECK(!vise::luau::write_menu_bridge_json(oversized, bridge_dir.path));
+
+        const std::string valid_menu =
+            R"({"menus":[{"id":"cruise","title":"Cruise","description":"Test","items":[{"id":"en","label":"Engage","description":"On","type":"toggle","value":false}]}]})";
+        CHECK(vise::luau::write_menu_bridge_json(valid_menu, bridge_dir.path));
+
+        std::string written;
+        CHECK(read_file_text(bridge_dir.path / "custom_menu.json", written));
+        CHECK(written == valid_menu);
+
+        // Absent command file returns nullopt.
+        CHECK(!vise::luau::read_menu_bridge_cmd_json(bridge_dir.path).has_value());
+
+        // Valid command file reads cleanly.
+        const std::string cmd_json =
+            R"({"seq":4,"menu_id":"cruise","item_id":"en","type":"toggle","value":true})";
+        CHECK(bridge_dir.write("custom_menu_cmd.json", cmd_json));
+        const auto polled = vise::luau::read_menu_bridge_cmd_json(bridge_dir.path);
+        CHECK(polled.has_value());
+        CHECK(*polled == cmd_json);
+
+        // Oversized command file (> 32 KiB) is rejected.
+        CHECK(bridge_dir.write("custom_menu_cmd.json",
+                               std::string(vise::luau::max_menu_bridge_bytes + 16u, ' ')));
+        CHECK(!vise::luau::read_menu_bridge_cmd_json(bridge_dir.path).has_value());
+    }
+
+    // 2. Real vise-luau VM test: require("math_helpers") & require("menu_bridge") from scripts/lib/.
+    {
+        const auto lib_src_dir = std::filesystem::path(luau_examples_dir).parent_path() / "lib";
+        std::string math_src;
+        std::string bridge_src;
+        CHECK(read_file_text(lib_src_dir / "math_helpers.luau", math_src));
+        CHECK(read_file_text(lib_src_dir / "menu_bridge.luau", bridge_src));
+
+        TempDir root("lib-modules-vm");
+        CHECK(!root.path.empty());
+        const auto scripts_dir = root.path / "scripts";
+        std::error_code ec;
+        CHECK(std::filesystem::create_directories(scripts_dir / "lib", ec) && !ec);
+
+        {
+            std::ofstream out(scripts_dir / "lib" / "math_helpers.luau",
+                              std::ios::binary | std::ios::trunc);
+            out.write(math_src.data(), static_cast<std::streamsize>(math_src.size()));
+            CHECK(!!out);
+        }
+        {
+            std::ofstream out(scripts_dir / "lib" / "menu_bridge.luau",
+                              std::ios::binary | std::ios::trunc);
+            out.write(bridge_src.data(), static_cast<std::streamsize>(bridge_src.size()));
+            CHECK(!!out);
+        }
+
+        {
+            std::ofstream out(scripts_dir / "verify_libs.luau",
+                              std::ios::binary | std::ios::trunc);
+            out << R"(
+                local Math = require("math_helpers")
+                local MenuBridge = require("menu_bridge")
+
+                -- Verify math_helpers functions
+                assert(Math.clamp(150, 0, 100) == 100)
+                assert(Math.clamp(-5, 0, 100) == 0)
+                assert(Math.lerp(10, 20, 0.5) == 15)
+                assert(Math.inv_lerp(10, 20, 15) == 0.5)
+                assert(Math.remap(50, 0, 100, 0, 200, true) == 100)
+                assert(Math.round(2.6) == 3 and Math.round(-2.6) == -3)
+                assert(math.abs(Math.vec3_dist(0, 0, 0, 3, 4, 0) - 5.0) < 1e-6)
+                local nx, ny, nz = Math.vec3_normalize(0, 5, 0)
+                assert(math.abs(nx) < 1e-6 and math.abs(ny - 1.0) < 1e-6 and math.abs(nz) < 1e-6)
+
+                -- Verify vise.menu surface is read-only and enforces validation/size cap
+                assert(type(vise.menu) == "table")
+                assert(type(vise.menu.sync) == "function")
+                assert(type(vise.menu.poll_cmd) == "function")
+                local ok_ro = pcall(function() vise.menu.sync = nil end)
+                assert(not ok_ro, "vise.menu must be read-only")
+                assert(vise.menu.sync("") == false)
+                assert(vise.menu.sync("not-json") == false)
+                assert(vise.menu.sync("[1,2,3]") == false)
+                assert(vise.menu.sync(string.rep("A", 33000)) == false)
+
+                -- Verify menu_bridge sanitization, JSON encoding, builder & command dispatch
+                assert(MenuBridge.sanitize_id("cruise control!@#_1.0") == "cruisecontrol_1.0")
+                assert(MenuBridge.escape_json('a"b\\c\nd') == 'a\\"b\\\\c\\nd')
+                local encoded = MenuBridge.encode_json({ b = 2, a = { 1, true, "ok" } })
+                assert(encoded == '{"a":[1,true,"ok"],"b":2}', "unexpected encode_json: " .. encoded)
+
+                local bridge = MenuBridge.new()
+                local page = bridge:add_menu("cruise_control", "Cruise Control", "Speed lock")
+                local toggle_hits = 0
+                local last_toggle = false
+                local action_hits = 0
+
+                page:add_toggle("cruise_engaged", "Engage Cruise", "Lock speed", false, function(on)
+                    toggle_hits += 1
+                    last_toggle = on
+                end)
+                page:add_action("speed_up", "+10 KM/H", "Increase speed", function()
+                    action_hits += 1
+                end)
+
+                local json_out = bridge:to_json()
+                assert(string.find(json_out, '"menus":[{', 1, true) ~= nil)
+                assert(string.find(json_out, '"id":"cruise_control"', 1, true) ~= nil)
+                assert(string.find(json_out, '"type":"toggle","value":false', 1, true) ~= nil)
+                assert(string.find(json_out, '"type":"action"', 1, true) ~= nil)
+
+                local cmd1 = bridge:dispatch_command_json(
+                    '{"seq":1,"menu_id":"cruise_control","item_id":"cruise_engaged","type":"toggle","value":true}'
+                )
+                assert(cmd1 ~= nil and cmd1.seq == 1 and toggle_hits == 1 and last_toggle == true)
+                assert(page:get_toggle("cruise_engaged") == true)
+
+                -- Duplicate seq must be ignored
+                local dup = bridge:dispatch_command_json(
+                    '{"seq":1,"menu_id":"cruise_control","item_id":"cruise_engaged","type":"toggle","value":false}'
+                )
+                assert(dup == nil and toggle_hits == 1)
+
+                local cmd2 = bridge:dispatch_command_json(
+                    '{"seq":2,"menu_id":"cruise_control","item_id":"speed_up","type":"action","value":false}'
+                )
+                assert(cmd2 ~= nil and cmd2.seq == 2 and action_hits == 1)
+
+                local key_fn = MenuBridge.bind_key("BACKSLASH", { shift = true })
+                assert(type(key_fn) == "function" and key_fn() == false)
+
+                vise.log("MENU_BRIDGE_AND_LIBS_OK")
+            )";
+            CHECK(!!out);
+        }
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(scripts_dir) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0u);
+        CHECK(host.logs.tick_failures == 0u);
+        CHECK(std::find(host.logs.infos.begin(), host.logs.infos.end(),
+                        "MENU_BRIDGE_AND_LIBS_OK") != host.logs.infos.end());
+        host.plugin.stop();
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2756,8 +2919,10 @@ int main(int argc, char** argv)
         return timers_and_hashes() ? 0 : 1;
     if (scenario == "require_and_config")
         return require_and_config_limits() ? 0 : 1;
+    if (scenario == "menu_bridge_and_libs")
+        return menu_bridge_and_libs_tests() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, or require_and_config\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, or menu_bridge_and_libs\n",
         stderr);
     return 2;
 }

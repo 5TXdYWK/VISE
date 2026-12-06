@@ -1051,6 +1051,8 @@ private:
     static int storage_remove(lua_State*);
     static int storage_clear(lua_State*);
     static int storage_keys(lua_State*);
+    static int menu_sync(lua_State*);
+    static int menu_poll_cmd(lua_State*);
     static int ui_available(lua_State*);
     static int ui_on_menu(lua_State*);
     static int ui_on_hud(lua_State*);
@@ -1260,7 +1262,7 @@ int Script::install_api(lua_State* vm)
     open_library(vm, LUA_TABLIBNAME, luaopen_table);
     open_library(vm, LUA_BITLIBNAME, luaopen_bit32);
 
-    lua_createtable(vm, 0, 15);
+    lua_createtable(vm, 0, 16);
     lua_pushcfunction(vm, log, "vise.log");
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
@@ -1341,6 +1343,14 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "keys");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "storage");
+
+    lua_createtable(vm, 0, 2);
+    lua_pushcfunction(vm, menu_sync, "vise.menu.sync");
+    lua_setfield(vm, -2, "sync");
+    lua_pushcfunction(vm, menu_poll_cmd, "vise.menu.poll_cmd");
+    lua_setfield(vm, -2, "poll_cmd");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "menu");
 
     lua_createtable(vm, 0, 16);
     lua_pushcfunction(vm, ui_available, "vise.ui.available");
@@ -2086,6 +2096,26 @@ int Script::storage_keys(lua_State* vm)
         lua_pushlstring(vm, keys[i].data(), keys[i].size());
         lua_rawseti(vm, -2, static_cast<int>(i + 1u));
     }
+    return 1;
+}
+
+int Script::menu_sync(lua_State* vm)
+{
+    std::size_t len = 0;
+    const char* text = luaL_checklstring(vm, 1, &len);
+    const bool ok = vise::luau::write_menu_bridge_json(std::string_view(text, len));
+    lua_pushboolean(vm, ok ? 1 : 0);
+    return 1;
+}
+
+int Script::menu_poll_cmd(lua_State* vm)
+{
+    const auto cmd = vise::luau::read_menu_bridge_cmd_json();
+    if (!cmd) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    lua_pushlstring(vm, cmd->data(), cmd->size());
     return 1;
 }
 
