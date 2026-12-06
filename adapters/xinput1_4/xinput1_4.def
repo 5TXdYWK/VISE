@@ -7,3 +7,5 @@ EXPORTS
     XInputGetBatteryInformation=vise_proxy_XInputGetBatteryInformation @7
     XInputGetKeystroke=vise_proxy_XInputGetKeystroke @8
     XInputGetAudioDeviceIds=vise_proxy_XInputGetAudioDeviceIds @10
+    vise_xinput_set_suppress_mask=vise_proxy_set_suppress_mask
+    vise_xinput_get_raw_state=vise_proxy_get_raw_state

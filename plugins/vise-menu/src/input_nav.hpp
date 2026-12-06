@@ -197,4 +197,56 @@ private:
     bool suppress_until_release_ = false;
 };
 
+// XInput buttons consumed by vise-menu while open (masked out from game XInputGetState).
+inline constexpr std::uint16_t kXInputMenuSuppressMask =
+    kXInputDpadUp | kXInputDpadDown | kXInputDpadLeft | kXInputDpadRight |
+    kXInputA | kXInputB | kXInputX;
+
+// Pure predicate deciding whether a Win32 virtual-key code should be swallowed
+// from the game's WndProc / Raw Input while vise-menu is open (Issue #10).
+[[nodiscard]] inline bool should_suppress_game_vk(std::uint32_t vk,
+                                                  bool menu_open,
+                                                  bool filter_active) noexcept {
+    if (!menu_open) {
+        return false;
+    }
+
+    switch (vk) {
+        case 0x26u: // VK_UP
+        case 0x28u: // VK_DOWN
+        case 0x25u: // VK_LEFT
+        case 0x27u: // VK_RIGHT
+        case 0x0Du: // VK_RETURN
+        case 0x08u: // VK_BACK
+        case 0x21u: // VK_PRIOR (PageUp)
+        case 0x22u: // VK_NEXT (PageDown)
+        case 0x23u: // VK_END
+        case 0x24u: // VK_HOME
+        case 0x60u: // VK_NUMPAD0
+        case 0x62u: // VK_NUMPAD2
+        case 0x64u: // VK_NUMPAD4
+        case 0x65u: // VK_NUMPAD5
+        case 0x66u: // VK_NUMPAD6
+        case 0x68u: // VK_NUMPAD8
+        case 0xBFu: // VK_OEM_2 ('/')
+            return true;
+        default:
+            break;
+    }
+
+    if (filter_active) {
+        if ((vk >= 0x30u && vk <= 0x39u) || // '0'-'9'
+            (vk >= 0x41u && vk <= 0x5Au) || // 'A'-'Z'
+            (vk >= 0x6Au && vk <= 0x6Fu) || // Numpad ops
+            (vk >= 0xBAu && vk <= 0xDFu) || // OEM punctuation
+            vk == 0x20u ||                  // VK_SPACE
+            vk == 0x1Bu ||                  // VK_ESCAPE
+            vk == 0x2Eu) {                  // VK_DELETE
+            return true;
+        }
+    }
+
+    return false;
+}
+
 } // namespace vise_menu

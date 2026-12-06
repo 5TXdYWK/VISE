@@ -61,6 +61,7 @@ INIT_ONCE g_real_xinput_once = INIT_ONCE_STATIC_INIT;
 RealXInput g_real_xinput{};
 
 std::atomic<bool> g_detaching{false};
+std::atomic<std::uint16_t> g_suppress_button_mask{0u};
 std::atomic<HMODULE> g_core_module{nullptr};
 std::atomic<ViseCoreShutdownFn> g_core_shutdown{nullptr};
 std::atomic<ViseCoreGetStatusFn> g_core_get_status{nullptr};
@@ -355,6 +356,28 @@ DWORD WINAPI bootstrap_thread_proc(LPVOID)
 extern "C" {
 
 DWORD WINAPI vise_proxy_XInputGetState(DWORD dwUserIndex, void* pState)
+{
+    ensure_real_xinput_loaded();
+    if (g_real_xinput.get_state != nullptr) {
+        const DWORD res = g_real_xinput.get_state(dwUserIndex, pState);
+        if (res == ERROR_SUCCESS && pState != nullptr) {
+            const std::uint16_t mask = g_suppress_button_mask.load(std::memory_order_acquire);
+            if (mask != 0u) {
+                auto* buttons = reinterpret_cast<std::uint16_t*>(static_cast<std::uint8_t*>(pState) + 4);
+                *buttons = static_cast<std::uint16_t>(*buttons & static_cast<std::uint16_t>(~mask));
+            }
+        }
+        return res;
+    }
+    return ERROR_DEVICE_NOT_CONNECTED;
+}
+
+void WINAPI vise_proxy_set_suppress_mask(std::uint16_t mask)
+{
+    g_suppress_button_mask.store(mask, std::memory_order_release);
+}
+
+DWORD WINAPI vise_proxy_get_raw_state(DWORD dwUserIndex, void* pState)
 {
     ensure_real_xinput_loaded();
     if (g_real_xinput.get_state != nullptr) {
