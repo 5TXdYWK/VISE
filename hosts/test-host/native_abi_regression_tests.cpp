@@ -17,12 +17,24 @@
  *  5. NativeRegistry lookup/dispatch/unregister/rebind stress test loaded with
  *     all 6,829 entries from profiles/natives.1.0.2.1.json, including ABI 1.1
  *     Core::Plugin::resolve_native_name & invoke_native verification.
+ *  6. Critical multi-cell struct return sizes (16B, 24B, 32B, 48B, 64B, 80B)
+ *     verifying 128B AVX2-aligned return buffer integrity, canary guards, and
+ *     zeroed trailing slots.
+ *  7. 16-byte NativeHandle split/merged cell marshaling (alignas(16)
+ *     AlignedHandle + AlignedVec3), including skipped-cell zero padding
+ *     (8-cell GET_RANDOM_VEHICLE_NODE +0x18/+0x28 & 13-cell _CREATE_PED_OUTFIT +0x30).
+ *  8. Packed 8-byte Vector2 cell-0 vs. unpacked 2-cell f32 argument layouts
+ *     (IS_ROAD_NODE_REGION_LOADED vs. APPROX_HEIGHT_FOR_POINT / APPROX_FLOOR_FOR_POINT).
+ *  9. 64-bit MurmurHash3 / u64 model hash preservation (no upper-32-bit truncation).
+ * 10. Multi-arg boundary tests (0, 1, 16, 32 max capacity, and >32 rejection).
  */
 
 #include <vise/fault_guard.hpp>
 #include <vise/native_registry.hpp>
 #include <vise/offline_core.hpp>
 #include <vise.hpp>
+#include <vise_game.hpp>
+#include <vise_natives.hpp>
 
 #include "linux_pdata_scanner.hpp"
 #include "native_map_fixture_config.hpp"
@@ -952,6 +964,768 @@ bool test_6829_native_registry_stress()
     return true;
 }
 
+// -----------------------------------------------------------------------------
+// 6. Critical multi-cell struct return sizes (16B, 24B, 32B, 48B, 64B, 80B)
+// -----------------------------------------------------------------------------
+
+template <std::size_t ByteSize>
+void multi_cell_struct_return_handler(SyntheticGta6NativeCtx* ctx)
+{
+    static_assert(ByteSize % sizeof(uint64_t) == 0u);
+    static_assert(ByteSize / sizeof(uint64_t) <= CanaryGuardedScratch::kScratchQwords);
+    constexpr std::size_t kQwords = ByteSize / sizeof(uint64_t);
+    const uint64_t seed = ctx->arg_count > 0 ? ctx->args[0] : 0u;
+    for (std::size_t i = 0u; i < kQwords; ++i) {
+        ctx->result[i] =
+            seed ^ (0x5500000000000000ULL | (static_cast<uint64_t>(ByteSize) << 32u) | i);
+    }
+}
+
+// Simulates MISC::_TRANSFORM_WITH_SCALE_MULTIPLY (0xB58652BD3DB0AEAE):
+// two 48B (6-qword) by-value struct args -> 48B (6-qword) struct return.
+void transform_48b_byval_handler(SyntheticGta6NativeCtx* ctx)
+{
+    if (ctx->arg_count != 12)
+        return;
+    for (std::size_t i = 0u; i < 6u; ++i)
+        ctx->result[i] = ctx->args[i] ^ ctx->args[6u + i];
+}
+
+bool test_multi_cell_struct_return_sizes()
+{
+    struct ReturnSizeCase {
+        uint64_t hash;
+        const char* name;
+        std::size_t byte_size;
+        SyntheticGta6HandlerFn handler;
+        uint64_t seed;
+    };
+
+    const std::array<ReturnSizeCase, 6> cases = {{
+        {0x2A34841C4E7BC6BEULL, "ITEMDATABASE::_GET_MODIFICATION_ITEM_LIST", 16u,
+         multi_cell_struct_return_handler<16u>, 0x1010202030304040ULL},
+        {0xC2CD1FDE5F355294ULL, "ITEMDATABASE::_GET_MODEL_PART_OFFSET", 24u,
+         multi_cell_struct_return_handler<24u>, 0x2020303040405050ULL},
+        {0x7E150FA21ADC5E1FULL, "MISC::_TRANSFORM_INVERT", 32u,
+         multi_cell_struct_return_handler<32u>, 0x3030404050506060ULL},
+        {0xB58652BD3DB0AEAEULL, "MISC::_TRANSFORM_WITH_SCALE_MULTIPLY_RET", 48u,
+         multi_cell_struct_return_handler<48u>, 0x4040505060607070ULL},
+        {0x6000000000000064ULL, "TEST::STRUCT_RETURN_64B", 64u,
+         multi_cell_struct_return_handler<64u>, 0x5050606070708080ULL},
+        {0xFCE6DF4CC56FA9C8ULL, "OBJECT::_COMPUTE_OBJECT_PATH_POINT", 80u,
+         multi_cell_struct_return_handler<80u>, 0x6060707080809090ULL},
+    }};
+
+    constexpr uint64_t kHashByVal48B = 0x6000000000000048ULL;
+
+    std::array<TrampolineState, 6> states{};
+    TrampolineState byval_48b_state{transform_48b_byval_handler, false, false, {}};
+
+    NativeRegistry registry;
+    for (std::size_t i = 0u; i < cases.size(); ++i) {
+        states[i].handler = cases[i].handler;
+        CHECK(registry.register_native(cases[i].hash, guarded_128b_scratch_trampoline, &states[i],
+                                       cases[i].name) == VISE_OK);
+    }
+    CHECK(registry.register_native(kHashByVal48B, guarded_128b_scratch_trampoline, &byval_48b_state,
+                                   "MISC::_TRANSFORM_WITH_SCALE_MULTIPLY_BYVAL") == VISE_OK);
+
+    struct CanaryWrappedNativeCtx {
+        uint64_t pre = 0xCAFEBABE11223344ULL;
+        vise_native_ctx_v1 ctx{sizeof(vise_native_ctx_v1), 0u, 0u, 0u, {}, {}};
+        uint64_t post = 0xDEADBEEF55667788ULL;
+    };
+
+    static const std::array<ReturnSizeCase, 6>* s_cases = nullptr;
+    s_cases = &cases;
+
+    auto body = [](const vise_host_api_v1* host) -> bool {
+        const vise::Host api(host);
+
+        for (const auto& tc : *s_cases) {
+            CanaryWrappedNativeCtx wrapped{};
+            wrapped.ctx.arg_count = 1u;
+            wrapped.ctx.args[0] = tc.seed;
+            CHECK(api.invoke_native(tc.hash, &wrapped.ctx) == VISE_OK);
+            CHECK(wrapped.pre == 0xCAFEBABE11223344ULL);
+            CHECK(wrapped.post == 0xDEADBEEF55667788ULL);
+            CHECK(wrapped.ctx.return_count == VISE_NATIVE_MAX_RETURNS);
+
+            const std::size_t written_qwords = tc.byte_size / sizeof(uint64_t);
+            const std::size_t visible_qwords =
+                std::min<std::size_t>(written_qwords, VISE_NATIVE_MAX_RETURNS);
+            for (std::size_t q = 0u; q < visible_qwords; ++q) {
+                const uint64_t expected =
+                    tc.seed ^ (0x5500000000000000ULL | (static_cast<uint64_t>(tc.byte_size) << 32u) | q);
+                CHECK(wrapped.ctx.returns[q] == expected);
+            }
+            // Any ABI return slots beyond written_qwords (e.g. 16B -> slots 2..3, 24B -> slot 3) must be zero.
+            for (std::size_t q = visible_qwords; q < VISE_NATIVE_MAX_RETURNS; ++q)
+                CHECK(wrapped.ctx.returns[q] == 0u);
+        }
+
+        // Verify 48B + 48B by-value struct args (12 cells) -> 48B struct return.
+        {
+            CanaryWrappedNativeCtx wrapped{};
+            wrapped.ctx.arg_count = 12u;
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                wrapped.ctx.args[i] = 0xAAAA000000000000ULL | (static_cast<uint64_t>(i) + 1u);
+                wrapped.ctx.args[6u + i] = 0x0000BBBB00000000ULL | (static_cast<uint64_t>(i) * 3u);
+            }
+            CHECK(api.invoke_native(kHashByVal48B, &wrapped.ctx) == VISE_OK);
+            CHECK(wrapped.pre == 0xCAFEBABE11223344ULL);
+            CHECK(wrapped.post == 0xDEADBEEF55667788ULL);
+            for (uint32_t i = 0u; i < VISE_NATIVE_MAX_RETURNS; ++i) {
+                const uint64_t expected =
+                    (0xAAAA000000000000ULL | (static_cast<uint64_t>(i) + 1u)) ^
+                    (0x0000BBBB00000000ULL | (static_cast<uint64_t>(i) * 3u));
+                CHECK(wrapped.ctx.returns[i] == expected);
+            }
+        }
+        return true;
+    };
+
+    CHECK(run_inside_script_tick(registry, body));
+
+    for (std::size_t i = 0u; i < cases.size(); ++i) {
+        const auto& tc = cases[i];
+        const auto& st = states[i];
+        CHECK(st.alignment_ok);
+        CHECK(st.canaries_ok);
+
+        const std::size_t written_qwords = tc.byte_size / sizeof(uint64_t);
+        for (std::size_t q = 0u; q < written_qwords; ++q) {
+            const uint64_t expected =
+                tc.seed ^ (0x5500000000000000ULL | (static_cast<uint64_t>(tc.byte_size) << 32u) | q);
+            CHECK(st.observed_scratch[q] == expected);
+        }
+        // Trailing scratch slots past ByteSize must remain strictly zeroed.
+        for (std::size_t q = written_qwords; q < CanaryGuardedScratch::kScratchQwords; ++q)
+            CHECK(st.observed_scratch[q] == 0u);
+    }
+
+    CHECK(byval_48b_state.alignment_ok);
+    CHECK(byval_48b_state.canaries_ok);
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        const uint64_t expected =
+            (0xAAAA000000000000ULL | (static_cast<uint64_t>(i) + 1u)) ^
+            (0x0000BBBB00000000ULL | (static_cast<uint64_t>(i) * 3u));
+        CHECK(byval_48b_state.observed_scratch[i] == expected);
+    }
+    for (std::size_t q = 6u; q < CanaryGuardedScratch::kScratchQwords; ++q)
+        CHECK(byval_48b_state.observed_scratch[q] == 0u);
+
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// 7. 16-byte AlignedHandle + AlignedVec3 marshaling & skipped-cell zero padding
+// -----------------------------------------------------------------------------
+
+struct alignas(16) AlignedHandle {
+    uint64_t lo = 0u;
+    uint64_t hi = 0u;
+
+    [[nodiscard]] constexpr vise::NativeHandle to_handle() const noexcept { return {lo, hi}; }
+    [[nodiscard]] static constexpr AlignedHandle from_handle(vise::NativeHandle h) noexcept
+    {
+        return {h.lo, h.hi};
+    }
+};
+
+static_assert(alignof(AlignedHandle) == 16u);
+static_assert(sizeof(AlignedHandle) == 16u);
+static_assert(alignof(vise::game::AlignedVec3) == 16u);
+static_assert(sizeof(vise::game::AlignedVec3) == 16u);
+
+// Simulates SHAPETEST::GET_SHAPE_TEST_RESULT_INCLUDING_MATERIAL (0xCB8BC0376085ADD5):
+// (i32 handle, BOOL* hit, AlignedVec3* endCoords, AlignedVec3* surfaceNormal,
+//  Hash* materialHash, AlignedHandle* entityHit) -> i32 status
+// Verifies +0x20 and +0x28 are TWO separate 64-bit out-pointers (NOT one 16B handle)
+// and that SIMD out-pointers are 16-byte aligned.
+vise_status_t handler_shapetest_material(void*, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 6u)
+        return VISE_ERR_INVALID_ARG;
+    const int32_t shape_handle = ctx.arg_i32(0u);
+    auto* hit = static_cast<int32_t*>(ctx.arg_ptr(1u));
+    auto* end_coords = static_cast<vise::game::AlignedVec3*>(ctx.arg_ptr(2u));
+    auto* surf_normal = static_cast<vise::game::AlignedVec3*>(ctx.arg_ptr(3u));
+    auto* material_hash = static_cast<uint32_t*>(ctx.arg_ptr(4u));
+    auto* entity_hit = static_cast<AlignedHandle*>(ctx.arg_ptr(5u));
+    if (!hit || !end_coords || !surf_normal || !material_hash || !entity_hit)
+        return VISE_ERR_INVALID_ARG;
+    if ((reinterpret_cast<std::uintptr_t>(end_coords) % 16u) != 0u ||
+        (reinterpret_cast<std::uintptr_t>(surf_normal) % 16u) != 0u ||
+        (reinterpret_cast<std::uintptr_t>(entity_hit) % 16u) != 0u) {
+        return VISE_ERR_INVALID_ARG;
+    }
+
+    *hit = 1;
+    *end_coords = {12.5f, -34.25f, 56.75f, 0.0f};
+    *surf_normal = {0.0f, 0.0f, 1.0f, 0.0f};
+    *material_hash = 0x89ABCDEFu ^ static_cast<uint32_t>(shape_handle);
+    *entity_hit = {0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL};
+    return ctx.set_return_i32(2, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+// Simulates MISC::_UPDATE_SCRIPT_INSTANCE_POSITION (0x2018D503E01EC7B9):
+// (h instance @ +0x00..+0x0F, Vec3 pos @ +0x10..+0x1F) -> void (merged 16B xmm16 handle).
+struct ObservedSplitMergedState {
+    vise::NativeHandle handle{};
+    vise::Vec3 pos{};
+    bool called = false;
+};
+
+vise_status_t handler_update_script_instance_pos(void* user, NativeCallContext& ctx) noexcept
+{
+    auto* st = static_cast<ObservedSplitMergedState*>(user);
+    if (!st || ctx.arg_count != 4u)
+        return VISE_ERR_INVALID_ARG;
+    st->handle = {ctx.arg_u64(0u), ctx.arg_u64(1u)};
+    const uint64_t lo = ctx.arg_u64(2u);
+    const uint64_t hi = ctx.arg_u64(3u);
+    if ((hi >> 32u) != 0u)
+        return VISE_ERR_INVALID_ARG;
+    st->pos = {
+        std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu)),
+        std::bit_cast<float>(static_cast<uint32_t>(lo >> 32u)),
+        std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu)),
+    };
+    st->called = true;
+    return VISE_OK;
+}
+
+// Simulates 8-cell PATH::GET_RANDOM_VEHICLE_NODE (0xBF48C5826C1F247B):
+// [0..1] (+0x00..+0x0F) Vec3 center, [2] (+0x10) f32 radius, [3] (+0x18) 0 pad,
+// [4] (+0x20) BOOL avoidDeadEnds, [5] (+0x28) 0 pad,
+// [6] (+0x30) AlignedVec3* outPos (16B-aligned), [7] (+0x38) i32* outNodeId -> BOOL
+vise_status_t handler_get_random_vehicle_node(void*, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 8u)
+        return VISE_ERR_INVALID_ARG;
+    // Skipped cells +0x18 (cell 3) and +0x28 (cell 5) MUST be zero-padded.
+    if (ctx.arg_u64(3u) != 0u || ctx.arg_u64(5u) != 0u)
+        return VISE_ERR_INVALID_ARG;
+
+    const uint64_t lo = ctx.arg_u64(0u);
+    const uint64_t hi = ctx.arg_u64(1u);
+    const float cx = std::bit_cast<float>(static_cast<uint32_t>(lo & 0xFFFFFFFFu));
+    const float cy = std::bit_cast<float>(static_cast<uint32_t>(lo >> 32u));
+    const float cz = std::bit_cast<float>(static_cast<uint32_t>(hi & 0xFFFFFFFFu));
+    const float radius = ctx.arg_f32(2u);
+    const bool avoid_dead_ends = (ctx.arg_u64(4u) & 0xFFFFFFFFu) != 0u;
+    auto* out_pos = static_cast<vise::game::AlignedVec3*>(ctx.arg_ptr(6u));
+    auto* out_node_id = static_cast<int32_t*>(ctx.arg_ptr(7u));
+
+    if (!out_pos || !out_node_id)
+        return VISE_ERR_INVALID_ARG;
+    if ((reinterpret_cast<std::uintptr_t>(out_pos) % 16u) != 0u)
+        return VISE_ERR_INVALID_ARG;
+
+    *out_pos = {cx + radius, cy - radius, cz + (avoid_dead_ends ? 2.0f : 0.0f), 0.0f};
+    *out_node_id = avoid_dead_ends ? 4242 : 1337;
+    return ctx.set_return_i32(1, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+// Simulates 13-cell PED::_CREATE_PED_OUTFIT (0xC3A8018F37C83A00) with skipped-cell +0x30 pad:
+// [0] (+0x00) u64 modelHash, [1..2] (+0x08..+0x17) Vec3 coords, [3] (+0x18) f32 heading,
+// [4] (+0x20) BOOL flag1, [5] (+0x28) BOOL flag2, [6] (+0x30) 0 pad (unread),
+// [7] (+0x38) u64 outfitHash, [8] (+0x40) i32 flag3, [9] (+0x48) BOOL flag4,
+// [10..11] (+0x50..+0x5F) NativeHandle cancelToken, [12] (+0x60) i32 typeHandle -> NativeHandle
+vise_status_t handler_create_ped_outfit_13cell(void*, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 13u)
+        return VISE_ERR_INVALID_ARG;
+    // Skipped cell +0x30 (cell 6) MUST be zero-padded.
+    if (ctx.arg_u64(6u) != 0u)
+        return VISE_ERR_INVALID_ARG;
+
+    const uint64_t model_hash = ctx.arg_u64(0u);
+    const uint64_t outfit_hash = ctx.arg_u64(7u);
+    const uint64_t cancel_lo = ctx.arg_u64(10u);
+    const uint64_t cancel_hi = ctx.arg_u64(11u);
+    const int32_t type_handle = ctx.arg_i32(12u);
+
+    if (!ctx.set_return_u64(model_hash ^ cancel_lo, 0u) ||
+        !ctx.set_return_u64(outfit_hash ^ cancel_hi ^ static_cast<uint64_t>(static_cast<uint32_t>(type_handle)), 1u)) {
+        return VISE_ERR_INTERNAL;
+    }
+    return VISE_OK;
+}
+
+bool test_aligned_handle_vec3_and_skipped_cell_padding()
+{
+    constexpr uint64_t kHashShapeTestMat = 0xCB8BC0376085ADD5ULL;
+    constexpr uint64_t kHashUpdateScriptPos = 0x2018D503E01EC7B9ULL;
+
+    ObservedSplitMergedState split_merged{};
+
+    NativeRegistry registry;
+    CHECK(registry.register_native(kHashShapeTestMat, handler_shapetest_material, nullptr,
+                                   "SHAPETEST::GET_SHAPE_TEST_RESULT_INCLUDING_MATERIAL") == VISE_OK);
+    CHECK(registry.register_native(kHashUpdateScriptPos, handler_update_script_instance_pos,
+                                   &split_merged, "MISC::_UPDATE_SCRIPT_INSTANCE_POSITION") == VISE_OK);
+    CHECK(registry.register_native(vise::natives::PATH::GET_RANDOM_VEHICLE_NODE,
+                                   handler_get_random_vehicle_node, nullptr,
+                                   "PATH::GET_RANDOM_VEHICLE_NODE") == VISE_OK);
+    CHECK(registry.register_native(vise::natives::PED::_CREATE_PED_OUTFIT,
+                                   handler_create_ped_outfit_13cell, nullptr,
+                                   "PED::_CREATE_PED_OUTFIT") == VISE_OK);
+
+    auto body = [](const vise_host_api_v1* host) -> bool {
+        const vise::Host api(host);
+        const vise::game::NativeInvoker inv(api);
+
+        // 1) AlignedVec3 + AlignedHandle out-pointers (split 2x u64 out-ptrs at +0x20/+0x28).
+        {
+            int32_t hit = 0;
+            alignas(16) vise::game::AlignedVec3 end_coords{};
+            alignas(16) vise::game::AlignedVec3 surf_normal{};
+            uint32_t material_hash = 0u;
+            alignas(16) AlignedHandle entity_hit{};
+
+            vise::NativeCall call{};
+            CHECK(call.push_i32(77));
+            CHECK(call.push_u64(reinterpret_cast<std::uintptr_t>(&hit)));
+            CHECK(call.push_u64(reinterpret_cast<std::uintptr_t>(&end_coords)));
+            CHECK(call.push_u64(reinterpret_cast<std::uintptr_t>(&surf_normal)));
+            CHECK(call.push_u64(reinterpret_cast<std::uintptr_t>(&material_hash)));
+            CHECK(call.push_u64(reinterpret_cast<std::uintptr_t>(&entity_hit)));
+            CHECK(call.ctx.arg_count == 6u);
+
+            CHECK(api.invoke_native(kHashShapeTestMat, call) == VISE_OK);
+            CHECK(call.return_i32() == 2);
+            CHECK(hit == 1);
+            CHECK(end_coords.x == 12.5f && end_coords.y == -34.25f && end_coords.z == 56.75f);
+            CHECK(surf_normal.x == 0.0f && surf_normal.y == 0.0f && surf_normal.z == 1.0f);
+            CHECK(material_hash == (0x89ABCDEFu ^ 77u));
+            CHECK(entity_hit.lo == 0x1122334455667788ULL);
+            CHECK(entity_hit.hi == 0x99AABBCCDDEEFF00ULL);
+            CHECK(entity_hit.to_handle().valid());
+        }
+
+        // 2) Merged 16B NativeHandle + Vec3 (MISC::_UPDATE_SCRIPT_INSTANCE_POSITION).
+        {
+            const AlignedHandle h = AlignedHandle::from_handle({0xFEDCBA9876543210ULL, 0x0123456789ABCDEFULL});
+            const vise::Vec3 pos{-100.25f, 250.5f, 12.125f};
+            vise::NativeCall call{};
+            CHECK(call.push_handle(h.to_handle()));
+            CHECK(call.push_vec3(pos));
+            CHECK(call.ctx.arg_count == 4u);
+            CHECK(api.invoke_native(kHashUpdateScriptPos, call) == VISE_OK);
+        }
+
+        // 3) 8-cell PATH::GET_RANDOM_VEHICLE_NODE with +0x18 and +0x28 zero pads via Pathfind SDK.
+        {
+            const vise::game::Pathfind pathfind(inv);
+            const auto node = pathfind.random_vehicle_node({10.0f, 20.0f, 30.0f}, 5.5f, true);
+            CHECK(node.has_value());
+            CHECK(node->pos.x == 15.5f);
+            CHECK(node->pos.y == 14.5f);
+            CHECK(node->pos.z == 32.0f);
+            CHECK(node->node_id == 4242);
+
+            // Non-zero pad at +0x18 must be caught by our strict handler.
+            alignas(16) vise::game::AlignedVec3 out_pos{};
+            int32_t out_node = 0;
+            vise::NativeCall bad_pad{};
+            CHECK(bad_pad.push_vec3({1.0f, 2.0f, 3.0f}));
+            CHECK(bad_pad.push_f32(10.0f));
+            CHECK(bad_pad.push_u64(0xDEADBEEFULL)); // non-zero pad at +0x18!
+            CHECK(bad_pad.push_bool(true));
+            CHECK(bad_pad.push_u64(0u));
+            CHECK(bad_pad.push_u64(reinterpret_cast<std::uintptr_t>(&out_pos)));
+            CHECK(bad_pad.push_u64(reinterpret_cast<std::uintptr_t>(&out_node)));
+            CHECK(bad_pad.ctx.arg_count == 8u);
+            CHECK(api.invoke_native(vise::natives::PATH::GET_RANDOM_VEHICLE_NODE, bad_pad) ==
+                  VISE_ERR_INVALID_ARG);
+        }
+
+        // 4) 13-cell PED::_CREATE_PED_OUTFIT with +0x30 zero pad.
+        {
+            const uint64_t model_h = vise::game::model_hash64("a_m_y_hipster_01");
+            const uint64_t outfit_h = vise::game::model_hash64("outfit_beach_01");
+            const vise::NativeHandle cancel_tok{0x0A0B0C0D0E0F1011ULL, 0x2233445566778899ULL};
+            constexpr int32_t kTypeHandle = 7;
+
+            vise::NativeCall call{};
+            CHECK(call.push_u64(model_h));       // [0] +0x00
+            CHECK(call.push_vec3({1.f, 2.f, 3.f})); // [1..2] +0x08..+0x17
+            CHECK(call.push_f32(1.5707963f));    // [3] +0x18
+            CHECK(call.push_bool(true));         // [4] +0x20
+            CHECK(call.push_bool(false));        // [5] +0x28
+            CHECK(call.push_u64(0u));            // [6] +0x30 skipped-cell zero pad
+            CHECK(call.push_u64(outfit_h));      // [7] +0x38
+            CHECK(call.push_i32(3));             // [8] +0x40
+            CHECK(call.push_bool(true));         // [9] +0x48
+            CHECK(call.push_handle(cancel_tok)); // [10..11] +0x50..+0x5F
+            CHECK(call.push_i32(kTypeHandle));   // [12] +0x60
+            CHECK(call.ctx.arg_count == 13u);
+
+            CHECK(api.invoke_native(vise::natives::PED::_CREATE_PED_OUTFIT, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 2u);
+            const auto out_ped = call.return_handle(0u);
+            CHECK(out_ped.lo == (model_h ^ cancel_tok.lo));
+            CHECK(out_ped.hi == (outfit_h ^ cancel_tok.hi ^ static_cast<uint64_t>(kTypeHandle)));
+        }
+
+        return true;
+    };
+
+    CHECK(run_inside_script_tick(registry, body));
+    CHECK(split_merged.called);
+    CHECK(split_merged.handle.lo == 0xFEDCBA9876543210ULL);
+    CHECK(split_merged.handle.hi == 0x0123456789ABCDEFULL);
+    CHECK(split_merged.pos.x == -100.25f && split_merged.pos.y == 250.5f &&
+          split_merged.pos.z == 12.125f);
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// 8. Packed 8-byte Vector2 cell-0 vs. unpacked 2-cell f32 patterns
+// -----------------------------------------------------------------------------
+
+struct ObservedVec2State {
+    uint32_t packed_x_bits = 0u;
+    uint32_t packed_y_bits = 0u;
+    uint32_t unpacked_x_bits = 0u;
+    uint32_t unpacked_y_bits = 0u;
+    bool packed_called = false;
+    bool unpacked_called = false;
+};
+
+// PATH::_IS_ROAD_NODE_REGION_LOADED (0x37E7EAF72A7ECC79): 1 cell, packed {f32 x, f32 y} in cell 0.
+vise_status_t handler_packed_vec2_cell0(void* user, NativeCallContext& ctx) noexcept
+{
+    auto* st = static_cast<ObservedVec2State*>(user);
+    if (!st || ctx.arg_count != 1u)
+        return VISE_ERR_INVALID_ARG;
+    const uint64_t cell0 = ctx.arg_u64(0u);
+    st->packed_x_bits = static_cast<uint32_t>(cell0 & 0xFFFFFFFFu);
+    st->packed_y_bits = static_cast<uint32_t>(cell0 >> 32u);
+    st->packed_called = true;
+    const float x = std::bit_cast<float>(st->packed_x_bits);
+    const float y = std::bit_cast<float>(st->packed_y_bits);
+    const bool loaded = (x >= -10000.0f && y <= 10000.0f);
+    return ctx.set_return_i32(loaded ? 1 : 0, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+// PATH::GET_APPROX_HEIGHT_FOR_POINT (0x12754704D63DB404): 2 cells, unpacked f32 x @ [0], f32 y @ [1].
+vise_status_t handler_unpacked_2cell_f32(void* user, NativeCallContext& ctx) noexcept
+{
+    auto* st = static_cast<ObservedVec2State*>(user);
+    if (!st || ctx.arg_count != 2u)
+        return VISE_ERR_INVALID_ARG;
+    // Upper 32 bits of each unpacked f32 cell MUST be zeroed.
+    if ((ctx.arg_u64(0u) >> 32u) != 0u || (ctx.arg_u64(1u) >> 32u) != 0u)
+        return VISE_ERR_INVALID_ARG;
+    st->unpacked_x_bits = static_cast<uint32_t>(ctx.arg_u64(0u));
+    st->unpacked_y_bits = static_cast<uint32_t>(ctx.arg_u64(1u));
+    st->unpacked_called = true;
+    const float x = ctx.arg_f32(0u);
+    const float y = ctx.arg_f32(1u);
+    return ctx.set_return_f32(x * 0.5f + y * 0.25f, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+bool test_packed_vec2_vs_unpacked_f32()
+{
+    ObservedVec2State observed{};
+
+    NativeRegistry registry;
+    CHECK(registry.register_native(vise::natives::PATH::_IS_ROAD_NODE_REGION_LOADED,
+                                   handler_packed_vec2_cell0, &observed,
+                                   "PATH::_IS_ROAD_NODE_REGION_LOADED") == VISE_OK);
+    CHECK(registry.register_native(vise::natives::PATH::GET_APPROX_HEIGHT_FOR_POINT,
+                                   handler_unpacked_2cell_f32, &observed,
+                                   "PATH::GET_APPROX_HEIGHT_FOR_POINT") == VISE_OK);
+
+    static ObservedVec2State* s_obs = nullptr;
+    s_obs = &observed;
+
+    auto body = [](const vise_host_api_v1* host) -> bool {
+        const vise::Host api(host);
+        const vise::game::NativeInvoker inv(api);
+        const vise::game::Pathfind pathfind(inv);
+
+        const std::array<std::pair<float, float>, 4> pairs = {{
+            {-2275.5f, -5708.25f},
+            {0.0f, -0.0f},
+            {std::numeric_limits<float>::denorm_min(), -std::numeric_limits<float>::denorm_min()},
+            {4096.125f, -8192.75f},
+        }};
+
+        for (const auto& [x, y] : pairs) {
+            // Packed 8-byte Vector2 cell-0 via Pathfind SDK.
+            s_obs->packed_called = false;
+            CHECK(pathfind.is_road_node_region_loaded(x, y));
+            CHECK(s_obs->packed_called);
+            CHECK(s_obs->packed_x_bits == std::bit_cast<uint32_t>(x));
+            CHECK(s_obs->packed_y_bits == std::bit_cast<uint32_t>(y));
+
+            // Unpacked 2-cell f32 via Pathfind SDK.
+            s_obs->unpacked_called = false;
+            const float h = pathfind.approx_height_for_point(x, y);
+            CHECK(s_obs->unpacked_called);
+            CHECK(s_obs->unpacked_x_bits == std::bit_cast<uint32_t>(x));
+            CHECK(s_obs->unpacked_y_bits == std::bit_cast<uint32_t>(y));
+            const float expected_h = x * 0.5f + y * 0.25f;
+            CHECK(std::bit_cast<uint32_t>(h) == std::bit_cast<uint32_t>(expected_h));
+        }
+
+        // Cross-check mismatch rejection: passing 2 unpacked cells to packed cell-0 handler fails,
+        // and passing 1 packed cell to unpacked 2-cell handler fails.
+        {
+            vise::NativeCall wrong_unpacked{};
+            CHECK(wrong_unpacked.push_f32(10.0f));
+            CHECK(wrong_unpacked.push_f32(20.0f));
+            CHECK(api.invoke_native(vise::natives::PATH::_IS_ROAD_NODE_REGION_LOADED,
+                                    wrong_unpacked) == VISE_ERR_INVALID_ARG);
+
+            vise::NativeCall wrong_packed{};
+            const uint64_t packed =
+                static_cast<uint64_t>(std::bit_cast<uint32_t>(10.0f)) |
+                (static_cast<uint64_t>(std::bit_cast<uint32_t>(20.0f)) << 32u);
+            CHECK(wrong_packed.push_u64(packed));
+            CHECK(api.invoke_native(vise::natives::PATH::GET_APPROX_HEIGHT_FOR_POINT,
+                                    wrong_packed) == VISE_ERR_INVALID_ARG);
+        }
+
+        return true;
+    };
+
+    return run_inside_script_tick(registry, body);
+}
+
+// -----------------------------------------------------------------------------
+// 9. 64-bit MurmurHash3 / u64 model hash preservation (no upper-32 truncation)
+// -----------------------------------------------------------------------------
+
+vise_status_t handler_echo_u64_model_hash(void*, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 1u)
+        return VISE_ERR_INVALID_ARG;
+    const uint64_t model_hash = ctx.arg_u64(0u);
+    return ctx.set_return_u64(model_hash, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+}
+
+bool test_murmurhash3_u64_model_hash_preservation()
+{
+    // Verify case-insensitivity and backslash -> forward-slash normalization in model_hash64.
+    CHECK(vise::game::model_hash64("VEHICLES\\ADDER") == vise::game::model_hash64("vehicles/adder"));
+    CHECK(vise::game::model_hash64("Player_Zero") == vise::game::model_hash64("player_zero"));
+    CHECK(vise::game::model_hash64("adder") != 0u);
+
+    NativeRegistry registry;
+    CHECK(registry.register_native(vise::natives::STREAMING::REQUEST_MODEL,
+                                   handler_echo_u64_model_hash, nullptr,
+                                   "STREAMING::REQUEST_MODEL") == VISE_OK);
+
+    auto body = [](const vise_host_api_v1* host) -> bool {
+        const vise::Host api(host);
+        const vise::game::NativeInvoker inv(api);
+
+        const std::array<uint64_t, 9> hashes = {{
+            vise::game::model_hash64("player_zero"),
+            vise::game::model_hash64("adder"),
+            vise::game::model_hash64("a_m_y_hipster_01"),
+            vise::game::model_hash64("prop_cs_burger_01"),
+            vise::game::model_hash64("vehicles/infernus"),
+            0xFFFFFFFF00000000ULL,
+            0x8000000000000001ULL,
+            0xDEADBEEFCAFEBABEULL,
+            0xFFFFFFFFFFFFFFFFULL,
+        }};
+
+        for (uint64_t h : hashes) {
+            // Every test hash must have non-zero upper 32 bits so any 32-bit truncation is caught.
+            CHECK((h >> 32u) != 0u);
+
+            // Raw vise::NativeCall round-trip.
+            vise::NativeCall call{};
+            CHECK(call.push_u64(h));
+            CHECK(api.invoke_native(vise::natives::STREAMING::REQUEST_MODEL, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 1u);
+            const uint64_t got_raw = call.return_u64(0u);
+            CHECK(got_raw == h);
+            CHECK((got_raw >> 32u) == (h >> 32u));
+
+            // High-level NativeInvoker<uint64_t> round-trip.
+            const uint64_t got_inv = inv.call<uint64_t>(vise::natives::STREAMING::REQUEST_MODEL, h);
+            CHECK(got_inv == h);
+            CHECK((got_inv >> 32u) == (h >> 32u));
+        }
+
+        return true;
+    };
+
+    return run_inside_script_tick(registry, body);
+}
+
+// -----------------------------------------------------------------------------
+// 10. Multi-arg boundary tests (0, 1, 16, 32 max capacity, and >32 rejection)
+// -----------------------------------------------------------------------------
+
+struct ArgBoundaryCounter {
+    uint32_t calls = 0u;
+    uint32_t last_arg_count = 0xFFFFFFFFu;
+};
+
+vise_status_t handler_arg_boundary_verify(void* user, NativeCallContext& ctx) noexcept
+{
+    auto* counter = static_cast<ArgBoundaryCounter*>(user);
+    if (!counter)
+        return VISE_ERR_INTERNAL;
+    ++counter->calls;
+    counter->last_arg_count = ctx.arg_count;
+
+    // Out-of-bounds arg_u64 beyond arg_count must always return 0.
+    if (ctx.arg_u64(ctx.arg_count) != 0u)
+        return VISE_ERR_INTERNAL;
+
+    if (ctx.arg_count == 0u)
+        return ctx.set_return_u64(0xCAFE000000000000ULL, 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+
+    // Verify deterministic pattern for every arg [0..arg_count-1].
+    for (uint32_t i = 0u; i < ctx.arg_count; ++i) {
+        const uint64_t expected = 0x9000000000000000ULL | (static_cast<uint64_t>(i) << 32u) |
+                                  static_cast<uint64_t>(i + 1u);
+        if (ctx.arg_u64(i) != expected)
+            return VISE_ERR_INVALID_ARG;
+    }
+
+    if (ctx.arg_count == 1u)
+        return ctx.set_return_u64(ctx.arg_u64(0u), 0u) ? VISE_OK : VISE_ERR_INTERNAL;
+
+    if (ctx.arg_count == 16u) {
+        if (!ctx.set_return_u64(ctx.arg_u64(0u), 0u) ||
+            !ctx.set_return_u64(ctx.arg_u64(7u), 1u) ||
+            !ctx.set_return_u64(ctx.arg_u64(15u), 2u)) {
+            return VISE_ERR_INTERNAL;
+        }
+        return VISE_OK;
+    }
+
+    if (ctx.arg_count == VISE_NATIVE_MAX_ARGS) {
+        if (!ctx.set_return_u64(ctx.arg_u64(0u), 0u) ||
+            !ctx.set_return_u64(ctx.arg_u64(15u), 1u) ||
+            !ctx.set_return_u64(ctx.arg_u64(16u), 2u) ||
+            !ctx.set_return_u64(ctx.arg_u64(31u), 3u)) {
+            return VISE_ERR_INTERNAL;
+        }
+        return VISE_OK;
+    }
+
+    return VISE_ERR_INVALID_ARG;
+}
+
+bool test_multi_arg_boundaries_and_rejection()
+{
+    constexpr uint64_t kHashArgBoundary = 0x7000000000000001ULL;
+    constexpr vise::core::InterfaceMethodKey kIfaceBoundary{0x1234u, 7u};
+
+    ArgBoundaryCounter counter{};
+    NativeRegistry registry;
+    CHECK(registry.register_native(kHashArgBoundary, handler_arg_boundary_verify, &counter,
+                                   "TEST::ARG_BOUNDARY") == VISE_OK);
+    CHECK(registry.register_interface_method(kIfaceBoundary, handler_arg_boundary_verify, &counter,
+                                             0u, "TEST::IFACE_ARG_BOUNDARY") == VISE_OK);
+
+    static ArgBoundaryCounter* s_counter = nullptr;
+    s_counter = &counter;
+
+    auto body = [](const vise_host_api_v1* host) -> bool {
+        const vise::Host api(host);
+        auto make_arg = [](uint32_t i) -> uint64_t {
+            return 0x9000000000000000ULL | (static_cast<uint64_t>(i) << 32u) |
+                   static_cast<uint64_t>(i + 1u);
+        };
+
+        // 0 args
+        {
+            vise::NativeCall call{};
+            CHECK(call.ctx.arg_count == 0u);
+            CHECK(api.invoke_native(kHashArgBoundary, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 1u);
+            CHECK(call.return_u64(0u) == 0xCAFE000000000000ULL);
+            CHECK(s_counter->last_arg_count == 0u);
+        }
+
+        // 1 arg
+        {
+            vise::NativeCall call{};
+            CHECK(call.push_u64(make_arg(0u)));
+            CHECK(api.invoke_native(kHashArgBoundary, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 1u);
+            CHECK(call.return_u64(0u) == make_arg(0u));
+            CHECK(s_counter->last_arg_count == 1u);
+        }
+
+        // 16 args
+        {
+            vise::NativeCall call{};
+            for (uint32_t i = 0u; i < 16u; ++i)
+                CHECK(call.push_u64(make_arg(i)));
+            CHECK(call.ctx.arg_count == 16u);
+            CHECK(api.invoke_native(kHashArgBoundary, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 3u);
+            CHECK(call.return_u64(0u) == make_arg(0u));
+            CHECK(call.return_u64(1u) == make_arg(7u));
+            CHECK(call.return_u64(2u) == make_arg(15u));
+            CHECK(s_counter->last_arg_count == 16u);
+        }
+
+        // 32 args (exact max capacity)
+        {
+            vise::NativeCall call{};
+            for (uint32_t i = 0u; i < VISE_NATIVE_MAX_ARGS; ++i)
+                CHECK(call.push_u64(make_arg(i)));
+            CHECK(call.ctx.arg_count == VISE_NATIVE_MAX_ARGS);
+            // Pushing a 33rd arg must fail without mutating arg_count.
+            CHECK(!call.push_u64(0xBADULL));
+            CHECK(call.ctx.arg_count == VISE_NATIVE_MAX_ARGS);
+
+            CHECK(api.invoke_native(kHashArgBoundary, call) == VISE_OK);
+            CHECK(call.ctx.return_count == 4u);
+            CHECK(call.return_u64(0u) == make_arg(0u));
+            CHECK(call.return_u64(1u) == make_arg(15u));
+            CHECK(call.return_u64(2u) == make_arg(16u));
+            CHECK(call.return_u64(3u) == make_arg(31u));
+            CHECK(s_counter->last_arg_count == VISE_NATIVE_MAX_ARGS);
+        }
+
+        const uint32_t calls_before_invalid = s_counter->calls;
+        CHECK(calls_before_invalid == 4u);
+
+        // >32 args rejection across C ABI (33, 64, UINT32_MAX) for both invoke_native & invoke_interface.
+        for (uint32_t bad_count : std::array<uint32_t, 3>{33u, 64u, 0xFFFFFFFFu}) {
+            vise_native_ctx_v1 bad_ctx{sizeof(vise_native_ctx_v1), bad_count, 0u, 0u, {}, {}};
+            CHECK(api.invoke_native(kHashArgBoundary, &bad_ctx) == VISE_ERR_INVALID_ARG);
+            CHECK(api.invoke_interface(kIfaceBoundary.type_id, kIfaceBoundary.method_slot,
+                                       &bad_ctx) == VISE_ERR_INVALID_ARG);
+        }
+
+        // Additional malformed ctx rejections: undersized struct, non-zero flags, zero hash, nullptr.
+        {
+            vise_native_ctx_v1 short_ctx{sizeof(vise_native_ctx_v1) - 1u, 0u, 0u, 0u, {}, {}};
+            CHECK(api.invoke_native(kHashArgBoundary, &short_ctx) == VISE_ERR_INVALID_ARG);
+
+            vise_native_ctx_v1 flagged_ctx{sizeof(vise_native_ctx_v1), 0u, 0u, 1u, {}, {}};
+            CHECK(api.invoke_native(kHashArgBoundary, &flagged_ctx) == VISE_ERR_INVALID_ARG);
+
+            vise_native_ctx_v1 ok_ctx{sizeof(vise_native_ctx_v1), 0u, 0u, 0u, {}, {}};
+            CHECK(api.invoke_native(0u, &ok_ctx) == VISE_ERR_INVALID_ARG);
+            CHECK(api.invoke_native(kHashArgBoundary, nullptr) == VISE_ERR_INVALID_ARG);
+        }
+
+        // Handler must NEVER have been invoked for any rejected call.
+        CHECK(s_counter->calls == calls_before_invalid);
+        return true;
+    };
+
+    return run_inside_script_tick(registry, body);
+}
+
 } // namespace
 
 int main()
@@ -965,6 +1739,16 @@ int main()
     if (!test_pdata_hash_extraction_edge_cases())
         return 1;
     if (!test_6829_native_registry_stress())
+        return 1;
+    if (!test_multi_cell_struct_return_sizes())
+        return 1;
+    if (!test_aligned_handle_vec3_and_skipped_cell_padding())
+        return 1;
+    if (!test_packed_vec2_vs_unpacked_f32())
+        return 1;
+    if (!test_murmurhash3_u64_model_hash_preservation())
+        return 1;
+    if (!test_multi_arg_boundaries_and_rejection())
         return 1;
 
     std::puts("VISE native ABI & fault-tolerance regression tests passed");
