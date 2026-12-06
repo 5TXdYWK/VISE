@@ -322,15 +322,32 @@ INTERFACE_CALL_RE = re.compile(
     re.MULTILINE,
 )
 UI_CALLBACK_RE = re.compile(
-    r"\bvise\.ui\.(?P<fn>on_menu|on_hud)\s*\(",
+    r"\bvise\.ui\.(?P<fn>on_menu|on_hud|on_render)\s*\(",
     re.MULTILINE,
 )
 NATIVE_CALL_OR_IFACE_RE = re.compile(
     r"\bvise\.native\.(?P<fn>call|interface_call)\b"
 )
+MENU_BRIDGE_CALL_RE = re.compile(
+    r"\bvise\.menu\.(?P<fn>sync|poll_cmd)\b"
+)
 GLOBAL_PRINT_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.:])print\s*\(")
 INPUT_KEY_CALL_RE = re.compile(
     r"(?:pcall\s*\(\s*vise\.input\.(?P<pfn>is_down|just_pressed)\s*,|vise\.input\.(?P<fn>is_down|just_pressed)\s*\()",
+    re.MULTILINE,
+)
+
+# Sandboxed require() limits matching plugins/luau/src/luau_config.hpp / luau_config.cpp.
+MAX_MODULE_NAME_BYTES = 128
+MAX_MODULE_SEGMENT_BYTES = 64
+MAX_MODULE_DEPTH = 4
+WINDOWS_RESERVED_MODULE_NAMES: frozenset[str] = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+})
+REQUIRE_CALL_RE = re.compile(
+    r"(?:pcall\s*\(\s*(?P<pfn>require)\s*,|(?<![A-Za-z0-9_.:])(?P<fn>require)\s*(?P<delim>\(|[\"']))",
     re.MULTILINE,
 )
 
@@ -727,7 +744,7 @@ def _unquote_luau_string(expr: str) -> Optional[str]:
         c = inner[i]
         if c == "\\" and i + 1 < n:
             nxt = inner[i + 1]
-            escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
+            escapes = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"', "'": "'"}
             out.append(escapes.get(nxt, nxt))
             i += 2
             continue
@@ -1865,6 +1882,93 @@ def check_native_in_ui_callbacks(
                 in_fn = False
 
 
+def check_menu_in_ui_callbacks(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Flag vise.menu.sync / vise.menu.poll_cmd inside vise.ui.on_render / on_menu / on_hud."""
+    reported: set[tuple[int, int]] = set()
+    named_ui_funcs: dict[str, str] = {}
+
+    for m in UI_CALLBACK_RE.finditer(masked_code):
+        cb_name = f"vise.ui.{m.group('fn')}"
+        open_paren = code.find("(", m.start())
+        if open_paren == -1:
+            continue
+        end_paren = _find_matching_paren(code, open_paren)
+        if end_paren == -1:
+            continue
+        inner_masked = masked_code[open_paren + 1 : end_paren]
+        for mm in MENU_BRIDGE_CALL_RE.finditer(inner_masked):
+            abs_pos = open_paren + 1 + mm.start()
+            line, col = offset_to_line_col(code, abs_pos)
+            if "ignore" in directives.get(line, set()) or (line, col) in reported:
+                continue
+            reported.add((line, col))
+            fn_name = mm.group("fn")
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="menu-in-ui-callback",
+                    message=(
+                        f"`vise.menu.{fn_name}` cannot be called inside `{cb_name}` "
+                        "(UI render callbacks run on the UI thread and must not perform "
+                        f"menu-bridge IPC I/O); call `vise.menu.{fn_name}` inside `vise.on_tick`."
+                    ),
+                )
+            )
+        inner_ident = inner_masked.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner_ident):
+            named_ui_funcs[inner_ident] = cb_name
+
+    if not named_ui_funcs:
+        return
+
+    masked_lines = masked_code.splitlines()
+    for fn_name, cb_name in named_ui_funcs.items():
+        fn_re = re.compile(rf"^(\s*)(?:local\s+)?function\s+{re.escape(fn_name)}\s*\(")
+        in_fn = False
+        fn_indent = 0
+        for idx, mline in enumerate(masked_lines, start=1):
+            if not in_fn:
+                mf = fn_re.match(mline)
+                if mf:
+                    in_fn = True
+                    fn_indent = len(mf.group(1))
+                continue
+            stripped = mline.lstrip()
+            indent = len(mline) - len(stripped)
+            for mm in MENU_BRIDGE_CALL_RE.finditer(mline):
+                col = mm.start() + 1
+                if "ignore" in directives.get(idx, set()) or (idx, col) in reported:
+                    continue
+                reported.add((idx, col))
+                menu_fn = mm.group("fn")
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=idx,
+                        column=col,
+                        severity="error",
+                        rule="menu-in-ui-callback",
+                        message=(
+                            f"`vise.menu.{menu_fn}` cannot be called inside `{fn_name}` "
+                            f"registered with `{cb_name}` (UI render callbacks run on the UI "
+                            f"thread and must not perform menu-bridge IPC I/O); call "
+                            f"`vise.menu.{menu_fn}` inside `vise.on_tick`."
+                        ),
+                    )
+                )
+            if stripped.startswith("end") and indent <= fn_indent:
+                in_fn = False
+
+
 def check_removed_global_print(
     file_label: str,
     code: str,
@@ -1940,6 +2044,227 @@ def check_input_keys(
             )
 
 
+def _find_closing_quote(code: str, quote_pos: int) -> int:
+    """Return the index of the closing quote matching code[quote_pos], or -1."""
+    if quote_pos < 0 or quote_pos >= len(code):
+        return -1
+    q = code[quote_pos]
+    i = quote_pos + 1
+    n = len(code)
+    while i < n:
+        c = code[i]
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if c == q:
+            return i
+        i += 1
+    return -1
+
+
+def _is_windows_reserved_module_name(seg: str) -> bool:
+    base = seg.split(".", 1)[0].upper()
+    return base in WINDOWS_RESERVED_MODULE_NAMES
+
+
+def validate_require_module_name(module_name: str) -> Optional[str]:
+    """Validate a sandboxed require() module name against luau_config.cpp rules.
+
+    Returns None when valid, or a descriptive error reason when invalid.
+    """
+    if not module_name:
+        return "module name must not be empty"
+    if len(module_name.encode("utf-8")) > MAX_MODULE_NAME_BYTES:
+        return f"module name exceeds the {MAX_MODULE_NAME_BYTES}-byte runtime limit"
+    if "\0" in module_name:
+        return "module name must not contain null bytes"
+    if "\\" in module_name:
+        return "backslashes are forbidden (use forward slashes '/' for nested modules)"
+    if ":" in module_name:
+        return "drive letters and colons (':') are forbidden in sandboxed module names"
+    if module_name.startswith("/") or module_name.endswith("/"):
+        return "leading or trailing '/' is forbidden"
+    if ".." in module_name:
+        return "path traversal ('..') is forbidden in sandboxed module names"
+
+    segments = module_name.split("/")
+    if len(segments) > MAX_MODULE_DEPTH:
+        return f"module path exceeds the maximum nesting depth of {MAX_MODULE_DEPTH} segments"
+
+    for seg in segments:
+        if not seg:
+            return "empty path segment ('//') is forbidden"
+        if len(seg.encode("utf-8")) > MAX_MODULE_SEGMENT_BYTES:
+            return f"path segment '{seg}' exceeds the {MAX_MODULE_SEGMENT_BYTES}-byte limit"
+        if seg.startswith(".") or seg.endswith("."):
+            return f"leading or trailing '.' in segment '{seg}' is forbidden"
+        if not all(ch.isascii() and (ch.isalnum() or ch in "_-.") for ch in seg):
+            return (
+                f"segment '{seg}' contains unsupported character(s) "
+                "(allowed: ASCII letters, digits, '_', '-', '.')"
+            )
+        if _is_windows_reserved_module_name(seg):
+            return f"segment '{seg}' uses a Windows reserved device name"
+
+    return None
+
+
+def find_scripts_lib_dir(
+    source_path: Optional[pathlib.Path], file_label: str
+) -> Optional[pathlib.Path]:
+    """Locate `<scripts>/lib` when validating a file inside a `scripts/` directory tree."""
+    candidates: list[pathlib.Path] = []
+    if source_path is not None:
+        candidates.append(source_path.resolve())
+    elif file_label:
+        label_path = pathlib.Path(file_label)
+        if any(p.lower() == "scripts" for p in label_path.parts):
+            if label_path.is_absolute():
+                candidates.append(label_path.resolve())
+            else:
+                candidates.append((pathlib.Path.cwd() / label_path).resolve())
+                candidates.append((REPO_ROOT / label_path).resolve())
+
+    for cand in candidates:
+        parent = cand if cand.is_dir() else cand.parent
+        for ancestor in (parent, *parent.parents):
+            if ancestor.name.lower() == "scripts":
+                lib_dir = ancestor / "lib"
+                if lib_dir.is_dir():
+                    return lib_dir
+                break
+    return None
+
+
+def _list_available_lib_modules(lib_dir: pathlib.Path) -> list[str]:
+    modules: list[str] = []
+    for path in sorted(lib_dir.rglob("*.luau")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(lib_dir).as_posix()
+        if rel.endswith(".luau"):
+            modules.append(rel[:-5])
+    return modules
+
+
+def check_require_calls(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+    *,
+    lib_dir: Optional[pathlib.Path] = None,
+) -> None:
+    """Validate sandboxed require() calls for module name safety and scripts/lib/ existence."""
+    available_modules: Optional[list[str]] = None
+
+    for m in REQUIRE_CALL_RE.finditer(masked_code):
+        is_pcall = m.group("pfn") is not None
+        if not is_pcall:
+            prefix = masked_code[max(0, m.start() - 16) : m.start()]
+            if re.search(r"\bfunction\s+$", prefix):
+                continue
+
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+
+        arg0: Optional[str] = None
+        if is_pcall:
+            open_paren = code.find("(", m.start())
+            if open_paren == -1:
+                continue
+            end_paren = _find_matching_paren(code, open_paren)
+            if end_paren == -1:
+                continue
+            args = _split_top_level_args(code[m.end() : end_paren].strip())
+            arg0 = args[0] if args else None
+        elif m.group("delim") == "(":
+            open_paren = m.end() - 1
+            end_paren = _find_matching_paren(code, open_paren)
+            if end_paren == -1:
+                continue
+            args = _split_top_level_args(code[open_paren + 1 : end_paren].strip())
+            arg0 = args[0] if args else None
+        else:
+            quote_start = m.end() - 1
+            quote_end = _find_closing_quote(code, quote_start)
+            if quote_end == -1:
+                continue
+            arg0 = code[quote_start : quote_end + 1]
+
+        if arg0 is None:
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="invalid-require-module",
+                    message=(
+                        "`require()` requires a module name string literal "
+                        '(e.g. `require("math_helpers")`).'
+                    ),
+                )
+            )
+            continue
+
+        mod_name = _unquote_luau_string(arg0)
+        if mod_name is None:
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="warning",
+                    rule="dynamic-require-module",
+                    message=(
+                        f"`require({arg0})` uses a non-literal module name; VISE's sandboxed "
+                        "`require()` should be called with a static string literal so module "
+                        "paths can be verified against `scripts/lib/`."
+                    ),
+                )
+            )
+            continue
+
+        reason = validate_require_module_name(mod_name)
+        if reason is not None:
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="invalid-require-module",
+                    message=f'Invalid `require("{mod_name}")` module name: {reason}.',
+                )
+            )
+            continue
+
+        if lib_dir is not None:
+            segments = mod_name.split("/")
+            target = lib_dir.joinpath(*segments[:-1], segments[-1] + ".luau")
+            if not target.is_file():
+                if available_modules is None:
+                    available_modules = _list_available_lib_modules(lib_dir)
+                close = difflib.get_close_matches(mod_name, available_modules, n=2, cutoff=0.55)
+                hint = f" Did you mean {', '.join(close)}?" if close else ""
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="missing-require-module",
+                        message=(
+                            f'Module `"{mod_name}"` passed to `require()` was not found at '
+                            f"`scripts/lib/{mod_name}.luau`.{hint}"
+                        ),
+                    )
+                )
+
+
 def _make_removed_legacy_diagnostic(
     *,
     file_label: str,
@@ -1971,6 +2296,7 @@ def validate_source(
     catalog: Catalog,
     *,
     source_bytes: Optional[int] = None,
+    source_path: Optional[pathlib.Path] = None,
 ) -> tuple[list[Diagnostic], int, int]:
     """Validate Luau source text and return (diagnostics, hashes_checked, names_checked)."""
     code, directives = strip_luau_comments(source)
@@ -2263,14 +2589,21 @@ def validate_source(
     # Pass 5: Runtime signature & arity checks on vise.native.interface_call.
     check_interface_calls(file_label, code, masked_code, directives, diagnostics)
 
-    # Pass 6: UI-thread safety (no vise.native.call / interface_call in on_menu / on_hud).
+    # Pass 6: UI-thread safety (no vise.native.call / interface_call in UI callbacks).
     check_native_in_ui_callbacks(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 6b: UI-thread safety (no vise.menu.sync / poll_cmd in UI callbacks).
+    check_menu_in_ui_callbacks(file_label, code, masked_code, directives, diagnostics)
 
     # Pass 7: Removed global print(...) check.
     check_removed_global_print(file_label, code, masked_code, directives, diagnostics)
 
     # Pass 8: Input key validation for vise.input.is_down / just_pressed.
     check_input_keys(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 9: Sandboxed require() module name & scripts/lib/ existence validation.
+    lib_dir = find_scripts_lib_dir(source_path, file_label)
+    check_require_calls(file_label, code, masked_code, directives, diagnostics, lib_dir=lib_dir)
 
     diagnostics.sort(key=lambda d: (d.line, d.column, d.severity, d.rule))
     return diagnostics, hashes_checked, names_checked
@@ -2374,7 +2707,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         raw_bytes = file_path.read_bytes()
         source = raw_bytes.decode("utf-8", errors="replace")
         file_diags, h_count, n_count = validate_source(
-            source, label, catalog, source_bytes=len(raw_bytes)
+            source, label, catalog, source_bytes=len(raw_bytes), source_path=file_path
         )
         all_diagnostics.extend(file_diags)
         total_hashes += h_count

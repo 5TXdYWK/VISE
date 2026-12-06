@@ -1068,6 +1068,148 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         )
         self.assertGreaterEqual(payload["summary"]["files_scanned"], 10)
 
+    def test_require_valid_stdlib_modules_and_nested_module_pass_cleanly(self) -> None:
+        src = """
+        local Math = require("math_helpers")
+        local MenuBridge = require("menu_bridge")
+        local Vehicle = require("vehicle_helpers")
+        local ok_pcall, Math2 = pcall(require, "math_helpers")
+        local Math3 = require "math_helpers"
+        -- require("../ignored_in_comment")
+        local s = 'require("C:\\\\ignored_in_string")'
+        local obj = {}
+        function obj.require(x) return x end
+        obj.require("../not_global")
+        obj:require("../not_global_method")
+        local function my_require(x) return x end
+        my_require("../helper")
+        """
+        diags, _, _ = validator.validate_source(
+            src,
+            "scripts/examples/test_valid_require.luau",
+            self.catalog,
+            source_path=REPO_ROOT / "scripts" / "examples" / "test_valid_require.luau",
+        )
+        self.assertEqual(diags, [])
+
+        # Nested module inside a temporary scripts/lib/sub/mod.luau tree resolves cleanly.
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts_dir = pathlib.Path(tmp) / "scripts"
+            (scripts_dir / "lib" / "sub").mkdir(parents=True)
+            (scripts_dir / "lib" / "sub" / "mod.luau").write_text("return {}\n", encoding="utf-8")
+            caller = scripts_dir / "my_mod.luau"
+            caller.write_text('local M = require("sub/mod")\nreturn M\n', encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = validator.main([str(caller), "--strict", "--json"])
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(rc, 0, msg=json.dumps(payload["diagnostics"], indent=2))
+            self.assertEqual(payload["diagnostics"], [])
+
+    def test_require_rejects_traversal_backslashes_drive_letters_and_invalid_names(self) -> None:
+        bad_src = """
+        local a = require("../secret")
+        local b = require("foo/../bar")
+        local c = require("C:\\\\foo")
+        local d = require("sub\\\\mod")
+        local e = require("/math_helpers")
+        local f = require("math_helpers/")
+        local g = require(".hidden")
+        local h = require("trailing.")
+        local i = require("")
+        local j = require()
+        local k = require("CON")
+        local l = require("a/b/c/d/e")
+        local m = pcall(require, "../pcall_secret")
+        local n = require "../shorthand_secret"
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["invalid-require-module"] * 14)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+        self.assertIn("..", diags[0].message)
+        self.assertIn("..", diags[1].message)
+        self.assertIn("backslash", diags[2].message.lower())
+        self.assertIn("backslash", diags[3].message.lower())
+        self.assertIn("leading or trailing '/'", diags[4].message)
+        self.assertIn("leading or trailing '/'", diags[5].message)
+        self.assertIn("leading or trailing '.'", diags[6].message)
+        self.assertIn("leading or trailing '.'", diags[7].message)
+        self.assertIn("empty", diags[8].message.lower())
+        self.assertIn("reserved", diags[10].message.lower())
+        self.assertIn("depth", diags[11].message.lower())
+
+    def test_require_non_literal_emits_warning(self) -> None:
+        src = """
+        local mod_name = "math_helpers"
+        local a = require(mod_name)
+        local b = require("math_" .. "helpers")
+        local ok, c = pcall(require, mod_name)
+        """
+        diags, _, _ = self._validate(src)
+        self.assertEqual([d.rule for d in diags], ["dynamic-require-module"] * 3)
+        self.assertTrue(all(d.severity == "warning" for d in diags))
+
+    def test_require_missing_module_checked_inside_scripts_tree(self) -> None:
+        src = """
+        local ok_mod = require("math_helpers")
+        local missing = require("does_not_exist")
+        local typo = require("math_helper")
+        """
+        diags, _, _ = validator.validate_source(
+            src,
+            "scripts/examples/test_missing_mod.luau",
+            self.catalog,
+            source_path=REPO_ROOT / "scripts" / "examples" / "test_missing_mod.luau",
+        )
+        self.assertEqual([d.rule for d in diags], ["missing-require-module", "missing-require-module"])
+        self.assertTrue(all(d.severity == "error" for d in diags))
+        self.assertIn("scripts/lib/does_not_exist.luau", diags[0].message)
+        self.assertIn("math_helpers", diags[1].message)
+
+        # Standalone file outside any scripts/ tree should not fail missing-module lookup.
+        standalone_diags, _, _ = self._validate('local x = require("does_not_exist")\n')
+        self.assertEqual(standalone_diags, [])
+
+    def test_vise_menu_in_ui_render_and_ui_callbacks_flagged(self) -> None:
+        bad_src = """
+        local function render_overlay()
+            vise.menu.sync("{}")
+            local _cmd = vise.menu.poll_cmd()
+        end
+        vise.ui.on_render(render_overlay)
+
+        vise.ui.on_render(function()
+            vise.menu.sync("{}")
+            pcall(vise.menu.poll_cmd)
+        end)
+
+        vise.ui.on_menu(function()
+            vise.menu.sync("{}")
+        end)
+
+        vise.ui.on_hud(function()
+            vise.menu.poll_cmd()
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["menu-in-ui-callback"] * 6)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+        self.assertIn("vise.menu.sync", diags[0].message)
+        self.assertIn("vise.ui.on_render", diags[0].message)
+        self.assertIn("vise.menu.poll_cmd", diags[1].message)
+
+        good_src = """
+        vise.ui.on_render(function()
+            vise.ui.text("Do not call vise.menu.sync or vise.menu.poll_cmd here")
+        end)
+        vise.on_tick(function()
+            vise.menu.sync("{}")
+            local _cmd = vise.menu.poll_cmd()
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
 
 if __name__ == "__main__":
     unittest.main()
