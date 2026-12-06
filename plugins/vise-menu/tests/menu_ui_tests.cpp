@@ -5913,6 +5913,12 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
         CHECK(pin_row != nullptr && pin_row->on_activate);
         CHECK(quick_fav_row != nullptr && quick_fav_row->on_activate);
 
+        // Ensure kVehicleCatalog[0] is not already pinned from a prior local run.
+        if (quick_fav_row && quick_fav_row->right_text == kVehicleCatalog[0].display) {
+            pin_row->on_activate();
+            trainer.on_script_tick(0.016);
+        }
+
         // Pin current vehicle (mock.veh_model == kVehicleCatalog[0])
         pin_row->on_activate();
         trainer.on_script_tick(0.016);
@@ -5920,6 +5926,10 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
         MenuPage veh_page2 = trainer.build_page("vehicle");
         const MenuRow* quick_fav_row2 = find_row(veh_page2, "Quick-Spawn Top Favorite");
         CHECK(quick_fav_row2 != nullptr && quick_fav_row2->right_text == kVehicleCatalog[0].display);
+
+        // Clean up pin so repeated runs remain idempotent.
+        pin_row->on_activate();
+        trainer.on_script_tick(0.016);
 
         // Spawn Options toggles
         MenuPage opts_page = trainer.build_page("veh_spawn_opts");
@@ -5962,6 +5972,418 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
     trainer.detach_host();
 }
 
+void test_wave5_kits_atmosphere_compass_and_opacity() {
+    using namespace vise_menu;
+
+    // 1. 8-point Compass Cardinal helper (boundaries, negative angles, wraparound, non-finite)
+    {
+        CHECK(std::string(cardinal_from_heading_deg(0.0f)) == "N");
+        CHECK(std::string(cardinal_from_heading_deg(22.4f)) == "N");
+        CHECK(std::string(cardinal_from_heading_deg(22.5f)) == "NE");
+        CHECK(std::string(cardinal_from_heading_deg(45.0f)) == "NE");
+        CHECK(std::string(cardinal_from_heading_deg(90.0f)) == "E");
+        CHECK(std::string(cardinal_from_heading_deg(135.0f)) == "SE");
+        CHECK(std::string(cardinal_from_heading_deg(180.0f)) == "S");
+        CHECK(std::string(cardinal_from_heading_deg(225.0f)) == "SW");
+        CHECK(std::string(cardinal_from_heading_deg(270.0f)) == "W");
+        CHECK(std::string(cardinal_from_heading_deg(315.0f)) == "NW");
+        CHECK(std::string(cardinal_from_heading_deg(337.4f)) == "NW");
+        CHECK(std::string(cardinal_from_heading_deg(337.5f)) == "N");
+        CHECK(std::string(cardinal_from_heading_deg(360.0f)) == "N");
+        CHECK(std::string(cardinal_from_heading_deg(405.0f)) == "NE");
+        CHECK(std::string(cardinal_from_heading_deg(-45.0f)) == "NW");
+        CHECK(std::string(cardinal_from_heading_deg(-90.0f)) == "W");
+        CHECK(std::string(cardinal_from_heading_deg(-180.0f)) == "S");
+        CHECK(std::string(cardinal_from_heading_deg(std::numeric_limits<float>::quiet_NaN())) == "N");
+        CHECK(std::string(cardinal_from_heading_deg(std::numeric_limits<float>::infinity())) == "N");
+        CHECK(std::string(cardinal_from_heading_deg(-std::numeric_limits<float>::infinity())) == "N");
+    }
+
+    // 2. Menu Opacity clamping, preset mapping & JSON persistence
+    {
+        const MenuSettings defaults{};
+        CHECK(approx_eq(defaults.menu_opacity, 0.95f));
+        CHECK(menu_opacity_to_preset_index(defaults.menu_opacity) == 2);
+
+        CHECK(approx_eq(sanitize_menu_opacity(0.10f), 0.80f));
+        CHECK(approx_eq(sanitize_menu_opacity(0.80f), 0.80f));
+        CHECK(approx_eq(sanitize_menu_opacity(0.90f), 0.90f));
+        CHECK(approx_eq(sanitize_menu_opacity(0.95f), 0.95f));
+        CHECK(approx_eq(sanitize_menu_opacity(1.00f), 1.00f));
+        CHECK(approx_eq(sanitize_menu_opacity(2.50f), 1.00f));
+        CHECK(approx_eq(sanitize_menu_opacity(std::numeric_limits<float>::quiet_NaN()), 0.95f));
+        CHECK(approx_eq(sanitize_menu_opacity(std::numeric_limits<float>::infinity()), 0.95f));
+
+        CHECK(menu_opacity_to_preset_index(0.80f) == 0);
+        CHECK(menu_opacity_to_preset_index(0.90f) == 1);
+        CHECK(menu_opacity_to_preset_index(0.95f) == 2);
+        CHECK(menu_opacity_to_preset_index(1.00f) == 3);
+
+        // JSON serialization & parsing roundtrip
+        const std::filesystem::path tmp_path =
+            std::filesystem::temp_directory_path() / "vise_menu_wave5_opacity_test.json";
+        std::error_code ec;
+        std::filesystem::remove(tmp_path, ec);
+
+        MenuSettingsStore store(tmp_path);
+        MenuProfileData prof{};
+        prof.ui.menu_opacity = 0.80f;
+        prof.ui.show_telemetry_hud = true;
+        store.set_data(prof);
+        CHECK(store.save());
+
+        MenuSettingsStore loaded(tmp_path);
+        CHECK(loaded.load());
+        CHECK(approx_eq(loaded.data().ui.menu_opacity, 0.80f));
+        CHECK(loaded.data().ui.show_telemetry_hud == true);
+
+        // Out-of-range opacity in JSON is clamped safely
+        MenuProfileData clamped_prof{};
+        CHECK(MenuSettingsStore::parse_json(R"({"version":1,"ui":{"menu_opacity":0.25}})", clamped_prof));
+        CHECK(approx_eq(clamped_prof.ui.menu_opacity, 0.80f));
+        CHECK(MenuSettingsStore::parse_json(R"({"version":1,"ui":{"menu_opacity":5.0}})", clamped_prof));
+        CHECK(approx_eq(clamped_prof.ui.menu_opacity, 1.00f));
+        // Legacy JSON without menu_opacity falls back to default 0.95f
+        CHECK(MenuSettingsStore::parse_json(R"({"version":1,"ui":{"theme":1}})", clamped_prof));
+        CHECK(approx_eq(clamped_prof.ui.menu_opacity, 0.95f));
+
+        std::filesystem::remove(tmp_path, ec);
+    }
+
+    // 3. Headless render with Telemetry HUD Compass + Menu Opacity presets
+    {
+        MenuUi ui;
+        ui.set_page_builder([](const std::string&) {
+            MenuPage p{};
+            p.id = "main";
+            p.subtitle = "MAIN MENU";
+            MenuRow r{};
+            r.kind = RowKind::Action;
+            r.label = "Wave 5 Item";
+            r.description = "Opacity & compass render check.";
+            p.rows.push_back(std::move(r));
+            return p;
+        });
+
+        IMGUI_CHECKVERSION();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1920.0f, 1080.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        unsigned char* pixels = nullptr;
+        int w = 0, h = 0;
+        io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+        ImFont* font = io.Fonts->Fonts[0];
+
+        HudState hud{};
+        hud.show_speedometer = true;
+        hud.in_vehicle = true;
+        hud.speed_kmh = 128.0f;
+        hud.heading_deg = 225.0f; // SW 225
+        hud.player_x = 120.5f;
+        hud.player_y = -340.2f;
+        hud.player_z = 14.8f;
+        hud.zone_name = "Vice City";
+        hud.protagonist_name = "Lucia";
+
+        for (float op : kMenuOpacityPresets) {
+            MenuSettings s = ui.settings();
+            s.menu_opacity = op;
+            s.show_telemetry_hud = true;
+            ui.set_settings(s);
+            ui.set_open(true);
+            CHECK(approx_eq(ui.settings().menu_opacity, op));
+
+            ImGui::NewFrame();
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            const int before_vtx = dl->VtxBuffer.Size;
+            const int before_idx = dl->IdxBuffer.Size;
+            ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f);
+            CHECK(dl->VtxBuffer.Size > before_vtx);
+            CHECK(dl->IdxBuffer.Size > before_idx);
+            ImGui::EndFrame();
+        }
+
+        ImGui::DestroyContext(ctx);
+    }
+
+    // 4. Trainer integration: Settings -> Menu Opacity, Weapon Kits, Refill All Ammo, Atmosphere Presets, HUD Heading
+    struct Wave5Call {
+        uint64_t hash = 0u;
+        uint32_t argc = 0u;
+        std::array<uint64_t, 8> args{};
+    };
+    struct Wave5Mock {
+        vise::NativeHandle ped{0x11112222ULL, 0x33334444ULL};
+        uint32_t current_weapon = 0x5875B5DCu; // Klose K17
+        float heading_rad = 1.5707963f;        // 90 deg -> E
+        std::vector<Wave5Call> calls;
+        std::vector<std::string> toasts;
+
+        static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<Wave5Mock*>(ctx);
+            Wave5Call rec{};
+            rec.hash = hash;
+            rec.argc = nc->arg_count;
+            for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+
+            nc->return_count = 0u;
+            auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+            auto ret_f32 = [&](float v) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &v, sizeof(bits));
+                ret_u64(static_cast<uint64_t>(bits));
+            };
+
+            if (hash == natives::hash::PLAYER_PED_ID) {
+                nc->returns[0] = st->ped.lo;
+                nc->returns[1] = st->ped.hi;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                nc->returns[0] = 0u;
+                nc->returns[1] = 0u;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::GET_ENTITY_HEADING) {
+                ret_f32(st->heading_rad);
+            } else if (hash == natives::hash::IS_WEAPON_VALID) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::HAS_PED_GOT_WEAPON) {
+                const uint32_t wkey = (nc->arg_count >= 3u) ? static_cast<uint32_t>(nc->args[2]) : 0u;
+                const bool owned = (wkey == 0x5875B5DCu || wkey == 0x9B877501u || wkey == 0x2E40179Cu ||
+                                    wkey == 0x4969611Cu || wkey == 0x298D4E30u || wkey == 0xCF339C0Du ||
+                                    wkey == 0x58A6DAA2u || wkey == 0xC24E18BFu || wkey == 0xD1882243u ||
+                                    wkey == 0x1FEF3CBDu || wkey == 0x7115D13Au || wkey == 0x25EAE03Cu ||
+                                    wkey == 0x9FCAD864u || wkey == 0x78F78BADu || wkey == 0x2F824957u ||
+                                    wkey == 0x82ACE2D4u);
+                ret_u64(owned ? 1u : 0u);
+            } else if (hash == natives::hash::GET_CURRENT_PED_WEAPON) {
+                if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                    *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[2])) = st->current_weapon;
+                }
+                ret_u64(1u);
+            } else if (hash == natives::hash::REFILL_CURRENT_WEAPON_AMMO) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::GET_CURR_WEATHER_STATE) {
+                if (nc->arg_count >= 3u) {
+                    if (nc->args[0] != 0u) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[0])) = natives::joaat32("sunny");
+                    if (nc->args[1] != 0u) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[1])) = natives::joaat32("sunny");
+                    if (nc->args[2] != 0u) *reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2])) = 0.0f;
+                }
+            }
+            return VISE_OK;
+        }
+    };
+
+    Wave5Mock mock{};
+
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &Wave5Mock::log_fn;
+    host.query_capability = &Wave5Mock::query_cap_fn;
+    host.invoke_native = &Wave5Mock::invoke_fn;
+
+    Trainer trainer;
+    trainer.set_toast_sink([&](std::string msg) { mock.toasts.push_back(std::move(msg)); });
+    trainer.attach_host(&host);
+
+    auto find_row = [](const MenuPage& p, const std::string& label) -> const MenuRow* {
+        for (const auto& r : p.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+    auto find_last_call = [&](uint64_t h) -> const Wave5Call* {
+        for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+            if (it->hash == h) return &(*it);
+        }
+        return nullptr;
+    };
+    auto count_calls = [&](uint64_t h) -> int {
+        int n = 0;
+        for (const auto& c : mock.calls) {
+            if (c.hash == h) ++n;
+        }
+        return n;
+    };
+
+    // 4a. HUD heading_deg populated from GET_ENTITY_HEADING radians
+    {
+        trainer.on_script_tick(0.016);
+        const HudState snap = trainer.hud_snapshot();
+        CHECK(approx_eq(snap.heading_deg, 90.0f, 0.5f));
+        CHECK(std::string(cardinal_from_heading_deg(snap.heading_deg)) == "E");
+    }
+
+    // 4b. Settings -> Appearance -> Menu Opacity choice row
+    {
+        MenuPage settings_page = trainer.build_page("settings");
+        const MenuRow* op_row = find_row(settings_page, "Menu Opacity");
+        CHECK(op_row != nullptr && op_row->kind == RowKind::Choice);
+        CHECK(op_row->choices.size() == 4u);
+        CHECK(op_row->choice_index == 2); // 95% default
+        CHECK(op_row->on_choice != nullptr);
+        op_row->on_choice(0); // 80%
+        CHECK(approx_eq(trainer.menu_settings().menu_opacity, 0.80f));
+        op_row->on_choice(3); // 100%
+        CHECK(approx_eq(trainer.menu_settings().menu_opacity, 1.00f));
+    }
+
+    // 4c. Weapon Kits (4 curated kits + Refill All Ammo)
+    {
+        MenuPage weap_page = trainer.build_page("weapon");
+        const MenuRow* k_starter  = find_row(weap_page, "Vice Starter Kit");
+        const MenuRow* k_tactical = find_row(weap_page, "Tactical Assault Kit");
+        const MenuRow* k_heavy    = find_row(weap_page, "Heavy Chaos Kit");
+        const MenuRow* k_stealth  = find_row(weap_page, "Stealth Kit");
+        const MenuRow* refill_all = find_row(weap_page, "Refill All Ammo");
+        CHECK(k_starter != nullptr && k_starter->on_activate != nullptr);
+        CHECK(k_tactical != nullptr && k_tactical->on_activate != nullptr);
+        CHECK(k_heavy != nullptr && k_heavy->on_activate != nullptr);
+        CHECK(k_stealth != nullptr && k_stealth->on_activate != nullptr);
+        CHECK(refill_all != nullptr && refill_all->on_activate != nullptr);
+
+        // Every curated kit has 4 non-zero verified weapon keys
+        for (const auto& kit : kCuratedWeaponKits) {
+            for (const auto& item : kit.items) {
+                CHECK(item.key != 0u);
+                CHECK(item.ammo >= 1u);
+            }
+        }
+
+        // Activate Vice Starter Kit
+        mock.calls.clear();
+        mock.toasts.clear();
+        k_starter->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::IS_WEAPON_VALID) == 4);
+        CHECK(count_calls(natives::hash::HAS_PED_GOT_WEAPON) == 4);
+        CHECK(count_calls(natives::hash::SET_CURRENT_PED_WEAPON) == 4);
+        CHECK(count_calls(natives::hash::REFILL_CURRENT_WEAPON_AMMO) == 4);
+        CHECK(!mock.toasts.empty());
+
+        // Activate Heavy Chaos Kit
+        mock.calls.clear();
+        mock.toasts.clear();
+        k_heavy->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::IS_WEAPON_VALID) == 4);
+        CHECK(count_calls(natives::hash::SET_CURRENT_PED_WEAPON) == 4);
+        CHECK(!mock.toasts.empty());
+
+        // Activate Refill All Ammo
+        mock.calls.clear();
+        mock.toasts.clear();
+        refill_all->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(find_last_call(natives::hash::GET_CURRENT_PED_WEAPON) != nullptr);
+        CHECK(count_calls(natives::hash::REFILL_CURRENT_WEAPON_AMMO) >= 16);
+        const auto* c_restore = find_last_call(natives::hash::SET_CURRENT_PED_WEAPON);
+        CHECK(c_restore != nullptr && static_cast<uint32_t>(c_restore->args[2]) == mock.current_weapon);
+        CHECK(!mock.toasts.empty());
+    }
+
+    // 4d. World -> Atmosphere Presets (4 presets + Reset to Live Weather & Clock)
+    {
+        MenuPage world_page = trainer.build_page("world");
+        const MenuRow* p_sunset    = find_row(world_page, "Vice Sunset");
+        const MenuRow* p_storm     = find_row(world_page, "Neon Midnight Storm");
+        const MenuRow* p_sunrise   = find_row(world_page, "Golden Sunrise");
+        const MenuRow* p_hurricane = find_row(world_page, "Tropical Hurricane");
+        const MenuRow* p_reset     = find_row(world_page, "Reset to Live Weather & Clock");
+        CHECK(p_sunset != nullptr && p_sunset->on_activate != nullptr);
+        CHECK(p_storm != nullptr && p_storm->on_activate != nullptr);
+        CHECK(p_sunrise != nullptr && p_sunrise->on_activate != nullptr);
+        CHECK(p_hurricane != nullptr && p_hurricane->on_activate != nullptr);
+        CHECK(p_reset != nullptr && p_reset->on_activate != nullptr);
+
+        // Vice Sunset: 18:30 + Clear + Beaufort 1
+        mock.calls.clear();
+        p_sunset->on_activate();
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_clk = find_last_call(natives::hash::SET_CLOCK_TIME);
+            const auto* c_wth = find_last_call(natives::hash::SET_CURR_WEATHER_STATE);
+            const auto* c_bft = find_last_call(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE);
+            CHECK(c_clk != nullptr && static_cast<int32_t>(c_clk->args[0]) == 18 && static_cast<int32_t>(c_clk->args[1]) == 30);
+            CHECK(c_wth != nullptr && static_cast<uint32_t>(c_wth->args[0]) == natives::joaat32("clear"));
+            CHECK(c_bft != nullptr && static_cast<int32_t>(c_bft->args[0]) == 1 && c_bft->args[1] == 1u);
+        }
+
+        // Neon Midnight Storm: 01:00 + Thunder + Beaufort 7
+        mock.calls.clear();
+        p_storm->on_activate();
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_clk = find_last_call(natives::hash::SET_CLOCK_TIME);
+            const auto* c_wth = find_last_call(natives::hash::SET_CURR_WEATHER_STATE);
+            const auto* c_bft = find_last_call(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE);
+            CHECK(c_clk != nullptr && static_cast<int32_t>(c_clk->args[0]) == 1 && static_cast<int32_t>(c_clk->args[1]) == 0);
+            CHECK(c_wth != nullptr && static_cast<uint32_t>(c_wth->args[0]) == natives::joaat32("thunder"));
+            CHECK(c_bft != nullptr && static_cast<int32_t>(c_bft->args[0]) == 7 && c_bft->args[1] == 1u);
+        }
+
+        // Golden Sunrise: 06:30 + Sunny + Beaufort 2
+        mock.calls.clear();
+        p_sunrise->on_activate();
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_clk = find_last_call(natives::hash::SET_CLOCK_TIME);
+            const auto* c_wth = find_last_call(natives::hash::SET_CURR_WEATHER_STATE);
+            const auto* c_bft = find_last_call(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE);
+            CHECK(c_clk != nullptr && static_cast<int32_t>(c_clk->args[0]) == 6 && static_cast<int32_t>(c_clk->args[1]) == 30);
+            CHECK(c_wth != nullptr && static_cast<uint32_t>(c_wth->args[0]) == natives::joaat32("sunny"));
+            CHECK(c_bft != nullptr && static_cast<int32_t>(c_bft->args[0]) == 2 && c_bft->args[1] == 1u);
+        }
+
+        // Tropical Hurricane: 15:00 + Hurricane + Beaufort 11
+        mock.calls.clear();
+        p_hurricane->on_activate();
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_clk = find_last_call(natives::hash::SET_CLOCK_TIME);
+            const auto* c_wth = find_last_call(natives::hash::SET_CURR_WEATHER_STATE);
+            const auto* c_bft = find_last_call(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE);
+            CHECK(c_clk != nullptr && static_cast<int32_t>(c_clk->args[0]) == 15 && static_cast<int32_t>(c_clk->args[1]) == 0);
+            CHECK(c_wth != nullptr && static_cast<uint32_t>(c_wth->args[0]) == natives::joaat32("hurricane"));
+            CHECK(c_bft != nullptr && static_cast<int32_t>(c_bft->args[0]) == 11 && c_bft->args[1] == 1u);
+        }
+
+        // Reset to Live Weather & Clock
+        mock.calls.clear();
+        p_reset->on_activate();
+        trainer.on_script_tick(0.016);
+        {
+            const auto* c_wth = find_last_call(natives::hash::SET_CURR_WEATHER_STATE);
+            const auto* c_wet = find_last_call(natives::hash::CLEAR_WETNESS_OVERRIDE);
+            const auto* c_wnd = find_last_call(natives::hash::SET_WIND_SPEED);
+            const auto* c_pau = find_last_call(natives::hash::PAUSE_CLOCK);
+            const auto* c_bft = find_last_call(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE);
+            CHECK(c_wth != nullptr && static_cast<uint32_t>(c_wth->args[0]) == natives::joaat32("sunny"));
+            CHECK(c_wet != nullptr);
+            CHECK(c_wnd != nullptr);
+            CHECK(c_pau != nullptr && c_pau->args[0] == 0u);
+            CHECK(c_bft != nullptr && static_cast<int32_t>(c_bft->args[0]) == -1 && c_bft->args[1] == 0u);
+        }
+    }
+
+    trainer.detach_host();
+}
+
 } // namespace
 
 int main() {
@@ -5992,6 +6414,7 @@ int main() {
     test_plugin_menu_registry_and_json_bridge();
     test_ui_scale_persistence_clamping_and_rendering();
     test_wave4_freecam_favorites_reset_and_timescale();
+    test_wave5_kits_atmosphere_compass_and_opacity();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

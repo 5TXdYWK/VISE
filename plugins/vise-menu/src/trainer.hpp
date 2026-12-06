@@ -79,6 +79,105 @@ struct SavedLocation {
     float heading = 0.0f;
 };
 
+struct WeaponKitItem {
+    uint32_t key;
+    const char* display;
+    uint32_t ammo;
+};
+
+struct WeaponKitDef {
+    const char* name;
+    const char* description;
+    const char* badge;
+    std::array<WeaponKitItem, 4> items;
+};
+
+// 100% verified GTA VI 1.0.2.1 weapon keys from kWeaponCatalog.
+inline constexpr std::array<WeaponKitDef, 4> kCuratedWeaponKits = {{
+    {
+        "Vice Starter Kit",
+        "Balanced street loadout: Klose K17, Vom Feuer VF5 SMG, Girardi AZ1200 shotgun, and Combat Knife.",
+        "4 Weapons",
+        {{
+            {0x5875B5DCu, "Klose K17",      120u},
+            {0x9B877501u, "Vom Feuer VF5",  250u},
+            {0x2E40179Cu, "Girardi AZ1200",  80u},
+            {0x4969611Cu, "Combat Knife",     1u},
+        }}
+    },
+    {
+        "Tactical Assault Kit",
+        "Precision combat kit: Duke 556, Hillinger M306 TMR, Klose K17 MCD, and Frag Grenades.",
+        "4 Weapons",
+        {{
+            {0x298D4E30u, "Duke 556",           240u},
+            {0xCF339C0Du, "Hillinger M306 TMR", 180u},
+            {0x58A6DAA2u, "Klose K17 MCD",      150u},
+            {0xC24E18BFu, "Frag Grenade",        10u},
+        }}
+    },
+    {
+        "Heavy Chaos Kit",
+        "Maximum firepower: AdB M350 Combat MG, Hauners H-AT RPG, Deever Tech GLR40, and Sticky Bombs.",
+        "4 Weapons",
+        {{
+            {0xD1882243u, "AdB M350 Combat MG", 300u},
+            {0x1FEF3CBDu, "Hauners H-AT RPG",    20u},
+            {0x7115D13Au, "Deever Tech GLR40",   20u},
+            {0x25EAE03Cu, "Sticky Bomb",         10u},
+        }}
+    },
+    {
+        "Stealth Kit",
+        "Covert recon kit: Schlamm DRX pistol, AdB PD-90 SMG, Fairview FF-SR sniper, and Flash Grenades.",
+        "4 Weapons",
+        {{
+            {0x9FCAD864u, "Schlamm DRX",    120u},
+            {0x78F78BADu, "AdB PD-90",      250u},
+            {0x2F824957u, "Fairview FF-SR",  60u},
+            {0x82ACE2D4u, "Flash Grenade",   10u},
+        }}
+    },
+}};
+
+struct AtmospherePresetDef {
+    const char* name;
+    const char* description;
+    const char* badge;
+    int32_t hour;
+    int32_t minute;
+    const char* weather_name;
+    const char* fallback_weather_name;
+    int beaufort_scale;
+};
+
+inline constexpr std::array<AtmospherePresetDef, 4> kAtmospherePresets = {{
+    {
+        "Vice Sunset",
+        "18:30 golden dusk + Clear sky + calm ocean waves (Beaufort 1).",
+        "18:30 | Clear",
+        18, 30, "clear", "sunny", 1
+    },
+    {
+        "Neon Midnight Storm",
+        "01:00 midnight + Thunder storm + rough ocean swells (Beaufort 7).",
+        "01:00 | Thunder",
+        1, 0, "thunder", "rain", 7
+    },
+    {
+        "Golden Sunrise",
+        "06:30 sunrise + Sunny sky + light breeze waves (Beaufort 2).",
+        "06:30 | Sunny",
+        6, 30, "sunny", "clear", 2
+    },
+    {
+        "Tropical Hurricane",
+        "15:00 tropical storm + Hurricane/Rain + violent Beaufort 11 ocean waves.",
+        "15:00 | Beaufort 11",
+        15, 0, "hurricane", "rain", 11
+    },
+}};
+
 struct LiveDiagnosticsSnapshot {
     bool natives_ready = false;
     uint32_t protagonist_hash = 0u;
@@ -363,7 +462,14 @@ private:
         uint32_t weapon_key = 0u;
         std::string display_name;
         bool already_owned = false;
+        bool quiet_toast = false;
         double elapsed_sec = 0.0;
+    };
+
+    struct QueuedWeaponAcquire {
+        uint32_t weapon_key = 0u;
+        std::string display_name;
+        uint32_t ammo_qty = 0u;
     };
 
     struct AsyncTeleport {
@@ -437,6 +543,11 @@ private:
                                      bool spawn_beside = false);
     void begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
                               const std::string& display_name, uint32_t ammo_qty);
+    void begin_weapon_kit(vise::NativeHandle ped, std::size_t kit_index);
+    void advance_weapon_kit_queue(vise::NativeHandle ped);
+    void refill_all_weapon_ammo(vise::NativeHandle ped);
+    void apply_atmosphere_preset(std::size_t preset_index);
+    void reset_atmosphere_to_live();
     void begin_waypoint_teleport(vise::NativeHandle ped);
     void teleport_to_nearest_road(vise::NativeHandle ped);
     void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
@@ -628,6 +739,9 @@ private:
 
     AsyncVehicleSpawn pending_spawn_{};
     AsyncWeaponAcquire pending_weapon_{};
+    std::deque<QueuedWeaponAcquire> pending_weapon_kit_queue_;
+    std::string pending_kit_name_;
+    int pending_kit_granted_ = 0;
     AsyncTeleport pending_tp_{};
     NitrousRuntime nitrous_{};
 

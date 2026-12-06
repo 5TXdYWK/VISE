@@ -2591,12 +2591,18 @@ void Trainer::begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
 
 void Trainer::advance_weapon_acquire(vise::NativeHandle ped, double dt) {
     if (!pending_weapon_.active) {
+        if (!pending_weapon_kit_queue_.empty()) {
+            advance_weapon_kit_queue(ped);
+        }
         return;
     }
     pending_weapon_.elapsed_sec += dt;
 
     if (!handles_equal(ped, pending_weapon_.owner_ped)) {
         pending_weapon_ = {};
+        pending_weapon_kit_queue_.clear();
+        pending_kit_name_.clear();
+        pending_kit_granted_ = 0;
         return;
     }
 
@@ -2606,17 +2612,218 @@ void Trainer::advance_weapon_acquire(vise::NativeHandle ped, double dt) {
         inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON,
                         ped, pending_weapon_.weapon_key, true,
                         static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+        inv_.call<bool>(natives::hash::REFILL_CURRENT_WEAPON_AMMO, ped);
         const std::string name = pending_weapon_.display_name;
+        const bool quiet = pending_weapon_.quiet_toast;
         pending_weapon_ = {};
-        notify("Acquired & equipped " + name);
+        if (quiet) {
+            ++pending_kit_granted_;
+            advance_weapon_kit_queue(ped);
+        } else {
+            notify("Acquired & equipped " + name);
+        }
         return;
     }
 
     if (pending_weapon_.elapsed_sec >= 4.0) {
         const std::string name = pending_weapon_.display_name;
+        const bool quiet = pending_weapon_.quiet_toast;
         pending_weapon_ = {};
-        notify("Inventory did not confirm " + name + " (slot full?)");
+        if (quiet) {
+            advance_weapon_kit_queue(ped);
+        } else {
+            notify("Inventory did not confirm " + name + " (slot full?)");
+        }
     }
+}
+
+void Trainer::begin_weapon_kit(vise::NativeHandle ped, std::size_t kit_index) {
+    if (!inv_.ready() || !ped.valid() || kit_index >= kCuratedWeaponKits.size()) {
+        notify("Player or natives unavailable");
+        return;
+    }
+    const auto& kit = kCuratedWeaponKits[kit_index];
+    pending_weapon_kit_queue_.clear();
+    pending_kit_name_ = kit.name;
+    pending_kit_granted_ = 0;
+
+    for (const auto& item : kit.items) {
+        pending_weapon_kit_queue_.push_back(QueuedWeaponAcquire{
+            item.key,
+            item.display,
+            item.ammo,
+        });
+    }
+
+    advance_weapon_kit_queue(ped);
+}
+
+void Trainer::advance_weapon_kit_queue(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        pending_weapon_kit_queue_.clear();
+        pending_kit_name_.clear();
+        pending_kit_granted_ = 0;
+        return;
+    }
+
+    while (!pending_weapon_kit_queue_.empty()) {
+        if (pending_weapon_.active) {
+            return;
+        }
+        const QueuedWeaponAcquire item = pending_weapon_kit_queue_.front();
+        pending_weapon_kit_queue_.pop_front();
+
+        if (item.weapon_key == 0u ||
+            !inv_.call<bool>(natives::hash::IS_WEAPON_VALID, item.weapon_key)) {
+            continue;
+        }
+
+        const bool owned = inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON,
+                                           ped, item.weapon_key, static_cast<int32_t>(0), false);
+        if (owned) {
+            inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON,
+                            ped, item.weapon_key, true,
+                            static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+            inv_.call<bool>(natives::hash::REFILL_CURRENT_WEAPON_AMMO, ped);
+            ++pending_kit_granted_;
+            continue;
+        }
+
+        if (scarlett::weapon_acquire_ready() &&
+            scarlett::submit_weapon_acquire(ped, item.weapon_key, item.ammo_qty)) {
+            pending_weapon_ = {};
+            pending_weapon_.active = true;
+            pending_weapon_.owner_ped = ped;
+            pending_weapon_.weapon_key = item.weapon_key;
+            pending_weapon_.display_name = item.display_name;
+            pending_weapon_.already_owned = false;
+            pending_weapon_.quiet_toast = true;
+            pending_weapon_.elapsed_sec = 0.0;
+            return;
+        }
+    }
+
+    if (!pending_kit_name_.empty()) {
+        const std::string kit_name = pending_kit_name_;
+        const int granted = pending_kit_granted_;
+        pending_kit_name_.clear();
+        pending_kit_granted_ = 0;
+        if (granted > 0) {
+            notify("Kit ready: " + kit_name + " (" + std::to_string(granted) + " weapons)");
+        } else {
+            notify("Kit processed: " + kit_name);
+        }
+    }
+}
+
+void Trainer::refill_all_weapon_ammo(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        notify("Player or natives unavailable");
+        return;
+    }
+
+    uint32_t orig_weapon = 0u;
+    const bool had_current = inv_.call<bool>(natives::hash::GET_CURRENT_PED_WEAPON,
+                                             ped, &orig_weapon, static_cast<int32_t>(0), false);
+    inv_.call<bool>(natives::hash::REFILL_CURRENT_WEAPON_AMMO, ped);
+
+    int refilled_count = 0;
+    for (const auto& entry : kWeaponCatalog) {
+        if (entry.default_ammo <= 1u) {
+            continue;
+        }
+        if (inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON,
+                            ped, entry.key, static_cast<int32_t>(0), false)) {
+            inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON,
+                            ped, entry.key, true,
+                            static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+            inv_.call<bool>(natives::hash::REFILL_CURRENT_WEAPON_AMMO, ped);
+            ++refilled_count;
+        }
+    }
+
+    if (had_current && orig_weapon != 0u) {
+        inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON,
+                        ped, orig_weapon, true,
+                        static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+        inv_.call<bool>(natives::hash::REFILL_CURRENT_WEAPON_AMMO, ped);
+    }
+
+    if (refilled_count > 0) {
+        notify("Refilled ammo for " + std::to_string(refilled_count) + " weapons");
+    } else {
+        notify("All carried weapon ammo refilled");
+    }
+}
+
+void Trainer::apply_atmosphere_preset(std::size_t preset_index) {
+    if (!inv_.ready() || preset_index >= kAtmospherePresets.size()) {
+        return;
+    }
+    const auto& preset = kAtmospherePresets[preset_index];
+    const int32_t safe_h = std::clamp(preset.hour, 0, 23);
+    const int32_t safe_m = std::clamp(preset.minute, 0, 59);
+    const int safe_beaufort = std::clamp(preset.beaufort_scale, kMinBeaufortScale, kMaxBeaufortScale);
+
+    std::vector<uint32_t> loaded_hashes;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        world_.beaufort_scale = safe_beaufort;
+        loaded_hashes = cached_weather_hashes_;
+    }
+
+    uint32_t weather_hash = natives::joaat32(preset.weather_name);
+    if (!loaded_hashes.empty()) {
+        const auto has_hash = [&](uint32_t h) {
+            return std::find(loaded_hashes.begin(), loaded_hashes.end(), h) != loaded_hashes.end();
+        };
+        if (!has_hash(weather_hash) && preset.fallback_weather_name != nullptr) {
+            const uint32_t fallback_hash = natives::joaat32(preset.fallback_weather_name);
+            if (has_hash(fallback_hash)) {
+                weather_hash = fallback_hash;
+            }
+        }
+    }
+
+    if (!orig_weather_.has_value()) {
+        OriginalWeatherState orig{};
+        inv_.call<void>(natives::hash::GET_CURR_WEATHER_STATE, &orig.prev_hash, &orig.next_hash, &orig.blend);
+        if (!scarlett::read_weather_frozen_flag(orig.frozen)) {
+            orig.frozen = inv_.call<bool>(natives::hash::GET_WEATHER_TYPE_FROZEN) ? 1u : 0u;
+        }
+        orig_weather_ = orig;
+    }
+
+    inv_.call<void>(natives::hash::SET_CLOCK_TIME, safe_h, safe_m, static_cast<int32_t>(0), true);
+    inv_.call<void>(natives::hash::SET_CURR_WEATHER_STATE, weather_hash, weather_hash, 0.0f, true);
+    inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE,
+                    static_cast<int32_t>(safe_beaufort), safe_beaufort >= 0);
+
+    notify(std::string("Atmosphere: ") + preset.name);
+}
+
+void Trainer::reset_atmosphere_to_live() {
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        world_.freeze_time = false;
+        world_.wetness_override = 0.0f;
+        world_.wind_speed = 0.0f;
+        world_.beaufort_scale = -1;
+    }
+    if (!inv_.ready()) {
+        return;
+    }
+    if (orig_weather_.has_value()) {
+        inv_.call<void>(natives::hash::SET_CURR_WEATHER_STATE,
+                        orig_weather_->prev_hash, orig_weather_->next_hash,
+                        orig_weather_->blend, orig_weather_->frozen != 0u);
+        orig_weather_.reset();
+    }
+    inv_.call<void>(natives::hash::CLEAR_WETNESS_OVERRIDE);
+    inv_.call<void>(natives::hash::SET_WIND_SPEED, -1.0f);
+    inv_.call<void>(natives::hash::PAUSE_CLOCK, false);
+    inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE, static_cast<int32_t>(-1), false);
+    notify("Atmosphere reset to live weather & clock");
 }
 
 void Trainer::teleport_entity_safe(vise::NativeHandle ped, vise::Vec3 pos, float heading, bool save_undo) {
@@ -3214,6 +3421,7 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
     hud_.player_x = pos.x;
     hud_.player_y = pos.y;
     hud_.player_z = pos.z;
+    hud_.heading_deg = normalize_heading_deg(hdg_rad);
     hud_.clock_hour = clock_h;
     hud_.clock_min = clock_m;
     hud_.wanted_level = wanted_lvl;
@@ -6642,6 +6850,36 @@ MenuPage Trainer::build_weapon_page() {
 
     p.rows.push_back(make_submenu("Acquire / Equip Weapon", "Acquire or equip individual verified GTA VI weapons (respects inventory slots).", "weap_give"));
 
+    p.rows.push_back(make_section("WEAPON KITS"));
+
+    for (std::size_t ki = 0u; ki < kCuratedWeaponKits.size(); ++ki) {
+        const auto& kit = kCuratedWeaponKits[ki];
+        p.rows.push_back(make_action(
+            kit.name,
+            kit.description,
+            [this, ki]() {
+                enqueue([this, ki]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    begin_weapon_kit(ped, ki);
+                });
+            },
+            kit.badge));
+    }
+
+    p.rows.push_back(make_action(
+        "Refill All Ammo",
+        "Refills ammunition across all carried verified weapons and restores your active weapon.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                refill_all_weapon_ammo(ped);
+            });
+        }));
+
+    p.rows.push_back(make_section("INVENTORY SLOTS"));
+
     const int clamped_longarm = std::clamp(wst.longarm_carry_limit, kMinLongarmCarryLimit, kMaxLongarmCarryLimit);
     p.rows.push_back(make_int_slider("Longarm Carry Limit",
         "Raises protagonist longarm slot cap [2..50] via INVENTORY::_SET_LONGARM_CARRY_LIMIT (default 2, hard-clamped at 50).",
@@ -7565,6 +7803,32 @@ MenuPage Trainer::build_world_page() {
     p.rows.push_back(make_submenu("Audio & Radio",          "Skip radio forward (+5 min), turn vehicle radio off, inspect hash.", "world_audio"));
     p.rows.push_back(make_submenu("Visual FX / PostFX",     "Verified 1.0.2.1 AnimPostFX stacks, vision modes, and timecycles.", "world_fx"));
     p.rows.push_back(make_submenu("Traffic & Population",   "Ghost Town 0x, Rush Hour 3x cap bypass, ped crowds, Clear Area.", "world_pop"));
+
+    p.rows.push_back(make_section("ATMOSPHERE PRESETS"));
+
+    for (std::size_t ai = 0u; ai < kAtmospherePresets.size(); ++ai) {
+        const auto& preset = kAtmospherePresets[ai];
+        p.rows.push_back(make_action(
+            preset.name,
+            preset.description,
+            [this, ai]() {
+                enqueue([this, ai]() {
+                    apply_atmosphere_preset(ai);
+                });
+            },
+            preset.badge));
+    }
+
+    p.rows.push_back(make_action(
+        "Reset to Live Weather & Clock",
+        "Restores dynamic live weather, resumes the clock, clears wetness/wind overrides, and sets ocean waves to Auto.",
+        [this]() {
+            enqueue([this]() {
+                reset_atmosphere_to_live();
+            });
+        }));
+
+    p.rows.push_back(make_section("WORLD CONTROLS"));
 
     p.rows.push_back(make_float_slider("Time Scale / Slow-Mo", "Adjusts simulation speed from 0.05x to 1.00x (guards against 0.0 lock).",
         sanitize_time_scale(wst.time_scale), kMinSafeTimeScale, kMaxSafeTimeScale, 0.05f, "%.2fx",
@@ -9607,6 +9871,18 @@ MenuPage Trainer::build_settings_page() {
             const std::size_t ci = static_cast<std::size_t>(
                 std::clamp(idx, 0, static_cast<int>(kUiScalePresets.size()) - 1));
             s.ui_scale = kUiScalePresets[ci];
+            set_menu_settings(s);
+            maybe_auto_save_profile();
+        }));
+
+    p.rows.push_back(make_choice("Menu Opacity",
+        "Adjusts menu and HUD panel background opacity (80% to 100%) without dimming text readability.",
+        {"80%", "90%", "95%", "100%"}, menu_opacity_to_preset_index(cfg.menu_opacity),
+        [this](int idx) {
+            auto s = menu_settings();
+            const std::size_t ci = static_cast<std::size_t>(
+                std::clamp(idx, 0, static_cast<int>(kMenuOpacityPresets.size()) - 1));
+            s.menu_opacity = kMenuOpacityPresets[ci];
             set_menu_settings(s);
             maybe_auto_save_profile();
         }));
