@@ -281,6 +281,19 @@ static_assert(CombatAttribute::is_valid(0));
 static_assert(CombatAttribute::is_valid(162));
 static_assert(!CombatAttribute::is_valid(163));
 
+// --- Wave 9 compile-time Zones constants & display info alignment ---
+
+static_assert(Zones::kZoneWorld == 0x9099ABE4u);
+static_assert(Zones::kZoneWorld == joaat32("WORLD"));
+static_assert(Zones::kWaterOcean == 0x7E8E05BFu);
+static_assert(Zones::kWaterOcean == joaat32("OCEAN"));
+static_assert(Zones::kWaterRiver == 0xBA8B3109u);
+static_assert(Zones::kWaterRiver == joaat32("RIVER"));
+static_assert(Zones::kWaterPool == 0xDA956BABu);
+static_assert(Zones::kWaterPool == joaat32("POOL"));
+static_assert(sizeof(Zones::LocationZoneDisplayInfo) == 32u);
+static_assert(alignof(Zones::LocationZoneDisplayInfo) == 32u);
+
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -770,6 +783,125 @@ struct MockHostState {
             break;
         case GRAPHICS::_IS_ANIMPOSTFX_STACKHASH_PLAYING:
         case GRAPHICS::GET_USINGNIGHTVISION:
+            write_return_u64(call_ctx, 1u);
+            break;
+        // --- Wave 9 Pathfind & Zones mock handlers ---
+        case PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING:
+            if (call_ctx->arg_count == 5u) {
+                const auto out_pos_addr = static_cast<std::uintptr_t>(call_ctx->args[2]);
+                if (out_pos_addr == 0u || (out_pos_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(out_pos_addr) = {120.5f, -340.25f, 8.0f, 0.0f};
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[3])) =
+                    kPi * 0.5f; // 90 deg in radians
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::GET_SAFE_COORD_FOR_PED:
+            if (call_ctx->arg_count == 5u) {
+                const auto out_pos_addr = static_cast<std::uintptr_t>(call_ctx->args[3]);
+                if (out_pos_addr == 0u || (out_pos_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(out_pos_addr) = {125.0f, -335.0f, 9.25f, 0.0f};
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::GET_STREET_NAME_AT_COORD:
+            if (call_ctx->arg_count == 4u) {
+                *reinterpret_cast<uint32_t*>(static_cast<std::uintptr_t>(call_ctx->args[2])) =
+                    0x11223344u;
+                *reinterpret_cast<uint32_t*>(static_cast<std::uintptr_t>(call_ctx->args[3])) =
+                    0x55667788u;
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case PATH::IS_VEHICLE_NODE_ID_VALID: {
+            const uint32_t id = call_ctx->arg_count >= 1u ? static_cast<uint32_t>(call_ctx->args[0]) : 0xFFFFu;
+            write_return_u64(call_ctx, (id & 0xFFFFu) != 0xFFFFu ? 1u : 0u);
+            break;
+        }
+        case PATH::GET_VEHICLE_NODE_POSITION:
+            if (call_ctx->arg_count == 2u) {
+                const auto out_pos_addr = static_cast<std::uintptr_t>(call_ctx->args[1]);
+                if (out_pos_addr == 0u || (out_pos_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(out_pos_addr) = {500.0f, 600.0f, 15.5f, 0.0f};
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE:
+            if (call_ctx->arg_count == 5u) {
+                const auto out_pos_addr = static_cast<std::uintptr_t>(call_ctx->args[3]);
+                if (out_pos_addr == 0u || (out_pos_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(out_pos_addr) = {510.0f, 610.0f, 16.0f, 0.0f};
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[4])) =
+                    180.0f; // DEGREES!
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case PATH::GET_RANDOM_VEHICLE_NODE:
+            if (call_ctx->arg_count == 8u) {
+                if (call_ctx->args[3] != 0u || call_ctx->args[5] != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                const auto out_pos_addr = static_cast<std::uintptr_t>(call_ctx->args[6]);
+                if (out_pos_addr == 0u || (out_pos_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(out_pos_addr) = {-100.0f, 200.0f, 5.0f, 0.0f};
+                *reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[7])) =
+                    0x00030012;
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::_GET_ROAD_NODE_SPEED_LIMIT: {
+            const bool mph = call_ctx->arg_count >= 2u && call_ctx->args[1] != 0u;
+            write_return_f32(call_ctx, mph ? 45.0f : 20.1168f);
+            break;
+        }
+        case PATH::IS_POINT_ON_ROAD:
+        case PATH::_IS_POINT_NEAR_ROAD:
+        case PATH::_IS_ROAD_NODE_REGION_LOADED:
+        case PATH::IS_NAVMESH_LOADED_IN_AREA:
+        case PATH::ARE_ALL_NAVMESH_REGIONS_LOADED:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::GET_APPROX_HEIGHT_FOR_POINT:
+            write_return_f32(call_ctx, 18.25f);
+            break;
+        case PATH::GET_APPROX_FLOOR_FOR_POINT:
+            write_return_f32(call_ctx, 14.5f);
+            break;
+        case PATH::_FIND_CLOSEST_NAVMESH_POINT:
+            write_return_vec3(call_ctx, {42.0f, 84.0f, 3.5f});
+            break;
+        case MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD:
+            if (call_ctx->arg_count == 4u && call_ctx->args[3] != 0u) {
+                auto* arr = reinterpret_cast<uint64_t*>(static_cast<std::uintptr_t>(call_ctx->args[3]));
+                if (arr[0] >= 2u) {
+                    arr[1] = static_cast<uint64_t>(Zones::kZoneWorld);
+                    arr[2] = static_cast<uint64_t>(Zones::kWaterOcean);
+                }
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case MISC::_TRY_GET_LOCATION_ZONE_CATEGORY:
+            if (call_ctx->arg_count == 2u && call_ctx->args[1] != 0u) {
+                *reinterpret_cast<uint8_t*>(static_cast<std::uintptr_t>(call_ctx->args[1])) = 7u;
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case MISC::_TRY_GET_LOCATION_ZONE_FLAGS:
+            if (call_ctx->arg_count == 2u && call_ctx->args[1] != 0u) {
+                *reinterpret_cast<uint8_t*>(static_cast<std::uintptr_t>(call_ctx->args[1])) = 0xE5u; // upper bits masked to 0x25
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case MISC::_TRY_GET_LOCATION_ZONE_DISPLAY_INFO:
+            if (call_ctx->arg_count == 3u && call_ctx->args[2] != 0u) {
+                auto* dst = reinterpret_cast<uint8_t*>(static_cast<std::uintptr_t>(call_ctx->args[2]));
+                for (uint8_t i = 0u; i < 32u; ++i)
+                    dst[i] = static_cast<uint8_t>(0xA0u + i);
+            }
             write_return_u64(call_ctx, 1u);
             break;
         default:
@@ -3439,6 +3571,242 @@ bool test_population_and_ped_groups_wrappers()
     return true;
 }
 
+bool test_pathfind_and_zones_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const NativeInvoker inv(&api);
+    const Pathfind pf(inv);
+    const Zones zones(inv);
+
+    const vise::Vec3 probe{100.0f, -350.0f, 10.0f};
+
+    // 5-cell PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (alignas(16) outPos, RADIANS heading)
+    const auto node = pf.closest_vehicle_node(probe, 3);
+    CHECK(node.has_value());
+    CHECK(approx(node->pos.x, 120.5f) && approx(node->pos.y, -340.25f) && approx(node->pos.z, 8.0f));
+    CHECK(approx(node->heading_rad, kPi * 0.5f));
+    CHECK(approx(node->heading_deg(), 90.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING);
+    CHECK(mock.calls.back().hash == 0x34DBCCABDC3002B3ULL);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK((mock.calls.back().args[2] % 16u) == 0u);
+    CHECK(mock.calls.back().args[4] == 3u);
+
+    // Static overload
+    const auto node_static = Pathfind::closest_vehicle_node(inv, probe);
+    CHECK(node_static.has_value());
+    CHECK(mock.calls.back().args[4] == 1u);
+
+    // 5-cell PATH::GET_SAFE_COORD_FOR_PED
+    const auto safe = pf.safe_ped_coord(probe, true, 16);
+    CHECK(safe.has_value());
+    CHECK(approx(safe->x, 125.0f) && approx(safe->y, -335.0f) && approx(safe->z, 9.25f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_SAFE_COORD_FOR_PED);
+    CHECK(mock.calls.back().hash == 0x75BE663549E37178ULL);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[2] == 1u);
+    CHECK((mock.calls.back().args[3] % 16u) == 0u);
+    CHECK(mock.calls.back().args[4] == 16u);
+
+    // 4-cell PATH::GET_STREET_NAME_AT_COORD
+    const auto street = pf.street_name_at(probe);
+    CHECK(street.has_value());
+    CHECK(street->street_hash == 0x11223344u);
+    CHECK(street->crossing_hash == 0x55667788u);
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_STREET_NAME_AT_COORD);
+    CHECK(mock.calls.back().arg_count == 4u);
+
+    // Node validity, position (vmovaps alignas(16)), spawn coords (DEGREES!), speed limit
+    CHECK(pf.is_vehicle_node_id_valid(0x00030012));
+    CHECK(!pf.is_vehicle_node_id_valid(0x0000FFFF));
+
+    const auto node_pos = pf.vehicle_node_position(0x00030012);
+    CHECK(node_pos.has_value());
+    CHECK(approx(node_pos->x, 500.0f) && approx(node_pos->y, 600.0f) && approx(node_pos->z, 15.5f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_VEHICLE_NODE_POSITION);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK((mock.calls.back().args[1] % 16u) == 0u);
+
+    const auto spawn = pf.spawn_coords_for_vehicle_node(0x00030012, probe);
+    CHECK(spawn.has_value());
+    CHECK(approx(spawn->pos.x, 510.0f) && approx(spawn->heading_deg, 180.0f));
+    CHECK(approx(spawn->heading_rad(), kPi));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK((mock.calls.back().args[3] % 16u) == 0u);
+
+    // 8-cell skipped-cell PATH::GET_RANDOM_VEHICLE_NODE
+    const auto rnd = pf.random_vehicle_node(probe, 150.0f, true);
+    CHECK(rnd.has_value());
+    CHECK(rnd->node_id == 0x00030012);
+    CHECK(approx(rnd->pos.x, -100.0f) && approx(rnd->pos.y, 200.0f) && approx(rnd->pos.z, 5.0f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_RANDOM_VEHICLE_NODE);
+    CHECK(mock.calls.back().arg_count == 8u);
+    CHECK(mock.calls.back().args[3] == 0u); // skipped cell +0x18
+    CHECK(mock.calls.back().args[4] == 1u); // avoid_dead_ends
+    CHECK(mock.calls.back().args[5] == 0u); // skipped cell +0x28
+
+    // Road speed limit (m/s & MPH)
+    const auto spd_ms = pf.road_node_speed_limit(0x00030012, false);
+    CHECK(spd_ms.has_value() && approx(*spd_ms, 20.1168f));
+    const auto spd_mph = pf.road_node_speed_limit(0x00030012, true);
+    CHECK(spd_mph.has_value() && approx(*spd_mph, 45.0f));
+
+    // 2-cell PATH::IS_POINT_ON_ROAD & 3-cell _IS_POINT_NEAR_ROAD
+    CHECK(pf.is_point_on_road(probe));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::IS_POINT_ON_ROAD);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(pf.is_point_near_road(probe, true));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::_IS_POINT_NEAR_ROAD);
+    CHECK(mock.calls.back().arg_count == 3u);
+
+    // 1-cell PACKED-2D PATH::_IS_ROAD_NODE_REGION_LOADED
+    CHECK(pf.is_road_node_region_loaded(123.5f, -456.25f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::_IS_ROAD_NODE_REGION_LOADED);
+    CHECK(mock.calls.back().arg_count == 1u);
+    const uint64_t expected_packed_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(123.5f)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(-456.25f)) << 32u);
+    CHECK(mock.calls.back().args[0] == expected_packed_xy);
+
+    // 2-cell UNPACKED-f32 PATH::GET_APPROX_HEIGHT_FOR_POINT & GET_APPROX_FLOOR_FOR_POINT
+    CHECK(approx(pf.approx_height_for_point(10.0f, 20.0f), 18.25f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_APPROX_HEIGHT_FOR_POINT);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == pack_f32(10.0f));
+    CHECK(mock.calls.back().args[1] == pack_f32(20.0f));
+
+    CHECK(approx(pf.approx_floor_for_point(10.0f, 20.0f), 14.5f));
+    CHECK(mock.calls.back().hash == vise::natives::PATH::GET_APPROX_FLOOR_FOR_POINT);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    // Navmesh helpers
+    const auto nav_pt = pf.closest_navmesh_point(probe, 30.0f, 2);
+    CHECK(nav_pt.has_value() && approx(nav_pt->x, 42.0f) && approx(nav_pt->y, 84.0f));
+    CHECK(pf.is_navmesh_loaded_in_area({0.0f, 0.0f, 0.0f}, {50.0f, 50.0f, 50.0f}));
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(pf.are_all_navmesh_regions_loaded());
+    CHECK(mock.calls.back().arg_count == 0u);
+
+    // Zones (MAP:: + MISC:: replacing removed ZONE::)
+    const auto zone_hash = zones.zone_name_at(probe);
+    CHECK(zone_hash.has_value() && *zone_hash == Zones::kZoneWorld);
+    CHECK(mock.calls.back().hash == vise::natives::MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[2] == Zones::kZoneWorld);
+
+    CHECK(Zones::zone_name_at(inv, probe, Zones::kWaterOcean).has_value());
+    CHECK(zones.set_current_map_zone("WORLD"));
+    CHECK(mock.calls.back().hash == vise::natives::MAP::_SET_CURRENT_MAP_ZONE);
+    CHECK(mock.calls.back().args[0] == Zones::kZoneWorld);
+    CHECK(zones.reset_minimap_current_zone());
+    CHECK(mock.calls.back().hash == vise::natives::MAP::_RESET_MINIMAP_CURRENT_ZONE);
+    CHECK(mock.calls.back().arg_count == 0u);
+    CHECK(zones.set_pausemap_zone_override_active(true));
+    CHECK(mock.calls.back().hash == vise::natives::MAP::_SET_PAUSEMAP_ZONE_OVERRIDE_ACTIVE);
+    CHECK(mock.calls.back().args[0] == 1u);
+
+    const auto cat = zones.try_get_location_zone_category(Zones::kZoneWorld);
+    CHECK(cat.has_value() && *cat == 7u);
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_TRY_GET_LOCATION_ZONE_CATEGORY);
+    CHECK(mock.calls.back().arg_count == 2u);
+
+    const auto flags = zones.try_get_location_zone_flags(Zones::kZoneWorld);
+    CHECK(flags.has_value() && *flags == 0x25u); // 6-bit mask applied to 0xE5
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_TRY_GET_LOCATION_ZONE_FLAGS);
+
+    const auto info = zones.try_get_location_zone_display_info(Zones::kZoneWorld, 1u);
+    CHECK(info.has_value());
+    CHECK(info->bytes[0] == 0xA0u && info->bytes[31] == 0xBFu);
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_TRY_GET_LOCATION_ZONE_DISPLAY_INFO);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[1] == 1u);
+
+    // Safety guards: invalid inputs rejected with zero native calls
+    mock.clear();
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!pf.closest_vehicle_node({nan_f, 0.0f, 0.0f}).has_value());
+    CHECK(!pf.safe_ped_coord({0.0f, nan_f, 0.0f}).has_value());
+    CHECK(!pf.vehicle_node_position(0x0000FFFF).has_value());
+    CHECK(!pf.spawn_coords_for_vehicle_node(0, probe).has_value());
+    CHECK(!pf.random_vehicle_node(probe, 0.0f).has_value());
+    CHECK(!pf.is_road_node_region_loaded(nan_f, 0.0f));
+    CHECK(!zones.zone_name_at(probe, 0u).has_value());
+    CHECK(!zones.set_current_map_zone(0u));
+    CHECK(!zones.try_get_location_zone_category(0u).has_value());
+    CHECK(!zones.try_get_location_zone_flags(0u).has_value());
+    CHECK(!zones.try_get_location_zone_display_info(0u).has_value());
+    CHECK(mock.calls.empty());
+    return true;
+}
+
+bool test_freecam_and_timescale_helpers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const NativeInvoker inv(&api);
+    const Camera cam(inv);
+    const World world(inv);
+
+    // Camera ergonomic aliases & detach_cam
+    const int32_t c = cam.create_cam("DEFAULT_ANIMATED_CAMERA", true);
+    CHECK(c == 0x00001201);
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::CREATE_CAMERA);
+    CHECK(mock.calls.back().args[0] == Camera::kCamDefaultAnimated);
+
+    CHECK(cam.set_cam_coord(c, {1.0f, 2.0f, 3.0f}));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_COORD);
+    CHECK(mock.calls.back().arg_count == 4u);
+
+    CHECK(cam.set_cam_rot(c, {0.1f, 0.0f, 0.5f}));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_ROT);
+    CHECK(mock.calls.back().arg_count == 5u);
+
+    CHECK(cam.set_cam_rot_deg(c, {0.0f, 0.0f, 90.0f}));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_ROT);
+    CHECK(mock.calls.back().arg_count == 5u);
+
+    CHECK(cam.set_cam_fov(c, 75.0f));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::SET_CAM_FOV);
+    CHECK(mock.calls.back().args[1] == pack_f32(75.0f));
+
+    const auto rot_deg = cam.get_rot_deg(c);
+    CHECK(approx(rot_deg.x, rad_to_deg(0.25f)) && approx(rot_deg.z, rad_to_deg(-0.5f)));
+
+    CHECK(cam.detach_cam(c));
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::DETACH_CAM);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(!cam.detach_cam(0));
+
+    // Freecam lifecycle (begin_from_gameplay -> update -> end)
+    mock.clear();
+    Freecam fc(inv);
+    CHECK(!fc.active());
+    CHECK(fc.begin_from_gameplay());
+    CHECK(fc.active() && fc.handle() == 0x00001201);
+    CHECK(fc.update({50.0f, 60.0f, 70.0f}, {0.0f, 0.0f, 1.0f}, 65.0f));
+    CHECK(fc.set_rot_deg({0.0f, 0.0f, 45.0f}));
+    CHECK(fc.end(true, 250));
+    CHECK(!fc.active() && fc.handle() == 0);
+    CHECK(mock.calls.back().hash == vise::natives::CAMERA::DESTROY_CAM);
+    CHECK(!fc.end()); // already ended
+
+    // World time-scale ergonomics
+    CHECK(world.set_slow_motion(0.25f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_TIME_SCALE);
+    CHECK(mock.calls.back().args[0] == pack_f32(0.25f));
+
+    CHECK(world.reset_time_scale());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::SET_TIME_SCALE);
+    CHECK(mock.calls.back().args[0] == pack_f32(1.0f));
+
+    CHECK(world.reset_time_scale_effects());
+    CHECK(mock.calls.back().hash == vise::natives::MISC::_RESET_TIME_SCALE_EFFECTS);
+    CHECK(mock.calls.back().arg_count == 0u);
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -3478,6 +3846,10 @@ int main()
     if (!test_clock_weather_and_water_wrappers())
         return 1;
     if (!test_population_and_ped_groups_wrappers())
+        return 1;
+    if (!test_pathfind_and_zones_wrappers())
+        return 1;
+    if (!test_freecam_and_timescale_helpers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");
