@@ -56,6 +56,20 @@ VALID_LOG_LEVELS = frozenset({"trace", "debug", "info", "warn", "error"})
 LUAU_MAX_SCRIPT_COUNT = 8
 LUAU_MAX_SCRIPT_BYTES = 64 * 1024
 LUAU_MAX_DIRECTORY_ENTRIES = 64
+LUAU_MIN_SCRIPTS = 1
+LUAU_MAX_SCRIPTS_UPPER = 64
+LUAU_MIN_SOURCE_BYTES = 4 * 1024
+LUAU_MAX_SOURCE_BYTES_UPPER = 1024 * 1024
+LUAU_MIN_STORAGE_BYTES = 4 * 1024
+LUAU_MAX_STORAGE_BYTES_UPPER = 1024 * 1024
+LUAU_MAX_MODULE_NAME_BYTES = 128
+LUAU_MAX_MODULE_SEGMENT_BYTES = 64
+LUAU_MAX_MODULE_DEPTH = 4
+LUAU_LIMIT_BOUNDS: Dict[str, Tuple[int, int]] = {
+    "max_scripts": (LUAU_MIN_SCRIPTS, LUAU_MAX_SCRIPTS_UPPER),
+    "max_source_bytes": (LUAU_MIN_SOURCE_BYTES, LUAU_MAX_SOURCE_BYTES_UPPER),
+    "max_storage_bytes": (LUAU_MIN_STORAGE_BYTES, LUAU_MAX_STORAGE_BYTES_UPPER),
+}
 MAX_CONFIG_BYTES = 256 * 1024
 
 WINDOWS_RESERVED_NAMES = frozenset(
@@ -184,6 +198,7 @@ class ConfigParseResult:
     config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_CONFIG))
     errors: List[str] = field(default_factory=list)
     explicit_keys: Dict[str, str] = field(default_factory=dict)
+    clamped_limits: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _strip_inline_comment(line: str) -> str:
@@ -274,20 +289,34 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
                 result.errors.append(f"line {line_no}: {key} must be a safe relative subdirectory")
             else:
                 result.config[key] = value
-        elif key == "max_scripts":
-            if not value.isdigit() or not (1 <= int(value) <= 64):
-                result.ok = False
-                result.errors.append(f"line {line_no}: max_scripts must be an integer in [1, 64]")
-            else:
-                result.config["max_scripts"] = int(value)
-        elif key in ("max_source_bytes", "max_storage_bytes"):
-            if not value.isdigit() or not (4096 <= int(value) <= 1048576):
+        elif key in LUAU_LIMIT_BOUNDS:
+            min_v, max_v = LUAU_LIMIT_BOUNDS[key]
+            if not value.isdigit():
                 result.ok = False
                 result.errors.append(
-                    f"line {line_no}: {key} must be an integer in [4096, 1048576]"
+                    f"line {line_no}: {key} must be an integer in [{min_v}, {max_v}]"
                 )
             else:
-                result.config[key] = int(value)
+                raw_int = int(value)
+                if not (min_v <= raw_int <= max_v):
+                    clamped_val = max(min_v, min(max_v, raw_int))
+                    result.ok = False
+                    result.errors.append(
+                        f"line {line_no}: {key} must be an integer in [{min_v}, {max_v}]"
+                    )
+                    result.config[key] = clamped_val
+                    result.clamped_limits.append(
+                        {
+                            "key": key,
+                            "line": line_no,
+                            "configured": raw_int,
+                            "clamped": clamped_val,
+                            "min": min_v,
+                            "max": max_v,
+                        }
+                    )
+                else:
+                    result.config[key] = raw_int
         else:
             result.ok = False
             result.errors.append(f"line {line_no}: unknown key '{raw_key}'")
@@ -1382,7 +1411,7 @@ def _scan_plugins(plugins_dir: Path) -> List[Dict[str, Any]]:
     return results
 
 
-def _scan_scripts(scripts_dir: Path) -> List[Dict[str, Any]]:
+def _scan_scripts(scripts_dir: Path, max_source_bytes: int = LUAU_MAX_SCRIPT_BYTES) -> List[Dict[str, Any]]:
     results: List[Dict[str, Any]] = []
     pairs = [(scripts_dir, "enabled"), (scripts_dir / ".disabled", "disabled")]
     for directory, state in pairs:
@@ -1398,10 +1427,328 @@ def _scan_scripts(scripts_dir: Path) -> List[Dict[str, Any]]:
                     "state": state,
                     "path": str(entry),
                     "size_bytes": size,
-                    "over_size_limit": size > LUAU_MAX_SCRIPT_BYTES,
+                    "over_size_limit": size > max_source_bytes,
                 }
             )
     return results
+
+
+def _is_valid_luau_module_segment(segment: str) -> bool:
+    """Matches plugins/luau/src/luau_config.cpp is_valid_module_segment."""
+    if not segment or len(segment) > LUAU_MAX_MODULE_SEGMENT_BYTES:
+        return False
+    if segment.startswith(".") or segment.endswith(".") or ".." in segment:
+        return False
+    for ch in segment:
+        if not (ch.isascii() and (ch.isalnum() or ch in "_-.")):
+            return False
+    base = segment.split(".", 1)[0].lower()
+    if base in WINDOWS_RESERVED_NAMES:
+        return False
+    return True
+
+
+def _match_long_bracket_open(text: str, pos: int) -> Optional[Tuple[int, int]]:
+    """If text[pos:] begins with `[=*[`, return (eq_count, end_index_after_open)."""
+    n = len(text)
+    if pos >= n or text[pos] != "[":
+        return None
+    idx = pos + 1
+    while idx < n and text[idx] == "=":
+        idx += 1
+    if idx < n and text[idx] == "[":
+        return (idx - pos - 1, idx + 1)
+    return None
+
+
+def _check_luau_module_syntax_and_safety(raw_bytes: bytes) -> Tuple[List[str], List[str]]:
+    """Lightweight zero-dependency Luau syntax and sandbox safety check for scripts/lib/*.luau."""
+    syntax_errors: List[str] = []
+    safety_warnings: List[str] = []
+
+    if b"\x00" in raw_bytes:
+        syntax_errors.append("contains embedded NUL byte")
+        return syntax_errors, safety_warnings
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        syntax_errors.append(f"invalid UTF-8 encoding: {exc}")
+        return syntax_errors, safety_warnings
+
+    if text.startswith("\ufeff"):
+        text = text[1:]
+
+    if not text.strip():
+        safety_warnings.append("module is empty")
+        return syntax_errors, safety_warnings
+
+    n = len(text)
+    i = 0
+    line = 1
+    stack: List[Tuple[str, int]] = []
+    matching_close = {"(": ")", "[": "]", "{": "}"}
+    code_chars: List[str] = []
+    no_comment_chars: List[str] = []
+
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            line += 1
+            code_chars.append("\n")
+            no_comment_chars.append("\n")
+            i += 1
+            continue
+
+        # Comments: -- or --[=*[ ... ]=*]
+        if ch == "-" and i + 1 < n and text[i + 1] == "-":
+            long_open = _match_long_bracket_open(text, i + 2)
+            if long_open is not None:
+                eq_count, body_start = long_open
+                close_tok = "]" + ("=" * eq_count) + "]"
+                close_pos = text.find(close_tok, body_start)
+                if close_pos == -1:
+                    syntax_errors.append(f"unterminated long comment starting at line {line}")
+                    break
+                segment = text[i : close_pos + len(close_tok)]
+                line += segment.count("\n")
+                code_chars.append(" ")
+                no_comment_chars.append(" ")
+                i = close_pos + len(close_tok)
+                continue
+            # Single-line comment
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            code_chars.append(" ")
+            no_comment_chars.append(" ")
+            i = nl
+            continue
+
+        # Long string literal: [=*[ ... ]=*]
+        if ch == "[":
+            long_open = _match_long_bracket_open(text, i)
+            if long_open is not None:
+                eq_count, body_start = long_open
+                close_tok = "]" + ("=" * eq_count) + "]"
+                close_pos = text.find(close_tok, body_start)
+                if close_pos == -1:
+                    syntax_errors.append(f"unterminated long string starting at line {line}")
+                    break
+                segment = text[i : close_pos + len(close_tok)]
+                line += segment.count("\n")
+                code_chars.append(" ")
+                no_comment_chars.append(segment)
+                i = close_pos + len(close_tok)
+                continue
+
+        # Quoted strings: "..." or '...'
+        if ch in ('"', "'"):
+            quote = ch
+            start_line = line
+            start_i = i
+            i += 1
+            closed = False
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    if i + 1 < n:
+                        if text[i + 1] == "\n":
+                            line += 1
+                        i += 2
+                        continue
+                    i += 1
+                    continue
+                if c == "\n":
+                    syntax_errors.append(f"unterminated string literal at line {start_line}")
+                    break
+                if c == quote:
+                    closed = True
+                    i += 1
+                    break
+                i += 1
+            if not closed and not syntax_errors:
+                syntax_errors.append(f"unterminated string literal at line {start_line}")
+            code_chars.append(" ")
+            no_comment_chars.append(text[start_i:i])
+            continue
+
+        # Luau interpolated strings: `...{expr}...`
+        if ch == "`":
+            start_line = line
+            start_i = i
+            i += 1
+            interp_depth = 0
+            closed = False
+            while i < n:
+                c = text[i]
+                if c == "\n":
+                    line += 1
+                if c == "\\":
+                    if i + 1 < n:
+                        if text[i + 1] == "\n":
+                            line += 1
+                        i += 2
+                        continue
+                    i += 1
+                    continue
+                if interp_depth == 0:
+                    if c == "`":
+                        closed = True
+                        i += 1
+                        break
+                    if c == "{":
+                        interp_depth = 1
+                else:
+                    if c == "{":
+                        interp_depth += 1
+                    elif c == "}":
+                        interp_depth -= 1
+                i += 1
+            if not closed:
+                syntax_errors.append(f"unterminated interpolated string starting at line {start_line}")
+            code_chars.append(" ")
+            no_comment_chars.append(text[start_i:i])
+            continue
+
+        # Delimiter balance
+        if ch in matching_close:
+            stack.append((ch, line))
+        elif ch in (")", "]", "}"):
+            if not stack:
+                syntax_errors.append(f"unmatched '{ch}' at line {line}")
+            else:
+                open_ch, open_line = stack.pop()
+                if matching_close[open_ch] != ch:
+                    syntax_errors.append(
+                        f"mismatched delimiter '{open_ch}' (line {open_line}) closed by '{ch}' (line {line})"
+                    )
+
+        code_chars.append(ch)
+        no_comment_chars.append(ch)
+        i += 1
+
+    if stack and not syntax_errors:
+        open_ch, open_line = stack[-1]
+        syntax_errors.append(f"unclosed '{open_ch}' opened at line {open_line}")
+
+    code_only = "".join(code_chars)
+    no_comments = "".join(no_comment_chars)
+
+    if not re.search(r"\breturn\b", code_only):
+        safety_warnings.append("module has no 'return' statement; require() expects a returned value")
+
+    for req_match in re.finditer(r"""\brequire\s*\(\s*["']([^"']+)["']\s*\)""", no_comments):
+        target = req_match.group(1)
+        if (
+            ".." in target
+            or "\\" in target
+            or ":" in target
+            or target.startswith("/")
+            or target.endswith("/")
+        ):
+            safety_warnings.append(
+                f"unsafe require('{target}') target will be rejected by vise-luau module sandbox"
+            )
+
+    forbidden_hits = sorted(
+        set(re.findall(r"\b(?:io\.[A-Za-z_][A-Za-z0-9_]*|os\.execute|loadstring|dofile|loadfile)\b", code_only))
+    )
+    if forbidden_hits:
+        safety_warnings.append(
+            f"uses sandbox-restricted Lua API(s): {', '.join(forbidden_hits)}"
+        )
+
+    return syntax_errors, safety_warnings
+
+
+def _scan_lib_modules(
+    scripts_dir: Path, max_source_bytes: int
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Scan scripts/lib/**/*.luau shared modules for count, size, path safety, and syntax."""
+    lib_dir = scripts_dir / "lib"
+    is_lib_symlink = lib_dir.is_symlink()
+    exists = lib_dir.exists() or is_lib_symlink
+    lib_info: Dict[str, Any] = {
+        "path": str(lib_dir),
+        "exists": exists and lib_dir.is_dir() and not is_lib_symlink,
+        "is_symlink": is_lib_symlink,
+        "count": 0,
+        "max_source_bytes": max_source_bytes,
+    }
+    if not lib_info["exists"]:
+        return lib_info, []
+
+    modules: List[Dict[str, Any]] = []
+
+    def _walk(current: Path, rel_parts: List[str]) -> None:
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            entry_is_symlink = entry.is_symlink()
+            if entry.is_dir() and not entry_is_symlink:
+                _walk(entry, rel_parts + [entry.name])
+                continue
+            if entry.suffix.lower() != ".luau":
+                continue
+            if not entry_is_symlink and not entry.is_file():
+                continue
+
+            rel_posix = "/".join(rel_parts + [entry.name])
+            stem_parts = rel_parts + [entry.stem]
+            module_name = "/".join(stem_parts)
+
+            path_valid = True
+            path_error: Optional[str] = None
+            if len(module_name.encode("utf-8", errors="replace")) > LUAU_MAX_MODULE_NAME_BYTES:
+                path_valid = False
+                path_error = f"module name '{module_name}' exceeds {LUAU_MAX_MODULE_NAME_BYTES}-byte limit"
+            elif len(stem_parts) > LUAU_MAX_MODULE_DEPTH:
+                path_valid = False
+                path_error = f"module nesting depth ({len(stem_parts)}) exceeds limit of {LUAU_MAX_MODULE_DEPTH}"
+            else:
+                for seg in stem_parts:
+                    if not _is_valid_luau_module_segment(seg):
+                        path_valid = False
+                        path_error = f"invalid module path segment '{seg}'"
+                        break
+
+            size_bytes = 0
+            syntax_errors: List[str] = []
+            safety_warnings: List[str] = []
+            if entry_is_symlink:
+                safety_warnings.append("symlink rejected by vise-luau require() sandbox")
+            else:
+                try:
+                    raw = entry.read_bytes()
+                    size_bytes = len(raw)
+                    syntax_errors, safety_warnings = _check_luau_module_syntax_and_safety(raw)
+                except OSError as exc:
+                    syntax_errors.append(f"failed to read module: {exc}")
+
+            modules.append(
+                {
+                    "name": entry.name,
+                    "module_name": module_name,
+                    "rel_path": rel_posix,
+                    "path": str(entry),
+                    "size_bytes": size_bytes,
+                    "max_source_bytes": max_source_bytes,
+                    "over_size_limit": size_bytes > max_source_bytes,
+                    "is_symlink": entry_is_symlink,
+                    "path_valid": path_valid,
+                    "path_error": path_error,
+                    "syntax_ok": len(syntax_errors) == 0,
+                    "syntax_errors": syntax_errors,
+                    "safety_warnings": safety_warnings,
+                }
+            )
+
+    _walk(lib_dir, [])
+    lib_info["count"] = len(modules)
+    return lib_info, modules
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -1539,6 +1886,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"enable_overlay={str(cfg_result.config['enable_overlay']).lower()})"
             ),
         )
+        if any(k in cfg_result.explicit_keys for k in LUAU_LIMIT_BOUNDS):
+            add_check(
+                "config.luau_limits",
+                "ok",
+                (
+                    f"Luau limits valid (max_scripts={cfg_result.config['max_scripts']}, "
+                    f"max_source_bytes={cfg_result.config['max_source_bytes']}, "
+                    f"max_storage_bytes={cfg_result.config['max_storage_bytes']})"
+                ),
+            )
         if cfg_result.config["enable_overlay"]:
             add_check(
                 "config.overlay_opt_in",
@@ -1554,6 +1911,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"vise.ini error: {err}",
                 "Fix the invalid line in vise.ini or run 'vise-manage install --force-config'.",
             )
+
+    for clamped in cfg_result.clamped_limits:
+        add_check(
+            f"config.luau_limit_clamped.{clamped['key']}",
+            "warn",
+            (
+                f"vise.ini {clamped['key']}={clamped['configured']} is outside "
+                f"[{clamped['min']}, {clamped['max']}] and will be clamped to "
+                f"{clamped['clamped']} by vise-luau"
+            ),
+            f"Set {clamped['key']} in vise.ini to an integer in [{clamped['min']}, {clamped['max']}].",
+        )
 
     cfg = cfg_result.config
     profiles_dir = target_dir / cfg["profiles_dir"]
@@ -1657,8 +2026,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 f"No active plugins installed ({len(disabled_plugins)} disabled)",
             )
 
-    # 5. Luau scripts inventory
-    scripts = _scan_scripts(scripts_dir)
+    # 5. Luau scripts inventory (using effective limits from vise.ini)
+    effective_max_scripts = int(cfg["max_scripts"])
+    effective_max_source_bytes = int(cfg["max_source_bytes"])
+    effective_directory_limit = max(LUAU_MAX_DIRECTORY_ENTRIES, effective_max_scripts * 4)
+
+    scripts = _scan_scripts(scripts_dir, max_source_bytes=effective_max_source_bytes)
     enabled_scripts = [s for s in scripts if s["state"] == "enabled"]
     disabled_scripts = [s for s in scripts if s["state"] == "disabled"]
 
@@ -1683,20 +2056,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "Active Luau scripts found, but enable_luau_watch=false in vise.ini",
                 "Set enable_luau_watch = true in vise.ini to run scripts automatically.",
             )
-        if len(enabled_scripts) > LUAU_MAX_SCRIPT_COUNT:
+        if len(enabled_scripts) > effective_max_scripts:
             add_check(
                 "scripts.count_limit",
                 "warn",
-                f"{len(enabled_scripts)} active Luau scripts exceed the watcher limit of {LUAU_MAX_SCRIPT_COUNT}",
-                "Disable unused scripts with 'vise-manage scripts disable <name> --target <runner_dir>'.",
+                f"{len(enabled_scripts)} active Luau scripts exceed the watcher limit of {effective_max_scripts}",
+                "Disable unused scripts with 'vise-manage scripts disable <name> --target <runner_dir>' or raise max_scripts in vise.ini.",
             )
         for s in enabled_scripts:
             if s["over_size_limit"]:
                 add_check(
                     f"script.{s['name']}",
                     "warn",
-                    f"Script '{s['name']}' ({s['size_bytes']} bytes) exceeds 64 KiB watcher limit",
-                    "Trim script size below 65,536 bytes or split shared code into scripts/lib/.",
+                    (
+                        f"Script '{s['name']}' ({s['size_bytes']} bytes) exceeds configured "
+                        f"max_source_bytes ({effective_max_source_bytes} bytes)"
+                    ),
+                    (
+                        f"Trim script size below {effective_max_source_bytes:,} bytes, split shared code into "
+                        "scripts/lib/, or raise max_source_bytes in vise.ini."
+                    ),
                 )
     else:
         add_check(
@@ -1710,16 +2089,83 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             direct_script_entries = sum(1 for _ in scripts_dir.iterdir())
         except OSError:
             direct_script_entries = 0
-        if direct_script_entries > LUAU_MAX_DIRECTORY_ENTRIES:
+        if direct_script_entries > effective_directory_limit:
             add_check(
                 "scripts.directory_limit",
                 "warn",
                 (
                     f"scripts/ contains {direct_script_entries} direct entries, exceeding "
-                    f"DirectoryWatch's directory_limit of {LUAU_MAX_DIRECTORY_ENTRIES}"
+                    f"DirectoryWatch's directory_limit of {effective_directory_limit}"
                 ),
                 "Remove or move excess files/subdirectories out of scripts/ so DirectoryWatch can monitor all scripts.",
             )
+
+    # 5a. Shared Luau library modules (scripts/lib/*.luau)
+    lib_dir_info, lib_modules = _scan_lib_modules(scripts_dir, effective_max_source_bytes)
+    if lib_dir_info["is_symlink"]:
+        add_check(
+            "scripts.lib_symlink",
+            "warn",
+            "scripts/lib/ is a symlink; vise-luau rejects symlinked require() module directories",
+            "Replace scripts/lib/ with a regular directory containing .luau modules.",
+        )
+    elif lib_dir_info["exists"]:
+        add_check(
+            "scripts.lib_modules",
+            "ok",
+            (
+                f"Found {len(lib_modules)} shared Luau module(s) in scripts/lib/ "
+                f"(max_source_bytes={effective_max_source_bytes})"
+            ),
+        )
+        for mod in lib_modules:
+            mod_id = mod["module_name"]
+            if mod["is_symlink"]:
+                add_check(
+                    f"lib_module.{mod_id}.symlink",
+                    "warn",
+                    f"Shared module 'scripts/lib/{mod['rel_path']}' is a symlink (rejected by vise-luau)",
+                    "Replace the symlink with a regular .luau file inside scripts/lib/.",
+                )
+            if not mod["path_valid"]:
+                add_check(
+                    f"lib_module.{mod_id}.path",
+                    "warn",
+                    f"Shared module 'scripts/lib/{mod['rel_path']}' has invalid require() path: {mod['path_error']}",
+                    "Rename the module using ASCII letters, digits, '_', '-', '.' (max depth 4).",
+                )
+            if mod["over_size_limit"]:
+                add_check(
+                    f"lib_module.{mod_id}.size",
+                    "warn",
+                    (
+                        f"Shared module 'scripts/lib/{mod['rel_path']}' ({mod['size_bytes']} bytes) "
+                        f"exceeds configured max_source_bytes ({effective_max_source_bytes} bytes)"
+                    ),
+                    (
+                        f"Trim module below {effective_max_source_bytes:,} bytes or raise "
+                        "max_source_bytes in vise.ini (up to 1048576)."
+                    ),
+                )
+            if not mod["syntax_ok"]:
+                add_check(
+                    f"lib_module.{mod_id}.syntax",
+                    "error",
+                    (
+                        f"Shared module 'scripts/lib/{mod['rel_path']}' syntax/encoding error: "
+                        + "; ".join(mod["syntax_errors"])
+                    ),
+                    f"Fix syntax or UTF-8 encoding errors in 'scripts/lib/{mod['rel_path']}'.",
+                )
+            for sw in mod["safety_warnings"]:
+                if mod["is_symlink"] and "symlink" in sw:
+                    continue
+                add_check(
+                    f"lib_module.{mod_id}.safety",
+                    "warn",
+                    f"Shared module 'scripts/lib/{mod['rel_path']}' safety warning: {sw}",
+                    f"Review 'scripts/lib/{mod['rel_path']}' for sandbox compatibility.",
+                )
 
     # 5b. Install manifest SHA-256 verification (when present)
     manifest_path = target_dir / MANIFEST_FILE_NAME
@@ -1870,6 +2316,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "ok": cfg_result.ok,
             "values": cfg_result.config,
             "errors": cfg_result.errors,
+            "clamped_limits": cfg_result.clamped_limits,
         },
         "profiles": {
             "dir": str(profiles_dir),
@@ -1880,6 +2327,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "plugins": plugins,
         "scripts": scripts,
+        "lib_dir": lib_dir_info,
+        "lib_modules": lib_modules,
         "manifest": manifest_info,
         "log": log_info,
         "checks": checks,
@@ -3057,6 +3506,59 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# diff Subcommand (delegates to scripts/profile-diff.py)
+# ---------------------------------------------------------------------------
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    scripts_root = Path(__file__).resolve().parent
+    diff_tool = scripts_root / "profile-diff.py"
+    if not diff_tool.is_file():
+        raise CliError(
+            f"Profile diff script not found: '{diff_tool}'. "
+            "Ensure scripts/profile-diff.py is present."
+        )
+
+    old_path = Path(args.old_profile)
+    new_path = Path(args.new_profile)
+    if not old_path.is_file():
+        raise CliError(f"Old profile file not found: '{old_path}'")
+    if not new_path.is_file():
+        raise CliError(f"New profile file not found: '{new_path}'")
+
+    cmd = [
+        sys.executable,
+        "-B",
+        str(diff_tool),
+        str(old_path),
+        str(new_path),
+        "--format",
+        "json" if args.json else "markdown",
+    ]
+    if args.fail_on_breaking:
+        cmd.append("--fail-on-breaking")
+    if args.markdown_out:
+        cmd.extend(["--markdown-out", args.markdown_out])
+    if args.json_out:
+        cmd.extend(["--json-out", args.json_out])
+
+    if args.json:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode == 1 and not proc.stdout.strip():
+            err_msg = proc.stderr.strip() or "profile-diff failed"
+            print(json.dumps({"error": err_msg}, indent=2))
+            return 1
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        return int(proc.returncode)
+
+    proc = subprocess.run(cmd, check=False)
+    return int(proc.returncode)
+
+
+# ---------------------------------------------------------------------------
 # new-mod Subcommand (delegates to create-vise-mod.ps1 / create-vise-mod.sh)
 # ---------------------------------------------------------------------------
 
@@ -3327,6 +3829,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_validate.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     p_validate.set_defaults(func=cmd_validate)
+
+    # diff
+    p_diff = sub.add_parser(
+        "diff",
+        help="Diff two GTA VI build profiles or native-map profiles (delegates to scripts/profile-diff.py).",
+    )
+    p_diff.add_argument("old_profile", help="Baseline/old profile JSON path.")
+    p_diff.add_argument("new_profile", help="Candidate/new profile JSON path.")
+    p_diff.add_argument(
+        "--fail-on-breaking",
+        action="store_true",
+        help="Exit with code 2 if any breaking ABI or profile changes are detected.",
+    )
+    p_diff.add_argument(
+        "--markdown-out",
+        default=None,
+        help="Optional path to also write a Markdown diff report.",
+    )
+    p_diff.add_argument(
+        "--json-out",
+        default=None,
+        help="Optional path to also write a JSON diff report.",
+    )
+    p_diff.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_diff.set_defaults(func=cmd_diff)
 
     return parser
 

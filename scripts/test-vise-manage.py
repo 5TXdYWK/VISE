@@ -1104,6 +1104,15 @@ class ViseManageTests(unittest.TestCase):
             for key in ("tick_hz", "max_scripts", "max_source_bytes", "max_storage_bytes"):
                 self.assertIn(key, vise_props)
 
+            luau_snips = json.loads(luau_snip.read_text(encoding="utf-8"))
+            all_prefixes = {
+                p
+                for entry in luau_snips.values()
+                for p in (entry.get("prefix") if isinstance(entry.get("prefix"), list) else [entry.get("prefix")])
+            }
+            for expected_prefix in ("vise-math-helpers", "vise-menu-bridge", "vise-storage-config"):
+                self.assertIn(expected_prefix, all_prefixes)
+
     def test_vise_ini_luau_limits_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1132,7 +1141,7 @@ class ViseManageTests(unittest.TestCase):
             checks_ok = {c["id"]: c for c in doc_ok["checks"]}
             self.assertEqual(checks_ok["config.vise_ini"]["status"], "ok")
 
-            # Out-of-range limit fails doctor config check.
+            # Out-of-range limit fails doctor config check and emits clamping warning.
             (target / "vise.ini").write_text(
                 "[vise]\nmax_scripts = 999\n",
                 encoding="utf-8",
@@ -1142,6 +1151,242 @@ class ViseManageTests(unittest.TestCase):
             doc_bad = json.loads(res_bad.stdout)
             checks_bad = {c["id"]: c for c in doc_bad["checks"]}
             self.assertEqual(checks_bad["config.vise_ini"]["status"], "error")
+            self.assertEqual(checks_bad["config.luau_limit_clamped.max_scripts"]["status"], "warn")
+            self.assertIn("clamped to 64", checks_bad["config.luau_limit_clamped.max_scripts"]["message"])
+
+    def test_doctor_warns_on_clamped_vise_ini_luau_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # Configure all three Luau limits outside vise-luau clamp bounds.
+            (target / "vise.ini").write_text(
+                "[vise]\n"
+                "max_scripts = 128\n"
+                "max_source_bytes = 1024\n"
+                "max_storage_bytes = 2097152\n",
+                encoding="utf-8",
+            )
+            res = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res.returncode, 1)
+            report = json.loads(res.stdout)
+            checks = {c["id"]: c for c in report["checks"]}
+            self.assertEqual(checks["config.luau_limit_clamped.max_scripts"]["status"], "warn")
+            self.assertIn("64", checks["config.luau_limit_clamped.max_scripts"]["message"])
+            self.assertEqual(checks["config.luau_limit_clamped.max_source_bytes"]["status"], "warn")
+            self.assertIn("4096", checks["config.luau_limit_clamped.max_source_bytes"]["message"])
+            self.assertEqual(checks["config.luau_limit_clamped.max_storage_bytes"]["status"], "warn")
+            self.assertIn("1048576", checks["config.luau_limit_clamped.max_storage_bytes"]["message"])
+
+            clamped = {item["key"]: item for item in report["config"]["clamped_limits"]}
+            self.assertEqual(clamped["max_scripts"]["clamped"], 64)
+            self.assertEqual(clamped["max_source_bytes"]["clamped"], 4096)
+            self.assertEqual(clamped["max_storage_bytes"]["clamped"], 1048576)
+
+    def test_doctor_checks_scripts_lib_modules_sizes_syntax_and_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            lib_dir = target / "scripts" / "lib"
+            (lib_dir / "util").mkdir(parents=True)
+            (lib_dir / "math_helpers.luau").write_text(
+                "local M = {}\nfunction M.clamp(v: number, lo: number, hi: number): number\n"
+                "    return if v < lo then lo elseif v > hi then hi else v\n"
+                "end\nreturn M\n",
+                encoding="utf-8",
+            )
+            (lib_dir / "util" / "vec.luau").write_text(
+                "local V = {}\nfunction V.len(x: number, y: number): number return math.sqrt(x*x + y*y) end\nreturn V\n",
+                encoding="utf-8",
+            )
+
+            # Clean shared modules pass doctor cleanly.
+            res_ok = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            rep_ok = json.loads(res_ok.stdout)
+            self.assertEqual(rep_ok["status"], "healthy")
+            self.assertEqual(rep_ok["lib_dir"]["count"], 2)
+            self.assertEqual(len(rep_ok["lib_modules"]), 2)
+            self.assertTrue(all(m["syntax_ok"] and not m["over_size_limit"] for m in rep_ok["lib_modules"]))
+            checks_ok = {c["id"]: c for c in rep_ok["checks"]}
+            self.assertEqual(checks_ok["scripts.lib_modules"]["status"], "ok")
+
+            # Enforce configured max_source_bytes from vise.ini against scripts/lib/*.luau.
+            (target / "vise.ini").write_text(
+                "[vise]\n"
+                "tick_hz = 60\n"
+                "enable_luau_watch = true\n"
+                "enable_overlay = false\n"
+                "max_source_bytes = 4096\n",
+                encoding="utf-8",
+            )
+            (lib_dir / "oversized.luau").write_text(
+                "local Big = {}\n-- " + ("A" * 4500) + "\nreturn Big\n",
+                encoding="utf-8",
+            )
+            (lib_dir / "unsafe_mod.luau").write_text(
+                'local _ = require("../escape")\nlocal _x = os.execute\n',
+                encoding="utf-8",
+            )
+
+            res_warn = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            rep_warn = json.loads(res_warn.stdout)
+            checks_warn = {c["id"]: c for c in rep_warn["checks"]}
+            self.assertEqual(checks_warn["lib_module.oversized.size"]["status"], "warn")
+            self.assertIn("4096", checks_warn["lib_module.oversized.size"]["message"])
+            self.assertEqual(checks_warn["lib_module.unsafe_mod.safety"]["status"], "warn")
+
+            # Raising max_source_bytes clears the oversized warning.
+            (target / "vise.ini").write_text(
+                "[vise]\n"
+                "tick_hz = 60\n"
+                "enable_luau_watch = true\n"
+                "enable_overlay = false\n"
+                "max_source_bytes = 16384\n",
+                encoding="utf-8",
+            )
+            res_raised = run_cli("doctor", "--target", str(target), "--json")
+            rep_raised = json.loads(res_raised.stdout)
+            checks_raised = {c["id"]: c for c in rep_raised["checks"]}
+            self.assertNotIn("lib_module.oversized.size", checks_raised)
+
+            # Syntax error in a shared module fails doctor with error status (rc=1).
+            (lib_dir / "broken_syntax.luau").write_text(
+                "local B = {\nfunction B.bad(a, b\n    return a + b\nend\nreturn B\n",
+                encoding="utf-8",
+            )
+            res_err = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_err.returncode, 1)
+            rep_err = json.loads(res_err.stdout)
+            self.assertEqual(rep_err["status"], "unhealthy")
+            checks_err = {c["id"]: c for c in rep_err["checks"]}
+            self.assertEqual(checks_err["lib_module.broken_syntax.syntax"]["status"], "error")
+
+    def test_diff_subcommand_markdown_json_and_fail_on_breaking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_nat = root / "natives_old.json"
+            new_nat_ok = root / "natives_new_ok.json"
+            new_nat_break = root / "natives_new_break.json"
+
+            old_nat.write_text(
+                json.dumps(
+                    {
+                        "schema": "vise.native_map.v1",
+                        "build": "1.0.2.1",
+                        "natives": [
+                            {"hash": "0x0000000000000001", "name": "PLAYER::GET_PLAYER_PED", "rva": "0x01000000"},
+                            {"hash": "0x0000000000000002", "name": "CLOCK::GET_CLOCK_HOURS", "rva": "0x01000100"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Non-breaking: RVA shift + newly added native
+            new_nat_ok.write_text(
+                json.dumps(
+                    {
+                        "schema": "vise.native_map.v1",
+                        "build": "1.0.3.0",
+                        "natives": [
+                            {"hash": "0x0000000000000001", "name": "PLAYER::GET_PLAYER_PED", "rva": "0x01000200"},
+                            {"hash": "0x0000000000000002", "name": "CLOCK::GET_CLOCK_HOURS", "rva": "0x01000300"},
+                            {"hash": "0x0000000000000003", "name": "CLOCK::GET_CLOCK_MINUTES", "rva": "0x01000400"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Breaking: removed CLOCK::GET_CLOCK_HOURS
+            new_nat_break.write_text(
+                json.dumps(
+                    {
+                        "schema": "vise.native_map.v1",
+                        "build": "1.0.3.0",
+                        "natives": [
+                            {"hash": "0x0000000000000001", "name": "PLAYER::GET_PLAYER_PED", "rva": "0x01000200"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. Non-breaking diff with --json and --fail-on-breaking -> exit 0
+            res_ok = run_cli("diff", str(old_nat), str(new_nat_ok), "--json", "--fail-on-breaking")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            ok_rep = json.loads(res_ok.stdout)
+            self.assertEqual(ok_rep["schema"], "vise.profile_diff.v1")
+            self.assertEqual(ok_rep["summary"]["added"], 1)
+            self.assertEqual(ok_rep["summary"]["rva_shifted"], 2)
+            self.assertEqual(ok_rep["summary"]["breaking_changes"], 0)
+
+            # 2. Markdown output + --markdown-out / --json-out
+            md_out = root / "diff.md"
+            js_out = root / "diff.json"
+            res_md = run_cli(
+                "diff",
+                str(old_nat),
+                str(new_nat_ok),
+                "--markdown-out",
+                str(md_out),
+                "--json-out",
+                str(js_out),
+            )
+            self.assertEqual(res_md.returncode, 0, res_md.stdout + res_md.stderr)
+            self.assertIn("# VISE Profile Diff Report", res_md.stdout)
+            self.assertTrue(md_out.is_file())
+            self.assertTrue(js_out.is_file())
+
+            # 3. Breaking diff without --fail-on-breaking -> exit 0; with --fail-on-breaking -> exit 2
+            res_brk_soft = run_cli("diff", str(old_nat), str(new_nat_break), "--json")
+            self.assertEqual(res_brk_soft.returncode, 0, res_brk_soft.stdout + res_brk_soft.stderr)
+            brk_rep = json.loads(res_brk_soft.stdout)
+            self.assertEqual(brk_rep["summary"]["removed"], 1)
+            self.assertEqual(brk_rep["summary"]["breaking_changes"], 1)
+
+            res_brk_hard = run_cli(
+                "diff", str(old_nat), str(new_nat_break), "--json", "--fail-on-breaking"
+            )
+            self.assertEqual(res_brk_hard.returncode, 2)
+            self.assertEqual(json.loads(res_brk_hard.stdout)["summary"]["breaking_changes"], 1)
+
+            # 4. Build profile diff with prologue change -> breaking (exit 2)
+            old_prof = root / "p1.json"
+            new_prof = root / "p2.json"
+            old_prof.write_bytes(sample_profile_bytes())
+            p2 = json.loads(sample_profile_bytes().decode("utf-8"))
+            p2["build"] = "1.0.3.0"
+            p2["hooks"]["script_tick"]["prologue"] = "48 89 5C 24"
+            new_prof.write_text(json.dumps(p2), encoding="utf-8")
+
+            res_pdiff = run_cli("diff", str(old_prof), str(new_prof), "--json", "--fail-on-breaking")
+            self.assertEqual(res_pdiff.returncode, 2)
+            pdiff_rep = json.loads(res_pdiff.stdout)
+            self.assertEqual(pdiff_rep["profile_kind"], "vise.profile.v1")
+            self.assertGreaterEqual(pdiff_rep["summary"]["breaking_changes"], 1)
+
+            # 5. Missing file and mismatched schema return JSON error cleanly with --json
+            res_missing = run_cli("diff", str(root / "nope.json"), str(old_nat), "--json")
+            self.assertEqual(res_missing.returncode, 2)
+            self.assertIn("not found", json.loads(res_missing.stdout)["error"].lower())
+
+            res_mismatch = run_cli("diff", str(old_nat), str(old_prof), "--json")
+            self.assertEqual(res_mismatch.returncode, 1)
+            self.assertIn("mismatched", json.loads(res_mismatch.stdout)["error"].lower())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
