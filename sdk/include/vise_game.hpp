@@ -64,11 +64,23 @@
  *    16B-aligned DELETE_PED, vise::game::Population with persistent vehicle
  *    density cap (_SET_VEHICLE_DENSITY_MULTIPLIER_CAP for >1x Chaos Traffic),
  *    vminss-clamped [0..1] scenario ped density, and 4-cell MISC::CLEAR_AREA.
+ *  - Wave 9 verified 1.0.2.1 Zones, Pathfind & Freecam ergonomics: removed ZONE::
+ *    replaced by vise::game::Zones (MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD,
+ *    _SET_CURRENT_MAP_ZONE, _RESET_MINIMAP_CURRENT_ZONE, SIMD Swiss-table
+ *    MISC::_TRY_GET_LOCATION_ZONE_* with 32B ymm-safe display info), renamed
+ *    PATH:: via vise::game::Pathfind (vmovaps-safe AlignedVec3 out-pointers,
+ *    5-cell GET_CLOSEST_VEHICLE_NODE_WITH_HEADING in radians, DEGREES
+ *    GET_SPAWN_COORDS_FOR_VEHICLE_NODE, packed-2D cell-0
+ *    _IS_ROAD_NODE_REGION_LOADED, unpacked-f32 GET_APPROX_HEIGHT/FLOOR_FOR_POINT,
+ *    and 8-cell skipped-cell-padded GET_RANDOM_VEHICLE_NODE), Camera/Freecam
+ *    ergonomic aliases & vise::game::Freecam, plus World::reset_time_scale() /
+ *    reset_time_scale_effects() / set_slow_motion().
  */
 
 #include "vise.hpp"
 #include "vise_natives.hpp"
 
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2414,8 +2426,146 @@ public:
         return inv_.invoke_void(vise::natives::CAMERA::SHAKE_CAM, cam, shake_hash, amplitude);
     }
 
+    /* Ergonomic camera / freecam aliases & binary-verified CAMERA::DETACH_CAM (1 cell). */
+    [[nodiscard]] int32_t create_cam(uint32_t cam_hash = kCamDefaultAnimated,
+                                     bool active = true) const noexcept
+    {
+        return create_camera(cam_hash, active);
+    }
+
+    [[nodiscard]] int32_t create_cam(std::string_view cam_name, bool active = true) const noexcept
+    {
+        return create_camera(cam_name, active);
+    }
+
+    bool set_cam_coord(int32_t cam, vise::Vec3 pos, bool p2 = true) const noexcept
+    {
+        return set_coord(cam, pos, p2);
+    }
+
+    bool set_cam_rot(int32_t cam, vise::Vec3 rot_rad, int32_t rot_order = 2,
+                     bool p3 = true) const noexcept
+    {
+        return set_rot(cam, rot_rad, rot_order, p3);
+    }
+
+    bool set_cam_rot_deg(int32_t cam, vise::Vec3 rot_deg, int32_t rot_order = 2,
+                         bool p3 = true) const noexcept
+    {
+        if (!is_finite(rot_deg))
+            return false;
+        return set_rot(cam, {deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z)},
+                       rot_order, p3);
+    }
+
+    bool set_cam_fov(int32_t cam, float fov_deg) const noexcept
+    {
+        return set_fov(cam, fov_deg);
+    }
+
+    [[nodiscard]] vise::Vec3 get_rot_deg(int32_t cam, int32_t rot_order = 2) const noexcept
+    {
+        const auto r = get_rot_rad(cam, rot_order);
+        return {rad_to_deg(r.x), rad_to_deg(r.y), rad_to_deg(r.z)};
+    }
+
+    /* Exact 1-cell layout for CAMERA::DETACH_CAM (0x14AA6AA9FA4BE224). */
+    bool detach_cam(int32_t cam) const noexcept
+    {
+        if (cam == 0)
+            return false;
+        return inv_.invoke_void(vise::natives::CAMERA::DETACH_CAM, cam);
+    }
+
 private:
     NativeInvoker inv_{};
+};
+
+/* Ergonomic scripted freecam session controller built over vise::game::Camera (1.0.2.1). */
+class Freecam {
+public:
+    Freecam() noexcept = default;
+    explicit Freecam(NativeInvoker inv) noexcept : cam_(inv) {}
+    explicit Freecam(vise::Host host) noexcept : cam_(host) {}
+    explicit Freecam(const vise_host_api_v1* host) noexcept : cam_(host) {}
+
+    [[nodiscard]] int32_t handle() const noexcept { return handle_; }
+    [[nodiscard]] bool active() const noexcept { return handle_ != 0; }
+    explicit operator bool() const noexcept { return active(); }
+
+    bool begin(vise::Vec3 pos, vise::Vec3 rot_rad, float fov_deg = 60.0f,
+               uint32_t cam_hash = Camera::kCamDefaultAnimated, int32_t rot_order = 2) noexcept
+    {
+        if (!is_finite(pos) || !is_finite(rot_rad) || !std::isfinite(fov_deg))
+            return false;
+        if (handle_ != 0)
+            (void)end();
+        const int32_t created = cam_.create_cam(cam_hash, true);
+        if (created == 0)
+            return false;
+        handle_ = created;
+        bool ok = cam_.set_cam_coord(handle_, pos);
+        ok = cam_.set_cam_rot(handle_, rot_rad, rot_order) && ok;
+        ok = cam_.set_cam_fov(handle_, fov_deg) && ok;
+        ok = cam_.set_active(handle_, true) && ok;
+        ok = cam_.render_script_cams(true) && ok;
+        return ok;
+    }
+
+    bool begin_from_gameplay(uint32_t cam_hash = Camera::kCamDefaultAnimated,
+                             int32_t rot_order = 2) noexcept
+    {
+        const auto pos = cam_.coords();
+        const auto rot = cam_.cam_rot_rad(rot_order);
+        const float fov_deg = cam_.fov();
+        return begin(pos, rot, fov_deg > 0.0f ? fov_deg : 60.0f, cam_hash, rot_order);
+    }
+
+    bool set_coord(vise::Vec3 pos) const noexcept
+    {
+        return handle_ != 0 && cam_.set_cam_coord(handle_, pos);
+    }
+
+    bool set_rot_rad(vise::Vec3 rot_rad, int32_t rot_order = 2) const noexcept
+    {
+        return handle_ != 0 && cam_.set_cam_rot(handle_, rot_rad, rot_order);
+    }
+
+    bool set_rot_deg(vise::Vec3 rot_deg, int32_t rot_order = 2) const noexcept
+    {
+        return handle_ != 0 && cam_.set_cam_rot_deg(handle_, rot_deg, rot_order);
+    }
+
+    bool set_fov(float fov_deg) const noexcept
+    {
+        return handle_ != 0 && cam_.set_cam_fov(handle_, fov_deg);
+    }
+
+    bool update(vise::Vec3 pos, vise::Vec3 rot_rad, float fov_deg,
+                int32_t rot_order = 2) const noexcept
+    {
+        if (handle_ == 0 || !is_finite(pos) || !is_finite(rot_rad) || !std::isfinite(fov_deg))
+            return false;
+        bool ok = cam_.set_cam_coord(handle_, pos);
+        ok = cam_.set_cam_rot(handle_, rot_rad, rot_order) && ok;
+        ok = cam_.set_cam_fov(handle_, fov_deg) && ok;
+        return ok;
+    }
+
+    bool end(bool ease = false, int32_t ease_time_ms = 0) noexcept
+    {
+        if (handle_ == 0)
+            return false;
+        const int32_t h = handle_;
+        handle_ = 0;
+        const bool render_ok = cam_.render_script_cams(false, ease, ease_time_ms);
+        const bool destroy_ok = cam_.destroy_cam(h);
+        return render_ok && destroy_ok;
+    }
+
+private:
+    Camera cam_{};
+    int32_t handle_ = 0;
 };
 
 /* Ergonomic world, clock, weather, streaming, and spatial-probe helpers. */
@@ -2705,6 +2855,22 @@ public:
     [[nodiscard]] float script_time_scale() const noexcept
     {
         return inv_.call<float>(vise::natives::MISC::_GET_SCRIPT_TIME_SCALE);
+    }
+
+    bool reset_time_scale() const noexcept
+    {
+        return set_time_scale(kMaxSafeTimeScale, false);
+    }
+
+    /* Binary-verified 0-cell MISC::_RESET_TIME_SCALE_EFFECTS (0xE682DACD61620579). */
+    bool reset_time_scale_effects() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MISC::_RESET_TIME_SCALE_EFFECTS);
+    }
+
+    bool set_slow_motion(float factor = 0.25f) const noexcept
+    {
+        return set_time_scale(factor, false);
     }
 
     bool clear_area(vise::Vec3 center, float radius, uint32_t flags = 0u) const noexcept
@@ -4240,6 +4406,400 @@ public:
                            uint64_t clear_flags_mask = 0u) noexcept
     {
         return Population(inv).clear_area(pos, radius, clear_flags_mask);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Pathfinding, Road Nodes & Streets (`PATH::`, 88 natives).
+ *
+ * CRITICAL 1.0.2.1 PATH ABI NOTES (game_scarlett_master.exe):
+ *  - Classic GTA V PATHFIND:: is renamed to PATH:: in 1.0.2.1.
+ *  - MIXED HEADING UNITS:
+ *      * PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING outputs RADIANS [-pi, +pi]
+ *        via ComputeNodeHeading (0x0104F8D0).
+ *      * PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE outputs DEGREES (* 57.29578f).
+ *  - ALIGNMENT (vmovaps): GET_CLOSEST_VEHICLE_NODE_WITH_HEADING,
+ *    GET_VEHICLE_NODE_POSITION, and GET_SPAWN_COORDS_FOR_VEHICLE_NODE write
+ *    outPos via aligned vmovaps -> stack alignas(16) AlignedVec3 is mandatory.
+ *  - PACKED 2D CELL-0 TRAP: PATH::_IS_ROAD_NODE_REGION_LOADED (0x0445FF80)
+ *    reads x from [args+0x00] and y from [args+0x04] (packed in cell 0).
+ *  - UNPACKED f32 CELLS: PATH::GET_APPROX_HEIGHT_FOR_POINT and
+ *    GET_APPROX_FLOOR_FOR_POINT take x in cell 0 and y in cell 1.
+ *  - SKIPPED-CELL TRAP: PATH::GET_RANDOM_VEHICLE_NODE (8 cells) leaves cells
+ *    +0x18 and +0x28 unread and reads outPos at +0x30 and outNodeId at +0x38.
+ *  - PATH::IS_POINT_ON_ROAD takes 2 cells ONLY (packed Vec3; GTA V's Vehicle arg removed).
+ */
+class Pathfind {
+public:
+    struct VehicleNode {
+        vise::Vec3 pos{};
+        float heading_rad = 0.0f;
+
+        [[nodiscard]] constexpr float heading_deg() const noexcept
+        {
+            return rad_to_deg(heading_rad);
+        }
+    };
+
+    struct SpawnNode {
+        vise::Vec3 pos{};
+        float heading_deg = 0.0f;
+
+        [[nodiscard]] constexpr float heading_rad() const noexcept
+        {
+            return deg_to_rad(heading_deg);
+        }
+    };
+
+    struct StreetInfo {
+        uint32_t street_hash = 0u;
+        uint32_t crossing_hash = 0u;
+    };
+
+    struct RandomNode {
+        vise::Vec3 pos{};
+        int32_t node_id = 0;
+    };
+
+    Pathfind() noexcept = default;
+    explicit Pathfind(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Pathfind(vise::Host host) noexcept : inv_(host) {}
+    explicit Pathfind(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Exact 5-cell layout for PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (0x34DBCCABDC3002B3):
+     *   +0x00..+0x0F packed Vec3 pos
+     *   +0x10        alignas(16) AlignedVec3* outPos (vmovaps!)
+     *   +0x18        f32* outHeadingRad (RADIANS!)
+     *   +0x20        i32 nodeFlags */
+    [[nodiscard]] std::optional<VehicleNode> closest_vehicle_node(vise::Vec3 pos,
+                                                                  int32_t node_flags = 1) const noexcept
+    {
+        if (!is_finite(pos))
+            return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        float heading_rad = 0.0f;
+        const auto ok = inv_.try_call<bool>(
+            vise::natives::PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING,
+            pos, &out_pos, &heading_rad, node_flags);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return VehicleNode{out_pos.to_vec3(), heading_rad};
+    }
+
+    [[nodiscard]] static std::optional<VehicleNode> closest_vehicle_node(
+        NativeInvoker inv, vise::Vec3 pos, int32_t node_flags = 1) noexcept
+    {
+        return Pathfind(inv).closest_vehicle_node(pos, node_flags);
+    }
+
+    /* Exact 5-cell layout for PATH::GET_SAFE_COORD_FOR_PED (0x75BE663549E37178):
+     *   +0x00..+0x0F packed Vec3 pos, +0x10 BOOL bOnGround,
+     *   +0x18 alignas(16) AlignedVec3* outPos, +0x20 i32 flags. */
+    [[nodiscard]] std::optional<vise::Vec3> safe_ped_coord(vise::Vec3 pos, bool on_ground = true,
+                                                           int32_t flags = 0) const noexcept
+    {
+        if (!is_finite(pos))
+            return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        const auto ok = inv_.try_call<bool>(
+            vise::natives::PATH::GET_SAFE_COORD_FOR_PED, pos, on_ground, &out_pos, flags);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return out_pos.to_vec3();
+    }
+
+    [[nodiscard]] static std::optional<vise::Vec3> safe_ped_coord(
+        NativeInvoker inv, vise::Vec3 pos, bool on_ground = true, int32_t flags = 0) noexcept
+    {
+        return Pathfind(inv).safe_ped_coord(pos, on_ground, flags);
+    }
+
+    /* Exact 4-cell layout for PATH::GET_STREET_NAME_AT_COORD (0x4B3E1B3FD14BEF8D):
+     *   +0x00..+0x0F packed Vec3 pos, +0x10 u32* outStreetHash, +0x18 u32* outCrossingHash. */
+    [[nodiscard]] std::optional<StreetInfo> street_name_at(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos))
+            return std::nullopt;
+        uint32_t street_hash = 0u;
+        uint32_t crossing_hash = 0u;
+        if (!inv_.invoke_void(vise::natives::PATH::GET_STREET_NAME_AT_COORD,
+                              pos, &street_hash, &crossing_hash)) {
+            return std::nullopt;
+        }
+        return StreetInfo{street_hash, crossing_hash};
+    }
+
+    [[nodiscard]] bool is_vehicle_node_id_valid(int32_t node_id) const noexcept
+    {
+        return inv_.call<bool>(vise::natives::PATH::IS_VEHICLE_NODE_ID_VALID, node_id);
+    }
+
+    /* Exact 2-cell layout for PATH::GET_VEHICLE_NODE_POSITION (0xDB211E0471728D00):
+     * Uses alignas(16) AlignedVec3 for vmovaps store safety. */
+    [[nodiscard]] std::optional<vise::Vec3> vehicle_node_position(int32_t node_id) const noexcept
+    {
+        if ((static_cast<uint32_t>(node_id) & 0xFFFFu) == 0xFFFFu)
+            return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        if (!inv_.invoke_void(vise::natives::PATH::GET_VEHICLE_NODE_POSITION, node_id, &out_pos))
+            return std::nullopt;
+        return out_pos.to_vec3();
+    }
+
+    /* Exact 5-cell layout for PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE (0xA4747B395C86E46E):
+     * Outputs heading in DEGREES (* 57.29578f) and writes outPos via vmovaps. */
+    [[nodiscard]] std::optional<SpawnNode> spawn_coords_for_vehicle_node(
+        int32_t node_id, vise::Vec3 towards_pos) const noexcept
+    {
+        if (node_id == 0 || (static_cast<uint32_t>(node_id) & 0xFFFFu) == 0xFFFFu ||
+            !is_finite(towards_pos)) {
+            return std::nullopt;
+        }
+        alignas(16) AlignedVec3 out_pos{};
+        float heading_deg = 0.0f;
+        if (!inv_.invoke_void(vise::natives::PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE,
+                              node_id, towards_pos, &out_pos, &heading_deg)) {
+            return std::nullopt;
+        }
+        return SpawnNode{out_pos.to_vec3(), heading_deg};
+    }
+
+    /* Exact 8-cell skipped-cell layout for PATH::GET_RANDOM_VEHICLE_NODE (0xBF48C5826C1F247B):
+     * Pads unread cells +0x18 and +0x28 with 0 so outPos lands at +0x30 and outNodeId at +0x38. */
+    [[nodiscard]] std::optional<RandomNode> random_vehicle_node(
+        vise::Vec3 center, float radius, bool avoid_dead_ends = true) const noexcept
+    {
+        if (!is_finite(center) || !std::isfinite(radius) || radius <= 0.0f)
+            return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        int32_t node_id = 0;
+        const auto ok = inv_.try_call<bool>(
+            vise::natives::PATH::GET_RANDOM_VEHICLE_NODE,
+            center, radius, uint64_t{0u}, avoid_dead_ends, uint64_t{0u}, &out_pos, &node_id);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return RandomNode{out_pos.to_vec3(), node_id};
+    }
+
+    /* Decodes IEEE-754 binary16 speed limit (m/s when in_mph=false, MPH when in_mph=true). */
+    [[nodiscard]] std::optional<float> road_node_speed_limit(int32_t node_id,
+                                                             bool in_mph = false) const noexcept
+    {
+        const auto speed = inv_.try_call<float>(
+            vise::natives::PATH::_GET_ROAD_NODE_SPEED_LIMIT, node_id, in_mph);
+        if (!speed.has_value() || *speed < 0.0f)
+            return std::nullopt;
+        return *speed;
+    }
+
+    /* Exact 2-cell layout for PATH::IS_POINT_ON_ROAD (0x03AC94F6EDA40B54; Vehicle arg removed). */
+    [[nodiscard]] bool is_point_on_road(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos))
+            return false;
+        return inv_.call<bool>(vise::natives::PATH::IS_POINT_ON_ROAD, pos);
+    }
+
+    [[nodiscard]] bool is_point_near_road(vise::Vec3 pos, bool p1 = false) const noexcept
+    {
+        if (!is_finite(pos))
+            return false;
+        return inv_.call<bool>(vise::natives::PATH::_IS_POINT_NEAR_ROAD, pos, p1);
+    }
+
+    /* Exact 1-cell PACKED-2D layout for PATH::_IS_ROAD_NODE_REGION_LOADED (0x37E7EAF72A7ECC79):
+     * Stub 0x0445FF80 loads x from [args+0x00] and y from [args+0x04] in cell 0. */
+    [[nodiscard]] bool is_road_node_region_loaded(float x, float y) const noexcept
+    {
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return false;
+        const uint64_t packed_xy =
+            static_cast<uint64_t>(std::bit_cast<uint32_t>(x)) |
+            (static_cast<uint64_t>(std::bit_cast<uint32_t>(y)) << 32u);
+        return inv_.call<bool>(vise::natives::PATH::_IS_ROAD_NODE_REGION_LOADED, packed_xy);
+    }
+
+    /* Exact 2-cell UNPACKED-f32 layout for PATH::GET_APPROX_HEIGHT_FOR_POINT (0x12754704D63DB404). */
+    [[nodiscard]] float approx_height_for_point(float x, float y) const noexcept
+    {
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return 0.0f;
+        return inv_.call<float>(vise::natives::PATH::GET_APPROX_HEIGHT_FOR_POINT, x, y);
+    }
+
+    /* Exact 2-cell UNPACKED-f32 layout for PATH::GET_APPROX_FLOOR_FOR_POINT (0xB0D1AE7ACC9AEE5C). */
+    [[nodiscard]] float approx_floor_for_point(float x, float y) const noexcept
+    {
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return 0.0f;
+        return inv_.call<float>(vise::natives::PATH::GET_APPROX_FLOOR_FOR_POINT, x, y);
+    }
+
+    [[nodiscard]] std::optional<vise::Vec3> closest_navmesh_point(
+        vise::Vec3 pos, float radius = 25.0f, int32_t flags = 0) const noexcept
+    {
+        if (!is_finite(pos) || !std::isfinite(radius) || radius <= 0.0f)
+            return std::nullopt;
+        const auto pt = inv_.try_call<vise::Vec3>(
+            vise::natives::PATH::_FIND_CLOSEST_NAVMESH_POINT, pos, radius, flags);
+        if (!pt.has_value() || (pt->x == 0.0f && pt->y == 0.0f && pt->z == 0.0f))
+            return std::nullopt;
+        return *pt;
+    }
+
+    [[nodiscard]] bool is_navmesh_loaded_in_area(vise::Vec3 min_pos,
+                                                 vise::Vec3 max_pos) const noexcept
+    {
+        if (!is_finite(min_pos) || !is_finite(max_pos))
+            return false;
+        return inv_.call<bool>(vise::natives::PATH::IS_NAVMESH_LOADED_IN_AREA, min_pos, max_pos);
+    }
+
+    [[nodiscard]] bool are_all_navmesh_regions_loaded() const noexcept
+    {
+        return inv_.call<bool>(vise::natives::PATH::ARE_ALL_NAVMESH_REGIONS_LOADED);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Leonida Map Zones & Location Metadata (`MAP::` + `MISC::`).
+ *
+ * CRITICAL 1.0.2.1 ZONES ABI NOTES (game_scarlett_master.exe):
+ *  - Classic GTA V ZONE:: namespace is 100% removed (0 natives in 1.0.2.1).
+ *  - Zones are 32-bit JOAAT32 hashes queried via MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD,
+ *    overridden on the minimap via MAP::_SET_CURRENT_MAP_ZONE / _RESET_MINIMAP_CURRENT_ZONE
+ *    (default 0x9099ABE4 = JOAAT32("WORLD")), and inspected via SIMD Swiss-table
+ *    MISC::_TRY_GET_LOCATION_ZONE_{CATEGORY,FLAGS,DISPLAY_INFO}.
+ *  - MISC::_TRY_GET_LOCATION_ZONE_DISPLAY_INFO writes 32 bytes via `vmovdqu ymmword ptr [r8], ymm0`;
+ *    LocationZoneDisplayInfo provides an exact 32-byte buffer.
+ */
+class Zones {
+public:
+    /* Hardcoded 1.0.2.1 binary-verified zone & water-body JOAAT32 hashes. */
+    static constexpr uint32_t kZoneWorld  = 0x9099ABE4u; /* joaat32("WORLD") */
+    static constexpr uint32_t kWaterOcean = 0x7E8E05BFu; /* joaat32("OCEAN") */
+    static constexpr uint32_t kWaterRiver = 0xBA8B3109u; /* joaat32("RIVER") */
+    static constexpr uint32_t kWaterPool  = 0xDA956BABu; /* joaat32("POOL") */
+
+    static constexpr std::size_t kMaxZoneQueryResults = 16u;
+
+    struct alignas(32) LocationZoneDisplayInfo {
+        uint8_t bytes[32]{};
+    };
+
+    static_assert(sizeof(LocationZoneDisplayInfo) == 32u,
+                  "LocationZoneDisplayInfo must be 32 bytes for vmovdqu ymm0");
+
+    Zones() noexcept = default;
+    explicit Zones(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Zones(vise::Host host) noexcept : inv_(host) {}
+    explicit Zones(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Exact 4-cell layout for MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD (0x5741C9BD35C97D02):
+     *   +0x00..+0x0F packed Vec3 pos, +0x10 u32 zoneTypeHash, +0x18 u64* outZoneHashScriptArray. */
+    bool get_all_zones_of_type_at_coord(vise::Vec3 pos, uint32_t zone_type_hash,
+                                        uint64_t* out_script_array) const noexcept
+    {
+        if (!is_finite(pos) || zone_type_hash == 0u || out_script_array == nullptr)
+            return false;
+        return inv_.invoke_void(vise::natives::MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD,
+                                pos, zone_type_hash, out_script_array);
+    }
+
+    /* Ergonomic 1.0.2.1 replacement for removed ZONE::GET_NAME_OF_ZONE:
+     * Queries MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD into a local script-array buffer and returns
+     * the first non-zero 32-bit JOAAT32 zone hash at pos (or std::nullopt if none matched). */
+    [[nodiscard]] std::optional<uint32_t> zone_name_at(
+        vise::Vec3 pos, uint32_t zone_type_hash = kZoneWorld) const noexcept
+    {
+        if (!is_finite(pos) || zone_type_hash == 0u)
+            return std::nullopt;
+        uint64_t script_array[kMaxZoneQueryResults + 1u]{};
+        script_array[0] = static_cast<uint64_t>(kMaxZoneQueryResults);
+        if (!get_all_zones_of_type_at_coord(pos, zone_type_hash, script_array))
+            return std::nullopt;
+        const uint32_t first_hash = static_cast<uint32_t>(script_array[1] & 0xFFFFFFFFULL);
+        if (first_hash == 0u)
+            return std::nullopt;
+        return first_hash;
+    }
+
+    [[nodiscard]] static std::optional<uint32_t> zone_name_at(
+        NativeInvoker inv, vise::Vec3 pos, uint32_t zone_type_hash = kZoneWorld) noexcept
+    {
+        return Zones(inv).zone_name_at(pos, zone_type_hash);
+    }
+
+    bool set_current_map_zone(uint32_t zone_hash) const noexcept
+    {
+        if (zone_hash == 0u)
+            return false;
+        return inv_.invoke_void(vise::natives::MAP::_SET_CURRENT_MAP_ZONE, zone_hash);
+    }
+
+    bool set_current_map_zone(std::string_view zone_name) const noexcept
+    {
+        return set_current_map_zone(joaat32(zone_name));
+    }
+
+    bool reset_minimap_current_zone() const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MAP::_RESET_MINIMAP_CURRENT_ZONE);
+    }
+
+    bool set_pausemap_zone_override_active(bool active) const noexcept
+    {
+        return inv_.invoke_void(vise::natives::MAP::_SET_PAUSEMAP_ZONE_OVERRIDE_ACTIVE, active);
+    }
+
+    /* Probes g_locationZoneTable Swiss-table for u8 category via
+     * MISC::_TRY_GET_LOCATION_ZONE_CATEGORY (0xCD925ECB4523357F, 2 cells). */
+    [[nodiscard]] std::optional<uint8_t> try_get_location_zone_category(
+        uint32_t zone_hash) const noexcept
+    {
+        if (zone_hash == 0u)
+            return std::nullopt;
+        uint8_t category = 0u;
+        const auto ok = inv_.try_call<bool>(
+            vise::natives::MISC::_TRY_GET_LOCATION_ZONE_CATEGORY, zone_hash, &category);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return category;
+    }
+
+    /* Probes g_locationZoneTable Swiss-table for 6-bit u8 flags (bits 0..5) via
+     * MISC::_TRY_GET_LOCATION_ZONE_FLAGS (0x0272DACEE5EA99AD, 2 cells). */
+    [[nodiscard]] std::optional<uint8_t> try_get_location_zone_flags(
+        uint32_t zone_hash) const noexcept
+    {
+        if (zone_hash == 0u)
+            return std::nullopt;
+        uint8_t flags = 0u;
+        const auto ok = inv_.try_call<bool>(
+            vise::natives::MISC::_TRY_GET_LOCATION_ZONE_FLAGS, zone_hash, &flags);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return static_cast<uint8_t>(flags & 0x3Fu);
+    }
+
+    /* Probes g_locationZoneTable Swiss-table for 32-byte displayInfo (vmovdqu ymm0) via
+     * MISC::_TRY_GET_LOCATION_ZONE_DISPLAY_INFO (0xBA435D08165B8026, 3 cells). */
+    [[nodiscard]] std::optional<LocationZoneDisplayInfo> try_get_location_zone_display_info(
+        uint32_t zone_hash, uint8_t sub_variant_index = 0u) const noexcept
+    {
+        if (zone_hash == 0u)
+            return std::nullopt;
+        LocationZoneDisplayInfo info{};
+        const auto ok = inv_.try_call<bool>(
+            vise::natives::MISC::_TRY_GET_LOCATION_ZONE_DISPLAY_INFO,
+            zone_hash, sub_variant_index, &info);
+        if (!ok.has_value() || !*ok)
+            return std::nullopt;
+        return info;
     }
 
 private:
