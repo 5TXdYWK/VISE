@@ -69,6 +69,15 @@ struct ScriptTickScheduler {
                                 bool has_ped_task,
                                 bool has_obj_task) noexcept
     {
+        return evaluate(now, vm_running, has_ped_task, has_obj_task, has_ped_task && has_obj_task);
+    }
+
+    ScriptTickDecision evaluate(TimePoint now,
+                                bool vm_running,
+                                bool has_ped_task,
+                                bool has_obj_task,
+                                bool has_veh_task) noexcept
+    {
         if (!initialized_clock) {
             last_tick = now;
             next_tick = now;
@@ -78,7 +87,7 @@ struct ScriptTickScheduler {
         if (now < next_tick)
             return ScriptTickDecision::not_due;
 
-        if (vm_running && has_ped_task && has_obj_task) {
+        if (vm_running && has_ped_task && has_obj_task && has_veh_task) {
             deferring = false;
             deferred_calls = 0u;
             return ScriptTickDecision::dispatch_rich;
@@ -95,7 +104,7 @@ struct ScriptTickScheduler {
         const Duration deferred_for =
             (now >= first_deferred_at) ? (now - first_deferred_at) : Duration::zero();
 
-        if (vm_running && has_ped_task && deferred_for >= ped_only_defer_wait) {
+        if (vm_running && (has_ped_task || has_veh_task) && deferred_for >= ped_only_defer_wait) {
             deferring = false;
             deferred_calls = 0u;
             return ScriptTickDecision::dispatch_ped_only;

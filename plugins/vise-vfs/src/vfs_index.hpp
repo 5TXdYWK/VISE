@@ -267,6 +267,7 @@ public:
             !std::filesystem::is_directory(scan_root, ec) || ec) {
             std::unique_lock lock(mutex_);
             overrides_.clear();
+            has_overrides_.store(false, std::memory_order_release);
             last_stats_ = stats;
             mods_root_ = scan_root;
             return stats;
@@ -376,6 +377,7 @@ public:
         {
             std::unique_lock lock(mutex_);
             overrides_ = std::move(next_map);
+            has_overrides_.store(!overrides_.empty(), std::memory_order_release);
             last_stats_ = stats;
             mods_root_ = scan_root;
         }
@@ -393,15 +395,23 @@ public:
         }
         std::unique_lock lock(mutex_);
         overrides_[std::move(key)] = std::move(local_utf8_path);
+        has_overrides_.store(true, std::memory_order_release);
         last_stats_.file_count = overrides_.size();
         return true;
+    }
+
+    // Lock-free zero-allocation fast check for hot fiDevice::GetDevice callers.
+    [[nodiscard]] bool has_active_overrides() const noexcept {
+        return enabled_.load(std::memory_order_relaxed) &&
+               has_overrides_.load(std::memory_order_relaxed);
     }
 
     // Fast path checked inside hooked fiDevice::GetDevice(filename, readOnly).
     // Returns true if `vfs_path` has a registered loose override and VFS is enabled.
     [[nodiscard]] bool has_override(std::string_view vfs_path,
                                     bool count_lookup = true) const {
-        if (!enabled_.load(std::memory_order_acquire)) {
+        if (!enabled_.load(std::memory_order_acquire) ||
+            !has_overrides_.load(std::memory_order_acquire)) {
             return false;
         }
         if (count_lookup) {
@@ -462,6 +472,7 @@ private:
     ScanStats last_stats_{};
     std::filesystem::path mods_root_{};
     std::atomic<bool> enabled_{true};
+    std::atomic<bool> has_overrides_{false};
     mutable std::atomic<uint64_t> lookups_total_{0u};
     mutable std::atomic<uint64_t> redirect_hits_{0u};
     mutable std::atomic<uint64_t> device_calls_rewritten_{0u};

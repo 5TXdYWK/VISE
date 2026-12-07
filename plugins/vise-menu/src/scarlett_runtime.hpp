@@ -509,6 +509,12 @@ enum class WardrobeEquipStatus : int {
     NotWorn = 3,             // Unequip requested for an item not currently worn
 };
 
+// Resolves a Ped's PersChar info hash (kPersCharJason / kPersCharLucia / 0) safely via
+// PERSCHAR::_GET_PERSCHAR_INDEX_FROM_PED_INDEX -> PERSCHAR::_GET_PERSCHAR_INFO_HASH,
+// falling back to PLAYER::_GET_PLAYER_CHARACTER_HASH(0) and protagonist model hash.
+[[nodiscard]] uint32_t resolve_ped_perschar_hash(const natives::Invoker& inv,
+                                                 vise::NativeHandle ped) noexcept;
+
 // Reads Jason's (want_male == 1), Lucia's (want_male == 0), or the active protagonist's (want_male < 0)
 // live inventory wardrobe tree (owned items, worn flags, and 16-byte GUIDs). Offline-safe.
 [[nodiscard]] bool load_player_wardrobe(const natives::Invoker& inv,
@@ -522,6 +528,16 @@ enum class WardrobeEquipStatus : int {
                                                  const uint64_t guid[2],
                                                  bool equip_on,
                                                  uint32_t reason = 0u) noexcept;
+
+// Unequips all worn items in `state` matching a strip-slot tag hash (e.g. joaat32("shirts_full"),
+// joaat32("outfits"), joaat32("eyewear"), etc.) and clears conflicting story preset overrides when
+// appropriate. Returns true iff at least one item was unequipped or a story preset override was cleared.
+[[nodiscard]] bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
+                                                 vise::NativeHandle ped,
+                                                 const PlayerWardrobeState& state,
+                                                 uint32_t tag_hash,
+                                                 size_t* out_unequipped = nullptr,
+                                                 bool* out_cleared_preset = nullptr) noexcept;
 
 // Equips or unequips a wardrobe item by hash for the character represented by `state`.
 // - equip_on == true & owned  -> unequips worn items in the same catalog category, equips item immediately.

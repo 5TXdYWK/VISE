@@ -10302,6 +10302,219 @@ void test_wave11_carry_telekinesis_footer_hint_and_shutdown_audit() {
     }
 }
 
+void test_wave12_wardrobe_lucia_strip_and_retry() {
+    using namespace vise_menu;
+
+    struct WardrobeMock {
+        vise::NativeHandle lucia_ped{0x1111u, 0x2222u};
+        vise::NativeHandle lucia_perschar{0x3333u, 0x4444u};
+        uint32_t story_outfit_lucia = 0xAABBCCDDu;
+        uint32_t ped_preset_outfit = 0x11223344u;
+        bool remove_tag_returns_true = false;
+        int force_apply_coll_calls = 0;
+        std::vector<std::pair<uint64_t, bool>> equip_calls;
+        int perschar_set_outfit_zero_calls = 0;
+        int ped_set_preset_zero_calls = 0;
+    };
+    static WardrobeMock* s_wm = nullptr;
+    WardrobeMock mock{};
+    s_wm = &mock;
+
+    vise_host_api_v1 api{};
+    api.size = sizeof(api);
+    api.abi_major = VISE_ABI_MAJOR;
+    api.abi_minor = VISE_ABI_MINOR;
+    api.ctx = &mock;
+    api.log = [](void*, vise_log_level_t, vise_str_view_t) {};
+    api.query_capability = [](void*, vise_str_view_t, int32_t* out_supported) -> vise_status_t {
+        if (out_supported) *out_supported = 1;
+        return VISE_OK;
+    };
+    api.invoke_native = [](void* ud, uint64_t hash, vise_native_ctx_v1* nc) -> vise_status_t {
+        auto* m = static_cast<WardrobeMock*>(ud);
+        const uint64_t* args = nc ? nc->args : nullptr;
+        const size_t argc = nc ? nc->arg_count : 0u;
+        auto set_ret0 = [&](uint64_t v) {
+            if (nc) { nc->returns[0] = v; nc->return_count = 1u; }
+        };
+        auto set_handle = [&](vise::NativeHandle h) {
+            if (nc) { nc->returns[0] = h.lo; nc->returns[1] = h.hi; nc->return_count = 2u; }
+        };
+        if (hash == natives::hash::PLAYER_PED_ID) {
+            set_handle(m->lucia_ped);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::DOES_ENTITY_EXIST) {
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::PERSCHAR_GET_INDEX_FROM_PED) {
+            if (argc >= 2u && args[0] == m->lucia_ped.lo && args[1] == m->lucia_ped.hi) {
+                set_handle(m->lucia_perschar);
+            }
+            return VISE_OK;
+        }
+        if (hash == natives::hash::PERSCHAR_GET_INFO_HASH) {
+            // Live 1.0.2.1 behavior: ONLY succeeds when given a PersChar handle, returns 0 for Ped handles!
+            if (argc >= 2u && args[0] == m->lucia_perschar.lo && args[1] == m->lucia_perschar.hi) {
+                set_ret0(scarlett::kPersCharLucia);
+            } else {
+                set_ret0(0u);
+            }
+            return VISE_OK;
+        }
+        if (hash == natives::hash::GET_PLAYER_CHARACTER_HASH) {
+            set_ret0(scarlett::kPersCharLucia);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::GET_ENTITY_MODEL) {
+            set_ret0(0xA6B910D64A400959ULL); // player_lucia
+            return VISE_OK;
+        }
+        if (hash == natives::hash::INVENTORY_EQUIP_ITEM_WITH_GUID) {
+            if (argc >= 4u && args[1] != 0u) {
+                const auto* g = reinterpret_cast<const uint64_t*>(static_cast<uintptr_t>(args[1]));
+                m->equip_calls.emplace_back(g[0], args[2] != 0u);
+            }
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::PERSCHAR_GET_OUTFIT) {
+            set_ret0((argc >= 1u && static_cast<uint32_t>(args[0]) == scarlett::kPersCharLucia)
+                         ? m->story_outfit_lucia
+                         : 0u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::PERSCHAR_SET_OUTFIT) {
+            if (argc >= 2u && static_cast<uint32_t>(args[0]) == scarlett::kPersCharLucia &&
+                static_cast<uint32_t>(args[1]) == 0u) {
+                m->story_outfit_lucia = 0u;
+                ++m->perschar_set_outfit_zero_calls;
+            }
+            return VISE_OK;
+        }
+        if (hash == natives::hash::GET_EQUIPPED_OUTFIT_FOR_PED) {
+            set_ret0(m->ped_preset_outfit);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::SET_PRESET_OUTFIT_FOR_PED) {
+            if (argc >= 3u && static_cast<uint32_t>(args[2]) == 0u) {
+                m->ped_preset_outfit = 0u;
+                ++m->ped_set_preset_zero_calls;
+            }
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::REQUEST_OUTFIT_COLLECTION) {
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::COPY_PED_OUTFIT_TO_COLLECTION) {
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG) {
+            set_ret0(m->remove_tag_returns_true ? 1u : 0u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL) {
+            ++m->force_apply_coll_calls;
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED) {
+            set_ret0(static_cast<uint64_t>(static_cast<int64_t>(-1)));
+            return VISE_OK;
+        }
+        return VISE_OK;
+    };
+
+    natives::Invoker inv{};
+    inv.bind(&api);
+
+    // 1. resolve_ped_perschar_hash must resolve Lucia via PERSCHAR_GET_INDEX_FROM_PED -> PERSCHAR_GET_INFO_HASH.
+    CHECK(inv.call<uint32_t>(natives::hash::PERSCHAR_GET_INFO_HASH, mock.lucia_ped) == 0u);
+    CHECK(scarlett::resolve_ped_perschar_hash(inv, mock.lucia_ped) == scarlett::kPersCharLucia);
+
+    // 2. Equipping a Lucia shirt (0xC2896A70, cat 0) must unequip a conflicting full-body jumpsuit (0xD3A6F89B, cat 8)
+    //    AND clear both PERSCHAR_SET_OUTFIT(Lucia, 0) and SET_PRESET_OUTFIT_FOR_PED(ped, 0)!
+    scarlett::PlayerWardrobeState lucia_state{};
+    lucia_state.inventory_id = 77;
+    lucia_state.is_male = false;
+    {
+        scarlett::WardrobeOwnedItem jumpsuit{};
+        jumpsuit.item_hash = 0xD3A6F89Bu; // cat 8: Dresses & Jumpsuits
+        jumpsuit.slot_hash = 0x100u;
+        jumpsuit.worn = true;
+        jumpsuit.guid[0] = 0xAAA1u;
+        lucia_state.items.push_back(jumpsuit);
+
+        scarlett::WardrobeOwnedItem shirt{};
+        shirt.item_hash = 0xC2896A70u; // cat 0: T-Shirts & Tops
+        shirt.slot_hash = 0x200u;
+        shirt.worn = false;
+        shirt.guid[0] = 0xBBB2u;
+        lucia_state.items.push_back(shirt);
+    }
+
+    scarlett::AsyncEntityTask give_task{};
+    std::string reason;
+    const auto st = scarlett::equip_wardrobe_inventory_item(
+        inv, mock.lucia_ped, lucia_state, 0xC2896A70u, true, give_task, &reason);
+    CHECK(st == scarlett::WardrobeEquipStatus::EquippedImmediately);
+    CHECK(mock.equip_calls.size() == 2u);
+    CHECK(mock.equip_calls[0].first == 0xAAA1u && !mock.equip_calls[0].second); // jumpsuit unequipped
+    CHECK(mock.equip_calls[1].first == 0xBBB2u && mock.equip_calls[1].second);  // shirt equipped
+    CHECK(mock.perschar_set_outfit_zero_calls == 1);
+    CHECK(mock.ped_set_preset_zero_calls == 1);
+
+    // 3. strip_wardrobe_inventory_slot:
+    //    - Eyewear slot with nothing worn -> returns false (no false positive!)
+    //    - Shirt slot while wearing full-body jumpsuit -> unequips jumpsuit + clears story outfit override!
+    mock.equip_calls.clear();
+    mock.story_outfit_lucia = 0xDEADBEEFu;
+    size_t unequipped = 0u;
+    bool cleared_preset = false;
+    CHECK(!scarlett::strip_wardrobe_inventory_slot(
+        inv, mock.lucia_ped, lucia_state, natives::joaat32("eyewear"), &unequipped, &cleared_preset));
+    CHECK(unequipped == 0u && !cleared_preset);
+
+    CHECK(scarlett::strip_wardrobe_inventory_slot(
+        inv, mock.lucia_ped, lucia_state, natives::joaat32("shirts_full"), &unequipped, &cleared_preset));
+    CHECK(unequipped == 1u && cleared_preset);
+    CHECK(mock.equip_calls.size() == 1u && mock.equip_calls[0].first == 0xAAA1u && !mock.equip_calls[0].second);
+
+    // 4. Non-protagonist Trainer::remove_wardrobe_tag must NOT apply or claim success when
+    //    REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG returns false!
+    Trainer trainer;
+    trainer.attach_host(&api);
+    mock.remove_tag_returns_true = false;
+    mock.force_apply_coll_calls = 0;
+    trainer.remove_wardrobe_tag(natives::joaat32("eyewear"), "Glasses / Eyewear");
+    trainer.on_script_tick(0.016);
+    CHECK(mock.force_apply_coll_calls == 0);
+
+    mock.remove_tag_returns_true = true;
+    trainer.remove_wardrobe_tag(natives::joaat32("eyewear"), "Glasses / Eyewear");
+    trainer.on_script_tick(0.016);
+    CHECK(mock.force_apply_coll_calls == 1);
+
+    // 5. Strip page includes Full Outfit / Jumpsuit at the top.
+    const MenuPage strip_page = trainer.build_page("wardrobe_strip");
+    bool found_full_outfit = false;
+    for (const auto& r : strip_page.rows) {
+        if (r.label == "Remove Full Outfit / Jumpsuit") {
+            found_full_outfit = true;
+            break;
+        }
+    }
+    CHECK(found_full_outfit);
+
+    trainer.detach_host();
+    (void)s_wm;
+    s_wm = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -10340,6 +10553,7 @@ int main() {
     test_wave9_firstperson_clear_area_and_weapon_loadouts();
     test_wave10_blips_firstperson_hotkey_and_npc_inspector();
     test_wave11_carry_telekinesis_footer_hint_and_shutdown_audit();
+    test_wave12_wardrobe_lucia_strip_and_retry();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

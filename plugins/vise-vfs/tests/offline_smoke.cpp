@@ -31,10 +31,12 @@ void smoke_log(void* ctx, vise_log_level_t /*level*/, vise_str_view_t message) n
     if (text.find("[vise-vfs] initial stream scan") != std::string_view::npos) {
         ++st->saw_stream_scan;
     }
-    if (text.find("[vise-vfs] deferring fiDevice hook") != std::string_view::npos) {
+    if (text.find("[vise-vfs] deferring fiDevice hook") != std::string_view::npos ||
+        text.find("[vise-vfs] standby: 0 loose overrides") != std::string_view::npos) {
         ++st->saw_defer;
     }
-    if (text.find("[vise-vfs] deferring stream hook") != std::string_view::npos) {
+    if (text.find("[vise-vfs] deferring stream hook") != std::string_view::npos ||
+        text.find("[vise-vfs] standby: 0 stream assets") != std::string_view::npos) {
         ++st->saw_stream_defer;
     }
     if (text.find("[vise-vfs] unloaded cleanly") != std::string_view::npos) {

@@ -480,6 +480,7 @@ public:
 
     [[nodiscard]] std::vector<SpawnedObjectEntry> spawned_objects_snapshot() const;
     [[nodiscard]] std::vector<LiveModelEntry> live_object_models_snapshot() const;
+    [[nodiscard]] std::size_t live_object_models_count() const;
 
     // -----------------------------------------------------------------------
     // Manual Ped Model Changer (Crash-free TLS task-token spawner + 2,319 named peds)
@@ -907,6 +908,7 @@ private:
 
     enum class WardrobeOpPhase {
         Idle,
+        WaitingGiveSubmit,
         WaitingGiveTask,
         WaitingEquipAfterGive,
         WaitingPersCharDespawn,
@@ -1175,6 +1177,7 @@ private:
     std::vector<LiveOutfitPresetEntry> live_outfit_presets_cache_;
     std::vector<LiveWardrobeItemEntry> live_wardrobe_items_cache_;
     bool live_objects_auto_loaded_ = false;
+    bool live_objects_scan_in_flight_ = false;
     bool ped_show_all_models_ = false;
     std::array<bool, ped_catalog::kPedCategories.size()> ped_cat_validated_{};
     std::array<uint8_t, ped_catalog::kPedCatalog.size()> ped_model_valid_cache_{};
