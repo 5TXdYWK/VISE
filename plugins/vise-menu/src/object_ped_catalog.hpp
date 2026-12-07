@@ -70,17 +70,18 @@ struct WardrobeTagEntry {
     const char* description;
 };
 
-// Slot/tag JOAAT32 hashes for MISC::_REMOVE_OUTFIT_COLLECTION_ITEMS_WITH_TAG (0xE046A2B252AF148F).
-inline constexpr std::array<WardrobeTagEntry, 9> kWardrobeStripTags = {{
-    {natives::joaat32("hats"),        "hats",        "Hat / Headwear",    "Removes outfit items tagged with 'hats'."},
-    {natives::joaat32("eyewear"),     "eyewear",     "Glasses / Eyewear", "Removes outfit items tagged with 'eyewear'."},
-    {natives::joaat32("masks"),       "masks",       "Mask / Facewear",   "Removes outfit items tagged with 'masks'."},
-    {natives::joaat32("shirts_full"), "shirts_full", "Shirt / Top",       "Removes outfit items tagged with 'shirts_full'."},
-    {natives::joaat32("coats"),       "coats",       "Jacket / Coat",     "Removes outfit items tagged with 'coats'."},
-    {natives::joaat32("pants"),       "pants",       "Pants / Bottoms",   "Removes outfit items tagged with 'pants'."},
-    {natives::joaat32("boots"),       "boots",       "Shoes / Footwear",  "Removes outfit items tagged with 'boots'."},
-    {natives::joaat32("accessories"), "accessories", "Bag / Accessories", "Removes outfit items tagged with 'accessories'."},
-    {natives::joaat32("jewelry"),     "jewelry",     "Jewelry / Watch",   "Removes outfit items tagged with 'jewelry'."},
+// Slot/tag JOAAT32 hashes for story inventory wardrobe stripping + NPC outfit-collection fallback.
+inline constexpr std::array<WardrobeTagEntry, 10> kWardrobeStripTags = {{
+    {natives::joaat32("outfits"),     "outfits",     "Full Outfit / Jumpsuit", "Removes worn full-body outfits/jumpsuits/dresses and clears story outfit overrides."},
+    {natives::joaat32("hats"),        "hats",        "Hat / Headwear",         "Removes worn hats, caps, and helmets."},
+    {natives::joaat32("eyewear"),     "eyewear",     "Glasses / Eyewear",      "Removes worn glasses and eyewear."},
+    {natives::joaat32("masks"),       "masks",       "Mask / Facewear",        "Removes worn masks and facewear."},
+    {natives::joaat32("shirts_full"), "shirts_full", "Shirt / Top",            "Removes worn t-shirts, shirts, sweatshirts, hoodies, and tops."},
+    {natives::joaat32("coats"),       "coats",       "Jacket / Coat",          "Removes worn jackets, coats, and vests."},
+    {natives::joaat32("pants"),       "pants",       "Pants / Bottoms",        "Removes worn pants, shorts, skirts, and leggings."},
+    {natives::joaat32("boots"),       "boots",       "Shoes / Footwear",       "Removes worn shoes and socks."},
+    {natives::joaat32("accessories"), "accessories", "Bag / Accessories",      "Removes worn bags, gloves, headphones, and body armor."},
+    {natives::joaat32("jewelry"),     "jewelry",     "Jewelry / Watch",        "Removes worn necklaces, watches, bracelets, and rings."},
 }};
 
 struct FacialMoodEntry {

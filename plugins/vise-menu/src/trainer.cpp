@@ -4996,13 +4996,27 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
                 road_speed_mph = raw_mph;
             }
         }
+        bool protag_changed = false;
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
+            if (char_hash != 0u && char_hash != cached_protagonist_hash_) {
+                protag_changed = true;
+                wardrobe_inventory_loaded_ = false;
+                wardrobe_owned_map_.clear();
+                wardrobe_is_male_ = (char_hash != scarlett::kPersCharLucia);
+            }
             cached_protagonist_hash_ = char_hash;
             cached_radio_station_hash_ = radio_hash;
             cached_player_model_hash_ = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, ped);
             wardrobe_state_.equipped_outfit_hash =
                 inv_.call<uint32_t>(natives::hash::GET_EQUIPPED_OUTFIT_FOR_PED, ped);
+        }
+        if (protag_changed &&
+            (char_hash == scarlett::kPersCharJason || char_hash == scarlett::kPersCharLucia)) {
+            scarlett::PlayerWardrobeState refreshed{};
+            if (scarlett::load_player_wardrobe(inv_, ped, refreshed, -1)) {
+                sync_player_wardrobe_cache(refreshed);
+            }
         }
     }
 
@@ -5182,6 +5196,9 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_protagonist_hash_ = target_perschar_hash;
+            wardrobe_inventory_loaded_ = false;
+            wardrobe_owned_map_.clear();
+            wardrobe_is_male_ = (target_perschar_hash != scarlett::kPersCharLucia);
             if (captured_pre_swap) {
                 last_pre_swap_pos_ = pre_swap_pos;
                 last_pre_swap_hdg_ = pre_swap_hdg;
@@ -5192,6 +5209,7 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
             std::lock_guard<std::mutex> hlk(hud_mutex_);
             hud_.protagonist_name = target_name;
         }
+        refresh_player_wardrobe(true);
         notify("Switched protagonist to " + target_name);
     } else {
         notify("Protagonist switch to " + target_name + " declined by game");
@@ -6826,16 +6844,10 @@ MenuPage Trainer::build_main_page() {
                                   "wardrobe_models"));
     p.rows.push_back(make_submenu("Wanted Level",    "Adjust or freeze wanted stars and crime response.",             "wanted"));
     p.rows.push_back(make_submenu("Vehicle Menu",    "Spawn vehicles, unlock, warp, repair, boost, nitrous, doors.",  "vehicle"));
-    {
-        MenuRow obj_row = make_submenu(
-            "Object Spawner",
-            "Auto-loaded human-scale world props, inspector (move/rotate/freeze/attach), and custom 0xHash spawning.",
-            "obj_spawner");
-        obj_row.on_activate = [this]() {
-            ensure_live_object_models_loaded();
-        };
-        p.rows.push_back(std::move(obj_row));
-    }
+    p.rows.push_back(make_submenu(
+        "Object Spawner",
+        "Human-scale world props, inspector (move/rotate/freeze/attach), and custom 0xHash spawning.",
+        "obj_spawner"));
     p.rows.push_back(make_submenu("Weapon Menu",     "Acquire/equip individual weapons, infinite ammo, fun guns.",    "weapon"));
     p.rows.push_back(make_submenu("Teleport Menu",   "Waypoint warp (F6), verified landmarks, hops, saved spots.",    "teleport"));
     p.rows.push_back(make_submenu("Camera & Freecam","6-DoF freecam, live FOV, motion blur, and camera warp.",        "camera"));
@@ -13341,7 +13353,7 @@ void Trainer::advance_object_spawn(vise::NativeHandle ped, double dt) {
         // and NEVER fall back to create_object_no_offset_async(..., resId=0), which faults in 0x0192D41A.
         // Only use the offline fallback when game_image_base() == 0 (offline/mocked tests).
         if (scarlett::game_image_base() != 0u) {
-            constexpr int32_t kMaxTaskSubmitRetries = 30;
+            constexpr int32_t kMaxTaskSubmitRetries = 90;
             const int32_t retries = pending_obj_spawn_.spawn_task.submit_retries;
             std::string reason;
             if (scarlett::submit_object_create_task(
@@ -13690,7 +13702,22 @@ void Trainer::object_delete_all() {
 }
 
 void Trainer::refresh_live_object_models() {
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (live_objects_scan_in_flight_) {
+            return;
+        }
+        live_objects_scan_in_flight_ = true;
+    }
     enqueue([this]() {
+        struct ScanGuard {
+            Trainer* self;
+            ~ScanGuard() {
+                std::lock_guard<std::mutex> lk(self->state_mutex_);
+                self->live_objects_scan_in_flight_ = false;
+            }
+        } guard{this};
+
         auto live = scarlett::enumerate_human_scale_props(256u);
         const std::size_t n = live.size();
         {
@@ -13706,13 +13733,23 @@ void Trainer::ensure_live_object_models_loaded() {
     bool should_load = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
-        if (!live_objects_auto_loaded_ || live_object_models_cache_.empty()) {
+        if (!live_objects_scan_in_flight_ &&
+            (!live_objects_auto_loaded_ || live_object_models_cache_.empty())) {
             live_objects_auto_loaded_ = true;
+            live_objects_scan_in_flight_ = true;
             should_load = true;
         }
     }
     if (should_load) {
         enqueue([this]() {
+            struct ScanGuard {
+                Trainer* self;
+                ~ScanGuard() {
+                    std::lock_guard<std::mutex> lk(self->state_mutex_);
+                    self->live_objects_scan_in_flight_ = false;
+                }
+            } guard{this};
+
             auto live = scarlett::enumerate_human_scale_props(256u);
             const std::size_t n = live.size();
             {
@@ -13734,6 +13771,11 @@ std::vector<SpawnedObjectEntry> Trainer::spawned_objects_snapshot() const {
 std::vector<LiveModelEntry> Trainer::live_object_models_snapshot() const {
     std::lock_guard<std::mutex> lk(state_mutex_);
     return live_object_models_cache_;
+}
+
+std::size_t Trainer::live_object_models_count() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return live_object_models_cache_.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -13788,8 +13830,7 @@ void Trainer::begin_ped_morph_internal(uint64_t hash64, const std::string& label
         }
         if (saved_perschar == 0u &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, original_protagonist_ped_)) {
-            saved_perschar = inv_.call<uint32_t>(
-                natives::hash::PERSCHAR_GET_CHARACTER_HASH, original_protagonist_ped_);
+            saved_perschar = scarlett::resolve_ped_perschar_hash(inv_, original_protagonist_ped_);
         }
         if (saved_perschar == 0u) {
             saved_perschar = inv_.call<uint32_t>(
@@ -14020,10 +14061,7 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         if (old_ped.valid() && !old_is_temp && !original_protagonist_ped_.valid()) {
             original_protagonist_ped_ = old_ped;
             original_protagonist_model_hash_ = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, old_ped);
-            uint32_t pc_hash = inv_.call<uint32_t>(natives::hash::PERSCHAR_GET_CHARACTER_HASH, old_ped);
-            if (pc_hash == 0u) {
-                pc_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
-            }
+            uint32_t pc_hash = scarlett::resolve_ped_perschar_hash(inv_, old_ped);
             if (pc_hash == 0u) {
                 pc_hash = story_protagonist_perschar_for_model(original_protagonist_model_hash_);
             }
@@ -14744,7 +14782,15 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         cached_player_model_hash_ = original_protagonist_model_hash_;
+        if (original_protagonist_perschar_hash_ == scarlett::kPersCharJason ||
+            original_protagonist_perschar_hash_ == scarlett::kPersCharLucia) {
+            cached_protagonist_hash_ = original_protagonist_perschar_hash_;
+            wardrobe_is_male_ = (original_protagonist_perschar_hash_ != scarlett::kPersCharLucia);
+        }
+        wardrobe_inventory_loaded_ = false;
+        wardrobe_owned_map_.clear();
     }
+    refresh_player_wardrobe(true);
 
     // Back on the original story protagonist: clear saved morph state so future
     // Jason <-> Lucia switches followed by new NPC morphs capture the active protagonist cleanly.
@@ -14861,12 +14907,17 @@ void Trainer::begin_wardrobe_perschar_rebuild(vise::NativeHandle ped, bool is_ma
     if (!inv_.ready() || !ped.valid()) {
         return;
     }
-    uint32_t char_hash = inv_.call<uint32_t>(natives::hash::PERSCHAR_GET_CHARACTER_HASH, ped);
+    uint32_t char_hash = scarlett::resolve_ped_perschar_hash(inv_, ped);
     if (char_hash != scarlett::kPersCharJason && char_hash != scarlett::kPersCharLucia) {
         char_hash = is_male ? scarlett::kPersCharJason : scarlett::kPersCharLucia;
     }
-    const auto pc = inv_.call<vise::NativeHandle>(
-        natives::hash::PERSCHAR_CREATE_PERSISTENT_CHARACTER, char_hash);
+    vise::NativeHandle pc = inv_.call<vise::NativeHandle>(natives::hash::PERSCHAR_GET_INDEX_FROM_PED, ped);
+    if (!pc.valid() || !inv_.call<bool>(natives::hash::PERSCHAR_IS_PERSISTENT_CHAR_VALID, pc)) {
+        pc = inv_.call<vise::NativeHandle>(natives::hash::QUERY_PERSCHAR_INDEX_FROM_HASH, char_hash);
+    }
+    if (!pc.valid() || !inv_.call<bool>(natives::hash::PERSCHAR_IS_PERSISTENT_CHAR_VALID, pc)) {
+        pc = inv_.call<vise::NativeHandle>(natives::hash::PERSCHAR_CREATE_PERSISTENT_CHARACTER, char_hash);
+    }
     if (!pc.valid() || !inv_.call<bool>(natives::hash::PERSCHAR_IS_PERSISTENT_CHAR_VALID, pc)) {
         return;
     }
@@ -14969,6 +15020,20 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
                 break;
             case scarlett::WardrobeEquipStatus::Failed:
             default:
+                if (equip_on &&
+                    scarlett::game_image_base() != 0u &&
+                    scarlett::is_transient_task_token_reason(reason)) {
+                    pending_wardrobe_op_ = {};
+                    pending_wardrobe_op_.phase = WardrobeOpPhase::WaitingGiveSubmit;
+                    pending_wardrobe_op_.item_hash = item_hash;
+                    pending_wardrobe_op_.label = resolved;
+                    pending_wardrobe_op_.equip_on = equip_on;
+                    pending_wardrobe_op_.is_male = state.is_male;
+                    pending_wardrobe_op_.give_task.submit_retries = 1;
+                    pending_wardrobe_op_.elapsed_sec = 0.0;
+                    notify("Unlocking & equipping: " + resolved + "...");
+                    break;
+                }
                 if (!reason.empty()) {
                     log(VISE_LOG_WARN, "Wardrobe item update failed for " + resolved + ": " + reason);
                     notify("Failed to update wardrobe item: " + resolved + " (" + reason + ")");
@@ -14985,6 +15050,39 @@ void Trainer::advance_wardrobe_op(vise::NativeHandle ped, double dt) {
         return;
     }
     pending_wardrobe_op_.elapsed_sec += dt;
+
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingGiveSubmit) {
+        constexpr int32_t kMaxTaskSubmitRetries = 90;
+        const auto cur_ped = ped.valid() ? ped : get_player_ped();
+        if (!cur_ped.valid()) {
+            const std::string lbl = pending_wardrobe_op_.label;
+            pending_wardrobe_op_ = {};
+            notify("Failed to unlock wardrobe item: " + lbl + " (invalid_ped)");
+            return;
+        }
+        const int32_t retries = pending_wardrobe_op_.give_task.submit_retries;
+        scarlett::AsyncEntityTask give_task{};
+        std::string reason;
+        if (scarlett::submit_give_item_task(
+                inv_, cur_ped, pending_wardrobe_op_.item_hash, 1, give_task, &reason)) {
+            pending_wardrobe_op_.give_task = give_task;
+            pending_wardrobe_op_.phase = WardrobeOpPhase::WaitingGiveTask;
+            pending_wardrobe_op_.elapsed_sec = 0.0;
+            return;
+        }
+        if (scarlett::is_transient_task_token_reason(reason) &&
+            retries < kMaxTaskSubmitRetries &&
+            pending_wardrobe_op_.elapsed_sec <= 6.0) {
+            pending_wardrobe_op_.give_task.submit_retries = retries + 1;
+            return;
+        }
+        const std::string lbl = pending_wardrobe_op_.label;
+        const std::string detail = reason.empty() ? "unknown" : reason;
+        pending_wardrobe_op_ = {};
+        log(VISE_LOG_WARN, "Wardrobe item update failed for " + lbl + ": " + detail);
+        notify("Failed to update wardrobe item: " + lbl + " (" + detail + ")");
+        return;
+    }
 
     if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingGiveTask) {
         vise::NativeHandle dummy{};
@@ -15297,20 +15395,54 @@ void Trainer::remove_wardrobe_tag(uint32_t tag_hash, const std::string& label) {
             notify("Local player not ready");
             return;
         }
+
+        // Story protagonists (Jason / Lucia): strip matching worn items from the live inventory
+        // wardrobe (and clear conflicting story outfit overrides), then rebuild PersChar visually.
+        scarlett::PlayerWardrobeState state{};
+        if (scarlett::load_player_wardrobe(inv_, ped, state, -1)) {
+            if (pending_wardrobe_op_.phase != WardrobeOpPhase::Idle) {
+                notify("Wardrobe update already in progress");
+                return;
+            }
+            size_t unequipped = 0u;
+            bool cleared_preset = false;
+            if (scarlett::strip_wardrobe_inventory_slot(
+                    inv_, ped, state, tag_hash, &unequipped, &cleared_preset)) {
+                scarlett::PlayerWardrobeState refreshed{};
+                if (scarlett::load_player_wardrobe(inv_, ped, refreshed, state.is_male ? 1 : 0)) {
+                    sync_player_wardrobe_cache(refreshed);
+                }
+                begin_wardrobe_perschar_rebuild(ped, state.is_male, resolved);
+                if (unequipped > 0u) {
+                    notify("Stripped " + resolved + " (" + std::to_string(unequipped) +
+                           (unequipped == 1u ? " item)" : " items)"));
+                } else {
+                    notify("Cleared story outfit override for " + resolved);
+                }
+                return;
+            }
+            notify("Nothing worn in slot: " + resolved);
+            return;
+        }
+
+        // Non-protagonist / NPC ped fallback: only apply & report success if the tag actually matched.
         const uint32_t coll = inv_.call<uint32_t>(natives::hash::REQUEST_OUTFIT_COLLECTION);
         if (!natives::is_valid_outfit_collection(coll)) {
             notify("Failed to allocate outfit collection");
             return;
         }
+        bool removed = false;
         bool applied = false;
         if (inv_.call<bool>(natives::hash::COPY_PED_OUTFIT_TO_COLLECTION, ped, coll)) {
-            (void)inv_.call<bool>(natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG, coll, tag_hash);
-            applied = inv_.call<bool>(
-                natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL,
-                coll, uint64_t{0}, ped, uint64_t{0}, uint64_t{0}, uint32_t{0});
+            removed = inv_.call<bool>(natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG, coll, tag_hash);
+            if (removed) {
+                applied = inv_.call<bool>(
+                    natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL,
+                    coll, uint64_t{0}, ped, uint64_t{0}, uint64_t{0}, uint32_t{0});
+            }
         }
         inv_.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
-        notify(applied ? ("Stripped slot/tag: " + resolved) : ("Nothing stripped for " + resolved));
+        notify((removed && applied) ? ("Stripped slot/tag: " + resolved) : ("Nothing worn in slot: " + resolved));
     });
 }
 
@@ -15567,7 +15699,7 @@ WardrobeGroomingState Trainer::wardrobe_state_snapshot() const {
 MenuPage Trainer::build_object_spawner_page() {
     const ObjectSpawnOptions opts = object_spawn_options();
     const auto spawned = spawned_objects_snapshot();
-    const auto live_objs = live_object_models_snapshot();
+    const std::size_t live_obj_count = live_object_models_count();
 
     MenuPage p{};
     p.id = "obj_spawner";
@@ -15578,9 +15710,9 @@ MenuPage Trainer::build_object_spawner_page() {
     {
         MenuRow live_row = make_submenu(
             "Nearby / Live World Props (Human-Scale)",
-            "Auto-loaded human-scale chairs, crates, tables, barrels, barriers, cones, lamps & benches (zero giant >14m shells) - press Enter to spawn.",
+            "Human-scale chairs, crates, tables, barrels, barriers, cones, lamps & benches (zero giant >14m shells) - press Enter to load & spawn.",
             "obj_live");
-        live_row.right_text = live_objs.empty() ? "AUTO" : std::to_string(live_objs.size());
+        live_row.right_text = (live_obj_count == 0u) ? "SCAN" : std::to_string(live_obj_count);
         live_row.on_activate = [this]() {
             ensure_live_object_models_loaded();
         };

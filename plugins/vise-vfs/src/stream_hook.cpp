@@ -622,12 +622,12 @@ uint32_t* register_streaming_file_detour(uint32_t* out_str_index, uint32_t handl
 
     if (g_stream_hook.installed.load(std::memory_order_acquire) &&
         g_stream_hook.index != nullptr &&
-        g_stream_hook.index->enabled()) {
+        g_stream_hook.index->enabled() &&
+        g_stream_hook.index->has_bound_entries()) {
         g_stream_hook.index->record_register_call();
 
         // Only intercept packfile handles (collectionId = handle >> 16 != 0).
-        // Short-circuit immediately when no mods/stream/ assets are bound.
-        if ((handle >> 16u) != 0u && g_stream_hook.index->has_bound_entries()) {
+        if ((handle >> 16u) != 0u) {
             try {
                 StreamAssetMeta meta{};
                 if (seh_query_collection_asset(

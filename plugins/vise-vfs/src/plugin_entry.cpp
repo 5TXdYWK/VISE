@@ -671,14 +671,16 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     }
     const uint64_t tick = rt->tick_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
 
-    // Retry deferred Layer 1 hook attachment early during boot (every 30 ticks for first 600 ticks)
+    // Retry deferred Layer 1 hook attachment only when loose overrides exist (zero hook overhead when empty)
     if (!rt->hook.installed() && !rt->hook_permanently_failed &&
+        rt->index.size() > 0u &&
         tick <= 600u && (tick % 30u) == 0u) {
         try_install_hook(*rt, false);
     }
 
-    // Retry deferred Layer 2 stream hook attachment lazily until RawStreamer::sm_Instance initializes
+    // Retry deferred Layer 2 stream hook attachment only when mods/stream/ assets exist
     if (!rt->stream_hook.installed() && !rt->stream_hook_permanently_failed &&
+        rt->stream_index.size() > 0u &&
         tick <= 1800u && (tick % 30u) == 0u) {
         try_install_stream_hook(*rt, false);
     }
@@ -696,9 +698,15 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
         const auto st = rt->index.scan(
             rt->mods_dir, rt->config.max_files, rt->config.allow_rpf_overrides);
         format_scan_summary(*rt, st, "hot-rescan");
+        if (st.file_count > 0u && !rt->hook.installed() && !rt->hook_permanently_failed) {
+            try_install_hook(*rt, false);
+        }
 
         const auto stream_st = rt->stream_index.scan(rt->stream_dir, rt->config.max_files);
         format_stream_scan_summary(*rt, stream_st, "hot-rescan stream");
+        if (stream_st.file_count > 0u && !rt->stream_hook.installed() && !rt->stream_hook_permanently_failed) {
+            try_install_stream_hook(*rt, false);
+        }
         rt->stream_sync_needed.store(true, std::memory_order_release);
         rt->menu_stats_dirty.store(true, std::memory_order_release);
     }
@@ -770,8 +778,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         const auto stream_stats = rt->stream_index.scan(rt->stream_dir, rt->config.max_files);
         format_stream_scan_summary(*rt, stream_stats, "initial stream scan");
 
-        try_install_hook(*rt, true);
-        try_install_stream_hook(*rt, true);
+        if (scan_stats.file_count > 0u) {
+            try_install_hook(*rt, true);
+        } else {
+            log_msg(rt->host, VISE_LOG_INFO,
+                    "[vise-vfs] standby: 0 loose overrides (fiDevice hook stays unpatched for zero I/O overhead until Rescan)");
+        }
+        if (stream_stats.file_count > 0u) {
+            try_install_stream_hook(*rt, true);
+        } else {
+            log_msg(rt->host, VISE_LOG_INFO,
+                    "[vise-vfs] standby: 0 stream assets (RawStreamer hook stays unpatched until Rescan)");
+        }
         try_attach_vise_menu(*rt);
 
         const auto tick_status = api.register_tick(&on_tick, rt.get(), &rt->tick_handle);

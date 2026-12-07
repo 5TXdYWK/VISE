@@ -83,11 +83,21 @@ constexpr int64_t kMaxCashBalance = 999999999LL;
 std::atomic<uintptr_t> g_cached_base{0};
 std::atomic<int32_t> g_cached_tls_slot{-1};
 
+constexpr uintptr_t kMaxUserAddress = 0x00007FFFFFFEFFFFull;
+constexpr DWORD kReadProtectMask =
+    PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
+bool is_canonical_user_ptr(uintptr_t addr) noexcept {
+    return addr >= 0x10000u && addr <= kMaxUserAddress;
+}
+
 bool is_readable_region(uintptr_t addr, size_t bytes) noexcept {
-    if (addr == 0u || bytes == 0u) {
+    if (!is_canonical_user_ptr(addr) || bytes == 0u) {
         return false;
     }
-    if (addr > std::numeric_limits<uintptr_t>::max() - bytes) {
+    if (addr > std::numeric_limits<uintptr_t>::max() - bytes ||
+        (addr + bytes) > (kMaxUserAddress + 1u)) {
         return false;
     }
     MEMORY_BASIC_INFORMATION mbi{};
@@ -97,11 +107,63 @@ bool is_readable_region(uintptr_t addr, size_t bytes) noexcept {
     if (mbi.State != MEM_COMMIT) {
         return false;
     }
-    if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u) {
+    if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
+        (mbi.Protect & kReadProtectMask) == 0u) {
         return false;
     }
     const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     return (addr + bytes) <= region_end;
+}
+
+struct ReadableRegionCache {
+    uintptr_t base = 0u;
+    uintptr_t end = 0u;
+};
+
+bool is_readable_region_cached(uintptr_t addr, size_t bytes, ReadableRegionCache& cache) noexcept {
+    if (!is_canonical_user_ptr(addr) || bytes == 0u ||
+        addr > std::numeric_limits<uintptr_t>::max() - bytes ||
+        (addr + bytes) > (kMaxUserAddress + 1u)) {
+        return false;
+    }
+    if (addr >= cache.base && (addr + bytes) <= cache.end) {
+        return true;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi))) {
+        return false;
+    }
+    if (mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
+        (mbi.Protect & kReadProtectMask) == 0u) {
+        return false;
+    }
+    const uintptr_t region_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    const uintptr_t region_end = region_base + mbi.RegionSize;
+    if ((addr + bytes) > region_end) {
+        return false;
+    }
+    cache.base = region_base;
+    cache.end = region_end;
+    return true;
+}
+
+bool safe_read_bytes_cached(uintptr_t addr, void* dst, size_t len, ReadableRegionCache& cache) noexcept {
+    if (!is_readable_region_cached(addr, len, cache)) {
+        return false;
+    }
+#if defined(_MSC_VER)
+    __try {
+        std::memcpy(dst, reinterpret_cast<const void*>(addr), len);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        cache = {};
+        return false;
+    }
+#else
+    std::memcpy(dst, reinterpret_cast<const void*>(addr), len);
+    return true;
+#endif
 }
 
 bool safe_read_bytes(uintptr_t addr, void* dst, size_t len) noexcept {
@@ -2308,82 +2370,154 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
 
     try {
         std::vector<PropCandidate> candidates;
-        candidates.reserve(std::min<size_t>(max_results * 2u, 1024u));
+        const size_t fallback_cap = std::max<size_t>(max_results * 2u, 512u);
+        candidates.reserve(std::min<size_t>(fallback_cap, 1024u));
         std::unordered_set<uint64_t> seen;
-        seen.reserve(std::min<size_t>(max_results * 2u, 2048u));
+        seen.reserve(std::min<size_t>(fallback_cap, 2048u));
+        std::unordered_set<uintptr_t> seen_mi;
+        seen_mi.reserve(1024u);
 
-        auto read_model_aabb = [](uintptr_t mi, float& out_dx, float& out_dy, float& out_dz) noexcept -> bool {
-            float bmin[4]{};
-            float bmax[4]{};
-            if (!safe_read_bytes(mi + 0x30u, bmin, sizeof(bmin)) ||
-                !safe_read_bytes(mi + 0x40u, bmax, sizeof(bmax))) {
+        // Single shared high-resolution QPC hard budget (4 ms total across Pass 1 + Pass 2)
+        // plus per-call ReadableRegionCache so scanning never spams VirtualQuery / VAD locks.
+        LARGE_INTEGER qpc_freq{};
+        LARGE_INTEGER qpc_start{};
+        QueryPerformanceFrequency(&qpc_freq);
+        QueryPerformanceCounter(&qpc_start);
+        const int64_t budget_ticks = (qpc_freq.QuadPart > 0) ? ((qpc_freq.QuadPart * 4ll) / 1000ll) : 0ll;
+        const int64_t deadline_qpc = qpc_start.QuadPart + budget_ticks;
+        auto budget_exceeded = [&]() noexcept -> bool {
+            if (budget_ticks <= 0ll) {
                 return false;
             }
+            LARGE_INTEGER now{};
+            QueryPerformanceCounter(&now);
+            return now.QuadPart >= deadline_qpc;
+        };
+
+        ReadableRegionCache region_cache{};
+
+        auto inspect_model_info = [&](uintptr_t mi, bool from_world_pool) {
+            if (!is_canonical_user_ptr(mi) || (mi & 7u) != 0u) {
+                return;
+            }
+            if (!seen_mi.insert(mi).second) {
+                return;
+            }
+            // Single 112-byte read covering [mi+0x30..mi+0x9F]:
+            //   +0x30 bmin[4], +0x40 bmax[4], +0x52 flags52, +0x60 model64, +0x99 type_byte.
+            alignas(8) uint8_t hdr[0x70]{};
+            if (!safe_read_bytes_cached(mi + 0x30u, hdr, sizeof(hdr), region_cache)) {
+                return;
+            }
+            const uint8_t flags52 = hdr[0x52u - 0x30u];
+            const uint8_t type_byte = hdr[0x99u - 0x30u];
+            if ((type_byte & 0x07u) != 1u) {
+                return;
+            }
+            if (!from_world_pool && (flags52 & 0x02u) == 0u) {
+                return;
+            }
+            uint64_t model64 = 0u;
+            std::memcpy(&model64, hdr + (0x60u - 0x30u), sizeof(model64));
+            if (model64 == 0u || !seen.insert(model64).second) {
+                return;
+            }
+            float bmin[4]{};
+            float bmax[4]{};
+            std::memcpy(bmin, hdr + 0x00u, sizeof(bmin));
+            std::memcpy(bmax, hdr + 0x10u, sizeof(bmax));
             for (int k = 0; k < 3; ++k) {
                 if (!std::isfinite(bmin[k]) || !std::isfinite(bmax[k]) || bmax[k] < bmin[k]) {
-                    return false;
+                    return;
                 }
             }
-            out_dx = bmax[0] - bmin[0];
-            out_dy = bmax[1] - bmin[1];
-            out_dz = bmax[2] - bmin[2];
-            return true;
+            const float dx = bmax[0] - bmin[0];
+            const float dy = bmax[1] - bmin[1];
+            const float dz = bmax[2] - bmin[2];
+            int tier = 2;
+            float score = 0.0f;
+            if (!evaluate_human_scale_prop_aabb(dx, dy, dz, from_world_pool, tier, score)) {
+                return;
+            }
+            const char* known = lookup_known_prop_name(model64);
+            PropCandidate cand{};
+            cand.hash64 = model64;
+            cand.dx = dx;
+            cand.dy = dy;
+            cand.dz = dz;
+            cand.tier = tier;
+            cand.score = score;
+            cand.from_world_pool = from_world_pool;
+            cand.is_known = (known != nullptr && known[0] != '\0');
+            cand.known_name = cand.is_known ? known : "";
+            candidates.push_back(cand);
         };
 
         // Pass 1: Live world CObject instances in g_ObjectPool (0x0ABBE2E8).
+        // Bulk-reads storage in 256-slot chunks, deduplicates CBaseModelInfo*, and enforces the shared 4ms cap.
         RawVehiclePool obj_pool{};
-        if (read_raw_object_pool(base, obj_pool)) {
+        if (read_raw_object_pool(base, obj_pool) && obj_pool.stride >= 0x30u && obj_pool.stride <= 0x1000u) {
             std::vector<uint32_t> states(obj_pool.capacity);
-            if (safe_read_bytes(obj_pool.slots, states.data(), states.size() * sizeof(uint32_t))) {
-                for (size_t i = 0u; i < states.size(); ++i) {
-                    if ((states[i] & obj_pool.mask) != obj_pool.mask) {
+            if (safe_read_bytes_cached(obj_pool.slots, states.data(), states.size() * sizeof(uint32_t), region_cache)) {
+                constexpr size_t kObjChunkSlots = 256u;
+                constexpr uint32_t kMaxPass1Active = 2048u;
+                std::vector<uint8_t> obj_chunk(kObjChunkSlots * obj_pool.stride);
+                uint32_t pass1_inspected = 0u;
+
+                for (size_t chunk_start = 0u;
+                     chunk_start < states.size() &&
+                     candidates.size() < fallback_cap &&
+                     pass1_inspected < kMaxPass1Active;
+                     chunk_start += kObjChunkSlots) {
+                    if (budget_exceeded()) {
+                        break;
+                    }
+                    const size_t chunk_count = std::min<size_t>(kObjChunkSlots, states.size() - chunk_start);
+                    bool any_active = false;
+                    for (size_t j = 0u; j < chunk_count; ++j) {
+                        if ((states[chunk_start + j] & obj_pool.mask) == obj_pool.mask) {
+                            any_active = true;
+                            break;
+                        }
+                    }
+                    if (!any_active) {
                         continue;
                     }
-                    const uintptr_t obj_addr = obj_pool.storage + i * obj_pool.stride;
-                    uintptr_t draw_handler = 0u;
-                    uintptr_t mi = 0u;
-                    if (!safe_read(obj_addr + 0x28u, draw_handler) || draw_handler < 0x10000u ||
-                        !safe_read(obj_addr + 0x20u, mi) || mi < 0x10000u) {
+                    const uintptr_t chunk_addr =
+                        obj_pool.storage + static_cast<uintptr_t>(chunk_start) * obj_pool.stride;
+                    if (!safe_read_bytes_cached(chunk_addr, obj_chunk.data(), chunk_count * obj_pool.stride, region_cache)) {
                         continue;
                     }
-                    uint8_t type_byte = 0u;
-                    uint64_t model64 = 0u;
-                    if (!safe_read(mi + 0x99u, type_byte) || (type_byte & 0x07u) != 1u ||
-                        !safe_read(mi + 0x60u, model64) || model64 == 0u) {
-                        continue;
+                    for (size_t j = 0u;
+                         j < chunk_count &&
+                         candidates.size() < fallback_cap &&
+                         pass1_inspected < kMaxPass1Active;
+                         ++j) {
+                        if ((states[chunk_start + j] & obj_pool.mask) != obj_pool.mask) {
+                            continue;
+                        }
+                        if ((pass1_inspected & 31u) == 31u && budget_exceeded()) {
+                            pass1_inspected = kMaxPass1Active;
+                            break;
+                        }
+                        ++pass1_inspected;
+                        const uint8_t* obj_bytes = obj_chunk.data() + j * obj_pool.stride;
+                        uintptr_t mi = 0u;
+                        uintptr_t draw_handler = 0u;
+                        std::memcpy(&mi, obj_bytes + 0x20u, sizeof(mi));
+                        std::memcpy(&draw_handler, obj_bytes + 0x28u, sizeof(draw_handler));
+                        if (!is_canonical_user_ptr(draw_handler) || (draw_handler & 7u) != 0u) {
+                            continue;
+                        }
+                        inspect_model_info(mi, true);
                     }
-                    if (!seen.insert(model64).second) {
-                        continue;
-                    }
-                    float dx = 0.0f;
-                    float dy = 0.0f;
-                    float dz = 0.0f;
-                    int tier = 2;
-                    float score = 0.0f;
-                    if (!read_model_aabb(mi, dx, dy, dz) ||
-                        !evaluate_human_scale_prop_aabb(dx, dy, dz, true, tier, score)) {
-                        continue;
-                    }
-                    const char* known = lookup_known_prop_name(model64);
-                    PropCandidate cand{};
-                    cand.hash64 = model64;
-                    cand.dx = dx;
-                    cand.dy = dy;
-                    cand.dz = dz;
-                    cand.tier = tier;
-                    cand.score = score;
-                    cand.from_world_pool = true;
-                    cand.is_known = (known != nullptr && known[0] != '\0');
-                    cand.known_name = cand.is_known ? known : "";
-                    candidates.push_back(cand);
                 }
             }
         }
 
-        // Pass 2: Fill remaining slots from CModelInfo (type_byte & 7 == 1, 0.25m..12.0m, no >14m shells).
-        // Bulk-reads the occupancy bitmap & slot pointer pages and reads each CBaseModelInfo header
-        // in one 112-byte chunk, hard-capped at 8 ms so opening Object Spawner never stalls the script thread.
-        if (candidates.size() < max_results) {
+        // Pass 2: Fill remaining slots from CModelInfo (type_byte & 7 == 1, 0.25m..12.0m, no >14m shells)
+        // only if Pass 1 did not already satisfy max_results and time budget remains.
+        if (candidates.size() < max_results && !budget_exceeded()) {
             uintptr_t slot_base = 0u;
             uint32_t stride = 0u;
             uint32_t max_slots = 0u;
@@ -2392,30 +2526,27 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
                 safe_read(base + kRvaModelSlotStride, stride) &&
                 safe_read(base + kRvaModelMaxSlots, max_slots) &&
                 safe_read(base + kRvaModelOccupiedBitmap, bitmap) &&
-                slot_base >= 0x10000u && stride >= sizeof(uintptr_t) && stride <= 0x1000u &&
-                bitmap >= 0x10000u && max_slots > 0u && max_slots <= 0x3FFFFFu) {
-                const size_t fallback_cap = std::max<size_t>(max_results * 2u, 512u);
+                is_canonical_user_ptr(slot_base) && stride >= sizeof(uintptr_t) && stride <= 0x1000u &&
+                is_canonical_user_ptr(bitmap) && max_slots > 0u && max_slots <= 0x3FFFFFu) {
                 const size_t bitmap_bytes = (static_cast<size_t>(max_slots) + 7u) / 8u;
                 std::vector<uint8_t> bmp(std::min<size_t>(bitmap_bytes, 512u * 1024u));
-                if (!bmp.empty() && safe_read_bytes(bitmap, bmp.data(), bmp.size())) {
+                if (!bmp.empty() && safe_read_bytes_cached(bitmap, bmp.data(), bmp.size(), region_cache)) {
                     const uint32_t clamped_slots = static_cast<uint32_t>(
                         std::min<size_t>(max_slots, bmp.size() * 8u));
                     constexpr uint32_t kChunkSlots = 512u;
+                    constexpr uint32_t kMaxInspectedModels = 2048u;
                     std::vector<uint8_t> slot_chunk(static_cast<size_t>(kChunkSlots) * stride);
-                    const uint64_t deadline_ms = GetTickCount64() + 8ull;
                     uint32_t inspected_models = 0u;
-                    constexpr uint32_t kMaxInspectedModels = 8192u;
 
                     for (uint32_t chunk_start = 0u;
                          chunk_start < clamped_slots &&
                          candidates.size() < fallback_cap &&
                          inspected_models < kMaxInspectedModels;
                          chunk_start += kChunkSlots) {
-                        if ((chunk_start & 2047u) == 0u && GetTickCount64() >= deadline_ms) {
+                        if (budget_exceeded()) {
                             break;
                         }
                         const uint32_t chunk_count = std::min<uint32_t>(kChunkSlots, clamped_slots - chunk_start);
-                        // Skip entirely empty bitmap chunks without touching slot_base.
                         bool any_set = false;
                         const size_t first_byte = chunk_start >> 3u;
                         const size_t last_byte = (chunk_start + chunk_count - 1u) >> 3u;
@@ -2429,8 +2560,8 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
                             continue;
                         }
                         const size_t chunk_bytes = static_cast<size_t>(chunk_count) * stride;
-                        if (!safe_read_bytes(slot_base + static_cast<uintptr_t>(chunk_start) * stride,
-                                             slot_chunk.data(), chunk_bytes)) {
+                        if (!safe_read_bytes_cached(slot_base + static_cast<uintptr_t>(chunk_start) * stride,
+                                                    slot_chunk.data(), chunk_bytes, region_cache)) {
                             continue;
                         }
                         for (uint32_t j = 0u;
@@ -2442,62 +2573,14 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
                             if (((bmp[s >> 3u] >> (s & 7u)) & 1u) == 0u) {
                                 continue;
                             }
+                            if ((inspected_models & 31u) == 31u && budget_exceeded()) {
+                                inspected_models = kMaxInspectedModels;
+                                break;
+                            }
                             uintptr_t mi = 0u;
                             std::memcpy(&mi, slot_chunk.data() + static_cast<size_t>(j) * stride, sizeof(mi));
-                            if (mi < 0x10000u) {
-                                continue;
-                            }
                             ++inspected_models;
-                            // Single 112-byte read covering [mi+0x30..mi+0x9F]:
-                            //   +0x30 bmin[4], +0x40 bmax[4], +0x52 flags52, +0x60 model64, +0x99 type_byte.
-                            alignas(8) uint8_t hdr[0x70]{};
-                            if (!safe_read_bytes(mi + 0x30u, hdr, sizeof(hdr))) {
-                                continue;
-                            }
-                            const uint8_t flags52 = hdr[0x52u - 0x30u];
-                            const uint8_t type_byte = hdr[0x99u - 0x30u];
-                            if ((flags52 & 0x02u) == 0u || (type_byte & 0x07u) != 1u) {
-                                continue;
-                            }
-                            uint64_t model64 = 0u;
-                            std::memcpy(&model64, hdr + (0x60u - 0x30u), sizeof(model64));
-                            if (model64 == 0u || !seen.insert(model64).second) {
-                                continue;
-                            }
-                            float bmin[4]{};
-                            float bmax[4]{};
-                            std::memcpy(bmin, hdr + 0x00u, sizeof(bmin));
-                            std::memcpy(bmax, hdr + 0x10u, sizeof(bmax));
-                            bool valid_aabb = true;
-                            for (int k = 0; k < 3; ++k) {
-                                if (!std::isfinite(bmin[k]) || !std::isfinite(bmax[k]) || bmax[k] < bmin[k]) {
-                                    valid_aabb = false;
-                                    break;
-                                }
-                            }
-                            if (!valid_aabb) {
-                                continue;
-                            }
-                            const float dx = bmax[0] - bmin[0];
-                            const float dy = bmax[1] - bmin[1];
-                            const float dz = bmax[2] - bmin[2];
-                            int tier = 2;
-                            float score = 0.0f;
-                            if (!evaluate_human_scale_prop_aabb(dx, dy, dz, false, tier, score)) {
-                                continue;
-                            }
-                            const char* known = lookup_known_prop_name(model64);
-                            PropCandidate cand{};
-                            cand.hash64 = model64;
-                            cand.dx = dx;
-                            cand.dy = dy;
-                            cand.dz = dz;
-                            cand.tier = tier;
-                            cand.score = score;
-                            cand.from_world_pool = false;
-                            cand.is_known = (known != nullptr && known[0] != '\0');
-                            cand.known_name = cand.is_known ? known : "";
-                            candidates.push_back(cand);
+                            inspect_model_info(mi, false);
                         }
                     }
                 }
@@ -3030,6 +3113,103 @@ int poll_async_entity_task(AsyncEntityTask& task,
 // Story Character Inventory Wardrobe (MIT credit: ACDevkit/Kerosene)
 // ---------------------------------------------------------------------------
 
+namespace {
+
+constexpr uint64_t kModelJasonHash64 = 0xB7431D4F0C0A634FULL;
+constexpr uint64_t kModelLuciaHash64 = 0xA6B910D64A400959ULL;
+
+bool is_full_body_wardrobe_category(uint16_t cat) noexcept {
+    return cat == 7u || cat == 8u || cat == 9u || cat == 29u;
+}
+
+bool is_top_or_bottom_wardrobe_category(uint16_t cat) noexcept {
+    return (cat <= 6u) || (cat >= 10u && cat <= 14u);
+}
+
+bool wardrobe_category_matches_strip_tag(uint32_t tag_hash, uint16_t cat) noexcept {
+    if (tag_hash == natives::joaat32("outfits")) {
+        return is_full_body_wardrobe_category(cat);
+    }
+    if (tag_hash == natives::joaat32("hats")) {
+        return cat == 17u || cat == 18u;
+    }
+    if (tag_hash == natives::joaat32("eyewear")) {
+        return cat == 20u;
+    }
+    if (tag_hash == natives::joaat32("masks")) {
+        return cat == 19u;
+    }
+    if (tag_hash == natives::joaat32("shirts_full")) {
+        return cat == 0u || cat == 1u || cat == 2u || cat == 3u || cat == 6u;
+    }
+    if (tag_hash == natives::joaat32("coats")) {
+        return cat == 4u || cat == 5u;
+    }
+    if (tag_hash == natives::joaat32("pants")) {
+        return cat >= 10u && cat <= 14u;
+    }
+    if (tag_hash == natives::joaat32("boots")) {
+        return cat == 15u || cat == 16u;
+    }
+    if (tag_hash == natives::joaat32("accessories")) {
+        return cat == 21u || cat == 26u || cat == 27u || cat == 28u;
+    }
+    if (tag_hash == natives::joaat32("jewelry")) {
+        return cat >= 22u && cat <= 25u;
+    }
+    return false;
+}
+
+bool clear_story_outfit_overrides_for_ped(const natives::Invoker& inv,
+                                          vise::NativeHandle ped,
+                                          uint32_t char_hash) noexcept {
+    bool cleared = false;
+    const uint32_t cur_story = inv.call<uint32_t>(natives::hash::PERSCHAR_GET_OUTFIT, char_hash);
+    if (cur_story != 0u) {
+        inv.call<void>(natives::hash::PERSCHAR_SET_OUTFIT, char_hash, 0u);
+        cleared = true;
+    }
+    if (ped.valid()) {
+        const uint32_t cur_ped_outfit = inv.call<uint32_t>(natives::hash::GET_EQUIPPED_OUTFIT_FOR_PED, ped);
+        if (cur_ped_outfit != 0u) {
+            (void)inv.call<bool>(natives::hash::SET_PRESET_OUTFIT_FOR_PED, ped, 0u);
+            cleared = true;
+        }
+    }
+    return cleared;
+}
+
+} // namespace
+
+uint32_t resolve_ped_perschar_hash(const natives::Invoker& inv,
+                                   vise::NativeHandle ped) noexcept {
+    if (!inv.ready()) {
+        return 0u;
+    }
+    if (ped.valid()) {
+        const auto pc = inv.call<vise::NativeHandle>(natives::hash::PERSCHAR_GET_INDEX_FROM_PED, ped);
+        if (pc.valid()) {
+            const uint32_t info_hash = inv.call<uint32_t>(natives::hash::PERSCHAR_GET_INFO_HASH, pc);
+            if (info_hash == kPersCharJason || info_hash == kPersCharLucia) {
+                return info_hash;
+            }
+        }
+        const uint64_t model = inv.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, ped);
+        if (model == kModelLuciaHash64) {
+            return kPersCharLucia;
+        }
+        if (model == kModelJasonHash64) {
+            return kPersCharJason;
+        }
+    }
+    const uint32_t player_ch = inv.call<uint32_t>(
+        natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+    if (player_ch == kPersCharJason || player_ch == kPersCharLucia) {
+        return player_ch;
+    }
+    return 0u;
+}
+
 bool load_player_wardrobe(const natives::Invoker& inv,
                           vise::NativeHandle ped,
                           PlayerWardrobeState& out_state,
@@ -3063,7 +3243,7 @@ bool load_player_wardrobe(const natives::Invoker& inv,
 
     int target_male = want_male;
     if (target_male < 0) {
-        const uint32_t ch = inv.call<uint32_t>(natives::hash::PERSCHAR_GET_CHARACTER_HASH, ped);
+        const uint32_t ch = resolve_ped_perschar_hash(inv, ped);
         target_male = (ch == kPersCharLucia) ? 0 : 1;
     }
 
@@ -3151,6 +3331,79 @@ int32_t set_wardrobe_guid_equipped(const natives::Invoker& inv,
                              reason);
 }
 
+bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
+                                   vise::NativeHandle ped,
+                                   const PlayerWardrobeState& state,
+                                   uint32_t tag_hash,
+                                   size_t* out_unequipped,
+                                   bool* out_cleared_preset) noexcept {
+    if (out_unequipped != nullptr) {
+        *out_unequipped = 0u;
+    }
+    if (out_cleared_preset != nullptr) {
+        *out_cleared_preset = false;
+    }
+    if (!inv.ready() || tag_hash == 0u || state.inventory_id == -1 || state.inventory_id == 0) {
+        return false;
+    }
+
+    const uint32_t char_hash = state.is_male ? kPersCharJason : kPersCharLucia;
+    size_t unequipped = 0u;
+
+    for (const auto& existing : state.items) {
+        if (!existing.worn) {
+            continue;
+        }
+        if (existing.item_hash == kWardrobeBodyMaleItem ||
+            existing.item_hash == kWardrobeBodyFemaleItem) {
+            continue;
+        }
+        const auto* cat = wardrobe_catalog::find_wardrobe_item(existing.item_hash);
+        if (cat != nullptr && wardrobe_category_matches_strip_tag(tag_hash, cat->category_idx)) {
+            (void)set_wardrobe_guid_equipped(inv, state.inventory_id, existing.guid, false, 0u);
+            ++unequipped;
+        }
+    }
+
+    // If stripping Full Outfit / Jumpsuit, or stripping Shirt / Pants while wearing a full-body
+    // outfit (such as Lucia's LDC prison jumpsuit), also unequip worn full-body outfits and clear
+    // story outfit overrides so the slot actually comes off visually.
+    const bool affects_full_body =
+        (tag_hash == natives::joaat32("outfits")) ||
+        (tag_hash == natives::joaat32("shirts_full")) ||
+        (tag_hash == natives::joaat32("pants"));
+
+    if (affects_full_body && unequipped == 0u) {
+        for (const auto& existing : state.items) {
+            if (!existing.worn) {
+                continue;
+            }
+            if (existing.item_hash == kWardrobeBodyMaleItem ||
+                existing.item_hash == kWardrobeBodyFemaleItem) {
+                continue;
+            }
+            const auto* cat = wardrobe_catalog::find_wardrobe_item(existing.item_hash);
+            if (cat != nullptr && is_full_body_wardrobe_category(cat->category_idx)) {
+                (void)set_wardrobe_guid_equipped(inv, state.inventory_id, existing.guid, false, 0u);
+                ++unequipped;
+            }
+        }
+    }
+
+    bool cleared_preset = false;
+    if (unequipped > 0u || affects_full_body) {
+        cleared_preset = clear_story_outfit_overrides_for_ped(inv, ped, char_hash);
+    }
+
+    if (out_unequipped != nullptr) {
+        *out_unequipped = unequipped;
+    }
+    if (out_cleared_preset != nullptr) {
+        *out_cleared_preset = cleared_preset;
+    }
+    return (unequipped > 0u) || cleared_preset;
+}
+
 WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
                                                   vise::NativeHandle ped,
                                                   const PlayerWardrobeState& state,
@@ -3166,33 +3419,50 @@ WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
     }
 
     const uint32_t char_hash = state.is_male ? kPersCharJason : kPersCharLucia;
-    auto clear_story_outfit_override = [&]() noexcept {
-        const uint32_t cur_story = inv.call<uint32_t>(natives::hash::PERSCHAR_GET_OUTFIT, char_hash);
-        if (cur_story != 0u) {
-            inv.call<void>(natives::hash::PERSCHAR_SET_OUTFIT, char_hash, 0u);
-        }
-    };
 
     const WardrobeOwnedItem* owned = state.find_owned(item_hash);
     if (equip_on) {
         if (owned != nullptr) {
-            // Unequip other worn items in the same catalog category so slots swap cleanly.
+            // Unequip conflicting worn items (same category, same non-zero inventory slot,
+            // or full-body outfits vs separate tops/bottoms) so slots swap cleanly.
             const auto* target_cat = wardrobe_catalog::find_wardrobe_item(item_hash);
-            if (target_cat != nullptr) {
-                for (const auto& existing : state.items) {
-                    if (!existing.worn || existing.item_hash == item_hash) {
-                        continue;
+            const bool target_full_body =
+                (target_cat != nullptr) && is_full_body_wardrobe_category(target_cat->category_idx);
+            const bool target_top_or_bottom =
+                (target_cat != nullptr) && is_top_or_bottom_wardrobe_category(target_cat->category_idx);
+
+            for (const auto& existing : state.items) {
+                if (!existing.worn || existing.item_hash == item_hash) {
+                    continue;
+                }
+                if (existing.item_hash == kWardrobeBodyMaleItem ||
+                    existing.item_hash == kWardrobeBodyFemaleItem) {
+                    continue;
+                }
+                bool conflict = false;
+                if (owned->slot_hash != 0u && existing.slot_hash == owned->slot_hash) {
+                    conflict = true;
+                }
+                const auto* existing_cat = wardrobe_catalog::find_wardrobe_item(existing.item_hash);
+                if (!conflict && target_cat != nullptr && existing_cat != nullptr) {
+                    if (existing_cat->category_idx == target_cat->category_idx) {
+                        conflict = true;
+                    } else if (target_top_or_bottom && is_full_body_wardrobe_category(existing_cat->category_idx)) {
+                        conflict = true;
+                    } else if (target_full_body &&
+                               (is_top_or_bottom_wardrobe_category(existing_cat->category_idx) ||
+                                is_full_body_wardrobe_category(existing_cat->category_idx))) {
+                        conflict = true;
                     }
-                    const auto* existing_cat = wardrobe_catalog::find_wardrobe_item(existing.item_hash);
-                    if (existing_cat != nullptr && existing_cat->category_idx == target_cat->category_idx) {
-                        (void)set_wardrobe_guid_equipped(inv, state.inventory_id, existing.guid, false, 0u);
-                    }
+                }
+                if (conflict) {
+                    (void)set_wardrobe_guid_equipped(inv, state.inventory_id, existing.guid, false, 0u);
                 }
             }
             if (!owned->worn) {
                 (void)set_wardrobe_guid_equipped(inv, state.inventory_id, owned->guid, true, 0u);
             }
-            clear_story_outfit_override();
+            (void)clear_story_outfit_overrides_for_ped(inv, ped, char_hash);
             return WardrobeEquipStatus::EquippedImmediately;
         }
         if (!ped.valid()) {
@@ -3210,7 +3480,7 @@ WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
         return WardrobeEquipStatus::NotWorn;
     }
     (void)set_wardrobe_guid_equipped(inv, state.inventory_id, owned->guid, false, 0u);
-    clear_story_outfit_override();
+    (void)clear_story_outfit_overrides_for_ped(inv, ped, char_hash);
     return WardrobeEquipStatus::EquippedImmediately;
 }
 
