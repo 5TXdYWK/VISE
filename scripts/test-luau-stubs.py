@@ -212,6 +212,11 @@ class TestSyncLuauStubs(unittest.TestCase):
             natives_json=MOD.DEFAULT_NATIVES_JSON,
             input_keys_cpp=MOD.DEFAULT_INPUT_KEYS_CPP,
             snippets_json=MOD.DEFAULT_SNIPPETS_JSON,
+            vscode_dir=MOD.DEFAULT_VSCODE_DIR,
+            create_mod_sh=MOD.DEFAULT_CREATE_MOD_SH,
+            create_mod_ps1=MOD.DEFAULT_CREATE_MOD_PS1,
+            core_config_cpp=MOD.DEFAULT_CORE_CONFIG_CPP,
+            luau_config_hpp=MOD.DEFAULT_LUAU_CONFIG_HPP,
         )
         self.assertEqual(report.errors, [], msg=str(report.errors))
         self.assertGreaterEqual(report.runtime_vise_count, 45)
@@ -347,6 +352,8 @@ class TestSyncLuauStubs(unittest.TestCase):
                         str(p["vise_d_luau"]),
                         "--snippets-json",
                         str(p["snippets_json"]),
+                        "--vscode-dir",
+                        str(tmp / "no_vscode"),
                     ]
                 )
             self.assertEqual(rc, 0, msg=err_buf.getvalue())
@@ -358,6 +365,112 @@ class TestSyncLuauStubs(unittest.TestCase):
             self.assertIn("export type ViseNativeNamespace =", ns_text)
             self.assertIn('| "PLAYER" -- 1 natives', ns_text)
             self.assertIn('| "WATER" -- 1 natives', ns_text)
+
+
+    def test_detects_extra_stale_key_code(self) -> None:
+        stale_stub = MINIMAL_VISE_D_LUAU.replace(' | "SLASH"', ' | "SLASH" | "BOGUS_KEY"')
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_fixture(pathlib.Path(td), vise_d_luau=stale_stub)
+            report = MOD.audit_luau_stubs(**p)
+            self.assertTrue(
+                any(i.category == "key_codes" and "BOGUS_KEY" in i.message for i in report.errors)
+            )
+
+    def test_detects_missing_single_char_symbol_in_keycode(self) -> None:
+        keys_with_switch = (
+            MINIMAL_INPUT_KEYS_CPP
+            + r"""
+int resolve(char ch) {
+    switch (ch) {
+    case '-': return 0xBD;
+    case '\\': return 0xDC;
+    default: return -1;
+    }
+}
+"""
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_fixture(pathlib.Path(td), input_keys_cpp=keys_with_switch)
+            report = MOD.audit_luau_stubs(**p)
+            self.assertTrue(
+                any(i.category == "key_codes" and "missing" in i.message for i in report.errors)
+            )
+
+    def test_detects_broken_vscode_tasks_and_schema_and_scaffolder_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            p = self._write_fixture(tmp)
+            vdir = tmp / "vscode"
+            vdir.mkdir()
+            (vdir / "settings.recommended.json").write_text(
+                json.dumps(
+                    {
+                        "files.associations": {"*.luau": "luau"},
+                        "luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"],
+                        "luau-lsp.inlayHints.functionReturnTypes": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (vdir / "tasks.json").write_text(
+                json.dumps(
+                    {
+                        "version": "2.0.0",
+                        "tasks": [
+                            {
+                                "label": "Run Demo",
+                                "command": "${workspaceFolder}/build/vise-offline-demo.exe",
+                                "args": ["--scripts-dir", "${workspaceFolder}/scripts"],
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (vdir / "vise.ini.schema.json").write_text(
+                json.dumps(
+                    {
+                        "properties": {
+                            "vise": {
+                                "properties": {
+                                    "tick_hz": {"type": "integer", "minimum": 1, "maximum": 120},
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (vdir / "vise-cpp.code-snippets").write_text(
+                json.dumps(
+                    {
+                        "Bad C++": {
+                            "body": ["inv.try_call<int>(vise::natives::PLAYER::NOT_A_REAL_NATIVE);"]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sh_file = tmp / "create-vise-mod.sh"
+            sh_file.write_text(
+                'cat <<EOF > "${TARGET_DIR}/.vscode/settings.json"\n'
+                '{"files.associations": {"*.luau": "luau"}, "luau-lsp.types.definitionFiles": ["x"]}\nEOF\n',
+                encoding="utf-8",
+            )
+            core_cpp = tmp / "core_config.cpp"
+            core_cpp.write_text("constexpr uint32_t min_tick_hz = 1u;\nconstexpr uint32_t max_tick_hz = 240u;\n", encoding="utf-8")
+
+            report = MOD.audit_luau_stubs(
+                **p,
+                vscode_dir=vdir,
+                create_mod_sh=sh_file,
+                core_config_cpp=core_cpp,
+            )
+            cats = {i.category for i in report.errors}
+            self.assertIn("vscode_tasks", cats)
+            self.assertIn("vscode_schema", cats)
+            self.assertIn("scaffolder_vscode", cats)
+            self.assertIn("cpp_snippet_native", cats)
 
 
 if __name__ == "__main__":

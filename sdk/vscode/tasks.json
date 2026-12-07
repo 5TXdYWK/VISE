@@ -33,7 +33,7 @@
         "command": "${workspaceFolder}/build/hosts/offline-demo/vise-offline-demo"
       },
       "args": [
-        "--scripts-dir",
+        "--watch",
         "${workspaceFolder}/scripts"
       ],
       "group": "build",

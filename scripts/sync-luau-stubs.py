@@ -46,8 +46,14 @@ DEFAULT_INPUT_KEYS_CPP = REPO_ROOT / "plugins" / "luau" / "src" / "input_keys.cp
 DEFAULT_NATIVES_JSON = REPO_ROOT / "profiles" / "natives.1.0.2.1.json"
 DEFAULT_VISE_D_LUAU = REPO_ROOT / "sdk" / "luau" / "vise.d.luau"
 DEFAULT_SNIPPETS_JSON = REPO_ROOT / "sdk" / "vscode" / "vise-luau.code-snippets"
+DEFAULT_VSCODE_DIR = REPO_ROOT / "sdk" / "vscode"
+DEFAULT_CREATE_MOD_SH = REPO_ROOT / "scripts" / "create-vise-mod.sh"
+DEFAULT_CREATE_MOD_PS1 = REPO_ROOT / "scripts" / "create-vise-mod.ps1"
+DEFAULT_CORE_CONFIG_CPP = REPO_ROOT / "core" / "src" / "core_config.cpp"
+DEFAULT_LUAU_CONFIG_HPP = REPO_ROOT / "plugins" / "luau" / "src" / "luau_config.hpp"
 
 NATIVE_NAME_RE = re.compile(r'"([A-Z][A-Z0-9_]*::[A-Z0-9_]+)"')
+CPP_NATIVE_REF_RE = re.compile(r"\bvise::natives::([A-Z][A-Z0-9_]*::[A-Z0-9_]+)\b")
 VISE_CALL_RE = re.compile(r"\bvise\.([a-z_][a-z0-9_]*)(?:\.([a-z_][a-z0-9_]*))?")
 
 
@@ -280,7 +286,7 @@ def extract_plugin_exports(cpp_text: str) -> PluginExports:
 
 
 def extract_input_key_names(cpp_text: str) -> set[str]:
-    """Extract canonical named key strings from plugins/luau/src/input_keys.cpp."""
+    """Extract all accepted key names & symbols from plugins/luau/src/input_keys.cpp."""
     keys: set[str] = set()
     for array_name in ("kNamedKeys", "kExtraPunctuation"):
         m = re.search(rf"{array_name}\s*\{{\{{(.*?)\}}\}};", cpp_text, re.DOTALL)
@@ -288,6 +294,21 @@ def extract_input_key_names(cpp_text: str) -> set[str]:
             continue
         for entry in re.finditer(r'\{\s*"([^"]+)"\s*,', m.group(1)):
             keys.add(entry.group(1))
+
+    m_switch = re.search(r"switch\s*\(\s*ch\s*\)\s*\{(.*?)\}", cpp_text, re.DOTALL)
+    if m_switch:
+        for raw_char in re.findall(r"case\s+'((?:\\.|[^'])+)'\s*:", m_switch.group(1)):
+            decoded = raw_char.encode("utf-8").decode("unicode_escape")
+            if len(decoded) == 1:
+                keys.add(decoded)
+
+    if re.search(r"ch\s*>=\s*'A'\s*&&\s*ch\s*<=\s*'Z'", cpp_text):
+        keys.update(chr(c) for c in range(ord("A"), ord("Z") + 1))
+    if re.search(r"ch\s*>=\s*'0'\s*&&\s*ch\s*<=\s*'9'", cpp_text):
+        keys.update(chr(c) for c in range(ord("0"), ord("9") + 1))
+    if re.search(r"num\s*>=\s*1\s*&&\s*num\s*<=\s*24", cpp_text):
+        keys.update(f"F{i}" for i in range(1, 25))
+
     return keys
 
 
@@ -384,7 +405,10 @@ def extract_luau_stub(stub_text: str) -> LuauStubInfo:
 
     keycode_union = _extract_luau_union_block(stub_text, "ViseKeyCode")
     if keycode_union is not None:
-        info.key_codes = set(re.findall(r'"((?:[^"\\]|\\.)*)"', keycode_union))
+        decoded_keys: set[str] = set()
+        for raw_key in re.findall(r'"((?:[^"\\]|\\.)*)"', keycode_union):
+            decoded_keys.add(raw_key.replace("\\\\", "\\").replace('\\"', '"').replace("\\'", "'"))
+        info.key_codes = decoded_keys
 
     for m in re.finditer(r"^type\s+ViseNative_([A-Z0-9_]+)\s*=", stub_text, re.MULTILINE):
         ns = m.group(1)
@@ -415,6 +439,73 @@ def load_native_catalog(natives_json_path: pathlib.Path) -> tuple[set[str], dict
     return all_names, dict(by_ns)
 
 
+def _extract_scaffolder_settings_json(script_text: str, marker: str) -> dict[str, Any] | None:
+    """Extract the embedded .vscode/settings.json template from create-vise-mod.{sh,ps1}."""
+    idx = script_text.find(marker)
+    if idx < 0:
+        return None
+    brace_start = script_text.find("{", idx)
+    if brace_start < 0:
+        return None
+    depth = 0
+    for i in range(brace_start, len(script_text)):
+        ch = script_text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                raw = script_text[brace_start : i + 1]
+                return json.loads(raw)
+    return None
+
+
+def _extract_ini_bounds(
+    core_config_cpp: pathlib.Path | None,
+    luau_config_hpp: pathlib.Path | None,
+) -> dict[str, tuple[int, int]]:
+    """Extract integer min/max bounds for vise.ini keys from C++ config headers/sources."""
+    bounds: dict[str, tuple[int, int]] = {}
+    if core_config_cpp is not None and core_config_cpp.is_file():
+        core_text = core_config_cpp.read_text(encoding="utf-8")
+        m_tick_min = re.search(r"min_tick_hz\s*=\s*(\d+)u?", core_text)
+        m_tick_max = re.search(r"max_tick_hz\s*=\s*(\d+)u?", core_text)
+        if m_tick_min and m_tick_max:
+            bounds["tick_hz"] = (int(m_tick_min.group(1)), int(m_tick_max.group(1)))
+        m_poll_min = re.search(r"min_poll_interval_ms\s*=\s*(\d+)u?", core_text)
+        m_poll_max = re.search(r"max_poll_interval_ms\s*=\s*(\d+)u?", core_text)
+        if m_poll_min and m_poll_max:
+            bounds["poll_interval_ms"] = (int(m_poll_min.group(1)), int(m_poll_max.group(1)))
+
+    if luau_config_hpp is not None and luau_config_hpp.is_file():
+        luau_text = luau_config_hpp.read_text(encoding="utf-8")
+
+        def _parse_expr(name: str) -> int | None:
+            m = re.search(rf"\b{name}\s*=\s*([^;]+);", luau_text)
+            if not m:
+                return None
+            expr = m.group(1).strip()
+            total = 1
+            for part in expr.split("*"):
+                part = part.strip().rstrip("uUlL")
+                if not part.isdigit():
+                    return None
+                total *= int(part)
+            return total
+
+        for key, lo_name, hi_name in (
+            ("max_scripts", "min_max_scripts", "upper_max_scripts"),
+            ("max_source_bytes", "min_max_source_bytes", "upper_max_source_bytes"),
+            ("max_storage_bytes", "min_max_storage_bytes", "upper_max_storage_bytes"),
+        ):
+            lo = _parse_expr(lo_name)
+            hi = _parse_expr(hi_name)
+            if lo is not None and hi is not None:
+                bounds[key] = (lo, hi)
+
+    return bounds
+
+
 def audit_luau_stubs(
     *,
     plugin_cpp: pathlib.Path,
@@ -422,6 +513,11 @@ def audit_luau_stubs(
     natives_json: pathlib.Path,
     input_keys_cpp: pathlib.Path | None = None,
     snippets_json: pathlib.Path | None = None,
+    vscode_dir: pathlib.Path | None = None,
+    create_mod_sh: pathlib.Path | None = None,
+    create_mod_ps1: pathlib.Path | None = None,
+    core_config_cpp: pathlib.Path | None = None,
+    luau_config_hpp: pathlib.Path | None = None,
 ) -> AuditReport:
     """Run full cross-audit of C++ runtime exports, vise.d.luau, natives catalog, and snippets."""
     report = AuditReport()
@@ -476,7 +572,7 @@ def audit_luau_stubs(
     _check_field_set("ViseUiColorTarget", exports.ui_color_targets, stub.ui_color_targets)
     _check_field_set("ViseUiWindowOptions", exports.ui_window_options, stub.ui_window_options)
 
-    # 4. Input key names (optional when input_keys.cpp is supplied and exists)
+    # 4. Input key names & symbols (optional when input_keys.cpp is supplied and exists)
     if input_keys_cpp is not None and input_keys_cpp.is_file():
         runtime_keys = extract_input_key_names(input_keys_cpp.read_text(encoding="utf-8"))
         missing_keys = sorted(runtime_keys - stub.key_codes)
@@ -485,9 +581,20 @@ def audit_luau_stubs(
                 AuditIssue(
                     "error",
                     "key_codes",
-                    f"ViseKeyCode is missing {len(missing_keys)} named key(s) from input_keys.cpp: "
-                    + ", ".join(missing_keys[:8])
+                    f"ViseKeyCode is missing {len(missing_keys)} key(s) from input_keys.cpp: "
+                    + ", ".join(repr(k) for k in missing_keys[:8])
                     + (" ..." if len(missing_keys) > 8 else ""),
+                )
+            )
+        extra_keys = sorted(stub.key_codes - runtime_keys)
+        if extra_keys:
+            report.issues.append(
+                AuditIssue(
+                    "error",
+                    "key_codes",
+                    f"ViseKeyCode has {len(extra_keys)} stale/extra key(s) not in input_keys.cpp: "
+                    + ", ".join(repr(k) for k in extra_keys[:8])
+                    + (" ..." if len(extra_keys) > 8 else ""),
                 )
             )
 
@@ -587,6 +694,176 @@ def audit_luau_stubs(
                                 )
                             )
 
+    # 7. VS Code Modder Kit & scaffolder parity (optional when vscode_dir is supplied)
+    if vscode_dir is not None and vscode_dir.is_dir():
+        settings_path = vscode_dir / "settings.recommended.json"
+        recommended_settings: dict[str, Any] | None = None
+        if settings_path.is_file():
+            try:
+                loaded_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+                if not isinstance(loaded_settings, dict):
+                    report.issues.append(
+                        AuditIssue("error", "vscode_settings", "settings.recommended.json must be a JSON object")
+                    )
+                else:
+                    recommended_settings = loaded_settings
+                    defs = loaded_settings.get("luau-lsp.types.definitionFiles")
+                    if not isinstance(defs, list) or "sdk/luau/vise.d.luau" not in defs:
+                        report.issues.append(
+                            AuditIssue(
+                                "error",
+                                "vscode_settings",
+                                "settings.recommended.json must reference 'sdk/luau/vise.d.luau' in luau-lsp.types.definitionFiles",
+                            )
+                        )
+            except json.JSONDecodeError as exc:
+                report.issues.append(
+                    AuditIssue("error", "vscode_settings", f"Invalid JSON in settings.recommended.json: {exc}")
+                )
+
+        # Verify CLI scaffolder .vscode/settings.json templates match settings.recommended.json keys
+        if recommended_settings is not None:
+            expected_keys = set(recommended_settings.keys())
+            for label, script_path, marker in (
+                ("create-vise-mod.sh", create_mod_sh, '.vscode/settings.json"'),
+                ("create-vise-mod.ps1", create_mod_ps1, "$vscodeSettingsContent = @"),
+            ):
+                if script_path is None or not script_path.is_file():
+                    continue
+                try:
+                    tpl = _extract_scaffolder_settings_json(script_path.read_text(encoding="utf-8"), marker)
+                except json.JSONDecodeError as exc:
+                    report.issues.append(
+                        AuditIssue("error", "scaffolder_vscode", f"{label}: invalid embedded settings.json: {exc}")
+                    )
+                    continue
+                if tpl is None:
+                    report.issues.append(
+                        AuditIssue("error", "scaffolder_vscode", f"{label}: could not locate embedded .vscode/settings.json template")
+                    )
+                    continue
+                tpl_keys = set(tpl.keys())
+                missing_sk = sorted(expected_keys - tpl_keys)
+                extra_sk = sorted(tpl_keys - expected_keys)
+                if missing_sk:
+                    report.issues.append(
+                        AuditIssue(
+                            "error",
+                            "scaffolder_vscode",
+                            f"{label} .vscode/settings.json is missing key(s) from settings.recommended.json: {', '.join(missing_sk)}",
+                        )
+                    )
+                if extra_sk:
+                    report.issues.append(
+                        AuditIssue(
+                            "error",
+                            "scaffolder_vscode",
+                            f"{label} .vscode/settings.json has extra key(s) absent from settings.recommended.json: {', '.join(extra_sk)}",
+                        )
+                    )
+
+        # Validate sdk/vscode/tasks.json
+        tasks_path = vscode_dir / "tasks.json"
+        if tasks_path.is_file():
+            try:
+                tasks_doc = json.loads(tasks_path.read_text(encoding="utf-8"))
+                if not isinstance(tasks_doc, dict) or tasks_doc.get("version") != "2.0.0":
+                    report.issues.append(
+                        AuditIssue("error", "vscode_tasks", "tasks.json must be a version 2.0.0 tasks object")
+                    )
+                else:
+                    for task in tasks_doc.get("tasks", []):
+                        if not isinstance(task, dict):
+                            continue
+                        cmd_str = " ".join(
+                            str(x)
+                            for x in (
+                                task.get("command", ""),
+                                (task.get("linux") or {}).get("command", "") if isinstance(task.get("linux"), dict) else "",
+                            )
+                        )
+                        args_list = task.get("args", [])
+                        if "vise-offline-demo" in cmd_str and isinstance(args_list, list):
+                            if "--scripts-dir" in args_list:
+                                report.issues.append(
+                                    AuditIssue(
+                                        "error",
+                                        "vscode_tasks",
+                                        "tasks.json passes unsupported '--scripts-dir' to vise-offline-demo (must use '--watch')",
+                                    )
+                                )
+                            if "--watch" not in args_list:
+                                report.issues.append(
+                                    AuditIssue(
+                                        "error",
+                                        "vscode_tasks",
+                                        "tasks.json vise-offline-demo task is missing '--watch' flag",
+                                    )
+                                )
+            except json.JSONDecodeError as exc:
+                report.issues.append(
+                    AuditIssue("error", "vscode_tasks", f"Invalid JSON in tasks.json: {exc}")
+                )
+
+        # Validate sdk/vscode/vise.ini.schema.json against C++ config bounds
+        schema_path = vscode_dir / "vise.ini.schema.json"
+        if schema_path.is_file():
+            try:
+                schema_doc = json.loads(schema_path.read_text(encoding="utf-8"))
+                vise_props = (
+                    schema_doc.get("properties", {})
+                    .get("vise", {})
+                    .get("properties", {})
+                    if isinstance(schema_doc, dict)
+                    else {}
+                )
+                expected_bounds = _extract_ini_bounds(core_config_cpp, luau_config_hpp)
+                for key, (lo, hi) in sorted(expected_bounds.items()):
+                    prop = vise_props.get(key)
+                    if not isinstance(prop, dict):
+                        report.issues.append(
+                            AuditIssue("error", "vscode_schema", f"vise.ini.schema.json missing key '{key}'")
+                        )
+                        continue
+                    if prop.get("minimum") != lo or prop.get("maximum") != hi:
+                        report.issues.append(
+                            AuditIssue(
+                                "error",
+                                "vscode_schema",
+                                f"vise.ini.schema.json bounds for '{key}' are [{prop.get('minimum')}, {prop.get('maximum')}], "
+                                f"expected [{lo}, {hi}] from C++ config",
+                            )
+                        )
+            except json.JSONDecodeError as exc:
+                report.issues.append(
+                    AuditIssue("error", "vscode_schema", f"Invalid JSON in vise.ini.schema.json: {exc}")
+                )
+
+        # Validate sdk/vscode/vise-cpp.code-snippets JSON & native references
+        cpp_snips_path = vscode_dir / "vise-cpp.code-snippets"
+        if cpp_snips_path.is_file():
+            try:
+                cpp_snips = json.loads(cpp_snips_path.read_text(encoding="utf-8"))
+                if isinstance(cpp_snips, dict):
+                    for title, entry in cpp_snips.items():
+                        body_lines = entry.get("body", []) if isinstance(entry, dict) else []
+                        body = "\n".join(str(line) for line in body_lines)
+                        # Strip VS Code tabstop wrappers like ${3:ENTITY::GET_ENTITY_SPEED}
+                        cleaned = re.sub(r"\$\{\d+:([^}]+)\}", r"\1", body)
+                        for nat in CPP_NATIVE_REF_RE.findall(cleaned):
+                            if nat not in catalog_names:
+                                report.issues.append(
+                                    AuditIssue(
+                                        "error",
+                                        "cpp_snippet_native",
+                                        f"C++ snippet `{title}` references unknown native `vise::natives::{nat}`",
+                                    )
+                                )
+            except json.JSONDecodeError as exc:
+                report.issues.append(
+                    AuditIssue("error", "cpp_snippets_json", f"Invalid JSON in vise-cpp.code-snippets: {exc}")
+                )
+
     return report
 
 
@@ -634,6 +911,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--natives-json", type=pathlib.Path, default=DEFAULT_NATIVES_JSON)
     parser.add_argument("--vise-d-luau", type=pathlib.Path, default=DEFAULT_VISE_D_LUAU)
     parser.add_argument("--snippets-json", type=pathlib.Path, default=DEFAULT_SNIPPETS_JSON)
+    parser.add_argument("--vscode-dir", type=pathlib.Path, default=DEFAULT_VSCODE_DIR)
+    parser.add_argument("--create-mod-sh", type=pathlib.Path, default=DEFAULT_CREATE_MOD_SH)
+    parser.add_argument("--create-mod-ps1", type=pathlib.Path, default=DEFAULT_CREATE_MOD_PS1)
+    parser.add_argument("--core-config-cpp", type=pathlib.Path, default=DEFAULT_CORE_CONFIG_CPP)
+    parser.add_argument("--luau-config-hpp", type=pathlib.Path, default=DEFAULT_LUAU_CONFIG_HPP)
     args = parser.parse_args(argv)
 
     if args.write_namespace_ref is not None:
@@ -650,6 +932,11 @@ def main(argv: list[str] | None = None) -> int:
         natives_json=args.natives_json,
         input_keys_cpp=args.input_keys_cpp,
         snippets_json=args.snippets_json,
+        vscode_dir=args.vscode_dir,
+        create_mod_sh=args.create_mod_sh,
+        create_mod_ps1=args.create_mod_ps1,
+        core_config_cpp=args.core_config_cpp,
+        luau_config_hpp=args.luau_config_hpp,
     )
 
     if args.json:

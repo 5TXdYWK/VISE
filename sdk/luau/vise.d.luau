@@ -37,7 +37,16 @@ type ViseNativeSignature =
     | "h,f32->"
     | "h,f32,b->"
     | "h,v3,b,b,b,f32->"
+    | "i32->h"
+    | "i32->v3"
     | "i32,i32,i32,b->"
+    | "u64->"
+    | "u64->b"
+    | "v3->"
+    | "buf->"
+    | "buf->i32"
+    | "h,buf->b"
+    | "h,buf,i32->b"
     | string
 
 -- Verified AICOVERPOINT natives (1 entries)
@@ -7189,10 +7198,10 @@ type ViseInputApi = {
     -- Polls a Win32 virtual-key code (0..255). Returns false when unavailable or out of range.
     is_key_down: (vk: number) -> boolean,
     -- Polls whether a key (numeric VK 0..255 or friendly name like "F7", "SPACE", "NUMPAD5")
-    -- is currently held while the host process is foreground. Returns false offline/Linux/invalid.
+    -- is currently held while the host process is foreground (Win32 and Linux evdev). Returns false when offline/invalid.
     is_down: (vk_or_name: ViseKeyCode) -> boolean,
-    -- Rising-edge key press detector (true once per press per script tick).
-    -- Accepts numeric VK 0..255 or friendly key name. Returns false offline/Linux/invalid.
+    -- Rising-edge key press detector (true once per press per script tick, Win32 and Linux evdev).
+    -- Accepts numeric VK 0..255 or friendly key name. Returns false when offline/invalid.
     just_pressed: (vk_or_name: ViseKeyCode) -> boolean,
 }
 
@@ -7227,7 +7236,7 @@ type ViseStorageApi = {
     -- Reads a persisted value for key from this script's sandboxed KV store, or nil if absent.
     get: (key: string) -> any,
     -- Persists a JSON-serializable value under key (or removes key when value is nil).
-    -- Stored atomically in <scripts_dir>/.data/<script_stem>.json (64 KiB cap).
+    -- Stored atomically in <scripts_dir>/.data/<script_stem>.json (default 64 KiB cap; configurable via vise.ini max_storage_bytes).
     set: (key: string, value: ViseStorageValue?) -> boolean,
     -- Removes a key from this script's KV store; returns true if the key existed.
     remove: (key: string) -> boolean,
@@ -7239,9 +7248,9 @@ type ViseStorageApi = {
 
 type ViseMenuApi = {
     -- Atomically writes a validated JSON menu definition (<= 32 KiB) to
-    -- %LOCALAPPDATA%\VISE\custom_menu.json for vise-menu's Extensions bridge.
+    -- %LOCALAPPDATA%\VISE\custom_menu.json (Windows) or $TMPDIR/VISE/custom_menu.json (Linux) for vise-menu's Extensions bridge.
     sync: (json_str: string) -> boolean,
-    -- Polls %LOCALAPPDATA%\VISE\custom_menu_cmd.json (<= 32 KiB) for the latest
+    -- Polls %LOCALAPPDATA%\VISE\custom_menu_cmd.json (Windows) or $TMPDIR/VISE/custom_menu_cmd.json (Linux, <= 32 KiB) for the latest
     -- command dispatched by vise-menu, or returns nil when absent/unreadable.
     poll_cmd: () -> string?,
 }
