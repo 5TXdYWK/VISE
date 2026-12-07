@@ -82,6 +82,12 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.inline_hook COMMAND vise_inline_hook_tests)
     set_tests_properties(vise.offline.core.inline_hook PROPERTIES TIMEOUT 15)
 
+    add_executable(vise_near_hook_tests near_hook_tests.cpp)
+    target_link_libraries(vise_near_hook_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_near_hook_tests)
+    add_test(NAME vise.offline.core.near_hook COMMAND vise_near_hook_tests)
+    set_tests_properties(vise.offline.core.near_hook PROPERTIES TIMEOUT 15)
+
     add_executable(vise_fiber_scheduler_tests fiber_scheduler_tests.cpp)
     target_link_libraries(vise_fiber_scheduler_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_fiber_scheduler_tests)

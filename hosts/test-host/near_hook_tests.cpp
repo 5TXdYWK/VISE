@@ -1,0 +1,241 @@
+#include <vise/near_hook.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <span>
+#include <string>
+
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+#  define VISE_TEST_WIN64 1
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  define VISE_TEST_WIN64 0
+#endif
+
+namespace {
+
+using vise::core::NearHook;
+
+#define CHECK(...)                                                                \
+    do {                                                                          \
+        if (!(__VA_ARGS__)) {                                                     \
+            std::fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #__VA_ARGS__); \
+            return false;                                                         \
+        }                                                                         \
+    } while (false)
+
+using TargetFn = int64_t (*)(int64_t);
+
+TargetFn g_trampoline = nullptr;
+int g_detour_calls = 0;
+void* g_seen_context = nullptr;
+
+// Called through the stub as detour(rcx, context).
+int64_t detour_add_100(int64_t x, void* context)
+{
+    ++g_detour_calls;
+    g_seen_context = context;
+    const int64_t original_result = g_trampoline != nullptr ? g_trampoline(x) : 0;
+    return original_result + 100;
+}
+
+bool test_argument_validation()
+{
+    NearHook hook;
+    CHECK(!hook.installed());
+    CHECK(hook.trampoline() == nullptr);
+    CHECK(!hook.uninstall());
+
+    alignas(16) std::array<uint8_t, 16> code{};
+    std::string error;
+    void* detour = reinterpret_cast<void*>(&detour_add_100);
+
+    CHECK(!hook.install(nullptr, detour, nullptr, code, 5u, &error));
+    CHECK(!error.empty());
+    CHECK(!hook.install(code.data(), nullptr, nullptr, code, 5u, &error));
+    CHECK(!error.empty());
+    // move_len outside 5..16.
+    CHECK(!hook.install(code.data(), detour, nullptr, code, 4u, &error));
+    CHECK(!error.empty());
+    CHECK(!hook.install(code.data(), detour, nullptr, code, 17u, &error));
+    CHECK(!error.empty());
+    // Fewer expected bytes than move_len.
+    CHECK(!hook.install(code.data(), detour, nullptr, std::span<const uint8_t>(code.data(), 4u),
+                        5u, &error));
+    CHECK(!error.empty());
+    CHECK(!hook.installed());
+    return true;
+}
+
+#if VISE_TEST_WIN64
+
+// Shaped like a GTA 6 native handler: push rsi ; sub rsp,30h first (the 5 bytes
+// that move), then code that may not move (here a RIP-relative lea), so
+// InlineHook couldn't take it. Returns rcx + 7.
+constexpr uint8_t synthetic_code[] = {
+    0x56,                         // push rsi
+    0x48, 0x83, 0xEC, 0x30,       // sub rsp, 30h
+    0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00, // lea rax, [rip+0] (position-dependent)
+    0x48, 0x8D, 0x41, 0x07,       // lea rax, [rcx + 7]
+    0x48, 0x83, 0xC4, 0x30,       // add rsp, 30h
+    0x5E,                         // pop rsi
+    0xC3,                         // ret
+};
+
+struct CodePage {
+    void* ptr = nullptr;
+    ~CodePage()
+    {
+        if (ptr != nullptr)
+            (void)VirtualFree(ptr, 0, MEM_RELEASE);
+    }
+};
+
+bool load_code(CodePage& page, std::size_t offset)
+{
+    page.ptr = VirtualAlloc(nullptr, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    CHECK(page.ptr != nullptr);
+    std::memcpy(static_cast<uint8_t*>(page.ptr) + offset, synthetic_code, sizeof(synthetic_code));
+    DWORD old_prot = 0;
+    CHECK(VirtualProtect(page.ptr, 4096u, PAGE_EXECUTE_READ, &old_prot) != 0);
+    (void)FlushInstructionCache(GetCurrentProcess(), page.ptr, 4096u);
+    return true;
+}
+
+bool test_win64_near_hook_lifecycle()
+{
+    CodePage page;
+    CHECK(load_code(page, 0u));
+    auto* target = static_cast<uint8_t*>(page.ptr);
+    const auto target_fn = reinterpret_cast<TargetFn>(page.ptr);
+    CHECK(target_fn(10) == 17);
+
+    const std::span<const uint8_t> prologue(synthetic_code, 12u);
+    int context_marker = 0;
+
+    // 1. A prologue mismatch changes nothing.
+    {
+        std::array<uint8_t, 12> wrong{};
+        std::memcpy(wrong.data(), synthetic_code, wrong.size());
+        wrong[11] ^= 0xFFu;
+        NearHook hook;
+        std::string error;
+        CHECK(!hook.install(target, reinterpret_cast<void*>(&detour_add_100), &context_marker,
+                            wrong, 5u, &error));
+        CHECK(!error.empty());
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+    }
+
+    // 2. Install: a jmp rel32 to a nearby stub; the detour sees the context;
+    //    the trampoline runs the original; uninstall restores the bytes.
+    {
+        g_detour_calls = 0;
+        g_seen_context = nullptr;
+        NearHook hook;
+        std::string error = "stale";
+        CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), &context_marker,
+                           prologue, 5u, &error));
+        CHECK(error.empty());
+        CHECK(hook.installed());
+        CHECK(hook.trampoline() != nullptr);
+        CHECK(target[0] == 0xE9u);
+        CHECK(std::memcmp(target + 5u, synthetic_code + 5u, sizeof(synthetic_code) - 5u) == 0);
+
+        g_trampoline = reinterpret_cast<TargetFn>(hook.trampoline());
+        CHECK(target_fn(10) == 117);
+        CHECK(g_detour_calls == 1);
+        CHECK(g_seen_context == &context_marker);
+        CHECK(target_fn(-7) == 100);
+        CHECK(g_detour_calls == 2);
+
+        // A second install on the same object fails and leaves the hook alone.
+        CHECK(!hook.install(target, reinterpret_cast<void*>(&detour_add_100), &context_marker,
+                            prologue, 5u, &error));
+        CHECK(!error.empty());
+        CHECK(target_fn(0) == 107);
+
+        CHECK(hook.uninstall());
+        CHECK(!hook.installed());
+        CHECK(!hook.uninstall());
+        g_trampoline = nullptr;
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+        CHECK(g_detour_calls == 3);
+    }
+
+    // 3. The destructor uninstalls. out_trampoline is published by install and
+    //    stays set afterwards; a failed install leaves it alone.
+    {
+        g_detour_calls = 0;
+        std::atomic<void*> published{nullptr};
+        void* trampoline = nullptr;
+        {
+            NearHook hook;
+            CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                               prologue, 5u, nullptr, &published));
+            trampoline = hook.trampoline();
+            CHECK(trampoline != nullptr);
+            CHECK(published.load() == trampoline);
+            g_trampoline = reinterpret_cast<TargetFn>(published.load());
+            CHECK(target_fn(20) == 127);
+
+            NearHook second;
+            std::array<uint8_t, 12> stale{};
+            std::memcpy(stale.data(), synthetic_code, stale.size());
+            CHECK(!second.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                                  stale, 5u, nullptr, &published));
+            CHECK(published.load() == trampoline);
+        }
+        g_trampoline = nullptr;
+        CHECK(published.load() == trampoline);
+        CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(20) == 27);
+        CHECK(g_detour_calls == 1);
+    }
+    return true;
+}
+
+bool test_win64_unaligned_target_rejected()
+{
+    // Starting at offset 5 of an aligned word, the 5 patched bytes would span
+    // two words, so no atomic write is possible: refused, nothing changed.
+    CodePage page;
+    CHECK(load_code(page, 5u));
+    auto* target = static_cast<uint8_t*>(page.ptr) + 5u;
+    NearHook hook;
+    std::string error;
+    CHECK(!hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                        std::span<const uint8_t>(synthetic_code, 12u), 5u, &error));
+    CHECK(!error.empty());
+    CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+    return true;
+}
+
+#endif // VISE_TEST_WIN64
+
+} // namespace
+
+int main()
+{
+    if (!test_argument_validation())
+        return 1;
+#if VISE_TEST_WIN64
+    if (!test_win64_near_hook_lifecycle())
+        return 1;
+    if (!test_win64_unaligned_target_rejected())
+        return 1;
+#endif
+    std::puts("VISE near hook tests passed");
+    return 0;
+}

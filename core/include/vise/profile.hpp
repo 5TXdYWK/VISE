@@ -34,6 +34,18 @@ struct ScriptContextProbe {
     std::vector<uint8_t> prologue;
 };
 
+// A native handler to watch: VISE hooks it (vise::core::NearHook) and writes
+// each call's arguments, and the memory they point to, to vise.log. For
+// reverse engineering only; the call itself is not changed. `prologue` pins the
+// handler's first bytes (move_len to 64); the first `move_len` (5 to 16) of them
+// must be whole instructions with no RIP-relative operand.
+struct NativeWatchHook {
+    std::string name;
+    uint32_t rva = 0;
+    std::vector<uint8_t> prologue;
+    uint32_t move_len = 0;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -49,6 +61,7 @@ struct Profile {
     std::string notes;
     std::optional<ScriptTickHook> script_tick;
     std::optional<ScriptContextProbe> script_context;
+    std::vector<NativeWatchHook> native_watch;
 };
 
 enum class ProfileError {

@@ -3,6 +3,7 @@ add_library(vise_offline_core STATIC
     src/fault_guard.cpp
     src/fiber_scheduler.cpp
     src/inline_hook.cpp
+    src/near_hook.cpp
     src/native_registry.cpp
     src/offline_core.cpp
     src/pattern_scanner.cpp
