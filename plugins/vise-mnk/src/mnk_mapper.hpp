@@ -234,10 +234,13 @@ public:
                 float raw_y = dy * sens * y_sign;
 
                 // Clamp radially to unit circle so fast diagonal flicks preserve exact 2D angle.
-                const float raw_mag = std::hypot(raw_x, raw_y);
-                if (raw_mag > 1.0f) {
-                    raw_x /= raw_mag;
-                    raw_y /= raw_mag;
+                const double raw_mag = std::hypot(static_cast<double>(raw_x), static_cast<double>(raw_y));
+                if (!std::isfinite(raw_mag) || raw_mag <= 0.0) {
+                    raw_x = 0.0f;
+                    raw_y = 0.0f;
+                } else if (raw_mag > 1.0) {
+                    raw_x = static_cast<float>(static_cast<double>(raw_x) / raw_mag);
+                    raw_y = static_cast<float>(static_cast<double>(raw_y) / raw_mag);
                 }
 
                 const float prev_mag = std::hypot(smooth_rx_, smooth_ry_);
@@ -256,7 +259,9 @@ public:
             } else {
                 // Smooth exponential decay across missed 8ms polls; hard-stop after kMaxDecayTicks
                 // so stopping mouse movement never leaves lingering drift.
-                ++idle_ticks_;
+                if (idle_ticks_ <= kMaxDecayTicks) {
+                    ++idle_ticks_;
+                }
                 if (smoothing <= 0.0f || idle_ticks_ > kMaxDecayTicks) {
                     smooth_rx_ = 0.0f;
                     smooth_ry_ = 0.0f;
@@ -308,6 +313,9 @@ public:
 
 private:
     [[nodiscard]] static std::int16_t float_to_axis(float v) noexcept {
+        if (!std::isfinite(v)) {
+            return 0;
+        }
         const float clamped = std::clamp(v, -1.0f, 1.0f);
         const long rounded = std::lround(static_cast<double>(clamped) * 32767.0);
         return static_cast<std::int16_t>(std::clamp(rounded, -32767L, 32767L));
