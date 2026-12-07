@@ -6,6 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__linux__)
+#  include <ucontext.h>
+#endif
+
 namespace vise::core {
 
 using FiberEntry = void (*)(void* user);
@@ -17,10 +21,11 @@ using FiberEntry = void (*)(void* user);
 // Notes:
 // - Not thread-safe; spawn(), cancel(), tick(), clear(), and destruction must
 //   occur on the owning host thread.
-// - Canceling a suspended fiber destroys its Win32 fiber immediately without
-//   unwinding C++ stack frames; keep fiber-local state trivial or owned
+// - Canceling a suspended fiber destroys its native fiber/context immediately
+//   without unwinding C++ stack frames; keep fiber-local state trivial or owned
 //   outside the fiber stack when mid-flight cancellation is expected.
-// - On non-Windows platforms, fiber operations return VISE_ERR_NOT_SUPPORTED.
+// - Supported on Windows (Win32 fibers) and Linux (ucontext + mmap stacks).
+//   On other platforms, fiber operations return VISE_ERR_NOT_SUPPORTED.
 class FiberScheduler {
 public:
     static constexpr std::size_t max_fibers = 16;
@@ -64,7 +69,7 @@ public:
     void clear() noexcept;
 
 private:
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     friend struct FiberSchedulerBridge;
 
     enum class SlotState : uint8_t {
@@ -78,7 +83,13 @@ private:
 
     struct Slot {
         FiberScheduler* scheduler = nullptr;
+#if defined(_WIN32)
         void* fiber = nullptr;
+#elif defined(__linux__)
+        ucontext_t context{};
+        void* stack_base = nullptr;
+        std::size_t stack_mapping_size = 0;
+#endif
         FiberEntry entry = nullptr;
         void* user = nullptr;
         uint32_t generation = 0;
@@ -92,9 +103,13 @@ private:
     std::array<Slot, max_fibers> slots_{};
     std::array<vise_handle_t, max_fibers> order_{};
     std::size_t count_ = 0;
+#if defined(_WIN32)
     void* host_fiber_ = nullptr;
     uint32_t host_thread_id_ = 0;
     bool converted_host_thread_ = false;
+#elif defined(__linux__)
+    ucontext_t host_context_{};
+#endif
     bool ticking_ = false;
 #endif
 };
