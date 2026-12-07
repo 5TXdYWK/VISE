@@ -498,6 +498,7 @@ struct TrainerRuntimeExt {
     vise::NativeHandle no_reload_ped{};
     vise::NativeHandle damage_mod_ped{};
     int32_t longarm_limit_inv_id = -1;
+    int longarm_limit_applied = kMinLongarmCarryLimit;
     vise::NativeHandle proofs_ped{};
     vise::NativeHandle fast_run_ped{};
     vise::NativeHandle top_speed_veh{};
@@ -3088,6 +3089,23 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         apply_outgoing_damage_modifier(inv_, ped, 1.0f);
         ext.damage_mod_ped = {};
         prev_damage_mod_ = false;
+    }
+
+    // Reconcile persisted/configured longarm carry limit whenever inventory ID or target diverges.
+    const int desired_longarm = std::clamp(wst.longarm_carry_limit, kMinLongarmCarryLimit, kMaxLongarmCarryLimit);
+    if (desired_longarm != kMinLongarmCarryLimit ||
+        longarm_limit_modified_ ||
+        ext.longarm_limit_applied != desired_longarm) {
+        const int32_t cur_inv_id = inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+        if (cur_inv_id != -1 && cur_inv_id != 0 &&
+            (cur_inv_id != ext.longarm_limit_inv_id || desired_longarm != ext.longarm_limit_applied)) {
+            (void)inv_.call<bool>(natives::hash::SET_LONGARM_CARRY_LIMIT,
+                                  cur_inv_id,
+                                  static_cast<uint32_t>(desired_longarm));
+            ext.longarm_limit_inv_id = cur_inv_id;
+            ext.longarm_limit_applied = desired_longarm;
+            longarm_limit_modified_ = (desired_longarm != kMinLongarmCarryLimit);
+        }
     }
 
     if (special_ammo_cooldown_ > 0.0) {
@@ -6356,6 +6374,14 @@ std::filesystem::path Trainer::favorites_path() {
     return config_dir() / L"favorites.json";
 }
 
+std::filesystem::path Trainer::resolved_favorites_path() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    if (!favorites_path_override_.empty()) {
+        return favorites_path_override_;
+    }
+    return favorites_path();
+}
+
 std::filesystem::path Trainer::crash_guard_path() {
     return config_dir() / L"config.applying";
 }
@@ -6485,6 +6511,7 @@ MenuSettings Trainer::load_settings() {
 }
 
 bool Trainer::save_profile() {
+    std::lock_guard<std::mutex> io_lk(io_mutex_);
     MenuSettingsStore copy;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
@@ -6581,10 +6608,12 @@ bool Trainer::load_saved_locations() {
 }
 
 bool Trainer::save_saved_locations() const {
-    const auto path = resolved_saved_locations_path();
+    std::lock_guard<std::mutex> io_lk(io_mutex_);
+    std::filesystem::path path;
     SavedLocationStore copy;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
+        path = saved_locations_path_override_.empty() ? locations_path() : saved_locations_path_override_;
         copy = saved_locations_;
     }
     return copy.save_to_file(path);
@@ -6595,9 +6624,15 @@ std::vector<SavedLocation> Trainer::saved_locations() const {
     return saved_locations_.locations();
 }
 
+void Trainer::set_favorites_file_path(std::filesystem::path path) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    favorites_path_override_ = std::move(path);
+}
+
 bool Trainer::load_favorites() {
+    const auto path = resolved_favorites_path();
     VehicleFavoritesStore loaded{};
-    if (!loaded.load_from_file(favorites_path())) {
+    if (!loaded.load_from_file(path)) {
         return false;
     }
     std::lock_guard<std::mutex> lk(state_mutex_);
@@ -6606,12 +6641,15 @@ bool Trainer::load_favorites() {
 }
 
 bool Trainer::save_favorites() const {
+    std::lock_guard<std::mutex> io_lk(io_mutex_);
+    std::filesystem::path path;
     VehicleFavoritesStore copy;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
+        path = favorites_path_override_.empty() ? favorites_path() : favorites_path_override_;
         copy = favorites_;
     }
-    return copy.save_to_file(favorites_path());
+    return copy.save_to_file(path);
 }
 
 std::filesystem::path Trainer::resolved_loadouts_path() const {
@@ -6639,10 +6677,14 @@ bool Trainer::load_loadouts() {
 }
 
 bool Trainer::save_loadouts() const {
-    const auto path = resolved_loadouts_path();
+    std::lock_guard<std::mutex> io_lk(io_mutex_);
+    std::filesystem::path path;
     LoadoutPresetStore copy;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
+        path = loadouts_path_override_.empty()
+                   ? (config_dir() / std::filesystem::path(kLoadoutFileName))
+                   : loadouts_path_override_;
         copy = loadouts_;
     }
     return copy.save_to_file(path);
@@ -9412,6 +9454,7 @@ MenuPage Trainer::build_weapon_page() {
                 int32_t inv_id = -1;
                 if (apply_longarm_carry_limit_for_ped(inv_, ped, next, inv_id)) {
                     ext.longarm_limit_inv_id = inv_id;
+                    ext.longarm_limit_applied = next;
                     longarm_limit_modified_ = (next != kMinLongarmCarryLimit);
                     notify("Longarm Carry Limit: " + std::to_string(next));
                 } else {

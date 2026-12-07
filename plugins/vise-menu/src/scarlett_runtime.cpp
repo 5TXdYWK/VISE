@@ -1100,10 +1100,6 @@ int find_spawned_vehicle(const natives::Invoker& inv,
     int matches = 0;
     for (size_t i = 0; i < after.size(); ++i) {
         if (after[i] == before.states[i] || (after[i] & raw.mask) == raw.mask) {
-            // Note: in Scarlett vehicle pool, active/allocated slot transitions change the slot word.
-            // Check both occupied and newly-written slots matching type==2 and model_hash.
-        }
-        if (after[i] == before.states[i]) {
             continue;
         }
         const uintptr_t entity_addr = raw.storage + i * raw.stride;
