@@ -988,6 +988,51 @@ def parse_vise_log(path: Path) -> Dict[str, Any]:
     return info
 
 
+LOG_TAIL_BYTES = 64 * 1024
+RE_LOG_RUNTIME_FAULT = re.compile(r"\[ERROR\]|\b(?:SEH|fault(?:ed|s)?|exception|unhandled)\b", re.IGNORECASE)
+
+
+def scan_vise_log_runtime_faults(path: Path) -> Dict[str, Any]:
+    """Tail-scan vise.log for runtime fault lines. Missing logs are non-fatal."""
+    info: Dict[str, Any] = {
+        "exists": path.is_file(),
+        "path": str(path),
+        "scanned_bytes": 0,
+        "fault_count": 0,
+        "last_snippet": None,
+    }
+    if not path.is_file():
+        return info
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > LOG_TAIL_BYTES:
+                fh.seek(size - LOG_TAIL_BYTES)
+            raw = fh.read(LOG_TAIL_BYTES)
+        if size > LOG_TAIL_BYTES:
+            nl = raw.find(b"\n")
+            if nl != -1:
+                raw = raw[nl + 1 :]
+        info["scanned_bytes"] = len(raw)
+        text = raw.decode("utf-8", errors="replace")
+    except OSError as exc:
+        info["error"] = str(exc)
+        return info
+
+    last: Optional[str] = None
+    count = 0
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if line and RE_LOG_RUNTIME_FAULT.search(line):
+            count += 1
+            last = line
+    info["fault_count"] = count
+    if last is not None and len(last) > 180:
+        last = last[:177] + "..."
+    info["last_snippet"] = last
+    return info
+
+
 # ---------------------------------------------------------------------------
 # Bundle Loading (Directory, ZIP, TAR.GZ) & Safe Installer
 # ---------------------------------------------------------------------------
@@ -2373,6 +2418,31 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "Reinstall profiles/1.0.2.1.json via 'vise-manage install'.",
         )
 
+    if profile_path.is_file():
+        try:
+            parsed_profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            parsed_profile = None
+        if isinstance(parsed_profile, dict):
+            hooks = parsed_profile.get("hooks")
+            script_context = hooks.get("script_context") if isinstance(hooks, dict) else None
+            if isinstance(script_context, dict) and script_context.get("rva"):
+                add_check(
+                    "profiles.script_context",
+                    "ok",
+                    "profiles/1.0.2.1.json includes hooks.script_context",
+                )
+            else:
+                add_check(
+                    "profiles.script_context",
+                    "warn",
+                    (
+                        "profiles/1.0.2.1.json is missing hooks.script_context "
+                        "(profile looks like a pre-v0.3.1 release)"
+                    ),
+                    "Re-run Install-VISE.cmd to install the v0.3.1 script-context crash guard.",
+                )
+
     if nat_ok:
         nat_count = nat_data["count"]
         add_check(
@@ -2505,6 +2575,33 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "scripts.inventory",
             "ok",
             f"No active Luau scripts ({len(disabled_scripts)} disabled)",
+        )
+
+    legacy_demos: List[str] = []
+    if (scripts_dir / "reminder.luau").is_file():
+        legacy_demos.append(f"{cfg['scripts_dir']}/reminder.luau")
+    if (plugins_dir / "hello.asi").is_file():
+        legacy_demos.append(f"{cfg['plugins_dir']}/hello.asi")
+    if legacy_demos:
+        add_check(
+            "runtime.legacy_demos",
+            "warn",
+            (
+                "Legacy starter demo(s) present: "
+                + ", ".join(legacy_demos)
+                + ". These can cause periodic log flushing/stutter or unnecessary noise."
+            ),
+            (
+                "Disable them with 'vise-manage scripts disable reminder' / "
+                "'vise-manage plugins disable hello', or 'vise-manage toggle', "
+                "or move them out of the runner directory."
+            ),
+        )
+    else:
+        add_check(
+            "runtime.legacy_demos",
+            "ok",
+            "No legacy starter demos (scripts/reminder.luau, plugins/hello.asi)",
         )
 
     if scripts_dir.is_dir():
@@ -2764,12 +2861,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
 
     # 6. vise.log analysis
-    log_info = parse_vise_log(target_dir / "vise.log")
+    log_path = target_dir / "vise.log"
+    log_info = parse_vise_log(log_path)
+    log_faults = scan_vise_log_runtime_faults(log_path)
+    log_info["runtime_faults"] = log_faults
     if not log_info["exists"]:
         add_check(
             "log.presence",
             "ok",
             "No vise.log yet (launch the runner once to capture live runtime diagnostics)",
+        )
+        add_check(
+            "log.runtime_health",
+            "ok",
+            "No vise.log yet (game not launched yet)",
         )
     else:
         if log_info["matched_image"]:
@@ -2823,6 +2928,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             add_check("log.warn", "warn", f"vise.log:{w['line']}: {w['message']}", w["fix"])
         for e in log_info["errors"]:
             add_check("log.error", "error", f"vise.log:{e['line']}: {e['message']}", e["fix"])
+
+        fault_count = int(log_faults.get("fault_count") or 0)
+        if fault_count == 0:
+            add_check(
+                "log.runtime_health",
+                "ok",
+                "vise.log tail shows no runtime faults",
+            )
+        else:
+            snippet = log_faults.get("last_snippet") or ""
+            add_check(
+                "log.runtime_health",
+                "warn",
+                f"vise.log tail has {fault_count} runtime fault line(s); last: {snippet}",
+                "Review recent [ERROR], SEH, fault, exception, or unhandled lines in vise.log.",
+            )
 
     error_count = sum(1 for c in checks if c["status"] == "error")
     warn_count = sum(1 for c in checks if c["status"] == "warn")

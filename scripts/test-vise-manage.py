@@ -193,7 +193,11 @@ def sample_profile_bytes() -> bytes:
                         "rva": "0x03DE2550",
                         "prologue": "41 57 41 56",
                         "patch_len": 19,
-                    }
+                    },
+                    "script_context": {
+                        "rva": "0x00A54D90",
+                        "prologue": "56 48 83 EC 30",
+                    },
                 },
             },
             indent=2,
@@ -1845,6 +1849,100 @@ class ViseManageTests(unittest.TestCase):
             rep_err = json.loads(res_err.stdout)
             self.assertEqual(rep_err["status"], "unhealthy")
             self.assertFalse(rep_err["plugin_configs"]["vise_mnk_ini"]["ok"])
+
+    def test_doctor_v031_legacy_demos_script_context_and_log_health(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # Clean runner, no vise.log yet: new checks are ok and non-fatal.
+            res_clean = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
+            clean = json.loads(res_clean.stdout)
+            self.assertEqual(clean["status"], "healthy")
+            clean_checks = {c["id"]: c for c in clean["checks"]}
+            self.assertEqual(clean_checks["runtime.legacy_demos"]["status"], "ok")
+            self.assertEqual(clean_checks["profiles.script_context"]["status"], "ok")
+            self.assertEqual(clean_checks["log.runtime_health"]["status"], "ok")
+            self.assertIn("not launched", clean_checks["log.runtime_health"]["message"])
+            self.assertFalse(clean["log"]["exists"])
+            self.assertEqual(clean["log"]["runtime_faults"]["fault_count"], 0)
+
+            # Stale pre-v0.3.1 profile: JSON parses, hooks.script_context missing.
+            stale = json.loads((target / "profiles" / "1.0.2.1.json").read_text(encoding="utf-8"))
+            del stale["hooks"]["script_context"]
+            (target / "profiles" / "1.0.2.1.json").write_text(
+                json.dumps(stale, indent=2) + "\n", encoding="utf-8"
+            )
+            (target / "scripts" / "reminder.luau").write_text(
+                "while true do vise.log('tick') end\n", encoding="utf-8"
+            )
+            (target / "plugins" / "hello.asi").write_bytes(
+                build_minimal_pe64(["vise_plugin_init", "vise_plugin_shutdown"])
+            )
+            (target / "vise.log").write_text(
+                "[INFO] matched target image: build='1.0.2.1' executable='game_scarlett_master.exe' base=0x1000\n"
+                "[INFO] loaded default profile settings\n",
+                encoding="utf-8",
+            )
+
+            res_warn = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            warned = json.loads(res_warn.stdout)
+            self.assertEqual(warned["status"], "warnings")
+            warn_checks = {c["id"]: c for c in warned["checks"]}
+            self.assertEqual(warn_checks["profiles.script_context"]["status"], "warn")
+            self.assertIn("pre-v0.3.1", warn_checks["profiles.script_context"]["message"])
+            self.assertIn("Install-VISE.cmd", warn_checks["profiles.script_context"]["fix"])
+            self.assertEqual(warn_checks["runtime.legacy_demos"]["status"], "warn")
+            self.assertIn("reminder.luau", warn_checks["runtime.legacy_demos"]["message"])
+            self.assertIn("hello.asi", warn_checks["runtime.legacy_demos"]["message"])
+            self.assertIn("stutter", warn_checks["runtime.legacy_demos"]["message"])
+            self.assertIn("toggle", warn_checks["runtime.legacy_demos"]["fix"])
+            self.assertEqual(warn_checks["log.runtime_health"]["status"], "ok")
+
+            res_plain = run_cli("doctor", "--target", str(target))
+            self.assertEqual(res_plain.returncode, 0, res_plain.stderr)
+            self.assertIn("WARN", res_plain.stdout)
+            self.assertIn("script_context", res_plain.stdout)
+            self.assertIn("reminder.luau", res_plain.stdout)
+
+            # Restore a fresh profile and remove demos, then plant a long log whose
+            # only in-tail fault is past the 64 KiB window plus a replaced bad byte.
+            fresh = json.loads(sample_profile_bytes().decode("utf-8"))
+            (target / "profiles" / "1.0.2.1.json").write_text(
+                json.dumps(fresh, indent=2) + "\n", encoding="utf-8"
+            )
+            (target / "scripts" / "reminder.luau").unlink()
+            (target / "plugins" / "hello.asi").unlink()
+            filler = ("[INFO] idle frame\n" * 4000).encode("utf-8")
+            payload = (
+                b"ancient fault outside the tail window\n"
+                + filler
+                + b"\xff"
+                + b"[INFO] unhandled exception in script VM\n"
+                + b"SEH fault while ticking\n"
+            )
+            self.assertGreater(len(payload), 64 * 1024)
+            (target / "vise.log").write_bytes(payload)
+
+            res_faults = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_faults.returncode, 0, res_faults.stdout + res_faults.stderr)
+            faulted = json.loads(res_faults.stdout)
+            fault_checks = {c["id"]: c for c in faulted["checks"]}
+            self.assertEqual(fault_checks["runtime.legacy_demos"]["status"], "ok")
+            self.assertEqual(fault_checks["profiles.script_context"]["status"], "ok")
+            self.assertEqual(fault_checks["log.runtime_health"]["status"], "warn")
+            self.assertEqual(faulted["log"]["runtime_faults"]["fault_count"], 2)
+            self.assertIn("SEH fault", fault_checks["log.runtime_health"]["message"])
+            self.assertNotIn("ancient fault", fault_checks["log.runtime_health"]["message"])
+            self.assertEqual(faulted["status"], "warnings")
 
 
 if __name__ == "__main__":

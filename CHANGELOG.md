@@ -25,8 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **C++20 SDK, Launcher Contract, CLI & Docs:**
   - Added binary-verified `1.0.2.1` `Map`, `Entity`, and `World` helpers in `sdk/include/vise_game.hpp` + expanded `vise.offline.sdk_game_helpers` CTests.
   - Added machine-readable `vise-bundle.json` (`vise.bundle_manifest.v1`) to Windows and Linux release bundles (asserted in CI and tracked/cleaned by `Install-VISE.cmd`).
-  - Added/upgraded `vise-manage.py` `doctor` (including `plugins/vise-mnk.ini` & `plugins/vise-menu-settings.json` health validation), `mods`, `toggle`, and `mnk` subcommands (`--json` + automatic `bin/` redirect, 27 unit tests).
-  - Added `scripts/examples/photo_mode_director.luau`, `docs/sdk-quickstart.md`, `docs/luau-cookbook.md`, `docs/launcher-integration.md`, `docs/mnk-controls.md`, `docs/vfs-modding-guide.md`, `docs/releases/v0.3.1.md`, and `readme-doc-links` integrity check (`6/6`).
+  - Added/upgraded `vise-manage.py` `doctor` (including `plugins/vise-mnk.ini` & `plugins/vise-menu-settings.json` health validation, legacy starter demo checks, `hooks.script_context` profile freshness, and `vise.log` tail health), `mods`, `toggle`, and `mnk` subcommands (`--json` + automatic `bin/` redirect, 28 unit tests).
+  - Added `scripts/examples/photo_mode_director.luau`, `docs/sdk-quickstart.md`, `docs/luau-cookbook.md` (including a Luau `buf`/`buffer` native-argument recipe), `docs/launcher-integration.md`, `docs/mnk-controls.md`, `docs/vfs-modding-guide.md`, `docs/releases/v0.3.1.md`, and `readme-doc-links` integrity check (`6/6`).
 - **Luau `buf` Native Arguments (PR #14 — `@keiranross`):** `vise.native.call` and `interface_call` signatures accept `buf`/`buffer` arguments (one slot: the address of a non-empty Luau `buffer`'s bytes, valid for the call) for natives that read game strings, structs, or out-arrays through a pointer; `buf` returns, empty buffers, and non-buffer values are rejected before the native runs. The Luau sandbox now opens the `buffer` library, and `validate-luau-scripts.py` + `sdk/luau/vise.d.luau` support the new token.
 
 ### Fixed
