@@ -13,6 +13,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <tlhelp32.h>
 #else
 #  define VISE_NEAR_HOOK_WIN64 0
 #endif
@@ -131,6 +132,99 @@ bool swap_code_word(std::uintptr_t word_addr, uint64_t expected, uint64_t desire
     return prior == expected;
 }
 
+// The aligned 8-byte word at `word_addr`, read in one access.
+uint64_t read_code_word(std::uintptr_t word_addr) noexcept
+{
+    return *reinterpret_cast<const volatile uint64_t*>(word_addr);
+}
+
+// Every other thread of the process, suspended while this lives, as Detours
+// does around a patch: a thread stopped inside the bytes about to change would
+// resume in the middle of the new jump. Nothing is allocated and no lock is
+// taken while threads are suspended (the handles live in a fixed array).
+class OtherThreadsSuspended {
+public:
+    OtherThreadsSuspended() noexcept = default;
+    ~OtherThreadsSuspended() noexcept { resume(); }
+    OtherThreadsSuspended(const OtherThreadsSuspended&) = delete;
+    OtherThreadsSuspended& operator=(const OtherThreadsSuspended&) = delete;
+
+    // false: the threads could not all be listed; none is left suspended.
+    bool suspend() noexcept
+    {
+        const DWORD pid = GetCurrentProcessId();
+        const DWORD self = GetCurrentThreadId();
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snapshot == INVALID_HANDLE_VALUE)
+            return false;
+        bool listed = true;
+        THREADENTRY32 entry{};
+        entry.dwSize = sizeof(entry);
+        if (Thread32First(snapshot, &entry)) {
+            do {
+                if (entry.th32OwnerProcessID == pid && entry.th32ThreadID != self) {
+                    if (count_ == threads_.size()) {
+                        listed = false;
+                        break;
+                    }
+                    HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                                   THREAD_QUERY_LIMITED_INFORMATION,
+                                               FALSE, entry.th32ThreadID);
+                    // A thread that can't be opened or suspended has exited.
+                    if (thread != nullptr) {
+                        if (SuspendThread(thread) != static_cast<DWORD>(-1))
+                            threads_[count_++] = thread;
+                        else
+                            (void)CloseHandle(thread);
+                    }
+                }
+                entry.dwSize = sizeof(entry);
+            } while (Thread32Next(snapshot, &entry));
+        }
+        (void)CloseHandle(snapshot);
+        if (!listed)
+            resume();
+        return listed;
+    }
+
+    // Whether a suspended thread's next instruction lies in (lo, hi): inside
+    // the bytes about to change, past their first. GetThreadContext also waits
+    // for the suspension to take effect. A thread whose place can't be read
+    // counts as inside, unless it has exited.
+    bool any_inside(std::uintptr_t lo, std::uintptr_t hi) const noexcept
+    {
+        for (std::size_t i = 0; i < count_; ++i) {
+            CONTEXT context{};
+            context.ContextFlags = CONTEXT_CONTROL;
+            if (!GetThreadContext(threads_[i], &context)) {
+                if (WaitForSingleObject(threads_[i], 0) == WAIT_OBJECT_0)
+                    continue;
+                return true;
+            }
+            const auto rip = static_cast<std::uintptr_t>(context.Rip);
+            if (rip > lo && rip < hi)
+                return true;
+        }
+        return false;
+    }
+
+    void resume() noexcept
+    {
+        for (std::size_t i = 0; i < count_; ++i) {
+            (void)ResumeThread(threads_[i]);
+            (void)CloseHandle(threads_[i]);
+        }
+        count_ = 0;
+    }
+
+private:
+    std::array<HANDLE, 2048> threads_{};
+    std::size_t count_ = 0;
+};
+
+// Install attempts while a thread stays inside the bytes to patch, 1 ms apart.
+constexpr int patch_attempts = 50;
+
 #endif // VISE_NEAR_HOOK_WIN64
 
 } // namespace
@@ -181,8 +275,21 @@ bool NearHook::install(void* target,
         return false;
     }
 
+    // One snapshot: the patched word, read in one access, then the expected
+    // bytes. The trampoline and the compare-exchange both come from it, so a
+    // change made after it can't slip into either.
     const auto* target_bytes = static_cast<const uint8_t*>(target);
-    if (std::memcmp(target_bytes, expected_prologue.data(), expected_prologue.size()) != 0) {
+    const uint64_t original_word = read_code_word(word_addr);
+    std::array<uint8_t, 64> snapshot{};
+    std::memcpy(snapshot.data(), target_bytes, expected_prologue.size());
+    uint8_t word_bytes[8];
+    std::memcpy(word_bytes, &original_word, sizeof(word_bytes));
+    if (std::memcmp(word_bytes + word_offset, snapshot.data(),
+                    std::min<std::size_t>(8u - word_offset, expected_prologue.size())) != 0) {
+        set_error(out_error, "near hook target changed while it was being read");
+        return false;
+    }
+    if (std::memcmp(snapshot.data(), expected_prologue.data(), expected_prologue.size()) != 0) {
         set_error(out_error, "near hook target prologue does not match expected bytes");
         return false;
     }
@@ -211,7 +318,7 @@ bool NearHook::install(void* target,
 
     // Trampoline: the moved instructions, then jmp [rip+0] -> target + move_len
     uint8_t* tramp = block_bytes + trampoline_offset;
-    std::memcpy(tramp, target_bytes, move_len);
+    std::memcpy(tramp, snapshot.data(), move_len);
     write_abs_jmp64(tramp + move_len, target_addr + move_len);
 
     DWORD block_old_prot = 0;
@@ -222,26 +329,47 @@ bool NearHook::install(void* target,
     }
     (void)FlushInstructionCache(GetCurrentProcess(), block, block_size);
 
-    uint64_t original_word = 0;
-    std::memcpy(&original_word, reinterpret_cast<const void*>(word_addr), sizeof(original_word));
-    uint8_t word_bytes[8];
-    std::memcpy(word_bytes, &original_word, sizeof(word_bytes));
     word_bytes[word_offset] = 0xE9u; // jmp rel32
     const auto disp32 = static_cast<int32_t>(disp64);
     std::memcpy(word_bytes + word_offset + 1u, &disp32, sizeof(disp32));
     uint64_t patched_word = 0;
     std::memcpy(&patched_word, word_bytes, sizeof(patched_word));
 
-    void* const previous_trampoline =
-        out_trampoline != nullptr ? out_trampoline->load(std::memory_order_acquire) : nullptr;
-    if (out_trampoline != nullptr)
-        out_trampoline->store(tramp, std::memory_order_release);
-
-    if (!swap_code_word(word_addr, original_word, patched_word)) {
+    // Patch with every other thread suspended and none stopped inside the 5
+    // bytes; the expected bytes are checked again there, so another writer
+    // (suspended with the rest) can't have changed them since the snapshot.
+    std::string_view failure = "a thread stayed inside the near hook target's first 5 bytes";
+    bool patched = false;
+    for (int attempt = 0; attempt < patch_attempts && !patched; ++attempt) {
+        OtherThreadsSuspended others;
+        if (!others.suspend()) {
+            failure = "the process's threads could not be suspended for the patch";
+            break;
+        }
+        if (others.any_inside(target_addr, target_addr + patch_len)) {
+            others.resume();
+            Sleep(1);
+            continue;
+        }
+        if (std::memcmp(target_bytes, snapshot.data(), expected_prologue.size()) != 0) {
+            failure = "near hook target changed while it was being patched";
+            break;
+        }
+        void* const previous_trampoline =
+            out_trampoline != nullptr ? out_trampoline->load(std::memory_order_acquire) : nullptr;
         if (out_trampoline != nullptr)
-            out_trampoline->store(previous_trampoline, std::memory_order_release);
+            out_trampoline->store(tramp, std::memory_order_release);
+        if (!swap_code_word(word_addr, original_word, patched_word)) {
+            if (out_trampoline != nullptr)
+                out_trampoline->store(previous_trampoline, std::memory_order_release);
+            failure = "near hook target changed while it was being patched";
+            break;
+        }
+        patched = true;
+    }
+    if (!patched) {
         (void)VirtualFree(block, 0, MEM_RELEASE);
-        set_error(out_error, "near hook target changed while it was being patched");
+        set_error(out_error, failure);
         return false;
     }
 
@@ -266,9 +394,28 @@ bool NearHook::uninstall() noexcept
         return false;
 
 #if VISE_NEAR_HOOK_WIN64
+    // Restores only this hook's 5 bytes, as long as they still hold its jump,
+    // and keeps what another writer put in the rest of the word.
     const auto target_addr = reinterpret_cast<std::uintptr_t>(target_);
     const std::uintptr_t word_addr = target_addr & ~static_cast<std::uintptr_t>(7u);
-    if (!swap_code_word(word_addr, patched_word_, original_word_))
+    const std::size_t word_offset = target_addr - word_addr;
+    uint8_t ours[8];
+    uint8_t original[8];
+    std::memcpy(ours, &patched_word_, sizeof(ours));
+    std::memcpy(original, &original_word_, sizeof(original));
+    bool restored = false;
+    for (int attempt = 0; attempt < 8 && !restored; ++attempt) {
+        const uint64_t current = read_code_word(word_addr);
+        uint8_t bytes[8];
+        std::memcpy(bytes, &current, sizeof(bytes));
+        if (std::memcmp(bytes + word_offset, ours + word_offset, patch_len) != 0)
+            return false; // no longer this hook's jump
+        std::memcpy(bytes + word_offset, original + word_offset, patch_len);
+        uint64_t desired = 0;
+        std::memcpy(&desired, bytes, sizeof(desired));
+        restored = swap_code_word(word_addr, current, desired);
+    }
+    if (!restored)
         return false;
 
     // block_ stays allocated on purpose: see the class comment.

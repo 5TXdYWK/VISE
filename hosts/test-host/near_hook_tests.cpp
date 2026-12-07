@@ -202,7 +202,143 @@ bool test_win64_near_hook_lifecycle()
         CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
         CHECK(target_fn(20) == 27);
         CHECK(g_detour_calls == 1);
+        // The retained trampoline still runs the original, for a thread that
+        // was on its way through at uninstall.
+        CHECK(reinterpret_cast<TargetFn>(trampoline)(20) == 27);
+        CHECK(g_detour_calls == 1);
     }
+    return true;
+}
+
+bool write_code_byte(uint8_t* at, uint8_t value)
+{
+    DWORD old_prot = 0;
+    CHECK(VirtualProtect(at, 1u, PAGE_EXECUTE_READWRITE, &old_prot) != 0);
+    *at = value;
+    DWORD restore_prot = 0;
+    CHECK(VirtualProtect(at, 1u, old_prot, &restore_prot) != 0);
+    (void)FlushInstructionCache(GetCurrentProcess(), at, 1u);
+    return true;
+}
+
+bool test_win64_uninstall_keeps_adjacent_bytes()
+{
+    // Another writer changes byte 7, in the same word as the 5-byte jump:
+    // uninstall still restores its own 5 bytes and leaves byte 7 as it is.
+    CodePage page;
+    CHECK(load_code(page, 0u));
+    auto* target = static_cast<uint8_t*>(page.ptr);
+    NearHook hook;
+    CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                       std::span<const uint8_t>(synthetic_code, 12u), 5u));
+    CHECK(write_code_byte(target + 7u, 0x90u));
+    CHECK(hook.uninstall());
+    CHECK(!hook.installed());
+    CHECK(std::memcmp(target, synthetic_code, 5u) == 0);
+    CHECK(target[7] == 0x90u);
+    CHECK(write_code_byte(target + 7u, synthetic_code[7]));
+    CHECK(reinterpret_cast<TargetFn>(page.ptr)(10) == 17);
+
+    // With the jump itself replaced by someone else's, uninstall refuses.
+    NearHook second;
+    CHECK(second.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                         std::span<const uint8_t>(synthetic_code, 12u), 5u));
+    const uint8_t jump_byte = target[1];
+    CHECK(write_code_byte(target + 1u, static_cast<uint8_t>(jump_byte ^ 0x01u)));
+    CHECK(!second.uninstall());
+    CHECK(second.installed());
+    CHECK(write_code_byte(target + 1u, jump_byte));
+    CHECK(second.uninstall());
+    CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+    return true;
+}
+
+DWORD WINAPI parked_thread(void*)
+{
+    return 0;
+}
+
+bool test_win64_thread_inside_patch_refused()
+{
+    // A thread stopped after push rsi (target + 1) would resume inside the
+    // jump: install waits for it, gives up, and changes nothing.
+    CodePage page;
+    CHECK(load_code(page, 0u));
+    auto* target = static_cast<uint8_t*>(page.ptr);
+    HANDLE thread = CreateThread(nullptr, 0, &parked_thread, nullptr, CREATE_SUSPENDED, nullptr);
+    CHECK(thread != nullptr);
+    CONTEXT context{};
+    context.ContextFlags = CONTEXT_CONTROL;
+    bool refused = false;
+    std::string error;
+    if (GetThreadContext(thread, &context)) {
+        context.Rip = reinterpret_cast<DWORD64>(target + 1u);
+        if (SetThreadContext(thread, &context)) {
+            NearHook hook;
+            refused = !hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                                    std::span<const uint8_t>(synthetic_code, 12u), 5u, &error);
+        }
+    }
+    (void)TerminateThread(thread, 0); // never resumed, so it never ran
+    (void)WaitForSingleObject(thread, INFINITE);
+    (void)CloseHandle(thread);
+    CHECK(refused);
+    CHECK(error.find("thread") != std::string::npos);
+    CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
+    return true;
+}
+
+std::atomic<void*> g_busy_trampoline{nullptr};
+std::atomic<bool> g_busy_stop{false};
+std::atomic<uint64_t> g_busy_calls{0u};
+std::atomic<uint64_t> g_busy_wrong{0u};
+
+int64_t detour_busy(int64_t x, void*)
+{
+    const auto original = reinterpret_cast<TargetFn>(g_busy_trampoline.load(std::memory_order_acquire));
+    return (original != nullptr ? original(x) : x + 7) + 100;
+}
+
+DWORD WINAPI busy_caller(void* target)
+{
+    const auto fn = reinterpret_cast<TargetFn>(target);
+    while (!g_busy_stop.load(std::memory_order_relaxed)) {
+        const int64_t r = fn(10);
+        if (r != 17 && r != 117)
+            g_busy_wrong.fetch_add(1u, std::memory_order_relaxed);
+        g_busy_calls.fetch_add(1u, std::memory_order_relaxed);
+    }
+    return 0;
+}
+
+bool test_win64_install_while_called()
+{
+    // Another thread calls the target without pause while it is hooked and
+    // unhooked 200 times: every call returns the original's or the detour's
+    // result, none lands inside a half-written jump.
+    CodePage page;
+    CHECK(load_code(page, 0u));
+    auto* target = static_cast<uint8_t*>(page.ptr);
+    g_busy_stop = false;
+    g_busy_calls = 0u;
+    g_busy_wrong = 0u;
+    HANDLE thread = CreateThread(nullptr, 0, &busy_caller, target, 0, nullptr);
+    CHECK(thread != nullptr);
+    bool all_ok = true;
+    for (int i = 0; i < 200 && all_ok; ++i) {
+        NearHook hook;
+        all_ok = hook.install(target, reinterpret_cast<void*>(&detour_busy), nullptr,
+                              std::span<const uint8_t>(synthetic_code, 12u), 5u, nullptr,
+                              &g_busy_trampoline) &&
+                 hook.uninstall();
+    }
+    g_busy_stop = true;
+    (void)WaitForSingleObject(thread, INFINITE);
+    (void)CloseHandle(thread);
+    CHECK(all_ok);
+    CHECK(g_busy_calls.load() > 0u);
+    CHECK(g_busy_wrong.load() == 0u);
+    CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
     return true;
 }
 
@@ -234,6 +370,12 @@ int main()
     if (!test_win64_near_hook_lifecycle())
         return 1;
     if (!test_win64_unaligned_target_rejected())
+        return 1;
+    if (!test_win64_uninstall_keeps_adjacent_bytes())
+        return 1;
+    if (!test_win64_thread_inside_patch_refused())
+        return 1;
+    if (!test_win64_install_while_called())
         return 1;
 #endif
     std::puts("VISE near hook tests passed");

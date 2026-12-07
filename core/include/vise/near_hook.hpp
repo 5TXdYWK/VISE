@@ -22,8 +22,13 @@ namespace vise::core {
 // against the disassembly (the profile's prologue bytes pin it).
 //
 // The 5 patched bytes are written with one atomic 8-byte compare-exchange, so
-// they must lie within one aligned 8-byte word. The stub memory is never freed:
-// a thread may still be inside the detour or trampoline after uninstall.
+// they must lie within one aligned 8-byte word. The process's other threads are
+// suspended while it is written, and install waits (up to about 50 ms, then
+// fails) while one of them is stopped inside those 5 bytes, where it would
+// resume in the middle of the jump. A thread started during the install is not
+// covered. Uninstall restores only those 5 bytes, and only while they still
+// hold this hook's jump. The stub memory is never freed: a thread may still be
+// inside the detour or trampoline after uninstall.
 class NearHook {
 public:
     static constexpr std::size_t patch_len = 5u;

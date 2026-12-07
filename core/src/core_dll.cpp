@@ -1389,6 +1389,55 @@ uint64_t native_watch_detour(Gta6NativeCallCtx* ctx, NativeWatchState* w)
     return rax;
 }
 
+// Removes the watches and waits briefly for calls still inside a detour. If a
+// hook stays in place or a call is still inside, vise_core pins itself: the
+// game could otherwise jump into an unloaded module after shutdown.
+void remove_native_watches(std::vector<NativeWatchState*>& watches) noexcept
+{
+    if (watches.empty())
+        return;
+    bool all_removed = true;
+    for (auto* state : watches) {
+        const bool removed = state->hook.uninstall();
+        all_removed = all_removed && removed;
+        try {
+            log_runtime_message(VISE_LOG_INFO,
+                                "native watch: " + state->name + " called " +
+                                    std::to_string(state->calls.load(std::memory_order_relaxed)) +
+                                    " times, " +
+                                    std::to_string(state->dumps.load(std::memory_order_relaxed)) +
+                                    " logged" + (removed ? "" : " (hook could not be removed)"));
+        } catch (...) {
+        }
+    }
+    watches.clear();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (g_native_watch_in_flight.load(std::memory_order_acquire) != 0u &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool drained = g_native_watch_in_flight.load(std::memory_order_acquire) == 0u;
+    if (all_removed && drained)
+        return;
+    HMODULE self = nullptr;
+    const bool pinned =
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&native_watch_detour), &self) != 0;
+    log_runtime_message(VISE_LOG_WARN,
+                        std::string_view(pinned
+                                             ? "native watch: a hook or a call is still in place; "
+                                               "vise_core stays loaded until the game exits"
+                                             : "native watch: a hook or a call is still in place "
+                                               "and vise_core could not pin itself"));
+}
+
+// Removes the watches when the worker leaves their scope by any path.
+struct NativeWatchRemoval {
+    std::vector<NativeWatchState*>& watches;
+    ~NativeWatchRemoval() noexcept { remove_native_watches(watches); }
+};
+
 std::string_view log_level_label(vise_log_level_t level) noexcept
 {
     switch (level) {
@@ -2112,6 +2161,10 @@ private:
             // is immortal once its hook went live: a game thread may still be
             // inside the detour after uninstall.
             std::vector<NativeWatchState*> native_watches;
+            // Reserved first, so recording a live watch never allocates; the
+            // guard removes them if the worker leaves by an exception.
+            native_watches.reserve(matched_profile->native_watch.size());
+            NativeWatchRemoval native_watch_removal{native_watches};
             for (const auto& entry : matched_profile->native_watch) {
                 const std::string where = entry.name + " (rva=" + format_hex_u32(entry.rva) + ")";
                 if (entry.rva >= match->identity.image_size ||
@@ -2208,23 +2261,7 @@ private:
                 }
             }
 
-            for (auto* state : native_watches) {
-                const bool removed = state->hook.uninstall();
-                log(VISE_LOG_INFO,
-                    "native watch: " + state->name + " called " +
-                        std::to_string(state->calls.load(std::memory_order_relaxed)) +
-                        " times, " +
-                        std::to_string(state->dumps.load(std::memory_order_relaxed)) +
-                        " logged" + (removed ? "" : " (hook could not be removed)"));
-            }
-            if (!native_watches.empty()) {
-                const auto watch_deadline =
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-                while (g_native_watch_in_flight.load(std::memory_order_acquire) != 0u &&
-                       std::chrono::steady_clock::now() < watch_deadline) {
-                    std::this_thread::yield();
-                }
-            }
+            remove_native_watches(native_watches);
 
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
             if (overlay_installed) {
