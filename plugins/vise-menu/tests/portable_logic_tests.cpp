@@ -67,8 +67,8 @@ void test_input_nav() {
 
     // Menu closed suppresses navigation inputs.
     CHECK(!poller.poll(kXInputDpadUp, false, true, 0, 1200).any());
-    CHECK(should_suppress_game_vk(0x26u, /*menu_open=*/true, /*toggle_vk=*/0x73));
-    CHECK(!should_suppress_game_vk(0x26u, /*menu_open=*/false, /*toggle_vk=*/0x73));
+    CHECK(should_suppress_game_vk(0x26u, /*menu_open=*/true, /*filter_active=*/false));
+    CHECK(!should_suppress_game_vk(0x26u, /*menu_open=*/false, /*filter_active=*/false));
 }
 
 void test_menu_settings() {
