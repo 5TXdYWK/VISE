@@ -4,12 +4,17 @@
 #include "vfs_index.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -927,6 +932,539 @@ void test_security_and_reliability_hardening() {
 
 }
 
+struct StressMockState {
+    std::atomic<uint64_t> open_ex_calls{0u};
+    std::atomic<uint64_t> open_bulk_calls{0u};
+    std::atomic<uint64_t> size_calls{0u};
+    std::atomic<uint64_t> attr_calls{0u};
+    std::atomic<uint64_t> rename_calls{0u};
+    std::atomic<uint64_t> log_calls{0u};
+    std::atomic<uint64_t> bad_path_seen{0u};
+
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool gate_enabled = false;
+    bool gate_entered = false;
+    bool gate_release = false;
+
+    void reset_gate(bool enabled) {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        gate_enabled = enabled;
+        gate_entered = false;
+        gate_release = false;
+    }
+
+    void release_gate() {
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            gate_release = true;
+        }
+        gate_cv.notify_all();
+    }
+};
+
+StressMockState g_stress{};
+
+uint64_t stress_open_ex(vise_vfs::FiDeviceObject*, const char* path, uint8_t, uint32_t, uint32_t) {
+    if (path == nullptr || std::strcmp(path, "F:/mods/common/data/handling.meta") != 0) {
+        g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_stress.open_ex_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 0x1234u;
+}
+
+uint64_t stress_open_bulk(vise_vfs::FiDeviceObject*, const char* path, uint64_t* out_ptr) {
+    if (path == nullptr || std::strcmp(path, "F:/mods/common/data/handling.meta") != 0) {
+        g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (out_ptr != nullptr) {
+        *out_ptr = 0u;
+    }
+    g_stress.open_bulk_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 0x5678u;
+}
+
+uint64_t stress_get_file_size(vise_vfs::FiDeviceObject*, const char* path) {
+    {
+        std::unique_lock<std::mutex> lock(g_stress.gate_mutex);
+        if (g_stress.gate_enabled) {
+            g_stress.gate_entered = true;
+            g_stress.gate_cv.notify_all();
+            g_stress.gate_cv.wait(lock, []() { return g_stress.gate_release; });
+        }
+    }
+    if (path == nullptr ||
+        (std::strcmp(path, "F:/mods/common/data/handling.meta") != 0 &&
+         std::strcmp(path, "F:/raw/local.bin") != 0)) {
+        g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_stress.size_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 4096u;
+}
+
+uint64_t stress_get_file_size_alt(vise_vfs::FiDeviceObject*, const char*) {
+    return 9999u;
+}
+
+uint32_t stress_get_attributes(vise_vfs::FiDeviceObject*, const char* path) {
+    if (path == nullptr || std::strcmp(path, "F:/mods/common/data/handling.meta") != 0) {
+        g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_stress.attr_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 0x20u;
+}
+
+uint8_t stress_rename(vise_vfs::FiDeviceObject*, const char* from, const char* to) {
+    if (from == nullptr || to == nullptr ||
+        std::strcmp(from, "F:/mods/common/data/handling.meta") != 0 ||
+        std::strcmp(to, "F:/mods/common/data/handling.bak") != 0) {
+        g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_stress.rename_calls.fetch_add(1u, std::memory_order_relaxed);
+    return 1u;
+}
+
+void stress_redirect_log(const char* vfs, const char* local, void* user) {
+    if (vfs == nullptr || local == nullptr || user != &g_stress) {
+        g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_stress.log_calls.fetch_add(1u, std::memory_order_relaxed);
+}
+
+struct LogPairState {
+    int tag_a = 1;
+    int tag_b = 2;
+    std::atomic<uint64_t> a_hits{0u};
+    std::atomic<uint64_t> b_hits{0u};
+    std::atomic<uint64_t> mismatches{0u};
+};
+
+LogPairState g_log_pair{};
+
+void log_cb_a(const char*, const char*, void* user) {
+    if (user != &g_log_pair.tag_a) {
+        g_log_pair.mismatches.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_log_pair.a_hits.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void log_cb_b(const char*, const char*, void* user) {
+    if (user != &g_log_pair.tag_b) {
+        g_log_pair.mismatches.fetch_add(1u, std::memory_order_relaxed);
+    }
+    g_log_pair.b_hits.fetch_add(1u, std::memory_order_relaxed);
+}
+
+template <typename Pred>
+bool wait_until_bounded(Pred&& pred, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+void test_loose_device_concurrent_bind_unbind() {
+    g_stress.open_ex_calls.store(0u, std::memory_order_relaxed);
+    g_stress.open_bulk_calls.store(0u, std::memory_order_relaxed);
+    g_stress.size_calls.store(0u, std::memory_order_relaxed);
+    g_stress.attr_calls.store(0u, std::memory_order_relaxed);
+    g_stress.rename_calls.store(0u, std::memory_order_relaxed);
+    g_stress.log_calls.store(0u, std::memory_order_relaxed);
+    g_stress.bad_path_seen.store(0u, std::memory_order_relaxed);
+    g_stress.reset_gate(false);
+
+    std::array<void*, vise_vfs::kFiDeviceVtableSlotCount> local_vt{};
+    local_vt.fill(reinterpret_cast<void*>(&mock_stub_slot));
+    local_vt[vise_vfs::fi_slot::kOpenEx]        = reinterpret_cast<void*>(&stress_open_ex);
+    local_vt[vise_vfs::fi_slot::kOpenBulk]      = reinterpret_cast<void*>(&stress_open_bulk);
+    local_vt[vise_vfs::fi_slot::kGetFileSize]   = reinterpret_cast<void*>(&stress_get_file_size);
+    local_vt[vise_vfs::fi_slot::kGetAttributes] = reinterpret_cast<void*>(&stress_get_attributes);
+    local_vt[vise_vfs::fi_slot::kRename]        = reinterpret_cast<void*>(&stress_rename);
+
+    std::array<void*, vise_vfs::kFiDeviceVtableSlotCount> alt_vt = local_vt;
+    alt_vt[vise_vfs::fi_slot::kGetFileSize] = reinterpret_cast<void*>(&stress_get_file_size_alt);
+
+    vise_vfs::FiDeviceObject mock_local{local_vt.data()};
+    vise_vfs::FiDeviceObject mock_local_alt{alt_vt.data()};
+    vise_vfs::VfsIndex index;
+    check(index.insert_override("common:/data/handling.meta", "F:/mods/common/data/handling.meta"),
+          "stress: insert override 1");
+    check(index.insert_override("common:/data/handling.bak", "F:/mods/common/data/handling.bak"),
+          "stress: insert override 2");
+
+    vise_vfs::LooseFileDevice loose;
+    check(loose.as_device()->vtable != nullptr,
+          "stress: vtable is non-null even before initial bind");
+    check(loose.bind(&mock_local, &index, &stress_redirect_log, &g_stress),
+          "stress: initial bind succeeded");
+    check(loose.is_bound(), "stress: is_bound() true after bind");
+
+    auto* dev = loose.as_device();
+    using OpenExFn = uint64_t (*)(vise_vfs::FiDeviceObject*, const char*, uint8_t, uint32_t, uint32_t);
+    using OpenBulkFn = uint64_t (*)(vise_vfs::FiDeviceObject*, const char*, uint64_t*);
+    using GetSizeFn = uint64_t (*)(vise_vfs::FiDeviceObject*, const char*);
+    using GetAttrFn = uint32_t (*)(vise_vfs::FiDeviceObject*, const char*);
+    using RenameFn = uint8_t (*)(vise_vfs::FiDeviceObject*, const char*, const char*);
+    using FixRelFn = const char* (*)(vise_vfs::FiDeviceObject*, char*, int32_t, const char*);
+
+    auto open_ex = reinterpret_cast<OpenExFn>(dev->vtable[vise_vfs::fi_slot::kOpenEx]);
+    auto open_bulk = reinterpret_cast<OpenBulkFn>(dev->vtable[vise_vfs::fi_slot::kOpenBulk]);
+    auto get_size = reinterpret_cast<GetSizeFn>(dev->vtable[vise_vfs::fi_slot::kGetFileSize]);
+    auto get_attr = reinterpret_cast<GetAttrFn>(dev->vtable[vise_vfs::fi_slot::kGetAttributes]);
+    auto rename_fn = reinterpret_cast<RenameFn>(dev->vtable[vise_vfs::fi_slot::kRename]);
+    auto fix_rel = reinterpret_cast<FixRelFn>(dev->vtable[vise_vfs::fi_slot::kFixRelativeName]);
+
+    constexpr auto kBoundedTimeout = std::chrono::milliseconds(2000);
+
+    // Part 1: Deterministic unbind() drain checkpoint (zero sleep_for timing)
+    {
+        g_stress.reset_gate(true);
+        std::atomic<uint64_t> gated_result{0u};
+        std::atomic<bool> slot_exited{false};
+        std::thread t_slot([&]() {
+            gated_result.store(get_size(dev, "common:/data/handling.meta"), std::memory_order_release);
+            slot_exited.store(true, std::memory_order_release);
+            g_stress.gate_cv.notify_all();
+        });
+
+        bool entered = false;
+        {
+            std::unique_lock<std::mutex> lock(g_stress.gate_mutex);
+            g_stress.gate_cv.wait_for(lock, kBoundedTimeout, [&]() {
+                return g_stress.gate_entered || slot_exited.load(std::memory_order_acquire);
+            });
+            entered = g_stress.gate_entered;
+        }
+        if (!entered) {
+            g_stress.release_gate();
+            t_slot.join();
+            check(false, slot_exited.load(std::memory_order_acquire)
+                             ? "stress: slot thread exited early before entering mock backend"
+                             : "stress: timed out waiting for slot thread to enter mock backend");
+            return;
+        }
+
+        check(loose.in_flight_count() == 1u, "stress: in_flight_count == 1 while slot is active");
+
+        std::atomic<bool> unbind_done{false};
+        std::atomic<bool> unbind_drained{false};
+        std::thread t_unbind([&]() {
+            unbind_drained.store(loose.unbind(kBoundedTimeout), std::memory_order_release);
+            unbind_done.store(true, std::memory_order_release);
+        });
+
+        // Deterministic checkpoint: wait until unbind() observes the in-flight call and enters drain.
+        const bool reached_checkpoint = wait_until_bounded(
+            [&]() {
+                return loose.is_draining() || unbind_done.load(std::memory_order_acquire);
+            },
+            kBoundedTimeout);
+        check(reached_checkpoint, "stress: unbind reached drain checkpoint within bounded deadline");
+        check(loose.is_draining(), "stress: unbind is actively draining while slot is gated");
+        check(!loose.is_bound(), "stress: unbind marks unbound immediately while draining");
+        check(!unbind_done.load(std::memory_order_acquire),
+              "stress: unbind does not return before in-flight SlotGuard exits");
+
+        g_stress.release_gate();
+        t_slot.join();
+        t_unbind.join();
+        g_stress.reset_gate(false);
+
+        check(gated_result.load(std::memory_order_acquire) == 4096u,
+              "stress: in-flight slot completed with valid result during unbind drain");
+        check(unbind_done.load(std::memory_order_acquire) &&
+                  unbind_drained.load(std::memory_order_acquire),
+              "stress: unbind completed with clean drain");
+        check(loose.in_flight_count() == 0u, "stress: in_flight_count == 0 after unbind");
+        check(dev->vtable != nullptr, "stress: device_.vtable stays non-null after unbind");
+        check(get_size(dev, "common:/data/handling.meta") == 0u,
+              "stress: slot returns safe fallback after unbind");
+    }
+
+    // Part 2: Drain timeout keeps in-flight accounting airtight and prevents orig_vtable overwrite
+    {
+        check(loose.bind(&mock_local, &index, &stress_redirect_log, &g_stress),
+              "timeout: bind succeeded");
+        g_stress.reset_gate(true);
+        std::atomic<uint64_t> gated_result{0u};
+        std::atomic<bool> slot_exited{false};
+        std::thread t_slot([&]() {
+            gated_result.store(get_size(dev, "common:/data/handling.meta"), std::memory_order_release);
+            slot_exited.store(true, std::memory_order_release);
+            g_stress.gate_cv.notify_all();
+        });
+
+        bool entered = false;
+        {
+            std::unique_lock<std::mutex> lock(g_stress.gate_mutex);
+            g_stress.gate_cv.wait_for(lock, kBoundedTimeout, [&]() {
+                return g_stress.gate_entered || slot_exited.load(std::memory_order_acquire);
+            });
+            entered = g_stress.gate_entered;
+        }
+        check(entered, "timeout: gated slot entered mock backend");
+
+        // Short explicit timeout: must report false, remain unbound, and keep in_flight == 1.
+        const bool drained = loose.unbind(std::chrono::milliseconds(15));
+        check(!drained, "timeout: unbind reports false when drain times out");
+        check(!loose.is_bound(), "timeout: is_bound() is false after timed-out unbind");
+        check(loose.in_flight_count() == 1u,
+              "timeout: in_flight_count stays 1 after timed-out unbind");
+        check(dev->vtable != nullptr,
+              "timeout: device_.vtable remains non-null after timed-out unbind");
+
+        // Subsequent bind() MUST fail while the timed-out call is still in flight,
+        // preventing orig_vtable overwrite underneath the active call.
+        check(!loose.bind(&mock_local_alt, &index, nullptr, nullptr),
+              "timeout: bind refuses to replace binding while timed-out call is still in flight");
+
+        g_stress.release_gate();
+        t_slot.join();
+        g_stress.reset_gate(false);
+
+        check(gated_result.load(std::memory_order_acquire) == 4096u,
+              "timeout: active call completed using original vtable");
+        check(loose.in_flight_count() == 0u,
+              "timeout: in_flight_count returns to 0 after gated call exits");
+        check(loose.bind(&mock_local_alt, &index, nullptr, nullptr),
+              "timeout: bind succeeds once timed-out call has drained");
+        check(get_size(dev, "common:/data/handling.meta") == 9999u,
+              "timeout: rebound device dispatches to new vtable");
+        check(loose.unbind(kBoundedTimeout), "timeout: clean unbind after rebind");
+    }
+
+    // Part 3: Atomic (log_fn, log_user) snapshot under concurrent set_log_callback()
+    {
+        g_log_pair.a_hits.store(0u, std::memory_order_relaxed);
+        g_log_pair.b_hits.store(0u, std::memory_order_relaxed);
+        g_log_pair.mismatches.store(0u, std::memory_order_relaxed);
+
+        check(loose.bind(&mock_local, &index, &log_cb_a, &g_log_pair.tag_a),
+              "log_pair: bind succeeded");
+
+        std::atomic<bool> stop_log{false};
+        std::vector<std::thread> log_workers;
+        log_workers.reserve(2u);
+        for (int i = 0; i < 2; ++i) {
+            log_workers.emplace_back([&]() {
+                while (!stop_log.load(std::memory_order_acquire)) {
+                    (void)open_ex(dev, "common:/data/handling.meta", 1u, 3u, 0x80u);
+                }
+            });
+        }
+
+        check(wait_until_bounded(
+                  [&]() { return g_log_pair.a_hits.load(std::memory_order_acquire) > 0u; },
+                  kBoundedTimeout),
+              "log_pair: observed callback A before toggling");
+
+        loose.set_log_callback(&log_cb_b, &g_log_pair.tag_b);
+        check(wait_until_bounded(
+                  [&]() { return g_log_pair.b_hits.load(std::memory_order_acquire) > 0u; },
+                  kBoundedTimeout),
+              "log_pair: observed callback B after toggling");
+
+        for (int i = 0; i < 200; ++i) {
+            if (i % 3 == 0) {
+                loose.set_log_callback(&log_cb_a, &g_log_pair.tag_a);
+            } else if (i % 3 == 1) {
+                loose.set_log_callback(&log_cb_b, &g_log_pair.tag_b);
+            } else {
+                loose.set_log_callback(nullptr, nullptr);
+            }
+            std::this_thread::yield();
+        }
+
+        stop_log.store(true, std::memory_order_release);
+        for (auto& t : log_workers) {
+            t.join();
+        }
+        check(loose.unbind(kBoundedTimeout), "log_pair: clean unbind");
+        check(g_log_pair.mismatches.load(std::memory_order_acquire) == 0u,
+              "log_pair: zero torn (log_fn, log_user) pairs observed");
+    }
+
+    // Part 4: UAF-window stress (construct/bind/unbind/destroy while a worker enters static thunk)
+    {
+        std::atomic<bool> stop_uaf{false};
+        std::atomic<uint64_t> uaf_bad{0u};
+        std::thread uaf_worker([&]() {
+            while (!stop_uaf.load(std::memory_order_acquire)) {
+                const uint64_t sz = get_size(nullptr, "common:/data/handling.meta");
+                if (sz != 4096u && sz != 0u) {
+                    uaf_bad.fetch_add(1u, std::memory_order_relaxed);
+                }
+            }
+        });
+
+        for (int i = 0; i < 64; ++i) {
+            vise_vfs::LooseFileDevice ephemeral;
+            check(ephemeral.bind(&mock_local, &index, nullptr, nullptr),
+                  "uaf: ephemeral bind succeeded");
+            std::this_thread::yield();
+            check(ephemeral.unbind(kBoundedTimeout), "uaf: ephemeral unbind drained cleanly");
+        }
+
+        stop_uaf.store(true, std::memory_order_release);
+        uaf_worker.join();
+        check(uaf_bad.load(std::memory_order_acquire) == 0u,
+              "uaf: zero invalid results across wrapper destruction cycles");
+    }
+
+    // Part 5: Concurrent multi-threaded slot calls with deterministic bound/unbound phase handshakes
+    {
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> bound_hits{0u};
+        std::atomic<uint64_t> unbound_fallbacks{0u};
+        std::atomic<uint64_t> bad_returns{0u};
+        std::atomic<uint64_t> null_vtable_seen{0u};
+
+        check(loose.bind(&mock_local, &index, &stress_redirect_log, &g_stress),
+              "stress: initial bind for phase 1");
+
+        constexpr int kWorkerCount = 4;
+        std::vector<std::thread> workers;
+        workers.reserve(kWorkerCount);
+        for (int w = 0; w < kWorkerCount; ++w) {
+            workers.emplace_back([&, w]() {
+                uint64_t iter = 0u;
+                while (!stop.load(std::memory_order_acquire)) {
+                    void** vt = std::atomic_ref<void**>(dev->vtable).load(std::memory_order_acquire);
+                    if (vt == nullptr) {
+                        null_vtable_seen.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                    switch ((iter + static_cast<uint64_t>(w)) % 6u) {
+                        case 0u: {
+                            const uint64_t h = open_ex(dev, "common:/data/handling.meta", 1u, 3u, 0x80u);
+                            if (h == 0x1234u) {
+                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (h == ~uint64_t{0u}) {
+                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            break;
+                        }
+                        case 1u: {
+                            uint64_t out = 77u;
+                            const uint64_t h = open_bulk(dev, "common:/data/handling.meta", &out);
+                            if (h == 0x5678u && out == 0u) {
+                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (h == ~uint64_t{0u}) {
+                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            break;
+                        }
+                        case 2u: {
+                            const uint64_t sz = get_size(dev, (iter & 1u) ? "common:/data/handling.meta" : "F:/raw/local.bin");
+                            if (sz == 4096u) {
+                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (sz == 0u) {
+                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            break;
+                        }
+                        case 3u: {
+                            const uint32_t attr = get_attr(dev, "COMMON:\\DATA\\handling.meta");
+                            if (attr == 0x20u) {
+                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (attr == 0xFFFFFFFFu) {
+                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            break;
+                        }
+                        case 4u: {
+                            const uint8_t ok = rename_fn(dev, "common:/data/handling.meta", "common:/data/handling.bak");
+                            if (ok == 1u) {
+                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (ok == 0u) {
+                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            break;
+                        }
+                        default: {
+                            char buf[128]{};
+                            const char* res = fix_rel(dev, buf, static_cast<int32_t>(sizeof(buf)), "common:/data/handling.meta");
+                            if (res != buf) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (std::strcmp(buf, "F:/mods/common/data/handling.meta") == 0) {
+                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                            } else if (buf[0] == '\0') {
+                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                            } else {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                            }
+                            break;
+                        }
+                    }
+                    ++iter;
+                }
+            });
+        }
+
+        // Deterministic phase 1: require workers to observe bound execution before unbinding.
+        check(wait_until_bounded(
+                  [&]() { return bound_hits.load(std::memory_order_acquire) > 0u; },
+                  kBoundedTimeout),
+              "stress: workers observed bound slot execution deterministically");
+
+        // Deterministic phase 2: unbind and require workers to observe unbound fallback.
+        check(loose.unbind(kBoundedTimeout), "stress: phase 2 unbind drained cleanly");
+        check(wait_until_bounded(
+                  [&]() { return unbound_fallbacks.load(std::memory_order_acquire) > 0u; },
+                  kBoundedTimeout),
+              "stress: workers observed unbound fallback deterministically");
+
+        // Unrestricted rapid bind/rebind/unbind stress loop (no sleep_for).
+        for (int cycle = 0; cycle < 120; ++cycle) {
+            check(loose.bind(&mock_local, &index, (cycle % 2 == 0) ? &stress_redirect_log : nullptr, &g_stress),
+                  "stress: bind succeeded in cycle");
+            if (cycle % 3 == 0) {
+                loose.set_log_callback(&stress_redirect_log, &g_stress);
+            }
+            if (cycle % 5 == 0) {
+                // Exercise direct rebind (while already bound) without nulling device_.vtable.
+                check(loose.bind(&mock_local, &index, &stress_redirect_log, &g_stress),
+                      "stress: direct rebind succeeded in cycle");
+            }
+            std::this_thread::yield();
+            check(loose.unbind(kBoundedTimeout), "stress: cycle unbind drained cleanly");
+            std::this_thread::yield();
+        }
+
+        stop.store(true, std::memory_order_release);
+        for (auto& t : workers) {
+            t.join();
+        }
+        check(loose.unbind(kBoundedTimeout), "stress: final unbind drained cleanly");
+
+        check(null_vtable_seen.load(std::memory_order_acquire) == 0u,
+              "stress: device_.vtable was never null during concurrent bind/rebind/unbind");
+        check(bad_returns.load(std::memory_order_acquire) == 0u,
+              "stress: zero invalid slot return values under concurrent bind/unbind");
+        check(g_stress.bad_path_seen.load(std::memory_order_acquire) == 0u,
+              "stress: zero corrupted paths or callbacks under concurrent bind/unbind");
+        check(bound_hits.load(std::memory_order_acquire) > 0u,
+              "stress: workers observed bound slot executions");
+        check(unbound_fallbacks.load(std::memory_order_acquire) > 0u,
+              "stress: workers observed safe unbound fallbacks");
+        check(loose.in_flight_count() == 0u && !loose.is_bound(),
+              "stress: final state is cleanly unbound with zero in-flight slots");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -934,6 +1472,7 @@ int main() {
     test_config_parser();
     test_directory_scan_and_hot_rescan();
     test_loose_device_vtable_routing();
+    test_loose_device_concurrent_bind_unbind();
     test_stream_index_scan_and_lookup();
     test_stream_router_scenarios();
     test_layer1_excludes_stream_and_layer2_rsc8_safety();
