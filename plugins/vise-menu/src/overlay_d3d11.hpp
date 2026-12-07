@@ -22,9 +22,11 @@ public:
     OverlayD3D11(OverlayD3D11&&) = delete;
     OverlayD3D11& operator=(OverlayD3D11&&) = delete;
 
+    // `on_quick_waypoint` is retained for call-site compatibility; waypoint teleport
+    // quick-hotkey binding is opt-in (default Off) and polled on the Trainer script thread.
     bool start(MenuUi* ui,
                std::function<HudState()> hud_provider,
-               std::function<void()> on_quick_waypoint);
+               std::function<void()> on_quick_waypoint = {});
     void stop();
 
     [[nodiscard]] bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }

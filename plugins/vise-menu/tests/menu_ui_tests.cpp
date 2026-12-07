@@ -7540,6 +7540,17 @@ struct TrainerTestAccess {
     static std::size_t temp_ped_count(const Trainer& trainer) noexcept {
         return trainer.morphed_temp_peds_.size();
     }
+
+    static void poll_quick_hotkeys(Trainer& trainer,
+                                   bool foreground,
+                                   bool suppressed,
+                                   bool noclip_down,
+                                   bool freecam_down,
+                                   bool waypoint_down,
+                                   bool heal_down) {
+        trainer.poll_quick_hotkeys_with_state(
+            foreground, suppressed, noclip_down, freecam_down, waypoint_down, heal_down);
+    }
 };
 
 } // namespace vise_menu
@@ -8018,6 +8029,432 @@ void test_noclip_safety_and_protagonist_reselect() {
     trainer.detach_host();
 }
 
+void test_wave8_opt_in_hotkeys_and_ped_quick_picks() {
+    using namespace vise_menu;
+
+    // 1. Default quick hotkeys are 0 (Off) -> zero collision with Kerosene F5/F6/F7/F8/F11 or vise-mnk F2.
+    {
+        const TrainerPreferences def{};
+        CHECK(def.noclip_hotkey_vk == 0);
+        CHECK(def.freecam_hotkey_vk == 0);
+        CHECK(def.waypoint_tp_hotkey_vk == 0);
+        CHECK(def.heal_hotkey_vk == 0);
+        CHECK(std::string(quick_hotkey_vk_label(0)) == "Off");
+        CHECK(std::string(quick_hotkey_vk_label(0x78)) == "F9");
+        CHECK(std::string(quick_hotkey_vk_label(0x65)) == "Num 5");
+        CHECK(!is_valid_quick_hotkey_vk(0x71)); // VK_F2 disallowed
+        CHECK(!is_valid_quick_hotkey_vk(0x41)); // 'A' disallowed
+        CHECK(sanitize_quick_hotkey_vk(0x71) == 0);
+        CHECK(sanitize_quick_hotkey_vk(-1) == 0);
+        CHECK(sanitize_quick_hotkey_vk(9999) == 0);
+        CHECK(sanitize_quick_hotkey_vk(0x78) == 0x78);
+    }
+
+    // 2. MenuSettingsStore backward-compatible JSON load (old JSON without hotkey fields)
+    //    AND round-trip save/load with non-zero hotkey VKs + invalid VK sanitization.
+    {
+        std::error_code ec;
+        const auto stamp = static_cast<unsigned long long>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        const std::filesystem::path temp_root =
+            std::filesystem::temp_directory_path(ec) /
+            ("vise_menu_hotkeys_test_" + std::to_string(stamp));
+        std::filesystem::create_directories(temp_root, ec);
+        CHECK(!ec && std::filesystem::exists(temp_root));
+
+        const std::filesystem::path legacy_file = temp_root / L"legacy-settings.json";
+        {
+            const std::string legacy_json =
+                "{\n"
+                "  \"version\": 1,\n"
+                "  \"ui\": { \"theme\": 1, \"toggle_vk\": 115 },\n"
+                "  \"tuning\": {\n"
+                "    \"speedometer_enabled\": true,\n"
+                "    \"noclip_speed\": 50.0,\n"
+                "    \"freecam_speed\": 40.0,\n"
+                "    \"save_toggles\": true,\n"
+                "    \"godmode\": true\n"
+                "  },\n"
+                "  \"bookmarks\": []\n"
+                "}\n";
+            std::ofstream ofs(legacy_file, std::ios::binary | std::ios::trunc);
+            ofs.write(legacy_json.data(), static_cast<std::streamsize>(legacy_json.size()));
+        }
+
+        MenuSettingsStore legacy_store(legacy_file);
+        CHECK(legacy_store.load());
+        CHECK(legacy_store.data().prefs.godmode == true);
+        CHECK(legacy_store.data().prefs.noclip_hotkey_vk == 0);
+        CHECK(legacy_store.data().prefs.freecam_hotkey_vk == 0);
+        CHECK(legacy_store.data().prefs.waypoint_tp_hotkey_vk == 0);
+        CHECK(legacy_store.data().prefs.heal_hotkey_vk == 0);
+
+        // Round-trip save & load with valid non-zero quick hotkeys
+        const std::filesystem::path rt_file = temp_root / L"roundtrip-settings.json";
+        MenuSettingsStore rt_store(rt_file);
+        MenuProfileData prof{};
+        prof.prefs.noclip_hotkey_vk = 0x78;      // F9
+        prof.prefs.freecam_hotkey_vk = 0x79;     // F10
+        prof.prefs.waypoint_tp_hotkey_vk = 0x67; // Num 7
+        prof.prefs.heal_hotkey_vk = 0x69;        // Num 9
+        rt_store.set_data(prof);
+        CHECK(rt_store.save());
+
+        MenuSettingsStore rt_loaded(rt_file);
+        CHECK(rt_loaded.load());
+        CHECK(rt_loaded.data().prefs.noclip_hotkey_vk == 0x78);
+        CHECK(rt_loaded.data().prefs.freecam_hotkey_vk == 0x79);
+        CHECK(rt_loaded.data().prefs.waypoint_tp_hotkey_vk == 0x67);
+        CHECK(rt_loaded.data().prefs.heal_hotkey_vk == 0x69);
+
+        // Invalid VK codes in JSON must sanitize cleanly to 0 (Off)
+        const std::filesystem::path bad_vk_file = temp_root / L"bad-vk-settings.json";
+        {
+            const std::string bad_json =
+                "{\n"
+                "  \"version\": 1,\n"
+                "  \"ui\": { \"theme\": 0 },\n"
+                "  \"tuning\": {\n"
+                "    \"noclip_hotkey_vk\": 113,\n"       // VK_F2 (vise-mnk) -> invalid
+                "    \"freecam_hotkey_vk\": 65,\n"       // 'A' -> invalid
+                "    \"waypoint_tp_hotkey_vk\": -42,\n"  // negative -> invalid
+                "    \"heal_hotkey_vk\": 9999\n"         // out of range -> invalid
+                "  }\n"
+                "}\n";
+            std::ofstream ofs(bad_vk_file, std::ios::binary | std::ios::trunc);
+            ofs.write(bad_json.data(), static_cast<std::streamsize>(bad_json.size()));
+        }
+        MenuSettingsStore bad_store(bad_vk_file);
+        CHECK(bad_store.load());
+        CHECK(bad_store.data().prefs.noclip_hotkey_vk == 0);
+        CHECK(bad_store.data().prefs.freecam_hotkey_vk == 0);
+        CHECK(bad_store.data().prefs.waypoint_tp_hotkey_vk == 0);
+        CHECK(bad_store.data().prefs.heal_hotkey_vk == 0);
+
+        // Settings page selectors auto-save to disk and Teleport page reflects bound waypoint key
+        Trainer settings_trainer;
+        const std::filesystem::path trainer_file = temp_root / L"trainer-hotkeys.json";
+        settings_trainer.set_settings_file_path(trainer_file);
+        (void)settings_trainer.load_settings();
+
+        auto find_row = [](const MenuPage& page, const char* label) -> const MenuRow* {
+            for (const auto& r : page.rows) {
+                if (r.label == label) return &r;
+            }
+            return nullptr;
+        };
+
+        const MenuPage tp_default = settings_trainer.build_page("teleport");
+        const MenuRow* wp_row_def = find_row(tp_default, "Teleport to Waypoint");
+        CHECK(wp_row_def != nullptr && wp_row_def->right_text == "TP");
+
+        const MenuPage sp = settings_trainer.build_page("settings");
+        const MenuRow* nc_row = find_row(sp, "Noclip Quick Hotkey");
+        const MenuRow* fc_row = find_row(sp, "Freecam Quick Hotkey");
+        const MenuRow* wp_row = find_row(sp, "Waypoint TP Quick Hotkey");
+        const MenuRow* hl_row = find_row(sp, "Heal & Repair Quick Hotkey");
+        CHECK(nc_row != nullptr && nc_row->choice_index == 0);
+        CHECK(fc_row != nullptr && fc_row->choice_index == 0);
+        CHECK(wp_row != nullptr && wp_row->choice_index == 0);
+        CHECK(hl_row != nullptr && hl_row->choice_index == 0);
+
+        nc_row->on_choice(quick_hotkey_vk_to_index(0x78)); // F9
+        fc_row->on_choice(quick_hotkey_vk_to_index(0x79)); // F10
+        wp_row->on_choice(quick_hotkey_vk_to_index(0x7B)); // F12
+        hl_row->on_choice(quick_hotkey_vk_to_index(0x63)); // Num 3
+
+        const MenuPage tp_bound = settings_trainer.build_page("teleport");
+        const MenuRow* wp_row_bound = find_row(tp_bound, "Teleport to Waypoint");
+        CHECK(wp_row_bound != nullptr && wp_row_bound->right_text == "F12");
+
+        // Reload into a fresh Trainer and verify persistence
+        Trainer reloaded_trainer;
+        reloaded_trainer.set_settings_file_path(trainer_file);
+        (void)reloaded_trainer.load_settings();
+        const QuickHotkeyBindings loaded_hk = reloaded_trainer.quick_hotkeys();
+        CHECK(loaded_hk.noclip_vk == 0x78);
+        CHECK(loaded_hk.freecam_vk == 0x79);
+        CHECK(loaded_hk.waypoint_tp_vk == 0x7B);
+        CHECK(loaded_hk.heal_vk == 0x63);
+
+        // Reset to defaults clears all 4 quick hotkeys back to 0 (Off)
+        reloaded_trainer.reset_settings_to_defaults();
+        const QuickHotkeyBindings reset_hk = reloaded_trainer.quick_hotkeys();
+        CHECK(reset_hk.noclip_vk == 0);
+        CHECK(reset_hk.freecam_vk == 0);
+        CHECK(reset_hk.waypoint_tp_vk == 0);
+        CHECK(reset_hk.heal_vk == 0);
+
+        std::filesystem::remove_all(temp_root, ec);
+    }
+
+    // 3. Quick-Pick Ped Favorites: every hash resolves cleanly in ped_catalog::find_ped_catalog_entry
+    //    and matches both model_name and MM3-64 hash; UI exposes Quick Picks submenu cleanly.
+    {
+        CHECK(!kPedQuickPicks.empty());
+        std::size_t animal_count = 0u;
+        std::size_t service_count = 0u;
+        std::unordered_set<uint64_t> seen_hashes;
+        for (const auto& pick : kPedQuickPicks) {
+            CHECK(pick.display_name != nullptr && pick.display_name[0] != '\0');
+            CHECK(pick.model_name != nullptr && pick.model_name[0] != '\0');
+            CHECK(pick.badge != nullptr && pick.badge[0] != '\0');
+            CHECK(pick.model_hash64 != 0u);
+            CHECK(seen_hashes.insert(pick.model_hash64).second);
+            CHECK(natives::model_hash64(pick.model_name) == pick.model_hash64);
+
+            const ped_catalog::PedCatalogEntry* found =
+                ped_catalog::find_ped_catalog_entry(pick.model_hash64);
+            CHECK(found != nullptr);
+            if (found != nullptr) {
+                CHECK(std::string(found->name) == pick.model_name);
+            }
+            if (pick.is_animal) {
+                ++animal_count;
+            } else {
+                ++service_count;
+            }
+        }
+        CHECK(animal_count >= 10u);
+        CHECK(service_count >= 6u);
+
+        Trainer ped_trainer;
+        const MenuPage mc = ped_trainer.build_page("model_changer");
+        bool found_quick_submenu = false;
+        for (const auto& r : mc.rows) {
+            if (r.kind == RowKind::Submenu && r.target_menu == "model_quick_picks") {
+                found_quick_submenu = true;
+                break;
+            }
+        }
+        CHECK(found_quick_submenu);
+
+        const MenuPage qp = ped_trainer.build_page("model_quick_picks");
+        CHECK(qp.searchable);
+        for (const auto& pick : kPedQuickPicks) {
+            bool found_row = false;
+            for (const auto& r : qp.rows) {
+                if (r.kind == RowKind::Action && r.label == pick.display_name) {
+                    found_row = true;
+                    break;
+                }
+            }
+            CHECK(found_row);
+        }
+    }
+
+    // 4. Hotkey trigger helpers & edge-triggered polling under mock host
+    //    (Noclip toggle, Freecam mutual exclusion, Heal & Vehicle Repair, suppression guards).
+    {
+        struct CallRec {
+            uint64_t hash = 0u;
+            uint32_t argc = 0u;
+            std::array<uint64_t, 8> args{};
+        };
+
+        struct HotkeyMock {
+            vise::NativeHandle player_ped{0x3101ULL, 0x4101ULL};
+            vise::NativeHandle player_veh{0x5101ULL, 0x6101ULL};
+            bool in_vehicle = false;
+            int32_t active_cam_id = -1;
+            int32_t next_cam_id = 77;
+            std::vector<CallRec> calls;
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static bool same_h(const vise_native_ctx_v1* nc, vise::NativeHandle h) noexcept {
+                return nc->arg_count >= 2u && nc->args[0] == h.lo && nc->args[1] == h.hi;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<HotkeyMock*>(ctx);
+                CallRec rec{};
+                rec.hash = hash;
+                rec.argc = nc->arg_count;
+                for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                    rec.args[i] = nc->args[i];
+                }
+                st->calls.push_back(rec);
+
+                nc->return_count = 0u;
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](vise::Vec3 v) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &v.x, sizeof(bx));
+                    std::memcpy(&by, &v.y, sizeof(by));
+                    std::memcpy(&bz, &v.z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    ret_handle(st->player_ped);
+                } else if (hash == natives::hash::PLAYER_ID) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    const bool ok = same_h(nc, st->player_ped) ||
+                                    (st->in_vehicle && same_h(nc, st->player_veh));
+                    ret_u64(ok ? 1u : 0u);
+                } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                    ret_handle(st->in_vehicle ? st->player_veh : vise::NativeHandle{});
+                } else if (hash == natives::hash::GET_ENTITY_COORDS ||
+                           hash == natives::hash::GET_GAMEPLAY_CAM_COORD ||
+                           hash == natives::hash::GET_GAMEPLAY_CAM_ROT) {
+                    ret_vec3({10.0f, 20.0f, 30.0f});
+                } else if (hash == natives::hash::GET_PED_MAX_HEALTH) {
+                    ret_u64(250u);
+                } else if (hash == natives::hash::CREATE_CAMERA_WITH_PARAMS || hash == natives::hash::CREATE_CAMERA) {
+                    st->active_cam_id = st->next_cam_id++;
+                    ret_u64(static_cast<uint64_t>(st->active_cam_id));
+                } else if (hash == natives::hash::DOES_CAM_EXIST) {
+                    const int32_t cid = nc->arg_count >= 1u ? static_cast<int32_t>(nc->args[0]) : -1;
+                    ret_u64((st->active_cam_id >= 0 && cid == st->active_cam_id) ? 1u : 0u);
+                } else if (hash == natives::hash::DESTROY_CAM) {
+                    st->active_cam_id = -1;
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_FOV) {
+                    uint32_t bits = 0u;
+                    const float fov = 60.0f;
+                    std::memcpy(&bits, &fov, sizeof(bits));
+                    ret_u64(bits);
+                }
+                return VISE_OK;
+            }
+        };
+
+        HotkeyMock mock{};
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &HotkeyMock::log_fn;
+        host.query_capability = &HotkeyMock::query_cap_fn;
+        host.invoke_native = &HotkeyMock::invoke_fn;
+
+        Trainer trainer;
+        std::vector<std::string> toasts;
+        trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+        trainer.attach_host(&host);
+        trainer.on_script_tick(0.016);
+
+        auto find_row = [](const MenuPage& page, const char* label) -> const MenuRow* {
+            for (const auto& r : page.rows) {
+                if (r.label == label) return &r;
+            }
+            return nullptr;
+        };
+        auto count_calls = [&](uint64_t hash) -> std::size_t {
+            std::size_t n = 0u;
+            for (const auto& c : mock.calls) {
+                if (c.hash == hash) ++n;
+            }
+            return n;
+        };
+
+        // 4a. Unfocused (!foreground) or suppressed (TextInput/Search active) MUST NOT trigger hotkeys,
+        //     and holding the key across the transition back to active MUST NOT spuriously fire!
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/false, /*suppressed=*/false, true, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/true,  /*suppressed=*/false, true, false, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(toasts.empty());
+
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/true, /*suppressed=*/false, false, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/true, /*suppressed=*/true,  true, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/true, /*suppressed=*/false, true, false, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(toasts.empty());
+
+        // Release all keys
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+
+        // 4b. Edge-triggered Noclip toggle ON (held for 2 ticks -> fires once)
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, true, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, true, false, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == true);
+        CHECK(toasts.size() == 1u && toasts.back().find("Noclip ON") != std::string::npos);
+
+        // Release Noclip key, then press Freecam hotkey -> mutual exclusion disables Noclip & enables Freecam
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, true, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_freecam_active());
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(mock.active_cam_id >= 0);
+        CHECK(!toasts.empty() && toasts.back().find("Freecam ON (Noclip disabled)") != std::string::npos);
+
+        // Release Freecam key, then press Noclip hotkey -> mutual exclusion disables Freecam & enables Noclip
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, true, false, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_freecam_active());
+        CHECK(mock.active_cam_id == -1);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == true);
+        CHECK(!toasts.empty() && toasts.back().find("Noclip ON (Freecam disabled)") != std::string::npos);
+
+        // Release & press Noclip hotkey again -> Noclip OFF + clean unfreeze/collision restore
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+        mock.calls.clear();
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, true, false, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(count_calls(natives::hash::SET_ENTITY_COLLISION) >= 1u);
+        CHECK(!toasts.empty() && toasts.back() == "Noclip OFF");
+
+        // 4c. Heal & Repair hotkey on foot (heals ped + 6-zone armor, no vehicle repair)
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+        mock.in_vehicle = false;
+        mock.calls.clear();
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, true);
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::SET_ENTITY_HEALTH) == 1u);
+        CHECK(count_calls(natives::hash::FORCE_SET_PED_ARMOUR_ON_BODY_PART) == 6u);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_FIXED) == 0u);
+        CHECK(!toasts.empty() && toasts.back() == "Health & 6-Zone Armor refilled");
+
+        // 4d. Heal & Repair hotkey inside vehicle (heals ped + 6-zone armor + full vehicle repair!)
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+        mock.in_vehicle = true;
+        mock.calls.clear();
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, true);
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::SET_ENTITY_HEALTH) == 1u);
+        CHECK(count_calls(natives::hash::FORCE_SET_PED_ARMOUR_ON_BODY_PART) == 6u);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_FIXED) == 1u);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_ENGINE_HEALTH) == 1u);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_BODY_HEALTH) == 1u);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_PETROL_TANK_HEALTH) == 1u);
+        CHECK(!toasts.empty() && toasts.back() == "Healed, Armor refilled & Vehicle repaired");
+
+        // 4e. Waypoint TP hotkey fires cleanly
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false);
+        mock.calls.clear();
+        toasts.clear();
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, true, false);
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::IS_WAYPOINT_ACTIVE) >= 1u || !toasts.empty());
+
+        trainer.shutdown_restore();
+        trainer.detach_host();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -8052,6 +8489,7 @@ int main() {
     test_wave6_bookmarks_fun_and_input_suppression();
     test_wave7_objects_models_wardrobe_and_text_input();
     test_noclip_safety_and_protagonist_reselect();
+    test_wave8_opt_in_hotkeys_and_ped_quick_picks();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

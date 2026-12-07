@@ -175,6 +175,49 @@ inline constexpr std::array<AtmospherePresetDef, 4> kAtmospherePresets = {{
     },
 }};
 
+struct PedQuickPickDef {
+    const char* display_name;
+    const char* model_name;
+    uint64_t model_hash64;
+    const char* badge;
+    bool is_animal;
+};
+
+// 100% verified GTA VI 1.0.2.1 quick-pick ped models present in ped_catalog::kPedCatalog.
+inline constexpr std::array<PedQuickPickDef, 22> kPedQuickPicks = {{
+    // Animals & Wildlife (14)
+    {"American Bullfrog",         "cra_frog_bullamerican_m_00",        0xE5AC21F019D0FEABULL, "ANIMAL",   true},
+    {"Cane Toad",                 "cra_toad_cane_m_00",                0x1D114E22446C969DULL, "ANIMAL",   true},
+    {"American Alligator",        "crr_alligator_american_m_02",       0xCC163C23E5B4C53AULL, "ANIMAL",   true},
+    {"Two-Headed Alligator",      "crr_alligator_twohead_m_00",        0x16CE78044EED2B21ULL, "ANIMAL",   true},
+    {"Mutated Crocodile",         "crr_crocodile_mutated_m_00",        0x261B04D6FAF12141ULL, "ANIMAL",   true},
+    {"Bull Shark",                "crf_shark_bull_m_00",               0x849096680F879F41ULL, "MARINE",   true},
+    {"Great Hammerhead Shark",    "crf_shark_hammerheadgreat_m_00",    0x617DEE7EADF9B4E4ULL, "MARINE",   true},
+    {"Orca Whale",                "crm_whale_orca_m_00",               0x32AB66A590F10B28ULL, "MARINE",   true},
+    {"Florida Manatee",           "crm_manatee_florida_m_00",          0x41DB242711A2662CULL, "MARINE",   true},
+    {"Common Dolphin",            "crm_dolphin_shortbeakedcommon_m_00",0xB232025905F80B59ULL, "MARINE",   true},
+    {"White-Tailed Deer",         "crm_deer_agh_m_00",                 0xF66D786383A564C6ULL, "WILDLIFE", true},
+    {"Nine-Banded Armadillo",     "crm_armadillo_ninebanded_m_00",     0xB2C77AE94D15791CULL, "WILDLIFE", true},
+    {"Green Iguana",              "crr_iguana_green_m_01",             0x6C1530B04FACC889ULL, "ANIMAL",   true},
+    {"Northern Mockingbird",      "crb_mockingbird_northern_m_00",     0x7FAA4948BF9821A5ULL, "BIRD",     true},
+    // Police, SWAT & First Responders (8)
+    {"Vice City Police Officer",  "s_m_x_vc_policedispatch_00",        0x905A787467808668ULL, "POLICE",   false},
+    {"Vice Beach Police (Female)","s_f_x_vb_policebeach_00",           0xF9F15F93B83EE75DULL, "POLICE",   false},
+    {"Armored SWAT",              "s_m_x_aa_armoredswat_00",           0xE30935864A8FDB5AULL, "SWAT",     false},
+    {"Park Ranger",               "s_m_x_aa_parkranger_00",            0xA5624D7F943BF2D0ULL, "LAW",      false},
+    {"Vice-Dale Firefighter",     "s_m_x_vd_firefighteruniform_00",    0x49CBEA11ECC603FCULL, "FIRE",     false},
+    {"Paramedic / EMT",           "s_m_x_aa_emt_00",                   0x903978ED51A7B94AULL, "EMS",      false},
+    {"Coast Guard Tactical",      "s_m_x_aa_coastguardtacticalheavy_00",0xBE4BEFBBA7BE8A4DULL,"USCG",     false},
+    {"Navy Pilot",                "s_m_x_aa_navypilot_00",             0x6CDD53B4F85A54FCULL, "PILOT",    false},
+}};
+
+struct QuickHotkeyBindings {
+    int noclip_vk = 0;      // 0 = Off (opt-in)
+    int freecam_vk = 0;     // 0 = Off (opt-in)
+    int waypoint_tp_vk = 0; // 0 = Off (opt-in)
+    int heal_vk = 0;        // 0 = Off (opt-in)
+};
+
 struct LiveDiagnosticsSnapshot {
     bool natives_ready = false;
     uint32_t protagonist_hash = 0u;
@@ -231,8 +274,15 @@ public:
     [[nodiscard]] HudState hud_snapshot() const;
     [[nodiscard]] LiveDiagnosticsSnapshot diagnostics_snapshot() const;
 
-    // Thread-safe quick action (F6) queuing a safe waypoint teleport.
+    // Thread-safe quick hotkey triggers (opt-in bindings default Off = 0).
     void trigger_quick_waypoint();
+    void trigger_quick_noclip_toggle();
+    void trigger_quick_freecam_toggle();
+    void trigger_quick_heal_and_repair();
+    void set_noclip_enabled(bool enabled);
+    void set_freecam_enabled(bool enabled, bool photo_mode_label = false);
+    [[nodiscard]] QuickHotkeyBindings quick_hotkeys() const;
+    void set_quick_hotkeys(const QuickHotkeyBindings& bindings);
 
     // Thread-safe overlay UI input state (used to suppress Freecam hotkeys during menu search).
     void set_menu_input_state(bool menu_open, bool search_active) noexcept;
@@ -697,6 +747,13 @@ private:
     [[nodiscard]] bool is_game_foreground() const noexcept;
 
     void apply_self_tick(vise::NativeHandle ped, double dt);
+    void poll_quick_hotkeys();
+    void poll_quick_hotkeys_with_state(bool foreground,
+                                       bool suppressed,
+                                       bool noclip_down,
+                                       bool freecam_down,
+                                       bool waypoint_down,
+                                       bool heal_down);
     void apply_noclip_tick(vise::NativeHandle ped, double dt);
     void stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped);
     void apply_camera_tick(vise::NativeHandle ped, double dt);
@@ -807,6 +864,7 @@ private:
     MenuPage build_object_inspector_page(std::size_t idx);
     MenuPage build_wardrobe_models_hub_page();
     MenuPage build_model_changer_page();
+    MenuPage build_model_quick_picks_page();
     MenuPage build_model_all_page();
     MenuPage build_model_category_page(std::size_t category_idx);
     MenuPage build_model_nearby_page();
@@ -868,6 +926,7 @@ private:
     BodyguardState bodyguard_cfg_{};
     MiscState misc_{};
     MenuSettings settings_{};
+    QuickHotkeyBindings quick_hotkeys_{};
     MenuSettingsStore settings_store_{};
     bool auto_save_enabled_ = false;
     bool save_toggles_enabled_ = true;
@@ -940,6 +999,10 @@ private:
     bool prev_seatbelt_ = false;
     bool prev_prevent_auto_shuffle_ = false;
     bool prev_space_down_ = false;
+    bool prev_hk_noclip_down_ = false;
+    bool prev_hk_freecam_down_ = false;
+    bool prev_hk_waypoint_down_ = false;
+    bool prev_hk_heal_down_ = false;
     uint32_t last_proofs_mask_ = 0u;
     float last_fast_run_mult_ = 1.0f;
     float last_veh_density_cap_ = 1.0f;

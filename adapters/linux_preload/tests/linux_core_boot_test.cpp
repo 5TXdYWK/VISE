@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -57,6 +58,15 @@ bool write_text_file(const std::filesystem::path& path, std::string_view content
         return false;
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
     return out.good();
+}
+
+bool read_text_file(const std::filesystem::path& path, std::string& out_content)
+{
+    std::ifstream in(path, std::ios::in | std::ios::binary);
+    if (!in.is_open())
+        return false;
+    out_content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return !in.bad();
 }
 
 } // namespace
@@ -124,6 +134,14 @@ int main(int argc, char** argv)
         "scripts_dir = scripts\n"));
 
     EXPECT(write_text_file(
+        root_guard.path / "profiles" / "schema.json",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"}\n"));
+
+    EXPECT(write_text_file(
+        root_guard.path / "profiles" / "custom_schema_doc.json",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\"}\n"));
+
+    EXPECT(write_text_file(
         root_guard.path / "profiles" / "test.json",
         "{\n"
         "  \"schema\": \"vise.profile.v1\",\n"
@@ -182,10 +200,17 @@ int main(int argc, char** argv)
         EXPECT(v2.reserved == 0u);
     }
 
-    // Verify vise.log was created and populated.
+    // Verify vise.log was created, loaded test.json, and skipped JSON Schema files without warnings.
     const std::filesystem::path log_path = root_guard.path / "vise.log";
     EXPECT(std::filesystem::is_regular_file(log_path, ec) && !ec);
     EXPECT(std::filesystem::file_size(log_path, ec) > 0u && !ec);
+    {
+        std::string log_text;
+        EXPECT(read_text_file(log_path, log_text));
+        EXPECT(log_text.find("loaded profile build='0.0.0.1-test'") != std::string::npos);
+        EXPECT(log_text.find("failed to load profile 'schema.json'") == std::string::npos);
+        EXPECT(log_text.find("failed to load profile 'custom_schema_doc.json'") == std::string::npos);
+    }
 
     // Shutdown and verify idempotent double-shutdown both leave state STOPPED.
     shutdown();

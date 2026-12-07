@@ -941,6 +941,10 @@ void Trainer::detach_host() {
     prev_damage_mod_ = false;
     longarm_limit_modified_ = false;
     last_veh_density_cap_ = 1.0f;
+    prev_hk_noclip_down_ = false;
+    prev_hk_freecam_down_ = false;
+    prev_hk_waypoint_down_ = false;
+    prev_hk_heal_down_ = false;
     reset_runtime_ext(this);
     inv_.bind(nullptr);
     host_ = nullptr;
@@ -1037,6 +1041,10 @@ void Trainer::on_script_tick(double dt_seconds) {
     if (ext_json_sync_timer_ >= 1.0) {
         ext_json_sync_timer_ = 0.0;
         (void)extension_registry().sync_json_bridge(false);
+    }
+
+    if (inv_.ready()) {
+        poll_quick_hotkeys();
     }
 
     std::deque<std::function<void()>> pending;
@@ -4059,6 +4067,209 @@ void Trainer::trigger_quick_waypoint() {
     });
 }
 
+void Trainer::set_noclip_enabled(bool enabled) {
+    bool disabled_freecam = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        self_.noclip = enabled;
+        if (!enabled) {
+            noclip_force_release_ = true;
+        } else if (camera_.freecam) {
+            camera_.freecam = false;
+            disabled_freecam = true;
+        }
+    }
+    if (disabled_freecam) {
+        enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
+    }
+    notify(enabled ? (disabled_freecam ? "Noclip ON (Freecam disabled)" : "Noclip ON (WASD / Space / Ctrl)")
+                   : "Noclip OFF");
+}
+
+void Trainer::set_freecam_enabled(bool enabled, bool photo_mode_label) {
+    bool disabled_noclip = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        camera_.freecam = enabled;
+        if (enabled && self_.noclip) {
+            self_.noclip = false;
+            noclip_force_release_ = true;
+            disabled_noclip = true;
+        }
+    }
+    if (!enabled) {
+        enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
+    } else if (disabled_noclip) {
+        enqueue([this]() {
+            const auto p = get_player_ped();
+            const auto t = p.valid() ? get_move_target(p) : vise::NativeHandle{};
+            stop_noclip_unconditionally(t, p);
+            prev_noclip_ = false;
+            noclip_release_ticks_ = 0;
+        });
+    }
+    if (photo_mode_label) {
+        notify(enabled ? (disabled_noclip ? "Freecam / Photo Mode ON (Noclip disabled)" : "Freecam / Photo Mode ON")
+                       : "Freecam / Photo Mode OFF");
+    } else {
+        notify(enabled ? (disabled_noclip ? "Freecam ON (Noclip disabled)" : "Freecam ON (WASD / Arrows or IJKL / QE or Space-Ctrl / Shift)")
+                       : "Freecam OFF");
+    }
+}
+
+void Trainer::trigger_quick_noclip_toggle() {
+    bool next_val = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        next_val = !self_.noclip;
+    }
+    set_noclip_enabled(next_val);
+}
+
+void Trainer::trigger_quick_freecam_toggle() {
+    bool next_val = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        next_val = !camera_.freecam;
+    }
+    set_freecam_enabled(next_val, false);
+}
+
+void Trainer::trigger_quick_heal_and_repair() {
+    enqueue([this]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            return;
+        }
+        int32_t max_hp = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, ped);
+        if (max_hp < 200) {
+            max_hp = 200;
+        }
+        inv_.call<void>(natives::hash::SET_ENTITY_HEALTH, ped, max_hp, vise::NativeHandle{}, false, false);
+        (void)refill_ped_armour_6zone(inv_, ped);
+
+        const auto veh = get_player_vehicle(ped);
+        if (veh.valid()) {
+            repair_vehicle_full(inv_, veh);
+            notify("Healed, Armor refilled & Vehicle repaired");
+        } else {
+            notify("Health & 6-Zone Armor refilled");
+        }
+    });
+}
+
+QuickHotkeyBindings Trainer::quick_hotkeys() const {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return quick_hotkeys_;
+}
+
+void Trainer::set_quick_hotkeys(const QuickHotkeyBindings& bindings) {
+    QuickHotkeyBindings clean{};
+    clean.noclip_vk = sanitize_quick_hotkey_vk(bindings.noclip_vk);
+    clean.freecam_vk = sanitize_quick_hotkey_vk(bindings.freecam_vk);
+    clean.waypoint_tp_vk = sanitize_quick_hotkey_vk(bindings.waypoint_tp_vk);
+    clean.heal_vk = sanitize_quick_hotkey_vk(bindings.heal_vk);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        quick_hotkeys_ = clean;
+    }
+    maybe_auto_save_profile();
+}
+
+void Trainer::poll_quick_hotkeys_with_state(bool foreground,
+                                            bool suppressed,
+                                            bool noclip_down,
+                                            bool freecam_down,
+                                            bool waypoint_down,
+                                            bool heal_down) {
+    if (!foreground || suppressed) {
+        // Latch current physical key state so keys held while unfocused or typing
+        // never fire spuriously on the first active tick.
+        prev_hk_noclip_down_ = noclip_down;
+        prev_hk_freecam_down_ = freecam_down;
+        prev_hk_waypoint_down_ = waypoint_down;
+        prev_hk_heal_down_ = heal_down;
+        return;
+    }
+
+    const bool fire_noclip   = noclip_down   && !prev_hk_noclip_down_;
+    const bool fire_freecam  = freecam_down  && !prev_hk_freecam_down_;
+    const bool fire_waypoint = waypoint_down && !prev_hk_waypoint_down_;
+    const bool fire_heal     = heal_down     && !prev_hk_heal_down_;
+
+    prev_hk_noclip_down_ = noclip_down;
+    prev_hk_freecam_down_ = freecam_down;
+    prev_hk_waypoint_down_ = waypoint_down;
+    prev_hk_heal_down_ = heal_down;
+
+    if (fire_noclip) {
+        trigger_quick_noclip_toggle();
+    }
+    if (fire_freecam) {
+        trigger_quick_freecam_toggle();
+    }
+    if (fire_waypoint) {
+        trigger_quick_waypoint();
+    }
+    if (fire_heal) {
+        trigger_quick_heal_and_repair();
+    }
+}
+
+void Trainer::poll_quick_hotkeys() {
+    QuickHotkeyBindings hk{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        hk = quick_hotkeys_;
+    }
+    if (hk.noclip_vk == 0 && hk.freecam_vk == 0 &&
+        hk.waypoint_tp_vk == 0 && hk.heal_vk == 0) {
+        prev_hk_noclip_down_ = false;
+        prev_hk_freecam_down_ = false;
+        prev_hk_waypoint_down_ = false;
+        prev_hk_heal_down_ = false;
+        return;
+    }
+
+    const bool fg = is_game_foreground();
+    const bool search_or_text = menu_search_active_.load(std::memory_order_acquire);
+    const bool menu_open = menu_open_.load(std::memory_order_acquire);
+
+    auto is_raw_down = [](int vk) noexcept -> bool {
+        if (vk <= 0 || vk > 255) {
+            return false;
+        }
+        return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    };
+    auto is_menu_nav_numpad = [](int vk) noexcept -> bool {
+        return vk == VK_NUMPAD0 || vk == VK_NUMPAD2 || vk == VK_NUMPAD4 ||
+               vk == VK_NUMPAD5 || vk == VK_NUMPAD6 || vk == VK_NUMPAD8;
+    };
+
+    const bool raw_nc = is_raw_down(hk.noclip_vk);
+    const bool raw_fc = is_raw_down(hk.freecam_vk);
+    const bool raw_wp = is_raw_down(hk.waypoint_tp_vk);
+    const bool raw_hl = is_raw_down(hk.heal_vk);
+
+    const bool block_nc = menu_open && is_menu_nav_numpad(hk.noclip_vk);
+    const bool block_fc = menu_open && is_menu_nav_numpad(hk.freecam_vk);
+    const bool block_wp = menu_open && is_menu_nav_numpad(hk.waypoint_tp_vk);
+    const bool block_hl = menu_open && is_menu_nav_numpad(hk.heal_vk);
+
+    if (block_nc) prev_hk_noclip_down_ = raw_nc;
+    if (block_fc) prev_hk_freecam_down_ = raw_fc;
+    if (block_wp) prev_hk_waypoint_down_ = raw_wp;
+    if (block_hl) prev_hk_heal_down_ = raw_hl;
+
+    poll_quick_hotkeys_with_state(
+        fg,
+        search_or_text,
+        block_nc ? prev_hk_noclip_down_ : raw_nc,
+        block_fc ? prev_hk_freecam_down_ : raw_fc,
+        block_wp ? prev_hk_waypoint_down_ : raw_wp,
+        block_hl ? prev_hk_heal_down_ : raw_hl);
+}
+
 void Trainer::set_menu_input_state(bool menu_open, bool search_active) noexcept {
     menu_open_.store(menu_open, std::memory_order_release);
     menu_search_active_.store(search_active, std::memory_order_release);
@@ -4594,6 +4805,10 @@ MenuProfileData Trainer::capture_profile_locked() const {
         prof.prefs.vehicle_godmode = vehicle_.god_mode;
         prof.prefs.seatbelt = vehicle_.seatbelt;
     }
+    prof.prefs.noclip_hotkey_vk = quick_hotkeys_.noclip_vk;
+    prof.prefs.freecam_hotkey_vk = quick_hotkeys_.freecam_vk;
+    prof.prefs.waypoint_tp_hotkey_vk = quick_hotkeys_.waypoint_tp_vk;
+    prof.prefs.heal_hotkey_vk = quick_hotkeys_.heal_vk;
     prof.prefs = sanitize_trainer_prefs(prof.prefs);
     prof.bookmarks = settings_store_.bookmarks();
     return prof;
@@ -4652,6 +4867,10 @@ MenuSettings Trainer::load_settings() {
             vehicle_.god_mode = clean_prefs.vehicle_godmode;
             vehicle_.seatbelt = clean_prefs.seatbelt;
         }
+        quick_hotkeys_.noclip_vk = clean_prefs.noclip_hotkey_vk;
+        quick_hotkeys_.freecam_vk = clean_prefs.freecam_hotkey_vk;
+        quick_hotkeys_.waypoint_tp_vk = clean_prefs.waypoint_tp_hotkey_vk;
+        quick_hotkeys_.heal_vk = clean_prefs.heal_hotkey_vk;
         auto_save_enabled_ = true;
     }
 
@@ -4706,6 +4925,10 @@ void Trainer::reset_settings_to_defaults() {
         weapon_.infinite_ammo = default_prefs.infinite_ammo;
         vehicle_.god_mode = default_prefs.vehicle_godmode;
         vehicle_.seatbelt = default_prefs.seatbelt;
+        quick_hotkeys_.noclip_vk = default_prefs.noclip_hotkey_vk;
+        quick_hotkeys_.freecam_vk = default_prefs.freecam_hotkey_vk;
+        quick_hotkeys_.waypoint_tp_vk = default_prefs.waypoint_tp_hotkey_vk;
+        quick_hotkeys_.heal_vk = default_prefs.heal_hotkey_vk;
         settings_store_.reset_settings_to_defaults(true);
     }
 
@@ -4982,6 +5205,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     }
     if (menu_id == "wardrobe_models")     return build_wardrobe_models_hub_page();
     if (menu_id == "model_changer")       return build_model_changer_page();
+    if (menu_id == "model_quick_picks")   return build_model_quick_picks_page();
     if (menu_id == "model_all")           return build_model_all_page();
     {
         std::size_t ped_cat_idx = 0u;
@@ -5194,24 +5418,7 @@ MenuPage Trainer::build_self_page() {
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); self_.infinite_breath = v; }));
 
     p.rows.push_back(make_toggle("Noclip", "Fly freely with WASD, Space/Ctrl, Shift turbo, Alt slow.", st.noclip,
-        [this](bool v) {
-            bool disabled_freecam = false;
-            {
-                std::lock_guard<std::mutex> lk(state_mutex_);
-                self_.noclip = v;
-                if (!v) {
-                    noclip_force_release_ = true;
-                } else if (camera_.freecam) {
-                    camera_.freecam = false;
-                    disabled_freecam = true;
-                }
-            }
-            if (disabled_freecam) {
-                enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
-            }
-            notify(v ? (disabled_freecam ? "Noclip ON (Freecam disabled)" : "Noclip ON (WASD / Space / Ctrl)")
-                     : "Noclip OFF");
-        }));
+        [this](bool v) { set_noclip_enabled(v); }));
 
     p.rows.push_back(make_float_slider("Noclip Speed", "Base flight speed in meters per second.",
         st.noclip_speed, 5.0f, 150.0f, 5.0f, "%.0f m/s",
@@ -7852,8 +8059,17 @@ MenuPage Trainer::build_teleport_page() {
         p.rows.push_back(std::move(loc_row));
     }
 
-    p.rows.push_back(make_action("Teleport to Waypoint", "Streams collision & probes ground to your map waypoint (Hotkey: F6).",
-        [this]() { trigger_quick_waypoint(); }, "F6"));
+    {
+        const QuickHotkeyBindings hk = quick_hotkeys();
+        const std::string wp_badge = (hk.waypoint_tp_vk != 0)
+            ? std::string(quick_hotkey_vk_label(hk.waypoint_tp_vk))
+            : std::string("TP");
+        const std::string wp_desc = (hk.waypoint_tp_vk != 0)
+            ? ("Streams collision & probes ground to your map waypoint (Quick Hotkey: " + wp_badge + ").")
+            : "Streams collision & probes ground to your map waypoint (bind optional hotkey in Settings).";
+        p.rows.push_back(make_action("Teleport to Waypoint", std::move(wp_desc),
+            [this]() { trigger_quick_waypoint(); }, std::move(wp_badge)));
+    }
 
     p.rows.push_back(make_action("Teleport to Nearest Road",
         "Finds the closest road node via PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (16B aligned, radians) and warps cleanly.",
@@ -8327,31 +8543,7 @@ MenuPage Trainer::build_camera_page() {
         "Freecam",
         "6-DoF scripted camera: WASD fly, Space/E up, Ctrl/Q down, Arrows/IJKL look, Shift sprint, Alt slow.",
         cst.freecam,
-        [this](bool v) {
-            bool disabled_noclip = false;
-            {
-                std::lock_guard<std::mutex> lk(state_mutex_);
-                camera_.freecam = v;
-                if (v && self_.noclip) {
-                    self_.noclip = false;
-                    noclip_force_release_ = true;
-                    disabled_noclip = true;
-                }
-            }
-            if (!v) {
-                enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
-            } else if (disabled_noclip) {
-                enqueue([this]() {
-                    const auto p = get_player_ped();
-                    const auto t = p.valid() ? get_move_target(p) : vise::NativeHandle{};
-                    stop_noclip_unconditionally(t, p);
-                    prev_noclip_ = false;
-                    noclip_release_ticks_ = 0;
-                });
-            }
-            notify(v ? (disabled_noclip ? "Freecam ON (Noclip disabled)" : "Freecam ON (WASD / Arrows or IJKL / QE or Space-Ctrl / Shift)")
-                     : "Freecam OFF");
-        }));
+        [this](bool v) { set_freecam_enabled(v, false); }));
 
     p.rows.push_back(make_float_slider(
         "Freecam Speed Scale",
@@ -8517,31 +8709,7 @@ MenuPage Trainer::build_camera_freecam_page() {
         "Freecam / Photo Mode",
         "Starts smoothly at gameplay camera pos/rot. WASD fly, Q/E or Space/Ctrl up/down, Arrows/IJKL look, Shift sprint.",
         cst.freecam,
-        [this](bool v) {
-            bool disabled_noclip = false;
-            {
-                std::lock_guard<std::mutex> lk(state_mutex_);
-                camera_.freecam = v;
-                if (v && self_.noclip) {
-                    self_.noclip = false;
-                    noclip_force_release_ = true;
-                    disabled_noclip = true;
-                }
-            }
-            if (!v) {
-                enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
-            } else if (disabled_noclip) {
-                enqueue([this]() {
-                    const auto p = get_player_ped();
-                    const auto t = p.valid() ? get_move_target(p) : vise::NativeHandle{};
-                    stop_noclip_unconditionally(t, p);
-                    prev_noclip_ = false;
-                    noclip_release_ticks_ = 0;
-                });
-            }
-            notify(v ? (disabled_noclip ? "Freecam / Photo Mode ON (Noclip disabled)" : "Freecam / Photo Mode ON")
-                     : "Freecam / Photo Mode OFF");
-        }));
+        [this](bool v) { set_freecam_enabled(v, true); }));
 
     p.rows.push_back(make_float_slider(
         "Freecam Speed",
@@ -10804,6 +10972,62 @@ MenuPage Trainer::build_settings_page() {
             set_menu_settings(s);
             maybe_auto_save_profile();
         }));
+
+    p.rows.push_back(make_section("CONTROLS & QUICK HOTKEYS (OPT-IN)"));
+    {
+        const QuickHotkeyBindings hk = quick_hotkeys();
+        std::vector<std::string> hk_labels;
+        hk_labels.reserve(kQuickHotkeyChoices.size());
+        for (const auto& c : kQuickHotkeyChoices) {
+            hk_labels.emplace_back(c.label);
+        }
+
+        auto choice_vk_at = [](int idx) noexcept -> int {
+            const std::size_t ci = static_cast<std::size_t>(
+                std::clamp(idx, 0, static_cast<int>(kQuickHotkeyChoices.size()) - 1));
+            return kQuickHotkeyChoices[ci].vk;
+        };
+
+        p.rows.push_back(make_choice("Noclip Quick Hotkey",
+            "Optional 1-key Noclip toggle (default Off to avoid Kerosene/vise-mnk key conflicts). Auto-saved.",
+            hk_labels, quick_hotkey_vk_to_index(hk.noclip_vk),
+            [this, choice_vk_at](int idx) {
+                QuickHotkeyBindings cur = quick_hotkeys();
+                cur.noclip_vk = choice_vk_at(idx);
+                set_quick_hotkeys(cur);
+                notify(std::string("Noclip Hotkey: ") + quick_hotkey_vk_label(cur.noclip_vk));
+            }));
+
+        p.rows.push_back(make_choice("Freecam Quick Hotkey",
+            "Optional 1-key Freecam toggle (default Off to avoid Kerosene/vise-mnk key conflicts). Auto-saved.",
+            hk_labels, quick_hotkey_vk_to_index(hk.freecam_vk),
+            [this, choice_vk_at](int idx) {
+                QuickHotkeyBindings cur = quick_hotkeys();
+                cur.freecam_vk = choice_vk_at(idx);
+                set_quick_hotkeys(cur);
+                notify(std::string("Freecam Hotkey: ") + quick_hotkey_vk_label(cur.freecam_vk));
+            }));
+
+        p.rows.push_back(make_choice("Waypoint TP Quick Hotkey",
+            "Optional 1-key Teleport to Waypoint hotkey (default Off to avoid Kerosene F6 conflicts). Auto-saved.",
+            hk_labels, quick_hotkey_vk_to_index(hk.waypoint_tp_vk),
+            [this, choice_vk_at](int idx) {
+                QuickHotkeyBindings cur = quick_hotkeys();
+                cur.waypoint_tp_vk = choice_vk_at(idx);
+                set_quick_hotkeys(cur);
+                notify(std::string("Waypoint TP Hotkey: ") + quick_hotkey_vk_label(cur.waypoint_tp_vk));
+            }));
+
+        p.rows.push_back(make_choice("Heal & Repair Quick Hotkey",
+            "Optional 1-key Heal, 6-Zone Armor & Vehicle Repair hotkey (default Off). Auto-saved.",
+            hk_labels, quick_hotkey_vk_to_index(hk.heal_vk),
+            [this, choice_vk_at](int idx) {
+                QuickHotkeyBindings cur = quick_hotkeys();
+                cur.heal_vk = choice_vk_at(idx);
+                set_quick_hotkeys(cur);
+                notify(std::string("Heal & Repair Hotkey: ") + quick_hotkey_vk_label(cur.heal_vk));
+            }));
+    }
 
     p.rows.push_back(make_section("HUD, GAMEPAD & FEEDBACK"));
 
@@ -13316,6 +13540,15 @@ MenuPage Trainer::build_model_changer_page() {
         "MORPH"));
 
     {
+        MenuRow quick_row = make_submenu(
+            "Quick Picks (Popular & Animals)",
+            "1-click favorites: Bullfrog, Toad, Alligator, Sharks, Orca, Dolphin, Vice City Police, SWAT, Firefighter & EMT.",
+            "model_quick_picks");
+        quick_row.right_text = std::to_string(kPedQuickPicks.size());
+        p.rows.push_back(std::move(quick_row));
+    }
+
+    {
         MenuRow nearby_row = make_submenu(
             "Nearby NPCs (Refresh)",
             "Scan nearby live NPCs in g_RawPedPool with distance & model hash - Become NPC or Copy Outfit.",
@@ -13390,6 +13623,70 @@ MenuPage Trainer::build_model_changer_page() {
             set_ped_show_all_models(v);
             notify(v ? "Ped Catalog: Showing all entries" : "Ped Catalog: Hiding unshipped entries");
         }));
+
+    p.rows.push_back(make_section("PROTAGONIST RECOVERY"));
+    p.rows.push_back(make_action(
+        "Restore Original Protagonist",
+        "Unhides and switches cleanly back to your saved original protagonist ped.",
+        [this]() { restore_original_protagonist(); },
+        "RESTORE"));
+    p.rows.push_back(make_action(
+        "Restore Jason",
+        "1-click safe recovery back to Jason protagonist ped.",
+        [this]() { restore_protagonist(false); },
+        "JASON"));
+    p.rows.push_back(make_action(
+        "Restore Lucia",
+        "1-click safe recovery back to Lucia protagonist ped.",
+        [this]() { restore_protagonist(true); },
+        "LUCIA"));
+
+    return p;
+}
+
+MenuPage Trainer::build_model_quick_picks_page() {
+    MenuPage p{};
+    p.id = "model_quick_picks";
+    p.subtitle = "QUICK PICKS (" + std::to_string(kPedQuickPicks.size()) + " FAVORITES)";
+    p.searchable = true;
+
+    p.rows.push_back(make_search_trigger(
+        "Filter Quick Picks (/ or Ctrl+F)",
+        "Filter curated animals, police, SWAT, firefighter & paramedic favorites."));
+
+    p.rows.push_back(make_section("ANIMALS & WILDLIFE"));
+    for (const auto& pick : kPedQuickPicks) {
+        if (!pick.is_animal) {
+            continue;
+        }
+        const uint64_t hash = pick.model_hash64;
+        const std::string model_name = pick.model_name;
+        const std::string display = pick.display_name;
+        p.rows.push_back(make_action(
+            display,
+            "Verified model '" + model_name + "' [" + format_hash64(hash) + "] - Enter to morph.",
+            [this, hash, model_name]() {
+                change_player_model_hash(hash, model_name);
+            },
+            pick.badge));
+    }
+
+    p.rows.push_back(make_section("POLICE, SWAT & FIRST RESPONDERS"));
+    for (const auto& pick : kPedQuickPicks) {
+        if (pick.is_animal) {
+            continue;
+        }
+        const uint64_t hash = pick.model_hash64;
+        const std::string model_name = pick.model_name;
+        const std::string display = pick.display_name;
+        p.rows.push_back(make_action(
+            display,
+            "Verified model '" + model_name + "' [" + format_hash64(hash) + "] - Enter to morph.",
+            [this, hash, model_name]() {
+                change_player_model_hash(hash, model_name);
+            },
+            pick.badge));
+    }
 
     p.rows.push_back(make_section("PROTAGONIST RECOVERY"));
     p.rows.push_back(make_action(

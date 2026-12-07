@@ -79,6 +79,8 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 | **Teleport to Waypoint** | `F6` | — |
 | **Mouse Look Lock (`vise-mnk.asi`)** | `F2` *(enabled by default; `LMB` Shoot/Accel, `RMB` Aim/Brake, `X` -> Xbox `X` QTE fix; auto-yields to hardware controllers)* | Auto-priority |
 
+Full keybinds, ADS sensitivity tuning, and `plugins/vise-mnk.ini` reference: **[PC Mouse & Keyboard Controls Guide](docs/mnk-controls.md)**.
+
 ---
 
 ## Installing Mods
@@ -87,7 +89,7 @@ It works out of the box on **CNF-Larp**, **Larp**, **LARPSLOP**, **ReVIctory**, 
 - **Luau script mods (`.luau`):** drop them into the **`scripts/`** folder — edits **hot-reload automatically in-game** without restarting!
 - **Loose asset & data overrides (`mods/` & `mods/stream/` via `plugins/vise-vfs.asi`):**
   - **Mount overrides (`mods/<mount>/<path>`):** drop loose `.meta`, `.xml`, `.ymt`, or `.rpf` overrides into `mods/<mount>/<path>` (e.g., `mods/common/data/handling.meta` overrides `common:/data/handling.meta`, `mods/platform/...` overrides `platform:/...`, `mods/g/...` overrides `g:/...`).
-  - **Single-file streaming overrides & add-ons (`mods/stream/`):** drop individual RAGE9 streaming files (`.zft`, `.zdr`, `.ztd`, `.zcd`, `.zdd`, `.zbn`, `.zmap`, `.ztyp`, `.zmt`, etc. — subfolders supported) directly into `mods/stream/` to override stock streaming assets or register brand-new add-ons with **zero `.rpf` copying**! See [`plugins/vise-vfs/README.md`](plugins/vise-vfs/README.md).
+  - **Single-file streaming overrides & add-ons (`mods/stream/`):** drop individual RAGE9 streaming files (`.zft`, `.zdr`, `.ztd`, `.zcd`, `.zdd`, `.zbn`, `.zmap`, `.ztyp`, `.zmt`, etc. — subfolders supported) directly into `mods/stream/` to override stock streaming assets or register brand-new add-ons with **zero `.rpf` copying**! See the **[VFS & Stream Modding Guide](docs/vfs-modding-guide.md)**.
 - Want to disable a mod without deleting it? Move it into `plugins/disabled/` or `scripts/disabled/` (or toggle scripts / VFS redirection live inside VISE Menu).
 
 ---
@@ -487,6 +489,9 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [5-Minute Modder Quickstart](docs/modder-quickstart.md) — Scaffold a mod with `--with-vscode`, reuse `scripts/lib/` via sandboxed `require()`, configure `vise.ini`, and mount custom submenus in `vise-menu`
 - [Changelog](CHANGELOG.md) — Complete version history and `v0.3.0` unreleased changes
 - [Getting Started Guide](docs/getting-started.md) — End-to-end Windows & Linux setup (`vise-manage` or manual drop-in), `vise-menu.asi` keyboard + Xbox gamepad controls, running & validating Luau scripts, and creating your first mod
+- [PC Mouse & Keyboard Controls (`vise-mnk.asi`)](docs/mnk-controls.md) — Full PC keybinds across all runner forks (`SDL3` + `XInput` virtual gamepad), `X` QTE fix, automatic hardware controller yield, in-menu tuning, and `plugins/vise-mnk.ini` reference
+- [Runtime VFS & Stream Modding Guide (`vise-vfs.asi`)](docs/vfs-modding-guide.md) — Layer 1 `mods/<mount>/...` loose mount overrides + Layer 2 `mods/stream/` single-file RAGE9 streaming overrides & add-ons, mod pack examples, hot-rescan, and path safety rules
+- [Launcher & Mod Manager Integration Guide](docs/launcher-integration.md) — Integrating VISE into game launchers and mod managers (automated install/uninstall, release assets, and runner folder detection)
 - [Release Notes (`v0.3.0`)](docs/releases/v0.3.0.md) & [Release Notes (`v0.2.0`)](docs/releases/v0.2.0.md) — Verified metrics, 1-click installer, universal M&K, runtime VFS, trainer overhaul, and RE breakthroughs
 - [Modding Guide](docs/modding-guide.md) — 1-command scaffolders, Luau API (`require`/`menu`/`events`/`storage`/`input`/`stats`/`native`/`ui`), VS Code Modder Kit (`sdk/vscode/`), static validator, C++20 `<vise_game.hpp>` & C11 mods, **GTA VI `1.0.2.1` Modder Gotchas**, `vise.ini`, and crash diagnostics
 - [Installer, Diagnostics Doctor & Mod Manager CLI (`vise-manage`)](docs/installer-cli.md) — `install`, `doctor`, `diff`, `plugins`, `scripts`, `new-mod`, `lookup`, `validate`, and `--json` automation schemas

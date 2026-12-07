@@ -12,6 +12,7 @@
 #   - sdk/vscode/* (tasks.json, vise.ini.schema.json, settings, snippets)
 #   - sdk/luau/vise.d.luau
 #   - vise.ini
+#   - vise-bundle.json
 #   - README.md (from docs/linux-runner-guide.md)
 #   - LICENSE (plus licenses/Luau.txt if Luau source license is present)
 #   - SHA256SUMS.txt
@@ -365,12 +366,15 @@ copy_data() {
     chmod 0644 "$dest"
 }
 
+BUNDLED_PLUGINS=()
 copy_elf "$CORE_SO" "libvise_core.so"
 if [ "$INCLUDE_LUAU" -eq 1 ]; then
     copy_elf "$LUAU_SO" "plugins/libvise-luau.so"
+    BUNDLED_PLUGINS+=("plugins/libvise-luau.so")
 fi
 if [ -n "$HELLO_SO" ]; then
     copy_elf "$HELLO_SO" "plugins/hello.so"
+    BUNDLED_PLUGINS+=("plugins/hello.so")
 fi
 
 copy_data "$PROFILE_JSON" "profiles/1.0.2.1.json"
@@ -413,6 +417,38 @@ copy_data "$MANAGE_PS1" "tools/vise-manage.ps1"
 if [ -n "$LUAU_LICENSE" ]; then
     copy_data "$LUAU_LICENSE" "licenses/Luau.txt"
 fi
+
+# Emit machine-readable bundle manifest (UTF-8, no BOM).
+BUNDLED_PLUGINS_JSON="[]"
+if [ "${#BUNDLED_PLUGINS[@]}" -gt 0 ]; then
+    SORTED_PLUGINS=()
+    while IFS= read -r plugin_rel; do
+        [ -n "$plugin_rel" ] && SORTED_PLUGINS+=("$plugin_rel")
+    done < <(printf '%s\n' "${BUNDLED_PLUGINS[@]}" | LC_ALL=C sort)
+    BUNDLED_PLUGINS_JSON="["
+    for i in "${!SORTED_PLUGINS[@]}"; do
+        if [ "$i" -gt 0 ]; then
+            BUNDLED_PLUGINS_JSON+=", "
+        fi
+        BUNDLED_PLUGINS_JSON+="\"${SORTED_PLUGINS[$i]}\""
+    done
+    BUNDLED_PLUGINS_JSON+="]"
+fi
+
+cat <<EOF > "${BUNDLE_ROOT}/vise-bundle.json"
+{
+  "schema": "vise.bundle_manifest.v1",
+  "version": "${VERSION}",
+  "platform": "linux-x64",
+  "target_build": "1.0.2.1",
+  "abi": "1.1",
+  "entry_proxy": "libvise_core.so",
+  "core_library": "libvise_core.so",
+  "bundled_plugins": ${BUNDLED_PLUGINS_JSON},
+  "preserved_user_files": ["vise.ini", "plugins/vise-menu-settings.json", "plugins/vise-mnk.ini"]
+}
+EOF
+chmod 0644 "${BUNDLE_ROOT}/vise-bundle.json"
 
 # Generate deterministic SHA256SUMS.txt over all staged payload files.
 EXPECTED_LIST="${WORK_DIR}/expected_files.txt"

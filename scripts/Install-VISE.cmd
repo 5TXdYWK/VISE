@@ -939,6 +939,17 @@ function Invoke-InstallCore {
             Write-Ok "Installed $dll"
         }
 
+        # 2b. Machine-readable bundle manifest (when present in bundle).
+        $srcBundleManifest = Join-Path $BundleDir 'vise-bundle.json'
+        if ([System.IO.File]::Exists($srcBundleManifest)) {
+            $dstBundleManifest = Join-Path $TargetDir 'vise-bundle.json'
+            if (-not $sameFolder) {
+                Copy-FileLiteral -Source $srcBundleManifest -Destination $dstBundleManifest -Overwrite $true
+            }
+            $trackedFiles.Add('vise-bundle.json')
+            Write-Ok 'Installed vise-bundle.json'
+        }
+
         # 3. vise.ini: preserve existing config unconditionally on upgrade; create default only if missing.
         $bundleIni = Join-Path $BundleDir 'vise.ini'
         $targetIni = Join-Path $TargetDir 'vise.ini'
@@ -1096,6 +1107,7 @@ function Invoke-UninstallCore {
     $knownViseFiles = @(
         'xinput1_4.dll',
         'vise_core.dll',
+        'vise-bundle.json',
         'vise.ini',
         'vise.ini.bak',
         'vise.log',

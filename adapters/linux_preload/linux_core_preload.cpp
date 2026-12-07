@@ -581,19 +581,6 @@ bool has_extension_ci(const std::filesystem::path& path, std::u8string_view expe
     return true;
 }
 
-bool is_native_map_filename(const std::filesystem::path& path)
-{
-    constexpr std::u8string_view prefix = u8"natives";
-    const auto filename = path.filename().u8string();
-    if (filename.size() < prefix.size())
-        return false;
-    for (std::size_t i = 0u; i < prefix.size(); ++i) {
-        if (to_ascii_lower(filename[i]) != prefix[i])
-            return false;
-    }
-    return true;
-}
-
 bool read_text_file_bounded(const std::filesystem::path& path,
                             std::size_t max_bytes,
                             std::string& out_contents,
@@ -1072,89 +1059,66 @@ private:
     {
         ProfileCatalog catalog{};
 
-        std::error_code ec;
-        std::filesystem::directory_iterator it(profiles_dir, ec);
-        if (ec) {
+        auto dir_result = vise::core::load_profiles_from_directory(profiles_dir);
+        if (!dir_result.directory_available) {
             log(VISE_LOG_WARN,
                 "profiles directory unavailable: '" + path_to_utf8(profiles_dir) + "'");
             return catalog;
         }
 
-        struct Candidate {
-            std::u8string sort_key;
-            std::filesystem::path path;
-        };
-
-        std::vector<Candidate> candidates;
-        const std::filesystem::directory_iterator end;
-        while (it != end) {
-            const auto& entry = *it;
-            std::error_code entry_ec;
-            const bool regular = entry.is_regular_file(entry_ec);
-            if (!entry_ec && regular && has_extension_ci(entry.path(), u8".json")) {
-                candidates.push_back(Candidate{
-                    entry.path().filename().u8string(),
-                    entry.path(),
-                });
+        if (min_log_level_.load(std::memory_order_relaxed) <= static_cast<int32_t>(VISE_LOG_DEBUG)) {
+            for (const auto& schema_path : dir_result.skipped_schema_paths) {
+                log(VISE_LOG_DEBUG,
+                    "skipped JSON schema file '" + path_to_utf8(schema_path.filename()) + "'");
             }
-            it.increment(ec);
-            if (ec)
-                break;
         }
-
-        std::sort(candidates.begin(), candidates.end(),
-                  [](const Candidate& lhs, const Candidate& rhs) {
-                      if (lhs.sort_key != rhs.sort_key)
-                          return lhs.sort_key < rhs.sort_key;
-                      return lhs.path.u8string() < rhs.path.u8string();
-                  });
 
         std::size_t native_map_files_loaded = 0u;
         std::size_t native_map_entries_loaded = 0u;
 
-        for (const auto& candidate : candidates) {
-            const std::string filename = path_to_utf8(candidate.path.filename());
-            if (is_native_map_filename(candidate.path)) {
-                std::string raw_json;
-                std::string io_error;
-                if (!read_text_file_bounded(
-                        candidate.path, 16u * 1024u * 1024u, raw_json, io_error)) {
-                    log(VISE_LOG_WARN,
-                        "failed to load native map '" + filename + "': " + io_error);
-                    continue;
-                }
-
-                auto map_result = vise::core::parse_native_map_json(raw_json);
-                if (map_result.error == vise::core::NativeMapError::none) {
-                    ++native_map_files_loaded;
-                    native_map_entries_loaded += map_result.entries.size();
-                    std::string details = "loaded native map";
-                    if (!map_result.build.empty())
-                        details += " build='" + map_result.build + "'";
-                    details += " entries=" + std::to_string(map_result.entries.size()) +
-                               " from '" + filename + "'";
-                    log(VISE_LOG_INFO, details);
-                    catalog.native_maps.push_back(std::move(map_result));
-                } else {
-                    log(VISE_LOG_WARN,
-                        "failed to parse native map '" + filename + "': " + map_result.message);
-                }
+        for (const auto& map_path : dir_result.native_map_paths) {
+            const std::string filename = path_to_utf8(map_path.filename());
+            std::string raw_json;
+            std::string io_error;
+            if (!read_text_file_bounded(
+                    map_path, 16u * 1024u * 1024u, raw_json, io_error)) {
+                log(VISE_LOG_WARN,
+                    "failed to load native map '" + filename + "': " + io_error);
                 continue;
             }
 
-            auto result = vise::core::load_profile_file(candidate.path);
-            if (result.error == vise::core::ProfileError::none) {
-                log(VISE_LOG_INFO,
-                    "loaded profile build='" + result.profile.build +
-                        "' executable='" + result.profile.executable +
-                        "' image_size=" + std::to_string(result.profile.pe_image_size) +
-                        " coff_timestamp=" + format_hex_u32(result.profile.coff_timestamp) +
-                        " from '" + filename + "'");
-                catalog.profiles.push_back(std::move(result.profile));
+            auto map_result = vise::core::parse_native_map_json(raw_json);
+            if (map_result.error == vise::core::NativeMapError::none) {
+                ++native_map_files_loaded;
+                native_map_entries_loaded += map_result.entries.size();
+                std::string details = "loaded native map";
+                if (!map_result.build.empty())
+                    details += " build='" + map_result.build + "'";
+                details += " entries=" + std::to_string(map_result.entries.size()) +
+                           " from '" + filename + "'";
+                log(VISE_LOG_INFO, details);
+                catalog.native_maps.push_back(std::move(map_result));
             } else {
                 log(VISE_LOG_WARN,
-                    "failed to load profile '" + filename + "': " + result.message);
+                    "failed to parse native map '" + filename + "': " + map_result.message);
             }
+        }
+
+        for (auto& entry : dir_result.profiles) {
+            const std::string filename = path_to_utf8(entry.path.filename());
+            log(VISE_LOG_INFO,
+                "loaded profile build='" + entry.profile.build +
+                    "' executable='" + entry.profile.executable +
+                    "' image_size=" + std::to_string(entry.profile.pe_image_size) +
+                    " coff_timestamp=" + format_hex_u32(entry.profile.coff_timestamp) +
+                    " from '" + filename + "'");
+            catalog.profiles.push_back(std::move(entry.profile));
+        }
+
+        for (const auto& failure : dir_result.failures) {
+            const std::string filename = path_to_utf8(failure.path.filename());
+            log(VISE_LOG_WARN,
+                "failed to load profile '" + filename + "': " + failure.message);
         }
 
         if (native_map_files_loaded > 0u) {

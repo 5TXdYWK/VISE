@@ -45,6 +45,65 @@ inline constexpr std::array<int, 4> kAllowedToggleKeyVks = {
     0x24, // VK_HOME
 };
 
+struct QuickHotkeyChoice {
+    int vk = 0;
+    const char* label = "Off";
+};
+
+// Opt-in quick hotkey choices (default 0 = Off so zero collisions with Kerosene F5/F6/F7/F8/F11 or vise-mnk F2).
+inline constexpr std::array<QuickHotkeyChoice, 19> kQuickHotkeyChoices = {{
+    {0,    "Off"},
+    {0x74, "F5"},
+    {0x75, "F6"},
+    {0x76, "F7"},
+    {0x77, "F8"},
+    {0x78, "F9"},
+    {0x79, "F10"},
+    {0x7A, "F11"},
+    {0x7B, "F12"},
+    {0x60, "Num 0"},
+    {0x61, "Num 1"},
+    {0x62, "Num 2"},
+    {0x63, "Num 3"},
+    {0x64, "Num 4"},
+    {0x65, "Num 5"},
+    {0x66, "Num 6"},
+    {0x67, "Num 7"},
+    {0x68, "Num 8"},
+    {0x69, "Num 9"},
+}};
+
+[[nodiscard]] inline bool is_valid_quick_hotkey_vk(int vk) noexcept {
+    for (const auto& c : kQuickHotkeyChoices) {
+        if (c.vk == vk) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] inline int sanitize_quick_hotkey_vk(int vk) noexcept {
+    return is_valid_quick_hotkey_vk(vk) ? vk : 0;
+}
+
+[[nodiscard]] inline int quick_hotkey_vk_to_index(int vk) noexcept {
+    for (std::size_t i = 0u; i < kQuickHotkeyChoices.size(); ++i) {
+        if (kQuickHotkeyChoices[i].vk == vk) {
+            return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] inline const char* quick_hotkey_vk_label(int vk) noexcept {
+    for (const auto& c : kQuickHotkeyChoices) {
+        if (c.vk == vk) {
+            return c.label;
+        }
+    }
+    return "Off";
+}
+
 struct CustomBookmark {
     std::string name;
     float x = 0.0f;
@@ -68,6 +127,10 @@ struct TrainerPreferences {
     bool infinite_ammo = false;
     bool vehicle_godmode = false;
     bool seatbelt = false;
+    int noclip_hotkey_vk = 0;      // 0 = Off (opt-in)
+    int freecam_hotkey_vk = 0;     // 0 = Off (opt-in)
+    int waypoint_tp_hotkey_vk = 0; // 0 = Off (opt-in)
+    int heal_hotkey_vk = 0;        // 0 = Off (opt-in)
 
     [[nodiscard]] int speedometer_mode() const noexcept {
         if (!speedometer_enabled) {
@@ -127,6 +190,10 @@ struct MenuProfileData {
     p.freecam_speed = std::isfinite(p.freecam_speed)
         ? std::clamp(p.freecam_speed, 5.0f, 150.0f)
         : 30.0f;
+    p.noclip_hotkey_vk = sanitize_quick_hotkey_vk(p.noclip_hotkey_vk);
+    p.freecam_hotkey_vk = sanitize_quick_hotkey_vk(p.freecam_hotkey_vk);
+    p.waypoint_tp_hotkey_vk = sanitize_quick_hotkey_vk(p.waypoint_tp_hotkey_vk);
+    p.heal_hotkey_vk = sanitize_quick_hotkey_vk(p.heal_hotkey_vk);
     return p;
 }
 
@@ -712,7 +779,7 @@ public:
                       ui.gamepad_combo,
                       ui.sound_haptics ? "true" : "false");
 
-        char tuning_buf[768]{};
+        char tuning_buf[1024]{};
         std::snprintf(tuning_buf, sizeof(tuning_buf),
                       "  \"tuning\": {\n"
                       "    \"speedometer_enabled\": %s,\n"
@@ -728,7 +795,11 @@ public:
                       "    \"never_wanted\": %s,\n"
                       "    \"infinite_ammo\": %s,\n"
                       "    \"vehicle_godmode\": %s,\n"
-                      "    \"seatbelt\": %s\n"
+                      "    \"seatbelt\": %s,\n"
+                      "    \"noclip_hotkey_vk\": %d,\n"
+                      "    \"freecam_hotkey_vk\": %d,\n"
+                      "    \"waypoint_tp_hotkey_vk\": %d,\n"
+                      "    \"heal_hotkey_vk\": %d\n"
                       "  },\n",
                       pr.speedometer_enabled ? "true" : "false",
                       pr.speed_use_mph ? "true" : "false",
@@ -743,7 +814,11 @@ public:
                       pr.never_wanted ? "true" : "false",
                       pr.infinite_ammo ? "true" : "false",
                       pr.vehicle_godmode ? "true" : "false",
-                      pr.seatbelt ? "true" : "false");
+                      pr.seatbelt ? "true" : "false",
+                      pr.noclip_hotkey_vk,
+                      pr.freecam_hotkey_vk,
+                      pr.waypoint_tp_hotkey_vk,
+                      pr.heal_hotkey_vk);
 
         std::ostringstream os;
         os << "{\n"
@@ -900,6 +975,18 @@ public:
             }
             if (menu_settings_detail::find_json_bool(tuning_obj, "seatbelt", bval)) {
                 parsed.prefs.seatbelt = bval;
+            }
+            if (menu_settings_detail::find_json_number(tuning_obj, "noclip_hotkey_vk", num)) {
+                parsed.prefs.noclip_hotkey_vk = static_cast<int>(num);
+            }
+            if (menu_settings_detail::find_json_number(tuning_obj, "freecam_hotkey_vk", num)) {
+                parsed.prefs.freecam_hotkey_vk = static_cast<int>(num);
+            }
+            if (menu_settings_detail::find_json_number(tuning_obj, "waypoint_tp_hotkey_vk", num)) {
+                parsed.prefs.waypoint_tp_hotkey_vk = static_cast<int>(num);
+            }
+            if (menu_settings_detail::find_json_number(tuning_obj, "heal_hotkey_vk", num)) {
+                parsed.prefs.heal_hotkey_vk = static_cast<int>(num);
             }
         }
 

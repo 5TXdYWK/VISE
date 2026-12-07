@@ -7,8 +7,8 @@ Builds <OutDir>\VISE-Runner-Bundle-<Version>-windows-x64.zip containing the
 1-click Windows installer (Install-VISE.cmd), xinput1_4.dll proxy adapter,
 vise_core.dll, build profile and native map catalog, built-in plugins
 (vise-menu.asi, vise-vfs.asi, vise-mnk.asi, vise-luau.asi, hello.asi),
-starter scripts, default vise.ini, runner integration README, licenses,
-and SHA256SUMS.txt.
+starter scripts, default vise.ini, vise-bundle.json manifest, runner integration
+README, licenses, and SHA256SUMS.txt.
 Verifies PE32+ x64 headers on all packaged binaries and validates the archive
 inventory and SHA-256 digests before finishing.
 #>
@@ -390,6 +390,45 @@ if ($includeLuauBool) {
         Write-Warning "Luau license file not found under '$BuildRoot\_deps\vise_luau-src'; omitting licenses/Luau.txt."
     }
 }
+
+$bundledPlugins = @(
+    $items |
+        Where-Object { $_.RelPath -like 'plugins/*.asi' } |
+        ForEach-Object { $_.RelPath } |
+        Sort-Object
+)
+$preservedUserFiles = @(
+    'vise.ini',
+    'plugins/vise-menu-settings.json',
+    'plugins/vise-mnk.ini'
+)
+$bundledPluginsJson = if ($bundledPlugins.Count -gt 0) {
+    '[' + (($bundledPlugins | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'
+} else {
+    '[]'
+}
+$preservedUserFilesJson = '[' + (($preservedUserFiles | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'
+$bundleManifestText = @(
+    '{'
+    '  "schema": "vise.bundle_manifest.v1",'
+    "  `"version`": `"$Version`","
+    '  "platform": "windows-x64",'
+    '  "target_build": "1.0.2.1",'
+    '  "abi": "1.1",'
+    '  "entry_proxy": "xinput1_4.dll",'
+    '  "core_library": "vise_core.dll",'
+    "  `"bundled_plugins`": $bundledPluginsJson,"
+    "  `"preserved_user_files`": $preservedUserFilesJson"
+    '}'
+) -join "`n"
+$bundleManifestText += "`n"
+$null = $bundleManifestText | ConvertFrom-Json
+$items.Add([PSCustomObject]@{
+    RelPath    = 'vise-bundle.json'
+    SourcePath = $null
+    Bytes      = $Utf8NoBom.GetBytes($bundleManifestText)
+    IsPeX64    = $false
+})
 
 # Pre-flight: verify every required source file exists before creating output.
 $missingSources = @()

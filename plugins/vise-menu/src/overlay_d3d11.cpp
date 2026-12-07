@@ -530,7 +530,6 @@ void run_noexcept_action(const char* stage, Fn&& fn) noexcept {
 
 struct InputPoller {
     RepeatButtonState toggle{};
-    RepeatButtonState waypoint{};
     RepeatButtonState up{};
     RepeatButtonState down{};
     RepeatButtonState page_up{};
@@ -551,7 +550,6 @@ struct InputPoller {
 
     void reset_all() noexcept {
         toggle.reset();
-        waypoint.reset();
         reset_kbd_nav();
         gamepad.reset_all();
     }
@@ -602,7 +600,6 @@ struct InputPoller {
     }
 
     void tick(MenuUi* ui,
-              const std::function<void()>& on_quick_waypoint,
               XInputDynamic& xinput,
               std::int64_t now_ms) {
         if (!ui) {
@@ -623,13 +620,6 @@ struct InputPoller {
         if (toggle.poll(toggle_pressed, now_ms, false)) {
             last_input_was_gamepad = false;
             ui->toggle_open();
-        }
-
-        const bool filter_typing = ui->is_open() && ui->is_filter_active();
-        if (!filter_typing && waypoint.poll(vk_down(VK_F6), now_ms, false)) {
-            if (on_quick_waypoint) {
-                run_noexcept_action("input.quick_waypoint", [&]() { on_quick_waypoint(); });
-            }
         }
 
         // Poll Xbox Gamepad via dynamically loaded XInput (if enabled in Settings).
@@ -1766,7 +1756,7 @@ void OverlayD3D11::thread_main() {
         // Guarded against C++ and SEH faults so F4 / Backspace / gamepad toggle stay alive.
         HudState hud{};
         (void)run_guarded_phase("frame.input", [&]() {
-            input.tick(ui_, on_quick_waypoint_, xinput, current_now_ms);
+            input.tick(ui_, xinput, current_now_ms);
         });
         const bool menu_open_now = ui_->is_open();
         host_key_guard.update(menu_open_now, menu_open_now && ui_->is_filter_active());
