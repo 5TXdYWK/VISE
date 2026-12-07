@@ -11,7 +11,8 @@
 type ViseHandle = string
 
 -- Common VISE ABI 1.1 native marshaling signatures ('<args>-><rets>').
--- Slot tokens: i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3.
+-- Slot tokens: i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3;
+-- arguments only: buf/buffer (a non-empty Luau buffer, passed as the address of its bytes).
 type ViseNativeSignature =
     | "->"
     | "->b"
