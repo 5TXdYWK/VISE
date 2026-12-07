@@ -147,19 +147,81 @@ public:
             last_scan_ms_ = 0;
         }
 
-        if (now_ms - last_scan_ms_ < 500) {
-            return false;
-        }
-        last_scan_ms_ = now_ms;
-
-        for (DWORD slot = 0u; slot < 4u; ++slot) {
-            if (get_state_(slot, &st) == ERROR_SUCCESS) {
-                active_slot_ = slot;
-                out_buttons = st.Gamepad.wButtons;
-                return true;
+        if (now_ms - last_scan_ms_ >= 500) {
+            last_scan_ms_ = now_ms;
+            for (DWORD slot = 0u; slot < 4u; ++slot) {
+                if (get_state_(slot, &st) == ERROR_SUCCESS) {
+                    active_slot_ = slot;
+                    out_buttons = st.Gamepad.wButtons;
+                    return true;
+                }
             }
         }
-        return false;
+        // No XInput pad (DualSense and other non-Xbox pads): read the pad the runner
+        // already has open through its own SDL3.dll.
+        return poll_sdl3(now_ms, out_buttons);
+    }
+
+    [[nodiscard]] bool poll_sdl3(std::int64_t now_ms, std::uint16_t& out_buttons) noexcept {
+        using GetPadsFn = std::uint32_t*(__cdecl*)(int*);
+        using FromIdFn = void*(__cdecl*)(std::uint32_t);
+        using ButtonFn = bool(__cdecl*)(void*, int);
+        using FreeFn = void(__cdecl*)(void*);
+        static GetPadsFn get_pads = nullptr;
+        static FromIdFn from_id = nullptr;
+        static FromIdFn open_pad = nullptr;
+        static ButtonFn button = nullptr;
+        static FreeFn sdl_free = nullptr;
+        static bool looked = false;
+        static void* pad = nullptr;
+        static std::int64_t last_look_ms = 0;
+        if (!looked) {
+            HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+            if (!sdl) {
+                return false;
+            }
+            looked = true;
+            get_pads = reinterpret_cast<GetPadsFn>(GetProcAddress(sdl, "SDL_GetGamepads"));
+            from_id = reinterpret_cast<FromIdFn>(GetProcAddress(sdl, "SDL_GetGamepadFromID"));
+            open_pad = reinterpret_cast<FromIdFn>(GetProcAddress(sdl, "SDL_OpenGamepad"));
+            button = reinterpret_cast<ButtonFn>(GetProcAddress(sdl, "SDL_GetGamepadButton"));
+            sdl_free = reinterpret_cast<FreeFn>(GetProcAddress(sdl, "SDL_free"));
+        }
+        if (!get_pads || !button || !sdl_free || (!from_id && !open_pad)) {
+            return false;
+        }
+        if (now_ms - last_look_ms >= 1000 || last_look_ms == 0) {
+            last_look_ms = now_ms;
+            pad = nullptr;
+            int count = 0;
+            std::uint32_t* ids = get_pads(&count);
+            if (ids) {
+                if (count > 0) {
+                    pad = from_id ? from_id(ids[0]) : nullptr;
+                    if (!pad && open_pad) {
+                        pad = open_pad(ids[0]);
+                    }
+                }
+                sdl_free(ids);
+            }
+        }
+        if (!pad) {
+            return false;
+        }
+        // SDL_GamepadButton -> XInput button bit.
+        static constexpr struct { int sdl; std::uint16_t xi; } kMap[] = {
+            {0, 0x1000u}, {1, 0x2000u}, {2, 0x4000u}, {3, 0x8000u},
+            {4, 0x0020u}, {6, 0x0010u}, {9, 0x0100u}, {10, 0x0200u},
+            {11, 0x0001u}, {12, 0x0002u}, {13, 0x0004u}, {14, 0x0008u},
+        };
+        std::uint16_t out = 0u;
+        for (const auto& m : kMap) {
+            if (button(pad, m.sdl)) {
+                out = static_cast<std::uint16_t>(out | m.xi);
+            }
+        }
+        out_buttons = out;
+        return true;
     }
 
     void trigger_pulse(WORD left_motor, WORD right_motor, std::int64_t now_ms, std::int64_t duration_ms) noexcept {
