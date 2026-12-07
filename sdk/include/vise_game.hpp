@@ -75,6 +75,14 @@
  *    and 8-cell skipped-cell-padded GET_RANDOM_VEHICLE_NODE), Camera/Freecam
  *    ergonomic aliases & vise::game::Freecam, plus World::reset_time_scale() /
  *    reset_time_scale_effects() / set_slow_motion().
+ *  - Wave 10 verified 1.0.2.1 Blip, Safe Entity & Ground-Z ergonomics:
+ *    4-byte i32 blip helpers on vise::game::Map (add_blip_for_coords,
+ *    add_blip_for_entity, does_blip_exist, safe 4B remove_blip, 3-cell
+ *    set_blip_sprite, HUD::SET_BLIP_SCALE), safe 5-cell Entity::set_entity_collision
+ *    (preferred over SET_ENTITY_COMPLETELY_DISABLE_COLLISION),
+ *    Entity::freeze_entity_position, 2-cell Entity::is_entity_dead, 16B-aligned
+ *    Entity::delete_entity_safe (ENTITY::DELETE_ENTITY 0x42E65B68B32C7387),
+ *    and 16B-aligned World::get_ground_z_and_normal.
  */
 
 #include "vise.hpp"
@@ -643,19 +651,105 @@ public:
         return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_HAS_GRAVITY, handle_, enabled);
     }
 
-    bool set_frozen(bool frozen) const noexcept
+    /* GTA VI 1.0.2.1 ENTITY::FREEZE_ENTITY_POSITION (0x294E68AB82610485, 3 cells):
+     *   +0x00..+0x0F Entity (16B), +0x10 BOOL frozen. */
+    bool freeze_entity_position(bool frozen) const noexcept
     {
         if (!valid())
             return false;
         return inv_.invoke_void(vise::natives::ENTITY::FREEZE_ENTITY_POSITION, handle_, frozen);
     }
 
+    static bool freeze_entity_position(NativeInvoker inv, vise::NativeHandle entity,
+                                       bool frozen) noexcept
+    {
+        return Entity(inv, entity).freeze_entity_position(frozen);
+    }
+
+    bool set_frozen(bool frozen) const noexcept { return freeze_entity_position(frozen); }
+
+    /* GTA VI 1.0.2.1 ENTITY::SET_ENTITY_COLLISION (0xF6BAC47309907DF6, 5 cells):
+     *   +0x00..+0x0F Entity (16B)
+     *   +0x10        BOOL toggle (true = collision enabled, false = disabled)
+     *   +0x18        BOOL keep_physics
+     *   +0x20        BOOL p3 (new 3rd boolean cell in 1.0.2.1; pass false by default).
+     *
+     * PREFER THIS NATIVE over SET_ENTITY_COMPLETELY_DISABLE_COLLISION (set_collision_disabled),
+     * which corrupts physics state across repeated toggles and can crash when re-enabled near
+     * roofs or tight geometry. */
+    bool set_entity_collision(bool toggle, bool keep_physics = true,
+                              bool p3 = false) const noexcept
+    {
+        if (!valid())
+            return false;
+        return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_COLLISION,
+                                handle_, toggle, keep_physics, p3);
+    }
+
+    static bool set_entity_collision(NativeInvoker inv, vise::NativeHandle entity,
+                                     bool toggle, bool keep_physics = true,
+                                     bool p3 = false) noexcept
+    {
+        return Entity(inv, entity).set_entity_collision(toggle, keep_physics, p3);
+    }
+
+    /* NOTE: Prefer set_entity_collision() (5-cell ENTITY::SET_ENTITY_COLLISION) over this
+     * native; SET_ENTITY_COMPLETELY_DISABLE_COLLISION can corrupt physics state across
+     * repeated toggles and crash when re-enabled near roofs. */
     bool set_collision_disabled(bool enabled, bool keep_physics = true) const noexcept
     {
         if (!valid())
             return false;
         return inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_COMPLETELY_DISABLE_COLLISION,
                                 handle_, enabled, keep_physics);
+    }
+
+    /* GTA VI 1.0.2.1 ENTITY::IS_ENTITY_DEAD (0x18AFB44582A4E077, 2 cells -> BOOL):
+     *   +0x00..+0x0F Entity (16B). Note: GTA V's 2nd BOOL arg was removed in 1.0.2.1. */
+    [[nodiscard]] bool is_entity_dead() const noexcept
+    {
+        if (!valid())
+            return false;
+        return inv_.call<bool>(vise::natives::ENTITY::IS_ENTITY_DEAD, handle_);
+    }
+
+    [[nodiscard]] static bool is_entity_dead(NativeInvoker inv,
+                                             vise::NativeHandle entity) noexcept
+    {
+        return Entity(inv, entity).is_entity_dead();
+    }
+
+    /* Safely invokes GTA VI 1.0.2.1 ENTITY::DELETE_ENTITY (0x42E65B68B32C7387, 1 cell)
+     * with a 16-byte aligned NativeHandle buffer (matching `vmovups xmmword ptr [rsi], xmm0`
+     * @ 0x05ABEED7 which zeroes all 16 bytes) and writes the zeroed handle back to `entity`.
+     * Set `claim_mission_entity = true` to first claim script ownership via
+     * ENTITY::SET_ENTITY_AS_MISSION_ENTITY for ambient or foreign-script entities. */
+    bool delete_entity_safe(vise::NativeHandle& entity,
+                            bool claim_mission_entity = false) const noexcept
+    {
+        static_assert(sizeof(vise::NativeHandle) == 16u,
+                      "ENTITY::DELETE_ENTITY requires a 16-byte handle buffer");
+        if (!entity.valid())
+            return false;
+        alignas(16) vise::NativeHandle aligned_handle = entity;
+        if (claim_mission_entity) {
+            (void)inv_.invoke_void(vise::natives::ENTITY::SET_ENTITY_AS_MISSION_ENTITY,
+                                   aligned_handle, true, true);
+        }
+        const bool ok = inv_.invoke_void(vise::natives::ENTITY::DELETE_ENTITY, &aligned_handle);
+        entity = aligned_handle;
+        return ok;
+    }
+
+    bool delete_entity_safe(bool claim_mission_entity = false) noexcept
+    {
+        return delete_entity_safe(handle_, claim_mission_entity);
+    }
+
+    static bool delete_entity_safe(NativeInvoker inv, vise::NativeHandle& entity,
+                                   bool claim_mission_entity = false) noexcept
+    {
+        return Entity(inv, {}).delete_entity_safe(entity, claim_mission_entity);
     }
 
     bool delete_deferred() const noexcept
@@ -2926,6 +3020,37 @@ public:
         return GroundHit{*z, normal};
     }
 
+    /* Ergonomic 16B-aligned ground-Z + surface-normal probe over
+     * MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD (0x9CE61954D5D63565, 4 cells). */
+    [[nodiscard]] std::optional<GroundHit> get_ground_z_and_normal(vise::Vec3 probe) const noexcept
+    {
+        return ground_z_and_normal(probe);
+    }
+
+    [[nodiscard]] bool get_ground_z_and_normal(vise::Vec3 probe, float& out_z,
+                                               vise::Vec3& out_normal) const noexcept
+    {
+        const auto hit = get_ground_z_and_normal(probe);
+        if (!hit.has_value())
+            return false;
+        out_z = hit->z;
+        out_normal = hit->normal;
+        return true;
+    }
+
+    [[nodiscard]] static std::optional<GroundHit> get_ground_z_and_normal(
+        NativeInvoker inv, vise::Vec3 probe) noexcept
+    {
+        return World(inv).get_ground_z_and_normal(probe);
+    }
+
+    [[nodiscard]] static bool get_ground_z_and_normal(NativeInvoker inv, vise::Vec3 probe,
+                                                      float& out_z,
+                                                      vise::Vec3& out_normal) noexcept
+    {
+        return World(inv).get_ground_z_and_normal(probe, out_z, out_normal);
+    }
+
     [[nodiscard]] std::optional<RaycastHit> raycast(vise::Vec3 from, vise::Vec3 to,
                                                     int32_t flags = -1,
                                                     vise::NativeHandle ignore_entity = {},
@@ -3644,12 +3769,16 @@ private:
  */
 class Map {
 public:
-    /* Binary-verified 1.0.2.1 HUD colour & blip style JOAAT32 hashes. */
+    /* Binary-verified 1.0.2.1 HUD colour, blip style & compass sprite JOAAT32 hashes. */
     static constexpr uint32_t kColorWhite         = 0x41DD2EAFu; /* joaat32("COLOR_WHITE") */
     static constexpr uint32_t kColorYellow        = 0x96085F9Cu; /* joaat32("COLOR_YELLOW") */
     static constexpr uint32_t kColorRed           = 0x333FC632u; /* joaat32("COLOR_RED") */
     static constexpr uint32_t kBlipStyleDebugPink = 0x9A7FB0BFu; /* joaat32("BLIP_STYLE_DEBUG_PINK") */
     static constexpr uint32_t kBlipStyleNorth     = 0xA41C8E01u; /* joaat32("BLIP_STYLE_NORTH") */
+    static constexpr uint32_t kBlipCompassNorth   = 0xE6BBF69Du; /* joaat32("BLIP_COMPASS_NORTH") */
+    static constexpr uint32_t kBlipCompassSouth   = 0xD2A0A319u; /* joaat32("BLIP_COMPASS_SOUTH") */
+    static constexpr uint32_t kBlipCompassEast    = 0xB1974EAEu; /* joaat32("BLIP_COMPASS_EAST") */
+    static constexpr uint32_t kBlipCompassWest    = 0x490F931Eu; /* joaat32("BLIP_COMPASS_WEST") */
 
     Map() noexcept = default;
     explicit Map(NativeInvoker inv) noexcept : inv_(inv) {}
@@ -3698,6 +3827,151 @@ public:
     bool set_show_minimap_override(bool show) const noexcept
     {
         return inv_.invoke_void(vise::natives::MAP::_SET_SHOW_MINIMAP_OVERRIDE, show);
+    }
+
+    /* --- Verified 1.0.2.1 Minimap Blips (4-byte i32 handles, JOAAT32 styles/sprites) --- */
+
+    /* Exact 3-cell layout (0x18B) for MAP::BLIP_ADD_FOR_COORDS (0x09692FFDAAB262AC -> i32):
+     *   +0x00        u32 style_hash (JOAAT32, e.g. kBlipStyleDebugPink)
+     *   +0x08..+0x17 packed 16B Vec3 pos.
+     * Returns 4-byte i32 blip handle (0 on failure). */
+    [[nodiscard]] int32_t add_blip_for_coords(uint32_t style_hash, vise::Vec3 pos) const noexcept
+    {
+        if (style_hash == 0u || !is_finite(pos))
+            return 0;
+        return inv_.call<int32_t>(vise::natives::MAP::BLIP_ADD_FOR_COORDS, style_hash, pos);
+    }
+
+    [[nodiscard]] int32_t add_blip_for_coords(std::string_view style_name,
+                                              vise::Vec3 pos) const noexcept
+    {
+        return add_blip_for_coords(joaat32(style_name), pos);
+    }
+
+    [[nodiscard]] static int32_t add_blip_for_coords(NativeInvoker inv, uint32_t style_hash,
+                                                     vise::Vec3 pos) noexcept
+    {
+        return Map(inv).add_blip_for_coords(style_hash, pos);
+    }
+
+    /* Exact 8-cell layout (0x40B) for MAP::BLIP_ADD_FOR_ENTITY (0x2591839EDC08B3D0 -> i32):
+     *   +0x00        u32 style_hash (JOAAT32)
+     *   +0x08..+0x17 Entity (16B)
+     *   +0x18        i32 p2
+     *   +0x20        i32 p3
+     *   +0x28..+0x37 packed 16B Vec3 offset
+     *   +0x38        BOOL p5.
+     * Returns 4-byte i32 blip handle (0 on failure). */
+    [[nodiscard]] int32_t add_blip_for_entity(uint32_t style_hash, vise::NativeHandle entity,
+                                              int32_t p2 = 0, int32_t p3 = 0,
+                                              vise::Vec3 offset = {},
+                                              bool p5 = false) const noexcept
+    {
+        if (style_hash == 0u || !entity.valid() || !is_finite(offset))
+            return 0;
+        return inv_.call<int32_t>(vise::natives::MAP::BLIP_ADD_FOR_ENTITY,
+                                  style_hash, entity, p2, p3, offset, p5);
+    }
+
+    [[nodiscard]] int32_t add_blip_for_entity(std::string_view style_name,
+                                              vise::NativeHandle entity,
+                                              int32_t p2 = 0, int32_t p3 = 0,
+                                              vise::Vec3 offset = {},
+                                              bool p5 = false) const noexcept
+    {
+        return add_blip_for_entity(joaat32(style_name), entity, p2, p3, offset, p5);
+    }
+
+    [[nodiscard]] static int32_t add_blip_for_entity(NativeInvoker inv, uint32_t style_hash,
+                                                     vise::NativeHandle entity,
+                                                     int32_t p2 = 0, int32_t p3 = 0,
+                                                     vise::Vec3 offset = {},
+                                                     bool p5 = false) noexcept
+    {
+        return Map(inv).add_blip_for_entity(style_hash, entity, p2, p3, offset, p5);
+    }
+
+    /* Exact 1-cell layout for MAP::DOES_BLIP_EXIST (0xBF7F4C4E327D05E8 -> BOOL). */
+    [[nodiscard]] bool does_blip_exist(int32_t blip) const noexcept
+    {
+        if (blip == 0)
+            return false;
+        return inv_.call<bool>(vise::natives::MAP::DOES_BLIP_EXIST, blip);
+    }
+
+    [[nodiscard]] static bool does_blip_exist(NativeInvoker inv, int32_t blip) noexcept
+    {
+        return Map(inv).does_blip_exist(blip);
+    }
+
+    /* Safely invokes MAP::REMOVE_BLIP (0xB8555AB50D3C3625, 1 cell -> void):
+     * Passes a 4-byte int32_t* (matching `mov dword ptr [rsi], 0` @ 0x05E53300 which
+     * zeroes exactly 4 bytes) and writes the cleared handle back to `blip`. */
+    bool remove_blip(int32_t& blip) const noexcept
+    {
+        static_assert(sizeof(int32_t) == 4u, "MAP::REMOVE_BLIP requires a 4-byte int32_t*");
+        if (blip == 0)
+            return false;
+        int32_t local_blip = blip;
+        const bool ok = inv_.invoke_void(vise::natives::MAP::REMOVE_BLIP, &local_blip);
+        blip = local_blip;
+        return ok;
+    }
+
+    bool remove_blip(int32_t* blip) const noexcept
+    {
+        if (blip == nullptr)
+            return false;
+        return remove_blip(*blip);
+    }
+
+    static bool remove_blip(NativeInvoker inv, int32_t& blip) noexcept
+    {
+        return Map(inv).remove_blip(blip);
+    }
+
+    static bool remove_blip(NativeInvoker inv, int32_t* blip) noexcept
+    {
+        return Map(inv).remove_blip(blip);
+    }
+
+    /* Exact 3-cell layout (0x18B) for MAP::SET_BLIP_SPRITE (0xF812ADA38B08B2CD -> void):
+     *   +0x00 i32  blip (4B)
+     *   +0x08 u32  sprite_hash (JOAAT32)
+     *   +0x10 BOOL update_label_from_sprite (new mandatory 3rd cell in 1.0.2.1!). */
+    bool set_blip_sprite(int32_t blip, uint32_t sprite_hash,
+                         bool update_label = true) const noexcept
+    {
+        if (blip == 0 || sprite_hash == 0u)
+            return false;
+        return inv_.invoke_void(vise::natives::MAP::SET_BLIP_SPRITE,
+                                blip, sprite_hash, update_label);
+    }
+
+    bool set_blip_sprite(int32_t blip, std::string_view sprite_name,
+                         bool update_label = true) const noexcept
+    {
+        return set_blip_sprite(blip, joaat32(sprite_name), update_label);
+    }
+
+    static bool set_blip_sprite(NativeInvoker inv, int32_t blip, uint32_t sprite_hash,
+                                bool update_label = true) noexcept
+    {
+        return Map(inv).set_blip_sprite(blip, sprite_hash, update_label);
+    }
+
+    /* Exact 2-cell layout (0x10B) for HUD::SET_BLIP_SCALE (0x84D05DA82C78BBE9 -> BOOL):
+     *   +0x00 i32 blip (4B), +0x08 f32 scale (> 0.0f). */
+    bool set_blip_scale(int32_t blip, float scale) const noexcept
+    {
+        if (blip == 0 || !std::isfinite(scale) || scale <= 0.0f)
+            return false;
+        return inv_.call<bool>(vise::natives::HUD::SET_BLIP_SCALE, blip, scale);
+    }
+
+    static bool set_blip_scale(NativeInvoker inv, int32_t blip, float scale) noexcept
+    {
+        return Map(inv).set_blip_scale(blip, scale);
     }
 
 private:

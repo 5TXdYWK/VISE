@@ -7590,6 +7590,29 @@ struct TrainerTestAccess {
     static std::size_t tracked_vehicle_blip_count(const Trainer& trainer) noexcept {
         return trainer.spawned_vehicle_blips_.size();
     }
+
+    static void seed_noclip_landing_grace(Trainer& trainer,
+                                          vise::NativeHandle ent,
+                                          vise::NativeHandle ped,
+                                          double grace_sec) noexcept {
+        trainer.noclip_land_ent_ = ent;
+        trainer.noclip_land_ped_ = ped;
+        trainer.noclip_land_grace_sec_ = grace_sec;
+    }
+
+    static bool has_noclip_landing_grace(const Trainer& trainer) noexcept {
+        return trainer.noclip_land_grace_sec_ > 0.0 ||
+               trainer.noclip_land_ent_.valid() ||
+               trainer.noclip_land_ped_.valid();
+    }
+
+    static int32_t freecam_handle(const Trainer& trainer) noexcept {
+        return trainer.freecam_handle_;
+    }
+
+    static int32_t fp_cam_handle(const Trainer& trainer) noexcept {
+        return trainer.fp_cam_handle_;
+    }
 };
 
 } // namespace vise_menu
@@ -9602,6 +9625,683 @@ void test_wave10_blips_firstperson_hotkey_and_npc_inspector() {
     }
 }
 
+void test_wave11_carry_telekinesis_footer_hint_and_shutdown_audit() {
+    using namespace vise_menu;
+
+    auto find_row = [](const MenuPage& page, const char* label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+
+    // 1. Large-page footer navigation hint (> 24 selectable rows renders PgUp/PgDn: Fast cleanly without clipping).
+    {
+        IMGUI_CHECKVERSION();
+        ImGuiContext* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(1280.0f, 720.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+
+        ImFont* font = io.Fonts->AddFontDefault();
+        unsigned char* tex_pixels = nullptr;
+        int tex_w = 0;
+        int tex_h = 0;
+        io.Fonts->GetTexDataAsRGBA32(&tex_pixels, &tex_w, &tex_h);
+
+        auto render_page_vtx = [&](int row_count, bool gamepad_on, float screen_w, float screen_h,
+                                   MenuPanelBounds& out_bounds) -> int {
+            MenuUi ui{};
+            MenuSettings cfg = ui.settings();
+            cfg.gamepad_enabled = gamepad_on;
+            ui.set_settings(cfg);
+            ui.set_open(true);
+            ui.set_page_builder([row_count](const std::string& id) {
+                MenuPage page{};
+                page.id = id;
+                page.subtitle = "CATALOG";
+                for (int i = 0; i < row_count; ++i) {
+                    MenuRow r = make_action("Entry " + std::to_string(i));
+                    r.description = "Catalog item description";
+                    page.rows.push_back(std::move(r));
+                }
+                return page;
+            });
+
+            io.DisplaySize = ImVec2(screen_w, screen_h);
+            ImGui::NewFrame();
+            ImDrawList* dl = ImGui::GetBackgroundDrawList();
+            const int before = dl->VtxBuffer.Size;
+            HudState hud{};
+            ui.render(dl, screen_w, screen_h, font, font, font, hud, 1.0f / 60.0f);
+            const int after = dl->VtxBuffer.Size;
+            out_bounds = ui.menu_panel_bounds(screen_w, screen_h);
+            ImGui::EndFrame();
+            return after - before;
+        };
+
+        // 24 rows (at threshold) vs 25 rows (> 24 triggers "PgUp/PgDn: Fast" hint with additional glyphs).
+        // Both pages cap visible list rows at 12 and both are auto-searchable, so vertex delta isolates footer hint!
+        MenuPanelBounds b_small_gp{}, b_large_gp{};
+        const int vtx_24_gp = render_page_vtx(24, true, 1280.0f, 720.0f, b_small_gp);
+        const int vtx_25_gp = render_page_vtx(25, true, 1280.0f, 720.0f, b_large_gp);
+        CHECK(vtx_25_gp > vtx_24_gp);
+        CHECK(b_large_gp.x >= 0.0f && b_large_gp.y >= 0.0f);
+        CHECK(b_large_gp.x + b_large_gp.width <= 1280.0f + 0.5f);
+        CHECK(b_large_gp.y + b_large_gp.height <= 720.0f + 0.5f);
+
+        // Narrow 1024x768 panel in keyboard-only mode also renders cleanly inside bounds.
+        MenuPanelBounds b_large_kb{};
+        const int vtx_40_kb = render_page_vtx(40, false, 1024.0f, 768.0f, b_large_kb);
+        CHECK(vtx_40_kb > 100);
+        CHECK(b_large_kb.x + b_large_kb.width <= 1024.0f + 0.5f);
+        CHECK(b_large_kb.y + b_large_kb.height <= 768.0f + 0.5f);
+
+        ImGui::DestroyContext(ctx);
+    }
+
+    // 2. Carry / Telekinesis Throw + Protection + Full shutdown_restore() Audit under Mock Host.
+    {
+        struct EntState {
+            vise::NativeHandle handle{};
+            vise::Vec3 pos{};
+            vise::Vec3 vel{};
+            bool is_ped = false;
+            bool is_veh = false;
+            bool is_player = false;
+            bool exists = true;
+            bool dead = false;
+            bool collision = true;
+            bool frozen = false;
+            bool ped_gravity = true;
+            bool veh_gravity = true;
+            bool invincible = false;
+            bool visible = true;
+            bool alpha_reset = false;
+            vise::NativeHandle driver{};
+        };
+
+        struct CarryAuditMock {
+            vise::NativeHandle active_ped{0xF101ULL, 0xE101ULL};
+            vise::NativeHandle orig_protag{0xF102ULL, 0xE102ULL};
+            vise::NativeHandle temp_morphed_ped{0xF103ULL, 0xE103ULL};
+            vise::NativeHandle player_veh{0xF201ULL, 0xE201ULL};
+            vise::NativeHandle prev_land_veh{0xF202ULL, 0xE202ULL};
+            vise::NativeHandle npc_a{0xF301ULL, 0xE301ULL};
+            vise::NativeHandle veh_a{0xF401ULL, 0xE401ULL};
+            vise::NativeHandle veh_with_protag{0xF402ULL, 0xE402ULL};
+
+            vise::Vec3 cam_pos{100.0f, 200.0f, 12.0f};
+            // rot_rad = {0, 0, 0} -> cam_rot_rad_to_forward = {0, 1, 0} (exact +Y forward)
+            vise::Vec3 cam_rot{0.0f, 0.0f, 0.0f};
+
+            bool ground_probe_hit = false;
+            float ground_probe_z = 12.0f;
+
+            std::vector<EntState> ents;
+            std::vector<uint64_t> ped_scr_array;
+            std::vector<uint64_t> veh_scr_array;
+
+            int32_t next_cam_id = 300;
+            std::unordered_set<int32_t> live_cams;
+            bool rendering_script_cams = false;
+
+            int32_t next_blip_id = 700;
+            std::unordered_set<int32_t> live_blips;
+
+            float last_time_scale = 1.0f;
+            bool weather_frozen = false;
+            uint32_t weather_prev = 0x11111111u;
+            uint32_t weather_next = 0x11111111u;
+            int set_weather_frozen_false_calls = 0;
+            int change_player_to_ped_calls = 0;
+            int set_coords_calls_on_carried = 0;
+            int lift_coords_calls = 0;
+
+            void rebuild_arrays() {
+                ped_scr_array.assign(5u, 0u);
+                veh_scr_array.assign(5u, 0u);
+                uint64_t pcnt = 0u;
+                uint64_t vcnt = 0u;
+                for (const auto& e : ents) {
+                    if (!e.exists) continue;
+                    if (e.is_ped) {
+                        ped_scr_array.push_back(e.handle.lo);
+                        ped_scr_array.push_back(e.handle.hi);
+                        ++pcnt;
+                    } else if (e.is_veh) {
+                        veh_scr_array.push_back(e.handle.lo);
+                        veh_scr_array.push_back(e.handle.hi);
+                        ++vcnt;
+                    }
+                }
+                ped_scr_array[2] = pcnt;
+                veh_scr_array[2] = vcnt;
+            }
+
+            EntState* find_ent(vise::NativeHandle h) noexcept {
+                for (auto& e : ents) {
+                    if (e.handle.lo == h.lo && e.handle.hi == h.hi) return &e;
+                }
+                return nullptr;
+            }
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static vise::Vec3 unpack_vec3(const vise_native_ctx_v1* nc, uint32_t off) noexcept {
+                vise::Vec3 out{};
+                if (nc->arg_count < off + 2u) return out;
+                const uint32_t bx = static_cast<uint32_t>(nc->args[off] & 0xFFFFFFFFu);
+                const uint32_t by = static_cast<uint32_t>(nc->args[off] >> 32u);
+                const uint32_t bz = static_cast<uint32_t>(nc->args[off + 1u] & 0xFFFFFFFFu);
+                std::memcpy(&out.x, &bx, sizeof(out.x));
+                std::memcpy(&out.y, &by, sizeof(out.y));
+                std::memcpy(&out.z, &bz, sizeof(out.z));
+                return out;
+            }
+            static float unpack_f32(uint64_t raw) noexcept {
+                const uint32_t bits = static_cast<uint32_t>(raw & 0xFFFFFFFFu);
+                float f = 0.0f;
+                std::memcpy(&f, &bits, sizeof(f));
+                return f;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<CarryAuditMock*>(ctx);
+                nc->return_count = 0u;
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](vise::Vec3 v) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &v.x, sizeof(bx));
+                    std::memcpy(&by, &v.y, sizeof(by));
+                    std::memcpy(&bz, &v.z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+                auto arg_h = [&](uint32_t off = 0u) -> vise::NativeHandle {
+                    if (nc->arg_count < off + 2u) return {};
+                    return {nc->args[off], nc->args[off + 1u]};
+                };
+
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    ret_handle(st->active_ped);
+                } else if (hash == natives::hash::PLAYER_ID) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                    const vise::NativeHandle p = arg_h();
+                    if (p.lo == st->active_ped.lo && p.hi == st->active_ped.hi) {
+                        const EntState* pv = st->find_ent(st->player_veh);
+                        ret_handle((pv != nullptr && pv->exists && pv->driver.lo == p.lo && pv->driver.hi == p.hi)
+                                       ? st->player_veh
+                                       : vise::NativeHandle{});
+                    } else {
+                        ret_handle({});
+                    }
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && e->exists) ? 1u : 0u);
+                } else if (hash == natives::hash::IS_ENTITY_DEAD) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && e->dead) ? 1u : 0u);
+                } else if (hash == natives::hash::GET_ENTITY_HEALTH) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && !e->dead) ? 200u : 0u);
+                } else if (hash == natives::hash::IS_PED_A_PLAYER) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && e->is_player) ? 1u : 0u);
+                } else if (hash == natives::hash::IS_ENTITY_A_VEHICLE) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && e->is_veh) ? 1u : 0u);
+                } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_vec3(e != nullptr ? e->pos : vise::Vec3{});
+                } else if (hash == natives::hash::GET_ENTITY_FORWARD_VECTOR) {
+                    ret_vec3({0.0f, 1.0f, 0.0f});
+                } else if (hash == natives::hash::GET_ENTITY_HEADING) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::GET_PED_BONE_COORDS) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_vec3(e != nullptr ? vise::Vec3{e->pos.x, e->pos.y, e->pos.z + 0.65f} : vise::Vec3{});
+                } else if (hash == natives::hash::GET_PED_IN_VEHICLE_SEAT) {
+                    const EntState* e = st->find_ent(arg_h());
+                    const int32_t seat = nc->arg_count >= 3u ? static_cast<int32_t>(nc->args[2]) : -2;
+                    if (e != nullptr && e->exists && seat == -1 && e->driver.valid()) {
+                        const EntState* drv = st->find_ent(e->driver);
+                        ret_handle((drv != nullptr && drv->exists) ? e->driver : vise::NativeHandle{});
+                    } else {
+                        ret_handle({});
+                    }
+                } else if (hash == natives::hash::GET_PED_NEARBY_PEDS) {
+                    st->rebuild_arrays();
+                    if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                        auto* buf = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(nc->args[2]));
+                        buf[0] = reinterpret_cast<uintptr_t>(st->ped_scr_array.data());
+                    }
+                } else if (hash == natives::hash::GET_PED_NEARBY_VEHICLES) {
+                    st->rebuild_arrays();
+                    if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                        auto* buf = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(nc->args[2]));
+                        buf[0] = reinterpret_cast<uintptr_t>(st->veh_scr_array.data());
+                    }
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_COORD) {
+                    ret_vec3(st->cam_pos);
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_ROT) {
+                    ret_vec3(st->cam_rot);
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_FOV) {
+                    const float fov = 60.0f;
+                    uint32_t bits = 0u;
+                    std::memcpy(&bits, &fov, sizeof(bits));
+                    ret_u64(bits);
+                } else if (hash == natives::hash::GET_GROUND_Z_AND_NORMAL) {
+                    if (st->ground_probe_hit && nc->arg_count >= 4u && nc->args[2] != 0u) {
+                        *reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2])) = st->ground_probe_z;
+                        ret_u64(1u);
+                    } else {
+                        ret_u64(0u);
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_COLLISION) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->collision = (nc->arg_count >= 3u && nc->args[2] != 0u);
+                    }
+                } else if (hash == natives::hash::FREEZE_ENTITY_POSITION) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->frozen = (nc->arg_count >= 3u && nc->args[2] != 0u);
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_COORDS_NO_OFFSET) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        const vise::Vec3 np = unpack_vec3(nc, 2u);
+                        if (st->ground_probe_hit && np.z > st->ground_probe_z + 0.9f) {
+                            ++st->lift_coords_calls;
+                        }
+                        e->pos = np;
+                        ++st->set_coords_calls_on_carried;
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_VELOCITY) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->vel = unpack_vec3(nc, 2u);
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_HAS_GRAVITY) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->ped_gravity = (nc->arg_count >= 3u && nc->args[2] != 0u);
+                    }
+                } else if (hash == natives::hash::SET_VEHICLE_GRAVITY) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->veh_gravity = (nc->arg_count >= 3u && nc->args[2] != 0u);
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_INVINCIBLE) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->invincible = (nc->arg_count >= 3u && nc->args[2] != 0u);
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_VISIBLE || hash == natives::hash::SET_ENTITY_VISIBLE_REAL) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->visible = (nc->arg_count >= 3u && nc->args[2] != 0u);
+                    }
+                } else if (hash == natives::hash::RESET_ENTITY_ALPHA) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->alpha_reset = true;
+                        e->visible = true;
+                    }
+                } else if (hash == natives::hash::SET_ENTITY_ALPHA) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        const int32_t a = nc->arg_count >= 3u ? static_cast<int32_t>(nc->args[2]) : 255;
+                        e->visible = (a > 0);
+                    }
+                } else if (hash == natives::hash::CHANGE_PLAYER_TO_PED) {
+                    const vise::NativeHandle target_p = arg_h(1u);
+                    if (EntState* e = st->find_ent(target_p)) {
+                        if (EntState* old = st->find_ent(st->active_ped)) {
+                            old->is_player = false;
+                        }
+                        st->active_ped = target_p;
+                        e->is_player = true;
+                        ++st->change_player_to_ped_calls;
+                        ret_u64(1u);
+                    } else {
+                        ret_u64(0u);
+                    }
+                } else if (hash == natives::hash::DELETE_PED) {
+                    if (nc->arg_count >= 1u && nc->args[0] != 0u) {
+                        auto* ptr = reinterpret_cast<natives::AlignedHandle*>(static_cast<uintptr_t>(nc->args[0]));
+                        if (EntState* e = st->find_ent(ptr->to_handle())) {
+                            e->exists = false;
+                        }
+                        ptr->lo = 0u;
+                        ptr->hi = 0u;
+                    }
+                } else if (hash == natives::hash::CREATE_CAMERA_WITH_PARAMS || hash == natives::hash::CREATE_CAMERA) {
+                    const int32_t cid = st->next_cam_id++;
+                    st->live_cams.insert(cid);
+                    ret_u64(static_cast<uint64_t>(cid));
+                } else if (hash == natives::hash::DOES_CAM_EXIST) {
+                    const int32_t cid = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : -1;
+                    ret_u64(st->live_cams.count(cid) > 0u ? 1u : 0u);
+                } else if (hash == natives::hash::DESTROY_CAM) {
+                    const int32_t cid = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : -1;
+                    st->live_cams.erase(cid);
+                } else if (hash == natives::hash::RENDER_SCRIPT_CAMS) {
+                    st->rendering_script_cams = (nc->arg_count >= 1u && nc->args[0] != 0u);
+                } else if (hash == natives::hash::BLIP_ADD_FOR_COORDS || hash == natives::hash::BLIP_ADD_FOR_ENTITY) {
+                    const int32_t bid = st->next_blip_id++;
+                    st->live_blips.insert(bid);
+                    ret_u64(static_cast<uint64_t>(bid));
+                } else if (hash == natives::hash::DOES_BLIP_EXIST) {
+                    const int32_t bid = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : 0;
+                    ret_u64(st->live_blips.count(bid) > 0u ? 1u : 0u);
+                } else if (hash == natives::hash::REMOVE_BLIP) {
+                    if (nc->arg_count >= 1u && nc->args[0] != 0u) {
+                        auto* ptr = reinterpret_cast<int32_t*>(static_cast<uintptr_t>(nc->args[0]));
+                        st->live_blips.erase(*ptr);
+                        *ptr = 0;
+                    }
+                } else if (hash == natives::hash::SET_TIME_SCALE) {
+                    if (nc->arg_count >= 1u) {
+                        st->last_time_scale = unpack_f32(nc->args[0]);
+                    }
+                } else if (hash == natives::hash::GET_CURR_WEATHER_STATE) {
+                    if (nc->arg_count >= 3u) {
+                        if (nc->args[0]) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[0])) = st->weather_prev;
+                        if (nc->args[1]) *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[1])) = st->weather_next;
+                        if (nc->args[2]) *reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2])) = 0.0f;
+                    }
+                } else if (hash == natives::hash::GET_WEATHER_TYPE_FROZEN) {
+                    ret_u64(st->weather_frozen ? 1u : 0u);
+                } else if (hash == natives::hash::SET_CURR_WEATHER_STATE) {
+                    if (nc->arg_count >= 4u) {
+                        st->weather_prev = static_cast<uint32_t>(nc->args[0]);
+                        st->weather_next = static_cast<uint32_t>(nc->args[1]);
+                        st->weather_frozen = (nc->args[3] != 0u);
+                    }
+                } else if (hash == natives::hash::SET_WEATHER_TYPE_FROZEN) {
+                    const bool frz = (nc->arg_count >= 1u && nc->args[0] != 0u);
+                    st->weather_frozen = frz;
+                    if (!frz) {
+                        ++st->set_weather_frozen_false_calls;
+                    }
+                }
+                return VISE_OK;
+            }
+        };
+
+        CarryAuditMock mock{};
+        // Start with player on temp_morphed_ped while orig_protag is preserved & hidden.
+        mock.active_ped = mock.temp_morphed_ped;
+        mock.ents = {
+            {mock.temp_morphed_ped, {100.0f, 200.0f, 10.0f}, {}, true,  false, true,  true},
+            {mock.orig_protag,      {100.0f, 202.0f, 10.0f}, {}, true,  false, false, true},
+            {mock.player_veh,       {100.0f, 200.0f, 10.0f}, {}, false, true,  false, true, false, true, false, true, true, false, true, false, mock.temp_morphed_ped},
+            {mock.prev_land_veh,    {110.0f, 200.0f, 10.0f}, {}, false, true,  false, true, false, true, false, true, true, true,  true, false, {}},
+            {mock.veh_with_protag,  {100.0f, 204.0f, 10.0f}, {}, false, true,  false, true, false, true, false, true, true, false, true, false, mock.orig_protag},
+            {mock.npc_a,            {100.0f, 206.0f, 10.0f}, {}, true,  false, false, false}, // Initially absent to test protected refusal
+            {mock.veh_a,            {100.0f, 209.0f, 10.0f}, {}, false, true,  false, false}, // Initially absent to test protected refusal
+        };
+        mock.find_ent(mock.orig_protag)->frozen = true;
+        mock.find_ent(mock.orig_protag)->visible = false;
+        mock.find_ent(mock.orig_protag)->collision = false;
+
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &CarryAuditMock::log_fn;
+        host.query_capability = &CarryAuditMock::query_cap_fn;
+        host.invoke_native = &CarryAuditMock::invoke_fn;
+
+        Trainer trainer;
+        trainer.attach_host(&host);
+        TrainerTestAccess::seed_morphed_state(
+            trainer, mock.orig_protag, 0xB7431D4F0C0A634FULL, scarlett::kPersCharJason, mock.temp_morphed_ped);
+        trainer.on_script_tick(0.016);
+
+        // Verify Carry submenu is reachable from both World and Weapons -> Fun Guns.
+        const MenuPage world_p = trainer.build_page("world");
+        const MenuPage weap_p  = trainer.build_page("weapon");
+        const MenuRow* w_carry = find_row(world_p, "Carry / Telekinesis Throw");
+        const MenuRow* g_carry = find_row(weap_p,  "Carry / Gravity Hold");
+        CHECK(w_carry != nullptr && w_carry->kind == RowKind::Submenu && w_carry->target_menu == "world_carry");
+        CHECK(g_carry != nullptr && g_carry->kind == RowKind::Submenu && g_carry->target_menu == "world_carry");
+
+        const MenuPage carry_p = trainer.build_page("world_carry");
+        const MenuRow* r_hold_tog = find_row(carry_p, "Carry / Gravity Hold");
+        const MenuRow* r_pick_npc = find_row(carry_p, "Pick Up Nearest NPC");
+        const MenuRow* r_pick_veh = find_row(carry_p, "Pick Up Nearest Vehicle");
+        const MenuRow* r_drop     = find_row(carry_p, "Drop Gently");
+        const MenuRow* r_throw    = find_row(carry_p, "Throw Forward!");
+        const MenuRow* r_spd      = find_row(carry_p, "Throw Strength");
+        const MenuRow* r_dist     = find_row(carry_p, "Hold Distance");
+        CHECK(r_hold_tog != nullptr && r_hold_tog->kind == RowKind::Toggle);
+        CHECK(r_pick_npc != nullptr && r_pick_npc->on_activate);
+        CHECK(r_pick_veh != nullptr && r_pick_veh->on_activate);
+        CHECK(r_drop     != nullptr && r_drop->on_activate);
+        CHECK(r_throw    != nullptr && r_throw->on_activate);
+        CHECK(r_spd      != nullptr && r_spd->kind == RowKind::FloatSlider);
+        CHECK(r_dist     != nullptr && r_dist->kind == RowKind::FloatSlider);
+
+        // Throw speed clamping [15..80 m/s].
+        r_spd->on_float(5.0f);
+        CHECK(approx_eq(trainer.carry_throw_speed(), 15.0f));
+        r_spd->on_float(120.0f);
+        CHECK(approx_eq(trainer.carry_throw_speed(), 80.0f));
+        r_spd->on_float(65.0f);
+        CHECK(approx_eq(trainer.carry_throw_speed(), 65.0f));
+
+        // 2a. Refusal to grab player ped, preserved original protagonist, current vehicle, or protagonist's vehicle!
+        // Remove prev_land_veh temporarily from nearby vehicles so only player_veh & veh_with_protag exist.
+        mock.find_ent(mock.prev_land_veh)->exists = false;
+        r_pick_npc->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+
+        r_pick_veh->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+        mock.find_ent(mock.prev_land_veh)->exists = true;
+
+        // 2b. Pick up valid NPC -> holds smoothly in front of gameplay camera (cam_pos + fwd * hold_dist).
+        mock.find_ent(mock.npc_a)->exists = true;
+        mock.find_ent(mock.veh_a)->exists = true;
+        r_dist->on_float(6.0f);
+        r_pick_npc->on_activate();
+        for (int i = 0; i < 20; ++i) {
+            trainer.on_script_tick(0.05);
+        }
+        CHECK(trainer.is_carrying_entity());
+        CHECK(!trainer.is_carrying_vehicle());
+        {
+            const EntState* npc = mock.find_ent(mock.npc_a);
+            CHECK(!npc->collision);
+            CHECK(npc->frozen);
+            CHECK(approx_eq(npc->vel.x, 0.0f) && approx_eq(npc->vel.y, 0.0f) && approx_eq(npc->vel.z, 0.0f));
+            // Target hold position = cam_pos (100, 200, 12) + {0, 1, 0} * 6 = (100, 206, 12)
+            CHECK(std::fabs(npc->pos.x - 100.0f) < 0.05f);
+            CHECK(std::fabs(npc->pos.y - 206.0f) < 0.05f);
+            CHECK(std::fabs(npc->pos.z - 12.0f)  < 0.05f);
+        }
+
+        // 2c. Gentle Drop lifts cleanly above ground geometry and restores collision/freeze/gravity!
+        mock.ground_probe_hit = true;
+        mock.ground_probe_z = 12.5f;
+        mock.lift_coords_calls = 0;
+        r_drop->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+        {
+            const EntState* npc = mock.find_ent(mock.npc_a);
+            CHECK(mock.lift_coords_calls >= 1);
+            CHECK(npc->pos.z >= 13.5f); // 12.5 + 1.05
+            CHECK(npc->collision);
+            CHECK(!npc->frozen);
+            CHECK(npc->ped_gravity);
+            CHECK(std::fabs(npc->vel.y) < 0.01f);
+        }
+        mock.ground_probe_hit = false;
+
+        // 2d. Pick up nearest Vehicle & Throw Forward! -> applies fwd * 65.0 m/s velocity cleanly.
+        r_pick_veh->on_activate();
+        trainer.on_script_tick(0.05);
+        CHECK(trainer.is_carrying_entity());
+        CHECK(trainer.is_carrying_vehicle());
+        CHECK(!mock.find_ent(mock.veh_a)->collision);
+        CHECK(mock.find_ent(mock.veh_a)->frozen);
+
+        r_throw->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+        {
+            const EntState* va = mock.find_ent(mock.veh_a);
+            CHECK(va->collision);
+            CHECK(!va->frozen);
+            CHECK(va->veh_gravity);
+            CHECK(std::fabs(va->vel.x - 0.0f)  < 0.05f);
+            CHECK(std::fabs(va->vel.y - 65.0f) < 0.05f);
+            CHECK(std::fabs(va->vel.z - 0.0f)  < 0.05f);
+        }
+
+        // 2e. Auto-drop on Toggle OFF, Target Deletion, and Player Ped Death!
+        r_pick_npc->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_carrying_entity());
+        r_hold_tog->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+        CHECK(mock.find_ent(mock.npc_a)->collision);
+        CHECK(!mock.find_ent(mock.npc_a)->frozen);
+
+        r_pick_npc->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_carrying_entity());
+        mock.find_ent(mock.npc_a)->exists = false;
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+
+        r_pick_veh->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_carrying_entity());
+        mock.find_ent(mock.active_ped)->dead = true;
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_carrying_entity());
+        CHECK(mock.find_ent(mock.veh_a)->collision);
+        CHECK(!mock.find_ent(mock.veh_a)->frozen);
+        mock.find_ent(mock.active_ped)->dead = false;
+
+        // 2f. Full shutdown_restore() Audit: activate EVERY major runtime state simultaneously,
+        //     then call shutdown_restore() and assert ZERO leaks across cameras, blips, carry,
+        //     protagonist, landing invincibility, invisibility, gravity, time scale, and weather freeze!
+        // Put player on foot for scripted first-person eye cam, moving player_veh out of pickup range so veh_a (5m) is nearest.
+        mock.find_ent(mock.player_veh)->driver = {};
+        mock.find_ent(mock.player_veh)->pos = {250.0f, 200.0f, 10.0f};
+        mock.find_ent(mock.veh_a)->pos = {100.0f, 205.0f, 10.0f};
+        // Seed prior noclip landing-grace invincibility on prev_land_veh (simulating exited noclip vehicle).
+        mock.find_ent(mock.prev_land_veh)->invincible = true;
+        TrainerTestAccess::seed_noclip_landing_grace(trainer, mock.prev_land_veh, mock.active_ped, 3.0);
+
+        // Enable Noclip, Scripted Eye Cam First-Person, Bookmark Blips, Vehicle Blips, Carry, Invisibility, Gravity, Slow-Mo, Weather Freeze!
+        const MenuPage self_p = trainer.build_page("self");
+        const MenuRow* r_invis = find_row(self_p, "Invisible");
+        const MenuRow* r_nograv = find_row(self_p, "No Gravity");
+        CHECK(r_invis != nullptr && r_invis->on_toggle);
+        CHECK(r_nograv != nullptr && r_nograv->on_toggle);
+        r_invis->on_toggle(true);
+        r_nograv->on_toggle(true);
+
+        const MenuPage cam_p = trainer.build_page("camera");
+        const MenuRow* r_fp_mode = find_row(cam_p, "First-Person Mode");
+        CHECK(r_fp_mode != nullptr && r_fp_mode->on_choice);
+        r_fp_mode->on_choice(1); // Scripted Eye Cam
+        trainer.set_first_person_enabled(true);
+        trainer.set_noclip_enabled(true);
+
+        TrainerTestAccess::seed_bookmark(trainer, 50.0f, 60.0f, 10.0f, "Audit Spot");
+        trainer.set_show_bookmark_blips(true);
+        trainer.set_tag_spawned_vehicles_blip(true);
+
+        const MenuPage wp_world = trainer.build_page("world");
+        const MenuRow* r_slowmo = find_row(wp_world, "Slow-Motion Preset");
+        CHECK(r_slowmo != nullptr && r_slowmo->on_choice);
+        r_slowmo->on_choice(2); // 0.25x
+
+        const MenuPage wp_weather = trainer.build_page("world_weather");
+        const MenuRow* r_thunder = find_row(wp_weather, "Thunder");
+        CHECK(r_thunder != nullptr && r_thunder->on_activate);
+        r_thunder->on_activate();
+
+        r_pick_veh->on_activate();
+        trainer.on_script_tick(0.016);
+        TrainerTestAccess::attach_vehicle_blip(trainer, mock.veh_a);
+
+        // Verify all states are genuinely active before shutdown_restore().
+        CHECK(trainer.is_carrying_entity());
+        CHECK(trainer.is_first_person_active());
+        CHECK(!mock.live_cams.empty());
+        CHECK(mock.live_blips.size() == 2u);
+        CHECK(approx_eq(mock.last_time_scale, 0.25f));
+        CHECK(mock.weather_frozen);
+        CHECK(!mock.find_ent(mock.veh_a)->collision);
+        CHECK(mock.find_ent(mock.veh_a)->frozen);
+
+        // Run full shutdown_restore()!
+        trainer.shutdown_restore();
+
+        // Zero leaked cameras (freecam + first-person)
+        CHECK(mock.live_cams.empty());
+        CHECK(!mock.rendering_script_cams);
+        CHECK(!trainer.is_freecam_active());
+        CHECK(!trainer.is_first_person_active());
+        CHECK(TrainerTestAccess::freecam_handle(trainer) == -1);
+        CHECK(TrainerTestAccess::fp_cam_handle(trainer) == -1);
+
+        // Zero leaked blips (bookmarks + spawned vehicles)
+        CHECK(mock.live_blips.empty());
+        CHECK(TrainerTestAccess::tracked_bookmark_blip_count(trainer) == 0u);
+        CHECK(TrainerTestAccess::tracked_vehicle_blip_count(trainer) == 0u);
+
+        // Carried vehicle cleanly released
+        CHECK(!trainer.is_carrying_entity());
+        CHECK(mock.find_ent(mock.veh_a)->collision);
+        CHECK(!mock.find_ent(mock.veh_a)->frozen);
+        CHECK(mock.find_ent(mock.veh_a)->veh_gravity);
+
+        // Preserved original protagonist restored & temp morphed ped cleaned up
+        CHECK(mock.change_player_to_ped_calls == 1);
+        CHECK(mock.active_ped.lo == mock.orig_protag.lo && mock.active_ped.hi == mock.orig_protag.hi);
+        CHECK(!mock.find_ent(mock.temp_morphed_ped)->exists);
+        CHECK(!TrainerTestAccess::is_original_hidden(trainer));
+        CHECK(TrainerTestAccess::temp_ped_count(trainer) == 0u);
+
+        // Restored protagonist ped has visibility, gravity, collision, freeze & invincibility restored
+        {
+            const EntState* op = mock.find_ent(mock.orig_protag);
+            CHECK(op->visible);
+            CHECK(op->alpha_reset);
+            CHECK(op->ped_gravity);
+            CHECK(op->collision);
+            CHECK(!op->frozen);
+            CHECK(!op->invincible);
+        }
+
+        // Temporary landing invincibility cleared on BOTH previous landing vehicle and player ped!
+        CHECK(!mock.find_ent(mock.prev_land_veh)->invincible);
+        CHECK(!TrainerTestAccess::has_noclip_landing_grace(trainer));
+
+        // Time scale & Weather freeze cleanly restored!
+        CHECK(approx_eq(mock.last_time_scale, 1.0f));
+        CHECK(!mock.weather_frozen);
+        CHECK(mock.set_weather_frozen_false_calls >= 1);
+
+        trainer.detach_host();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -9639,6 +10339,7 @@ int main() {
     test_wave8_opt_in_hotkeys_and_ped_quick_picks();
     test_wave9_firstperson_clear_area_and_weapon_loadouts();
     test_wave10_blips_firstperson_hotkey_and_npc_inspector();
+    test_wave11_carry_telekinesis_footer_hint_and_shutdown_audit();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

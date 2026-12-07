@@ -2361,16 +2361,24 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         }
         std::string desc_scratch;
         const char* desc_cstr = desc_text.empty() ? "" : resolve_display_text(desc_text, f_body, desc_scratch);
+        constexpr int kLargePageHintMinRows = 24;
+        const bool show_fast_scroll_hint = (selectable_total > kLargePageHintMinRows);
         std::string hint_buf;
         if (text_input_active_) {
             hint_buf = "Type name or 0xHash | Enter: Confirm | Backspace: Del | Esc: Cancel";
         } else if (filter_active_) {
-            hint_buf = "Type to filter | Up/Down/PgUp/PgDn: Nav | Enter: Select | Esc: Clear";
+            hint_buf = show_fast_scroll_hint
+                ? "Type to filter | Up/Down | PgUp/PgDn: Fast | Enter: Select | Esc: Clear"
+                : "Type to filter | Up/Down/PgUp/PgDn: Nav | Enter: Select | Esc: Clear";
         } else if (settings_.gamepad_enabled) {
-            hint_buf = std::string("Arrows/D-Pad: Nav | Enter/A: Select | Back/B | F4/") +
+            hint_buf = std::string(show_fast_scroll_hint
+                           ? "Arrows/D-Pad: Nav | PgUp/PgDn: Fast | Enter/A | Back/B | F4/"
+                           : "Arrows/D-Pad: Nav | Enter/A: Select | Back/B | F4/") +
                        gamepad_combo_short_hint(settings_.gamepad_combo);
         } else {
-            hint_buf = "Arrows/PgUp/PgDn: Nav | Enter: Select | Backspace: Back | F4: Hide";
+            hint_buf = show_fast_scroll_hint
+                ? "Arrows: Nav | PgUp/PgDn: Fast | Enter: Select | Back | F4: Hide"
+                : "Arrows/PgUp/PgDn: Nav | Enter: Select | Backspace: Back | F4: Hide";
         }
         const char* hint_str = hint_buf.c_str();
 

@@ -149,6 +149,14 @@ static_assert(Map::kBlipStyleDebugPink == 0x9A7FB0BFu);
 static_assert(Map::kBlipStyleDebugPink == joaat32("BLIP_STYLE_DEBUG_PINK"));
 static_assert(Map::kBlipStyleNorth == 0xA41C8E01u);
 static_assert(Map::kBlipStyleNorth == joaat32("BLIP_STYLE_NORTH"));
+static_assert(Map::kBlipCompassNorth == 0xE6BBF69Du);
+static_assert(Map::kBlipCompassNorth == joaat32("BLIP_COMPASS_NORTH"));
+static_assert(Map::kBlipCompassSouth == 0xD2A0A319u);
+static_assert(Map::kBlipCompassSouth == joaat32("BLIP_COMPASS_SOUTH"));
+static_assert(Map::kBlipCompassEast == 0xB1974EAEu);
+static_assert(Map::kBlipCompassEast == joaat32("BLIP_COMPASS_EAST"));
+static_assert(Map::kBlipCompassWest == 0x490F931Eu);
+static_assert(Map::kBlipCompassWest == joaat32("BLIP_COMPASS_WEST"));
 
 static_assert(kMaxWantedLevel == 6);
 static_assert(Player::kMaxWantedLevel == 6);
@@ -358,6 +366,9 @@ struct MockHostState {
     int32_t shape_did_hit = 1;
     bool weapon_out_ok = true;
     bool ped_config_flag_result = true;
+    bool entity_dead_result = true;
+    bool blip_exists_result = true;
+    bool blip_scale_result = true;
 
     vise::NativeHandle ped_handle{0x1111222233334444ULL, 0x5555666677778888ULL};
     vise::NativeHandle fallback_ped_handle{0xAAAABBBBCCCCDDDDULL, 0x123456789ABCDEF0ULL};
@@ -465,6 +476,19 @@ struct MockHostState {
             break;
         case ENTITY::DOES_ENTITY_EXIST:
             write_return_u64(call_ctx, 1u);
+            break;
+        case ENTITY::IS_ENTITY_DEAD:
+            write_return_u64(call_ctx, self->entity_dead_result ? 1u : 0u);
+            break;
+        case ENTITY::DELETE_ENTITY:
+            if (call_ctx->arg_count == 1u && call_ctx->args[0] != 0u) {
+                const auto ptr_addr = static_cast<std::uintptr_t>(call_ctx->args[0]);
+                if ((ptr_addr % 16u) != 0u)
+                    return VISE_ERR_INVALID_ARG;
+                auto* h = reinterpret_cast<vise::NativeHandle*>(ptr_addr);
+                *h = {}; // Simulates vmovups xmmword ptr [rsi], xmm0 zeroing 16 bytes
+            }
+            call_ctx->return_count = 0u;
             break;
         case ENTITY::GET_ENTITY_COORDS:
             write_return_vec3(call_ctx, {-2275.5f, -5708.25f, 4.5f});
@@ -655,6 +679,25 @@ struct MockHostState {
             break;
         case MAP::_GET_WAYPOINT_COORDS:
             write_return_vec3(call_ctx, {-3066.5f, -3686.25f, 2.25f});
+            break;
+        case MAP::BLIP_ADD_FOR_COORDS:
+            write_return_u64(call_ctx, 0x00100042u); // 4B i32 blip handle
+            break;
+        case MAP::BLIP_ADD_FOR_ENTITY:
+            write_return_u64(call_ctx, 0x00100077u); // 4B i32 blip handle
+            break;
+        case MAP::DOES_BLIP_EXIST:
+            write_return_u64(call_ctx, self->blip_exists_result ? 1u : 0u);
+            break;
+        case MAP::REMOVE_BLIP:
+            if (call_ctx->arg_count == 1u && call_ctx->args[0] != 0u) {
+                auto* blip_ptr = reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[0]));
+                *blip_ptr = 0; // Simulates mov dword ptr [rsi], 0 zeroing 4 bytes
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case HUD::SET_BLIP_SCALE:
+            write_return_u64(call_ctx, self->blip_scale_result ? 1u : 0u);
             break;
         case MISC::_GET_SCRIPT_TIME_SCALE:
             write_return_f32(call_ctx, 0.5f);
@@ -3807,6 +3850,262 @@ bool test_freecam_and_timescale_helpers()
     return true;
 }
 
+bool test_blips_safe_entity_and_ground_z_helpers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const NativeInvoker inv(&api);
+    const Map map(inv);
+    const World world(inv);
+
+    // --- 1. Minimap Blips (4-byte i32 handles, JOAAT32 styles & sprites) ---
+    const vise::Vec3 blip_pos{150.25f, -420.5f, 18.75f};
+    const uint64_t expected_pos_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(blip_pos.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(blip_pos.y)) << 32u);
+    const uint64_t expected_pos_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(blip_pos.z));
+
+    // MAP::BLIP_ADD_FOR_COORDS (0x09692FFDAAB262AC, 3 cells -> i32)
+    const int32_t coord_blip = map.add_blip_for_coords(Map::kBlipStyleDebugPink, blip_pos);
+    CHECK(coord_blip == 0x00100042);
+    CHECK(mock.calls.back().hash == vise::natives::MAP::BLIP_ADD_FOR_COORDS);
+    CHECK(mock.calls.back().hash == 0x09692FFDAAB262ACULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == Map::kBlipStyleDebugPink);
+    CHECK(mock.calls.back().args[1] == expected_pos_xy);
+    CHECK(mock.calls.back().args[2] == expected_pos_z);
+
+    // String overload & static overload
+    CHECK(map.add_blip_for_coords("BLIP_STYLE_NORTH", blip_pos) == 0x00100042);
+    CHECK(mock.calls.back().args[0] == Map::kBlipStyleNorth);
+    CHECK(Map::add_blip_for_coords(inv, Map::kBlipStyleDebugPink, blip_pos) == 0x00100042);
+
+    // MAP::BLIP_ADD_FOR_ENTITY (0x2591839EDC08B3D0, 8 cells -> i32)
+    const vise::Vec3 blip_offset{0.0f, 0.0f, 2.5f};
+    const uint64_t expected_off_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(blip_offset.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(blip_offset.y)) << 32u);
+    const uint64_t expected_off_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(blip_offset.z));
+
+    const int32_t ent_blip =
+        map.add_blip_for_entity(Map::kBlipStyleDebugPink, mock.veh_handle, 1, 2, blip_offset, true);
+    CHECK(ent_blip == 0x00100077);
+    CHECK(mock.calls.back().hash == vise::natives::MAP::BLIP_ADD_FOR_ENTITY);
+    CHECK(mock.calls.back().hash == 0x2591839EDC08B3D0ULL);
+    CHECK(mock.calls.back().arg_count == 8u);
+    CHECK(mock.calls.back().args[0] == Map::kBlipStyleDebugPink);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[2] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[3] == 1u);
+    CHECK(mock.calls.back().args[4] == 2u);
+    CHECK(mock.calls.back().args[5] == expected_off_xy);
+    CHECK(mock.calls.back().args[6] == expected_off_z);
+    CHECK(mock.calls.back().args[7] == 1u);
+
+    // Defaulted entity blip arguments & string/static overloads
+    CHECK(map.add_blip_for_entity("BLIP_STYLE_DEBUG_PINK", mock.ped_handle) == 0x00100077);
+    CHECK(mock.calls.back().arg_count == 8u);
+    CHECK(mock.calls.back().args[3] == 0u);
+    CHECK(mock.calls.back().args[4] == 0u);
+    CHECK(mock.calls.back().args[5] == 0u);
+    CHECK(mock.calls.back().args[6] == 0u);
+    CHECK(mock.calls.back().args[7] == 0u);
+    CHECK(Map::add_blip_for_entity(inv, Map::kBlipStyleNorth, mock.ped_handle) == 0x00100077);
+
+    // MAP::DOES_BLIP_EXIST (0xBF7F4C4E327D05E8, 1 cell -> BOOL)
+    mock.blip_exists_result = true;
+    CHECK(map.does_blip_exist(coord_blip));
+    CHECK(mock.calls.back().hash == vise::natives::MAP::DOES_BLIP_EXIST);
+    CHECK(mock.calls.back().hash == 0xBF7F4C4E327D05E8ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(static_cast<uint32_t>(coord_blip)));
+
+    mock.blip_exists_result = false;
+    CHECK(!Map::does_blip_exist(inv, coord_blip));
+    mock.blip_exists_result = true;
+
+    // MAP::SET_BLIP_SPRITE (0xF812ADA38B08B2CD, 3 cells: i32, u32, BOOL updateLabel)
+    CHECK(map.set_blip_sprite(coord_blip, Map::kBlipCompassNorth, true));
+    CHECK(mock.calls.back().hash == vise::natives::MAP::SET_BLIP_SPRITE);
+    CHECK(mock.calls.back().hash == 0xF812ADA38B08B2CDULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(static_cast<uint32_t>(coord_blip)));
+    CHECK(mock.calls.back().args[1] == Map::kBlipCompassNorth);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(map.set_blip_sprite(coord_blip, "BLIP_COMPASS_SOUTH", false));
+    CHECK(mock.calls.back().args[1] == Map::kBlipCompassSouth);
+    CHECK(mock.calls.back().args[2] == 0u);
+
+    CHECK(Map::set_blip_sprite(inv, coord_blip, Map::kBlipCompassEast));
+    CHECK(mock.calls.back().args[1] == Map::kBlipCompassEast);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    // HUD::SET_BLIP_SCALE (0x84D05DA82C78BBE9, 2 cells: i32, f32 -> BOOL)
+    mock.blip_scale_result = true;
+    CHECK(map.set_blip_scale(coord_blip, 1.35f));
+    CHECK(mock.calls.back().hash == vise::natives::HUD::SET_BLIP_SCALE);
+    CHECK(mock.calls.back().hash == 0x84D05DA82C78BBE9ULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == static_cast<uint64_t>(static_cast<uint32_t>(coord_blip)));
+    CHECK(mock.calls.back().args[1] == pack_f32(1.35f));
+
+    mock.blip_scale_result = false;
+    CHECK(!Map::set_blip_scale(inv, coord_blip, 0.75f));
+    mock.blip_scale_result = true;
+
+    // MAP::REMOVE_BLIP (0xB8555AB50D3C3625, 1 cell: 4-byte i32* out-ref zeroing)
+    struct BlipGuard {
+        uint32_t guard_before = 0xDEADBEEFu;
+        int32_t blip = 0x00100042;
+        uint32_t guard_after = 0xCAFEBABEu;
+    } guard{};
+    CHECK(map.remove_blip(guard.blip));
+    CHECK(guard.blip == 0);
+    CHECK(guard.guard_before == 0xDEADBEEFu);
+    CHECK(guard.guard_after == 0xCAFEBABEu);
+    CHECK(mock.calls.back().hash == vise::natives::MAP::REMOVE_BLIP);
+    CHECK(mock.calls.back().hash == 0xB8555AB50D3C3625ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK(mock.calls.back().args[0] != 0u);
+
+    int32_t ptr_blip = ent_blip;
+    CHECK(Map::remove_blip(inv, &ptr_blip));
+    CHECK(ptr_blip == 0);
+
+    // --- 2. Safe Entity Control & Cleanup ---
+    Entity ent(inv, mock.veh_handle);
+
+    // ENTITY::SET_ENTITY_COLLISION (0xF6BAC47309907DF6, 5-cell safe native)
+    CHECK(ent.set_entity_collision(false, true, false));
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::SET_ENTITY_COLLISION);
+    CHECK(mock.calls.back().hash == 0xF6BAC47309907DF6ULL);
+    CHECK(mock.calls.back().hash != vise::natives::ENTITY::SET_ENTITY_COMPLETELY_DISABLE_COLLISION);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == 0u);
+    CHECK(mock.calls.back().args[3] == 1u);
+    CHECK(mock.calls.back().args[4] == 0u);
+
+    CHECK(Entity::set_entity_collision(inv, mock.veh_handle, true, false, true));
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::SET_ENTITY_COLLISION);
+    CHECK(mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[2] == 1u);
+    CHECK(mock.calls.back().args[3] == 0u);
+    CHECK(mock.calls.back().args[4] == 1u);
+
+    // ENTITY::FREEZE_ENTITY_POSITION (0x294E68AB82610485, 3 cells)
+    CHECK(ent.freeze_entity_position(true));
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::FREEZE_ENTITY_POSITION);
+    CHECK(mock.calls.back().hash == 0x294E68AB82610485ULL);
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+    CHECK(mock.calls.back().args[2] == 1u);
+
+    CHECK(Entity::freeze_entity_position(inv, mock.veh_handle, false));
+    CHECK(mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[2] == 0u);
+
+    // ENTITY::IS_ENTITY_DEAD (0x18AFB44582A4E077, 2 cells -> BOOL)
+    mock.entity_dead_result = true;
+    CHECK(ent.is_entity_dead());
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::IS_ENTITY_DEAD);
+    CHECK(mock.calls.back().hash == 0x18AFB44582A4E077ULL);
+    CHECK(mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == mock.veh_handle.lo);
+    CHECK(mock.calls.back().args[1] == mock.veh_handle.hi);
+
+    mock.entity_dead_result = false;
+    CHECK(!Entity::is_entity_dead(inv, mock.veh_handle));
+    mock.entity_dead_result = true;
+
+    // ENTITY::DELETE_ENTITY (0x42E65B68B32C7387, 1 cell, 16B-aligned NativeHandle* zeroing)
+    CHECK(ent.delete_entity_safe());
+    CHECK(!ent.valid());
+    CHECK(ent.handle().lo == 0u && ent.handle().hi == 0u);
+    CHECK(mock.calls.back().hash == vise::natives::ENTITY::DELETE_ENTITY);
+    CHECK(mock.calls.back().hash == 0x42E65B68B32C7387ULL);
+    CHECK(mock.calls.back().arg_count == 1u);
+    CHECK((mock.calls.back().args[0] % 16u) == 0u);
+
+    // Static delete_entity_safe with mission-entity ownership claim
+    mock.clear();
+    vise::NativeHandle to_delete = mock.obj_handle;
+    CHECK(Entity::delete_entity_safe(inv, to_delete, true));
+    CHECK(!to_delete.valid());
+    CHECK(to_delete.lo == 0u && to_delete.hi == 0u);
+    CHECK(mock.calls.size() == 2u);
+    CHECK(mock.calls[0].hash == vise::natives::ENTITY::SET_ENTITY_AS_MISSION_ENTITY);
+    CHECK(mock.calls[0].arg_count == 4u);
+    CHECK(mock.calls[0].args[0] == mock.obj_handle.lo);
+    CHECK(mock.calls[0].args[1] == mock.obj_handle.hi);
+    CHECK(mock.calls[0].args[2] == 1u && mock.calls[0].args[3] == 1u);
+    CHECK(mock.calls[1].hash == vise::natives::ENTITY::DELETE_ENTITY);
+    CHECK(mock.calls[1].arg_count == 1u);
+    CHECK((mock.calls[1].args[0] % 16u) == 0u);
+
+    // --- 3. Ground Z Probe (MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, 16B-aligned out-normal) ---
+    const vise::Vec3 probe{12.5f, -34.25f, 250.0f};
+    const uint64_t expected_probe_xy =
+        static_cast<uint64_t>(std::bit_cast<uint32_t>(probe.x)) |
+        (static_cast<uint64_t>(std::bit_cast<uint32_t>(probe.y)) << 32u);
+    const uint64_t expected_probe_z = static_cast<uint64_t>(std::bit_cast<uint32_t>(probe.z));
+
+    const auto hit = world.get_ground_z_and_normal(probe);
+    CHECK(hit.has_value());
+    CHECK(approx(hit->z, 12.75f));
+    CHECK(approx(hit->normal.x, 0.0f) && approx(hit->normal.y, 0.0f) && approx(hit->normal.z, 1.0f));
+    CHECK(mock.calls.back().hash == vise::natives::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD);
+    CHECK(mock.calls.back().hash == 0x9CE61954D5D63565ULL);
+    CHECK(mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == expected_probe_xy);
+    CHECK(mock.calls.back().args[1] == expected_probe_z);
+    CHECK(mock.calls.back().args[2] != 0u);
+    CHECK(mock.calls.back().args[3] != 0u && (mock.calls.back().args[3] % 16u) == 0u);
+
+    float out_z = 0.0f;
+    vise::Vec3 out_normal{};
+    CHECK(World::get_ground_z_and_normal(inv, probe, out_z, out_normal));
+    CHECK(approx(out_z, 12.75f));
+    CHECK(approx(out_normal.z, 1.0f));
+    CHECK((mock.calls.back().args[3] % 16u) == 0u);
+
+    mock.ground_probe_ok = false;
+    CHECK(!world.get_ground_z_and_normal(probe).has_value());
+    CHECK(!World::get_ground_z_and_normal(inv, probe, out_z, out_normal));
+    mock.ground_probe_ok = true;
+
+    // --- 4. Safety guards: invalid inputs rejected with zero native calls ---
+    mock.clear();
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+    CHECK(map.add_blip_for_coords(0u, blip_pos) == 0);
+    CHECK(map.add_blip_for_coords(Map::kBlipStyleDebugPink, {nan_f, 0.0f, 0.0f}) == 0);
+    CHECK(map.add_blip_for_entity(0u, mock.veh_handle) == 0);
+    CHECK(map.add_blip_for_entity(Map::kBlipStyleDebugPink, {}) == 0);
+    CHECK(map.add_blip_for_entity(Map::kBlipStyleDebugPink, mock.veh_handle, 0, 0, {0.0f, inf_f, 0.0f}) == 0);
+    CHECK(!map.does_blip_exist(0));
+    int32_t zero_blip = 0;
+    CHECK(!map.remove_blip(zero_blip));
+    CHECK(!map.remove_blip(static_cast<int32_t*>(nullptr)));
+    CHECK(!map.set_blip_sprite(0, Map::kBlipCompassNorth));
+    CHECK(!map.set_blip_sprite(coord_blip, 0u));
+    CHECK(!map.set_blip_scale(0, 1.0f));
+    CHECK(!map.set_blip_scale(coord_blip, 0.0f));
+    CHECK(!map.set_blip_scale(coord_blip, -1.0f));
+    CHECK(!map.set_blip_scale(coord_blip, nan_f));
+    CHECK(!Entity::set_entity_collision(inv, {}, true));
+    CHECK(!Entity::freeze_entity_position(inv, {}, true));
+    CHECK(!Entity::is_entity_dead(inv, {}));
+    vise::NativeHandle empty_ent{};
+    CHECK(!Entity::delete_entity_safe(inv, empty_ent));
+    CHECK(!world.get_ground_z_and_normal({nan_f, 0.0f, 0.0f}).has_value());
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -3850,6 +4149,8 @@ int main()
     if (!test_pathfind_and_zones_wrappers())
         return 1;
     if (!test_freecam_and_timescale_helpers())
+        return 1;
+    if (!test_blips_safe_entity_and_ground_z_helpers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

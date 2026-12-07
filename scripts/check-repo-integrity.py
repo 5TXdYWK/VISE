@@ -13,6 +13,8 @@ Pure Python 3.11+ stdlib tool (zero external dependencies) that verifies:
      plugins/luau/src/input_keys.cpp match scripts/validate-luau-scripts.py.
   5. Scripts watcher cap: all scripts/examples/*.luau and scripts/lib/*.luau
      stay within VISE_LUAU_MAX_SOURCE_BYTES (65,536 bytes / 64 KiB).
+  6. README doc links: every relative docs/... markdown link in README.md
+     resolves to an existing file or directory inside the repository.
 
 Usage:
   python3 scripts/check-repo-integrity.py [--repo-root PATH] [--json]
@@ -27,6 +29,7 @@ import json
 import pathlib
 import re
 import sys
+import urllib.parse
 from typing import Iterable, Optional
 
 
@@ -39,6 +42,13 @@ VISE_LUAU_MAX_SOURCE_BYTES = 64 * 1024  # 65,536 bytes
 HEX64_RE = re.compile(r"^0x[0-9A-Fa-f]{16}$")
 HEX_RVA_RE = re.compile(r"^0x[0-9A-Fa-f]{1,8}$")
 CANONICAL_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*::[A-Z0-9_]+$")
+README_INLINE_DOC_LINK_RE = re.compile(
+    r"\]\(\s*<?(?:\./)?(docs/[^)\s>#?]*)(?:#[^)\s>]*)?(?:\?[^)\s>]*)?>?(?:\s+[\"'][^\"']*[\"'])?\s*\)"
+)
+README_REF_DOC_LINK_RE = re.compile(
+    r"^\s*\[[^\]]+\]:\s*<?(?:\./)?(docs/[^\s>#?]*)(?:#[^\s>]*)?(?:\?[^\s>]*)?>?(?:\s+[\"'][^\"']*[\"'])?\s*$"
+)
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 RE_DEEP_METADATA_KEYS: frozenset[str] = frozenset({
     "schema",
@@ -698,6 +708,125 @@ def check_watcher_size_cap(
     return CheckResult(check_name, passed, summary, stats, diags)
 
 
+def check_readme_doc_links(
+    readme_path: pathlib.Path,
+    *,
+    repo_root: Optional[pathlib.Path] = None,
+) -> CheckResult:
+    """Verify every relative docs/... markdown link in README.md resolves on disk."""
+    check_name = "readme-doc-links"
+    rel = _rel_path(readme_path, repo_root)
+    if not readme_path.is_file():
+        diag = Diagnostic(check_name, "error", rel, f"Required file not found: {rel}")
+        return CheckResult(check_name, False, diag.message, {}, [diag])
+
+    try:
+        text = readme_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        diag = Diagnostic(check_name, "error", rel, f"Failed to read file: {exc}")
+        return CheckResult(check_name, False, diag.message, {}, [diag])
+
+    base_dir = repo_root.resolve() if repo_root is not None else readme_path.resolve().parent
+    diags: list[Diagnostic] = []
+    links_checked = 0
+    unique_targets: set[str] = set()
+    reported_broken: set[tuple[int, str]] = set()
+
+    active_fence_char: Optional[str] = None
+    active_fence_len = 0
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        fence_match = FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            if active_fence_char is None:
+                active_fence_char = marker[0]
+                active_fence_len = len(marker)
+            elif marker[0] == active_fence_char and len(marker) >= active_fence_len:
+                active_fence_char = None
+                active_fence_len = 0
+            continue
+        if active_fence_char is not None:
+            continue
+
+        matches = [m.group(1) for m in README_INLINE_DOC_LINK_RE.finditer(line)]
+        ref_match = README_REF_DOC_LINK_RE.match(line)
+        if ref_match:
+            matches.append(ref_match.group(1))
+
+        for raw_target in matches:
+            links_checked += 1
+            decoded_target = urllib.parse.unquote(raw_target)
+            unique_targets.add(decoded_target)
+            is_dir_link = decoded_target.endswith("/")
+            candidate = (base_dir / decoded_target).resolve()
+
+            try:
+                candidate.relative_to(base_dir)
+                in_repo = True
+            except ValueError:
+                in_repo = False
+
+            if not in_repo:
+                key = (lineno, decoded_target)
+                if key not in reported_broken:
+                    reported_broken.add(key)
+                    diags.append(
+                        Diagnostic(
+                            check_name,
+                            "error",
+                            rel,
+                            f"Line {lineno}: docs link {decoded_target!r} escapes repository root",
+                        )
+                    )
+                continue
+
+            if is_dir_link:
+                if not candidate.is_dir():
+                    key = (lineno, decoded_target)
+                    if key not in reported_broken:
+                        reported_broken.add(key)
+                        diags.append(
+                            Diagnostic(
+                                check_name,
+                                "error",
+                                rel,
+                                f"Line {lineno}: broken docs directory link {decoded_target!r} (directory not found)",
+                            )
+                        )
+            else:
+                if not candidate.is_file():
+                    key = (lineno, decoded_target)
+                    if key not in reported_broken:
+                        reported_broken.add(key)
+                        diags.append(
+                            Diagnostic(
+                                check_name,
+                                "error",
+                                rel,
+                                f"Line {lineno}: broken docs link {decoded_target!r} (file not found)",
+                            )
+                        )
+
+    if links_checked == 0 and not diags:
+        diags.append(
+            Diagnostic(check_name, "error", rel, f"No relative docs/... markdown links found in {rel}")
+        )
+
+    passed = not diags
+    stats: dict[str, object] = {
+        "links_checked": links_checked,
+        "unique_targets": len(unique_targets),
+        "broken_links": len(diags),
+    }
+    summary = (
+        f"{len(unique_targets)} unique docs/... links verified in {rel} ({links_checked} total references)"
+        if passed
+        else f"README docs link verification failed with {len(diags)} error(s)"
+    )
+    return CheckResult(check_name, passed, summary, stats, diags)
+
+
 def run_all_checks(repo_root: pathlib.Path) -> tuple[bool, list[CheckResult]]:
     """Run all deterministic repository integrity checks against repo_root."""
     results = [
@@ -724,6 +853,10 @@ def run_all_checks(repo_root: pathlib.Path) -> tuple[bool, list[CheckResult]]:
                 repo_root / "scripts" / "lib",
             ),
             max_bytes=VISE_LUAU_MAX_SOURCE_BYTES,
+            repo_root=repo_root,
+        ),
+        check_readme_doc_links(
+            repo_root / "README.md",
             repo_root=repo_root,
         ),
     ]

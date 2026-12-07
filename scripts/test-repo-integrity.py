@@ -138,6 +138,11 @@ def _write_valid_fixture_repo(root: pathlib.Path) -> None:
     (root / "scripts" / "lib" / "helpers.luau").write_text(
         "-- helper\nreturn {}\n", encoding="utf-8"
     )
+    (root / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+    (root / "README.md").write_text(
+        "# VISE\n\nSee [Guide](docs/guide.md#start) and [Deep RE](docs/re-deep/).\n",
+        encoding="utf-8",
+    )
 
 
 class NativeMapChecksTests(unittest.TestCase):
@@ -341,6 +346,81 @@ class WatcherSizeCapTests(unittest.TestCase):
             self.assertTrue(any("by 17 bytes" in d.message for d in res.diagnostics))
 
 
+class ReadmeDocLinksTests(unittest.TestCase):
+    def test_valid_file_dir_anchor_and_fenced_links_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "sub").mkdir(parents=True)
+            (root / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+            (root / "docs" / "sub" / "notes.md").write_text("# Notes\n", encoding="utf-8")
+            readme = root / "README.md"
+            readme.write_text(
+                "\n".join(
+                    [
+                        "# Demo",
+                        "- [Guide](docs/guide.md#section-1)",
+                        "- [DotSlash](./docs/sub/notes.md \"Notes\")",
+                        "- [SubDir](docs/sub/)",
+                        "- [External](https://example.com/docs/missing.md)",
+                        "```markdown",
+                        "[Fake](docs/does-not-exist.md)",
+                        "```",
+                        "[ref-guide]: docs/guide.md#footer",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res = checker.check_readme_doc_links(readme, repo_root=root)
+            self.assertTrue(res.passed, res.diagnostics)
+            self.assertEqual(res.stats["links_checked"], 4)
+            self.assertEqual(res.stats["unique_targets"], 3)
+            self.assertEqual(res.stats["broken_links"], 0)
+
+    def test_broken_doc_file_and_dir_links_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "exists.md").write_text("# Ok\n", encoding="utf-8")
+            readme = root / "README.md"
+            readme.write_text(
+                "\n".join(
+                    [
+                        "[Ok](docs/exists.md)",
+                        "[MissingFile](docs/missing.md)",
+                        "[MissingDir](docs/no-such-dir/)",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res = checker.check_readme_doc_links(readme, repo_root=root)
+            self.assertFalse(res.passed)
+            self.assertEqual(res.stats["broken_links"], 2)
+            msgs = "\n".join(d.message for d in res.diagnostics)
+            self.assertIn("Line 2", msgs)
+            self.assertIn("docs/missing.md", msgs)
+            self.assertIn("Line 3", msgs)
+            self.assertIn("docs/no-such-dir/", msgs)
+
+    def test_escaping_repo_root_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            readme = root / "README.md"
+            readme.write_text("[Escape](docs/../../outside.md)\n", encoding="utf-8")
+            res = checker.check_readme_doc_links(readme, repo_root=root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("escapes repository root" in d.message for d in res.diagnostics))
+
+    def test_missing_readme_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            res = checker.check_readme_doc_links(root / "README.md", repo_root=root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("Required file not found" in d.message for d in res.diagnostics))
+
+
 class CliAndRealRepoTests(unittest.TestCase):
     def test_cli_json_pass_and_fail_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,8 +433,8 @@ class CliAndRealRepoTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["passed"])
-            self.assertEqual(payload["checks_total"], 5)
-            self.assertEqual(payload["checks_passed"], 5)
+            self.assertEqual(payload["checks_total"], 6)
+            self.assertEqual(payload["checks_passed"], 6)
             self.assertEqual(payload["error_count"], 0)
 
             # Introduce an oversized script and verify non-zero exit + JSON error_count.

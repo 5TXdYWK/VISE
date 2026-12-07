@@ -43,6 +43,12 @@ inline constexpr float kMinFirstPersonForwardOffset = -0.20f;
 inline constexpr float kMaxFirstPersonForwardOffset = 0.40f;
 inline constexpr float kMinFirstPersonHeightOffset  = -0.25f;
 inline constexpr float kMaxFirstPersonHeightOffset  = 0.25f;
+inline constexpr float kMinCarryThrowSpeed          = 15.0f;
+inline constexpr float kMaxCarryThrowSpeed          = 80.0f;
+inline constexpr float kDefaultCarryThrowSpeed      = 40.0f;
+inline constexpr float kMinCarryHoldDistance        = 3.0f;
+inline constexpr float kMaxCarryHoldDistance        = 15.0f;
+inline constexpr float kDefaultCarryHoldDistance    = 5.0f;
 inline constexpr std::array<float, 4> kClearAreaRadii = {
     25.0f, 50.0f, 100.0f, 200.0f,
 };
@@ -102,6 +108,20 @@ struct ClearAreaResult {
         return 0.06f;
     }
     return std::clamp(value, kMinFirstPersonHeightOffset, kMaxFirstPersonHeightOffset);
+}
+
+[[nodiscard]] inline float sanitize_carry_throw_speed(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return kDefaultCarryThrowSpeed;
+    }
+    return std::clamp(value, kMinCarryThrowSpeed, kMaxCarryThrowSpeed);
+}
+
+[[nodiscard]] inline float sanitize_carry_hold_distance(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return kDefaultCarryHoldDistance;
+    }
+    return std::clamp(value, kMinCarryHoldDistance, kMaxCarryHoldDistance);
 }
 
 [[nodiscard]] inline int time_scale_to_preset_index(float value) noexcept {
@@ -524,6 +544,19 @@ public:
     void set_vehicle_cannon_model_index(int idx);
     [[nodiscard]] int vehicle_cannon_model_index() const;
 
+    // Carry / Telekinesis Hold & Throw (verified 1.0.2.1 entity physics).
+    void carry_pickup_nearest_npc();
+    void carry_pickup_nearest_vehicle();
+    void carry_drop_gently();
+    void carry_throw_forward();
+    void set_carry_active(bool enabled);
+    void set_carry_throw_speed(float speed_mps);
+    void set_carry_hold_distance(float dist_m);
+    [[nodiscard]] bool is_carrying_entity() const noexcept;
+    [[nodiscard]] bool is_carrying_vehicle() const noexcept;
+    [[nodiscard]] float carry_throw_speed() const noexcept;
+    [[nodiscard]] float carry_hold_distance() const noexcept;
+
 private:
     struct SelfState {
         bool god_mode = false;
@@ -641,6 +674,21 @@ private:
         float water_height_offset = 0.0f;
         float wave_height_scaler = 1.0f;
         bool show_bookmark_blips = false;
+    };
+
+    struct CarryState {
+        bool active = false;
+        bool is_vehicle = false;
+        float throw_speed = kDefaultCarryThrowSpeed; // [15..80 m/s]
+        float hold_distance = kDefaultCarryHoldDistance; // [3..15 m]
+    };
+
+    struct CarryRuntime {
+        bool active = false;
+        bool is_vehicle = false;
+        bool has_pos = false;
+        vise::NativeHandle entity{};
+        vise::Vec3 hold_pos{};
     };
 
     struct BodyguardState {
@@ -931,6 +979,12 @@ private:
     void apply_wanted_tick(vise::NativeHandle ped);
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
+    void apply_carry_tick(vise::NativeHandle ped, double dt);
+    [[nodiscard]] bool is_carry_protected_entity(vise::NativeHandle ent,
+                                                 vise::NativeHandle player_ped,
+                                                 vise::NativeHandle player_veh) const noexcept;
+    bool pickup_nearest_carry_entity(vise::NativeHandle ped, bool want_vehicle);
+    void release_carried_entity(vise::NativeHandle ped, bool throw_forward, bool is_shutdown = false);
     void apply_bodyguards_tick(vise::NativeHandle ped);
     void apply_blips_tick();
     void sync_bookmark_blips();
@@ -1020,6 +1074,7 @@ private:
     MenuPage build_camera_page();
     MenuPage build_camera_freecam_page();
     MenuPage build_world_page();
+    MenuPage build_world_carry_page();
     MenuPage build_world_zones_page();
     MenuPage build_world_audio_page();
     MenuPage build_weather_page();
@@ -1099,6 +1154,7 @@ private:
     WeaponState weapon_{};
     TeleportState teleport_{};
     WorldState world_{};
+    CarryState carry_{};
     CameraState camera_{};
     VisualFxState fx_{};
     PopulationState pop_{};
@@ -1231,6 +1287,7 @@ private:
     float last_fp_fov_ = 75.0f;
     double fp_clock_sec_ = 0.0;
     double keep_area_clear_timer_ = 0.0;
+    CarryRuntime carry_rt_{};
 
     vise::NativeHandle last_veh_handle_{};
     vise::NativeHandle last_spawned_veh_{};

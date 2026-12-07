@@ -220,7 +220,7 @@ Generate a ready-to-build **C++20**, **C11**, or **Luau** (pre-configured with V
 
 ### Luau Scripts (Hot Reload + `require()` + `vise.menu` + 27+ Validated Scripts)
 
-Drop any `.luau` file into `scripts/` on Windows (`vise-luau.asi`, `KERNEL32.dll`-only) or Linux (`libvise-luau.so`) — edits hot-reload automatically on the next debounced tick with syntax/runtime errors isolated per script. Copy [`sdk/vscode/settings.recommended.json`](sdk/vscode/settings.recommended.json) and snippets from [`sdk/vscode/`](sdk/vscode/) (or pass `--with-vscode` to `vise-manage new-mod`) for full `luau-lsp` IntelliSense against all **6,829** natives in [`sdk/luau/vise.d.luau`](sdk/luau/vise.d.luau), and lint scripts statically before launching:
+Drop any `.luau` file into `scripts/` on Windows (`vise-luau.asi`, `KERNEL32.dll`-only) or Linux (`libvise-luau.so`) — edits hot-reload automatically on the next debounced tick with syntax/runtime errors isolated per script. See the **[Luau Modding Cookbook](docs/luau-cookbook.md)** for copy-paste `1.0.2.1` recipes, copy [`sdk/vscode/settings.recommended.json`](sdk/vscode/settings.recommended.json) and snippets from [`sdk/vscode/`](sdk/vscode/) (or pass `--with-vscode` to `vise-manage new-mod`) for full `luau-lsp` IntelliSense against all **6,829** natives in [`sdk/luau/vise.d.luau`](sdk/luau/vise.d.luau), and lint scripts statically before launching:
 
 ```bash
 python scripts/validate-luau-scripts.py --strict --check
@@ -258,7 +258,7 @@ end)
 
 ### Native C++20 Plugin (`.asi` / `.so` with `<vise_game.hpp>` & `<vise_natives.hpp>`)
 
-Scaffold with `create-vise-mod` or start from VISE's two complete standalone C++20 example mods — [`examples/cpp-native-mod/`](examples/cpp-native-mod/) and [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/) — using header-only [`<vise_game.hpp>`](sdk/include/vise_game.hpp) (`Protagonist`, `Player`, `Ped`, `Entity`, `Vehicle`, `Fire`, `Audio`, `Object`, `Graphics`, `Camera`, `Map`, `Streaming`, `Weapon`, `Inventory`, `Water`, `Clock`, `World`, `Task`):
+Follow the **[C/C++ SDK Quickstart](docs/sdk-quickstart.md)**, scaffold with `create-vise-mod`, or start from VISE's two complete standalone C++20 example mods — [`examples/cpp-native-mod/`](examples/cpp-native-mod/) and [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/) — using header-only [`<vise_game.hpp>`](sdk/include/vise_game.hpp) (`Protagonist`, `Player`, `Ped`, `Entity`, `Vehicle`, `Fire`, `Audio`, `Object`, `Graphics`, `Camera`, `Map`, `Streaming`, `Weapon`, `Inventory`, `Water`, `Clock`, `World`, `Task`):
 
 ```cpp
 #include <vise_game.hpp>
@@ -486,15 +486,21 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 ## Documentation
 
 ### Start Here & Modding Guides
+
+| Role | Guide | What It Covers |
+| :--- | :--- | :--- |
+| **Players (M&K)** | [PC Mouse & Keyboard Controls](docs/mnk-controls.md) | `vise-mnk.asi` keybinds across all runners, ADS & deadzone tuning, `X` QTE fix, `plugins/vise-mnk.ini` |
+| **Asset Modders** | [Runtime VFS & Stream Modding Guide](docs/vfs-modding-guide.md) | `vise-vfs.asi` Layer 1 `mods/<mount>/` overrides & Layer 2 `mods/stream/` single-file streaming |
+| **Luau Scripters** | [Luau Modding Cookbook](docs/luau-cookbook.md) | Hot-reload recipes, safe `1.0.2.1` native calls, `menu_bridge` submenus, timers & packaging |
+| **C/C++ Plugin Devs** | [C/C++ SDK Quickstart](docs/sdk-quickstart.md) | C11/C++20 ABI `1.1`, `find_package(VISE)`, `vise-sdk-host`, `<vise_game.hpp>` & `vise_menu_ext_v1` |
+| **Launcher Authors** | [Launcher & Mod Manager Integration](docs/launcher-integration.md) | `vise-bundle.json`, `Install-VISE.cmd`, `vise-manage.py --json`, and runner folder detection |
+
 - [5-Minute Modder Quickstart](docs/modder-quickstart.md) — Scaffold a mod with `--with-vscode`, reuse `scripts/lib/` via sandboxed `require()`, configure `vise.ini`, and mount custom submenus in `vise-menu`
-- [Changelog](CHANGELOG.md) — Complete version history and `v0.3.0` unreleased changes
+- [Changelog](CHANGELOG.md) — Complete version history and release timeline
 - [Getting Started Guide](docs/getting-started.md) — End-to-end Windows & Linux setup (`vise-manage` or manual drop-in), `vise-menu.asi` keyboard + Xbox gamepad controls, running & validating Luau scripts, and creating your first mod
-- [PC Mouse & Keyboard Controls (`vise-mnk.asi`)](docs/mnk-controls.md) — Full PC keybinds across all runner forks (`SDL3` + `XInput` virtual gamepad), `X` QTE fix, automatic hardware controller yield, in-menu tuning, and `plugins/vise-mnk.ini` reference
-- [Runtime VFS & Stream Modding Guide (`vise-vfs.asi`)](docs/vfs-modding-guide.md) — Layer 1 `mods/<mount>/...` loose mount overrides + Layer 2 `mods/stream/` single-file RAGE9 streaming overrides & add-ons, mod pack examples, hot-rescan, and path safety rules
-- [Launcher & Mod Manager Integration Guide](docs/launcher-integration.md) — Integrating VISE into game launchers and mod managers (automated install/uninstall, release assets, and runner folder detection)
-- [Release Notes (`v0.3.0`)](docs/releases/v0.3.0.md) & [Release Notes (`v0.2.0`)](docs/releases/v0.2.0.md) — Verified metrics, 1-click installer, universal M&K, runtime VFS, trainer overhaul, and RE breakthroughs
+- [Release Notes (`v0.3.1`)](docs/releases/v0.3.1.md), [(`v0.3.0`)](docs/releases/v0.3.0.md) & [(`v0.2.0`)](docs/releases/v0.2.0.md) — Verified metrics, 1-click installer, universal M&K, runtime VFS, trainer upgrades, and RE breakthroughs
 - [Modding Guide](docs/modding-guide.md) — 1-command scaffolders, Luau API (`require`/`menu`/`events`/`storage`/`input`/`stats`/`native`/`ui`), VS Code Modder Kit (`sdk/vscode/`), static validator, C++20 `<vise_game.hpp>` & C11 mods, **GTA VI `1.0.2.1` Modder Gotchas**, `vise.ini`, and crash diagnostics
-- [Installer, Diagnostics Doctor & Mod Manager CLI (`vise-manage`)](docs/installer-cli.md) — `install`, `doctor`, `diff`, `plugins`, `scripts`, `new-mod`, `lookup`, `validate`, and `--json` automation schemas
+- [Installer, Diagnostics Doctor & Mod Manager CLI (`vise-manage`)](docs/installer-cli.md) — `install`, `doctor`, `diff`, `plugins`, `scripts`, `mods`, `toggle`, `mnk`, `new-mod`, `lookup`, `validate`, and `--json` automation schemas
 - [VISE Menu (`vise-menu.asi`)](plugins/vise-menu/README.md) — Controls, themes, menu tree, and build/test commands
 - [Loose-File VFS & Stream Override Loader (`vise-vfs.asi`)](plugins/vise-vfs/README.md) — Layer 1 `mods/<mount>/<path>` mount overrides + Layer 2 `mods/stream/` single-file streaming overrides & add-on assets (zero `.rpf` copying)
 - [Luau Mod Starter Pack & Helper Library](scripts/examples/README.md) — [`scripts/lib/`](scripts/lib/) stdlib + all showcase `.luau` mods and hotkeys

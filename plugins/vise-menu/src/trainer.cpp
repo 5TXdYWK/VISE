@@ -931,6 +931,12 @@ void Trainer::detach_host() {
     last_fp_fov_ = 75.0f;
     fp_clock_sec_ = 0.0;
     keep_area_clear_timer_ = 0.0;
+    carry_rt_ = {};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        carry_.active = false;
+        carry_.is_vehicle = false;
+    }
     last_veh_handle_ = {};
     last_spawned_veh_ = {};
     diag_last_veh_ = {};
@@ -952,6 +958,7 @@ void Trainer::detach_host() {
     prev_hk_freecam_down_ = false;
     prev_hk_waypoint_down_ = false;
     prev_hk_heal_down_ = false;
+    prev_hk_firstperson_down_ = false;
     reset_runtime_ext(this);
     inv_.bind(nullptr);
     host_ = nullptr;
@@ -1132,6 +1139,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     apply_wanted_tick(ped);
     apply_vehicle_tick(ped, dt);
     apply_weapon_tick(ped, dt);
+    apply_carry_tick(ped, dt);
     apply_bodyguards_tick(ped);
     apply_blips_tick();
     update_hud_snapshot(ped);
@@ -1412,17 +1420,9 @@ void Trainer::stop_freecam_unconditionally(vise::NativeHandle ped) {
         prev_freecam_ = false;
         freecam_has_state_ = false;
         freecam_frozen_ent_ = {};
-        stop_first_person_unconditionally(true);
-        keep_area_clear_timer_ = 0.0;
-        bookmark_blips_.clear();
-        spawned_vehicle_blips_.clear();
-        pending_bg_spawn_ = {};
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
-            camera_.first_person = false;
-            pop_.keep_area_clear = false;
-            world_.show_bookmark_blips = false;
-            vehicle_.tag_spawned_vehicles_blip = false;
+            camera_.freecam = false;
         }
         return;
     }
@@ -1972,6 +1972,9 @@ ClearAreaResult Trainer::clear_area_entities(ClearAreaMode mode, float radius, b
         if (original_protagonist_ped_.valid() && handles_equal(p, original_protagonist_ped_)) {
             return true;
         }
+        if (carry_rt_.active && carry_rt_.entity.valid() && handles_equal(p, carry_rt_.entity)) {
+            return true;
+        }
         if (inv_.call<bool>(natives::hash::IS_PED_A_PLAYER, p)) {
             return true;
         }
@@ -1996,6 +1999,7 @@ ClearAreaResult Trainer::clear_area_entities(ClearAreaMode mode, float radius, b
         }
         bool keep = (player_veh.valid() && handles_equal(v, player_veh)) ||
                     (last_player_veh.valid() && handles_equal(v, last_player_veh)) ||
+                    (carry_rt_.active && carry_rt_.entity.valid() && handles_equal(v, carry_rt_.entity)) ||
                     is_story_mission_entity(v);
         for (int32_t seat = -1; seat <= 2 && !keep; ++seat) {
             const auto occ = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_IN_VEHICLE_SEAT, v, seat);
@@ -3195,6 +3199,421 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
         teleport_entity_safe(ped, {impact.x, impact.y, impact.z + 1.0f}, hdg, true);
     }
+}
+
+bool Trainer::is_carry_protected_entity(vise::NativeHandle ent,
+                                        vise::NativeHandle player_ped,
+                                        vise::NativeHandle player_veh) const noexcept {
+    if (!inv_.ready() || !ent.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ent)) {
+        return true;
+    }
+    if (player_ped.valid() && handles_equal(ent, player_ped)) {
+        return true;
+    }
+    if (player_veh.valid() && handles_equal(ent, player_veh)) {
+        return true;
+    }
+    if (original_protagonist_ped_.valid() && handles_equal(ent, original_protagonist_ped_)) {
+        return true;
+    }
+    if (inv_.call<bool>(natives::hash::IS_PED_A_PLAYER, ent)) {
+        return true;
+    }
+    if (inv_.call<bool>(natives::hash::IS_ENTITY_A_VEHICLE, ent)) {
+        for (int32_t seat = -1; seat <= 2; ++seat) {
+            const auto occ = inv_.call<vise::NativeHandle>(natives::hash::GET_PED_IN_VEHICLE_SEAT, ent, seat);
+            if (!occ.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, occ)) {
+                continue;
+            }
+            if ((player_ped.valid() && handles_equal(occ, player_ped)) ||
+                (original_protagonist_ped_.valid() && handles_equal(occ, original_protagonist_ped_)) ||
+                inv_.call<bool>(natives::hash::IS_PED_A_PLAYER, occ)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void Trainer::release_carried_entity(vise::NativeHandle ped, bool throw_forward, bool is_shutdown) {
+    const vise::NativeHandle ent = carry_rt_.entity;
+    const bool is_veh = carry_rt_.is_vehicle;
+    const bool was_active = carry_rt_.active;
+
+    carry_rt_ = {};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        carry_.active = false;
+        carry_.is_vehicle = false;
+    }
+
+    if (!was_active || !ent.valid() || !inv_.ready() ||
+        !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ent)) {
+        return;
+    }
+
+    // Lift cleanly above intersecting geometry BEFORE re-enabling collision so RAGE9 physics never clips/crashes.
+    const auto cur = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ent, true);
+    if (finite_vec3(cur)) {
+        const vise::Vec3 probe{cur.x, cur.y, cur.z + 2.2f};
+        natives::AlignedVec3 normal{};
+        float gz = 0.0f;
+        if (inv_.call<bool>(natives::hash::GET_GROUND_Z_AND_NORMAL, probe, &gz, &normal) &&
+            std::isfinite(gz) && gz > -150.0f &&
+            gz >= (cur.z - 0.15f) && gz <= (cur.z + 1.95f)) {
+            const vise::Vec3 safe_pos{cur.x, cur.y, gz + (is_veh ? 1.35f : 1.05f)};
+            inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                            ent, safe_pos, false, false, false, 0.0f);
+        }
+    }
+
+    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, ent, true, true, false);
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ent, false);
+    if (is_veh) {
+        inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, ent, true);
+    } else {
+        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ent, true);
+    }
+
+    if (throw_forward && !is_shutdown) {
+        float throw_speed = kDefaultCarryThrowSpeed;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            throw_speed = sanitize_carry_throw_speed(carry_.throw_speed);
+        }
+        vise::Vec3 fwd{0.0f, 1.0f, 0.0f};
+        const auto cam_rot = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2));
+        if (finite_vec3(cam_rot)) {
+            fwd = cam_rot_rad_to_forward(cam_rot);
+        } else if (ped.valid()) {
+            const auto ped_fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+            if (finite_vec3(ped_fwd)) {
+                fwd = ped_fwd;
+            }
+        }
+        const float flen = std::sqrt(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+        if (std::isfinite(flen) && flen > 0.001f) {
+            fwd.x /= flen;
+            fwd.y /= flen;
+            fwd.z /= flen;
+        } else {
+            fwd = {0.0f, 1.0f, 0.0f};
+        }
+        const vise::Vec3 throw_vel{
+            fwd.x * throw_speed,
+            fwd.y * throw_speed,
+            fwd.z * throw_speed,
+        };
+        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, throw_vel);
+    } else {
+        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, vise::Vec3{0.0f, 0.0f, -0.05f});
+    }
+}
+
+bool Trainer::pickup_nearest_carry_entity(vise::NativeHandle ped, bool want_vehicle) {
+    if (!inv_.ready() || !ped.valid() || is_ped_dead_safe(inv_, ped)) {
+        return false;
+    }
+    const auto ped_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+    if (!finite_vec3(ped_pos)) {
+        return false;
+    }
+    const auto player_veh = get_player_vehicle(ped);
+    const float max_radius = want_vehicle ? 45.0f : 35.0f;
+
+    std::vector<vise::NativeHandle> candidates;
+    candidates.reserve(32u);
+    auto push_unique = [&](vise::NativeHandle h) {
+        if (!h.valid()) {
+            return;
+        }
+        for (const auto& existing : candidates) {
+            if (handles_equal(existing, h)) {
+                return;
+            }
+        }
+        candidates.push_back(h);
+    };
+
+    if (want_vehicle) {
+        for (const auto& veh : scarlett::find_nearby_vehicles(inv_, ped_pos, max_radius, player_veh, 64u)) {
+            push_unique(veh);
+        }
+        alignas(16) uint64_t buf[8]{};
+        inv_.call<void>(natives::hash::GET_PED_NEARBY_VEHICLES, ped, buf);
+        std::vector<vise::NativeHandle> native_vehs;
+        if (scarlett::scan_managed_entity_array(buf, native_vehs, 64u)) {
+            for (const auto& h : native_vehs) {
+                push_unique(h);
+            }
+        }
+    } else {
+        for (const auto& entry : scarlett::find_nearby_peds(inv_, ped, ped_pos, max_radius, 32u)) {
+            push_unique(entry.handle);
+        }
+        alignas(16) uint64_t buf[8]{};
+        inv_.call<void>(natives::hash::GET_PED_NEARBY_PEDS, ped, buf, static_cast<int32_t>(-1));
+        std::vector<vise::NativeHandle> native_peds;
+        if (scarlett::scan_managed_entity_array(buf, native_peds, 64u)) {
+            for (const auto& h : native_peds) {
+                push_unique(h);
+            }
+        }
+    }
+
+    vise::NativeHandle best{};
+    vise::Vec3 best_pos{};
+    float best_dist = max_radius + 1.0f;
+
+    for (const auto& cand : candidates) {
+        if (is_carry_protected_entity(cand, ped, player_veh)) {
+            continue;
+        }
+        if (inv_.call<bool>(natives::hash::IS_ENTITY_DEAD, cand)) {
+            continue;
+        }
+        const auto cpos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, cand, true);
+        if (!finite_vec3(cpos)) {
+            continue;
+        }
+        const float dist = std::hypot(cpos.x - ped_pos.x, cpos.y - ped_pos.y, cpos.z - ped_pos.z);
+        if (std::isfinite(dist) && dist <= max_radius && dist < best_dist) {
+            best = cand;
+            best_pos = cpos;
+            best_dist = dist;
+        }
+    }
+
+    if (!best.valid()) {
+        return false;
+    }
+
+    if (carry_rt_.active && !handles_equal(carry_rt_.entity, best)) {
+        release_carried_entity(ped, false, false);
+    }
+
+    carry_rt_.active = true;
+    carry_rt_.is_vehicle = want_vehicle;
+    carry_rt_.entity = best;
+    carry_rt_.hold_pos = best_pos;
+    carry_rt_.has_pos = finite_vec3(best_pos);
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        carry_.active = true;
+        carry_.is_vehicle = want_vehicle;
+    }
+
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, best, true);
+    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, best, false, false, false);
+    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, best, vise::Vec3{0.0f, 0.0f, 0.0f});
+    return true;
+}
+
+void Trainer::apply_carry_tick(vise::NativeHandle ped, double dt) {
+    if (!carry_rt_.active) {
+        return;
+    }
+
+    CarryState cst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cst = carry_;
+    }
+
+    if (!cst.active) {
+        release_carried_entity(ped, false, false);
+        notify("Carry released");
+        return;
+    }
+
+    if (is_ped_dead_safe(inv_, ped)) {
+        release_carried_entity(ped, false, false);
+        notify("Carry released (player died)");
+        return;
+    }
+
+    if (!carry_rt_.entity.valid() ||
+        !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, carry_rt_.entity)) {
+        carry_rt_ = {};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            carry_.active = false;
+            carry_.is_vehicle = false;
+        }
+        notify("Carry released (target gone)");
+        return;
+    }
+
+    const auto player_veh = get_player_vehicle(ped);
+    if (is_carry_protected_entity(carry_rt_.entity, ped, player_veh)) {
+        release_carried_entity(ped, false, false);
+        notify("Carry released (protected entity)");
+        return;
+    }
+
+    vise::Vec3 cam_pos = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_COORD);
+    const vise::Vec3 cam_rot = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2));
+    vise::Vec3 fwd{0.0f, 1.0f, 0.0f};
+    if (finite_vec3(cam_pos) && finite_vec3(cam_rot)) {
+        fwd = cam_rot_rad_to_forward(cam_rot);
+    } else {
+        const auto ped_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+        if (!finite_vec3(ped_pos)) {
+            return;
+        }
+        cam_pos = {ped_pos.x, ped_pos.y, ped_pos.z + 0.7f};
+        const auto ped_fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+        if (finite_vec3(ped_fwd)) {
+            fwd = ped_fwd;
+        }
+    }
+
+    const float base_dist = sanitize_carry_hold_distance(cst.hold_distance);
+    const float hold_dist = carry_rt_.is_vehicle ? std::max(base_dist, 7.5f) : base_dist;
+    const vise::Vec3 target_pos{
+        cam_pos.x + fwd.x * hold_dist,
+        cam_pos.y + fwd.y * hold_dist,
+        cam_pos.z + fwd.z * hold_dist,
+    };
+
+    const float clamped_dt = static_cast<float>(std::clamp(dt, 0.0, 0.1));
+    if (!carry_rt_.has_pos || !finite_vec3(carry_rt_.hold_pos) || clamped_dt <= 0.0f) {
+        carry_rt_.hold_pos = target_pos;
+        carry_rt_.has_pos = true;
+    } else {
+        const float alpha = 1.0f - std::exp(-18.0f * clamped_dt);
+        carry_rt_.hold_pos.x += (target_pos.x - carry_rt_.hold_pos.x) * alpha;
+        carry_rt_.hold_pos.y += (target_pos.y - carry_rt_.hold_pos.y) * alpha;
+        carry_rt_.hold_pos.z += (target_pos.z - carry_rt_.hold_pos.z) * alpha;
+    }
+
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, carry_rt_.entity, true);
+    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, carry_rt_.entity, false, false, false);
+    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                    carry_rt_.entity, carry_rt_.hold_pos, false, false, false, 0.0f);
+    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, carry_rt_.entity, vise::Vec3{0.0f, 0.0f, 0.0f});
+}
+
+void Trainer::carry_pickup_nearest_npc() {
+    enqueue([this]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+        if (pickup_nearest_carry_entity(ped, /*want_vehicle=*/false)) {
+            notify("Picked up nearest NPC");
+        } else {
+            notify("No valid NPC nearby to pick up");
+        }
+    });
+}
+
+void Trainer::carry_pickup_nearest_vehicle() {
+    enqueue([this]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+        if (pickup_nearest_carry_entity(ped, /*want_vehicle=*/true)) {
+            notify("Picked up nearest vehicle");
+        } else {
+            notify("No valid vehicle nearby to pick up");
+        }
+    });
+}
+
+void Trainer::carry_drop_gently() {
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        carry_.active = false;
+        carry_.is_vehicle = false;
+    }
+    enqueue([this]() {
+        const auto ped = get_player_ped();
+        if (carry_rt_.active) {
+            release_carried_entity(ped, /*throw_forward=*/false, false);
+            notify("Dropped entity gently");
+        } else {
+            notify("Not carrying any entity");
+        }
+    });
+}
+
+void Trainer::carry_throw_forward() {
+    enqueue([this]() {
+        const auto ped = get_player_ped();
+        if (!carry_rt_.active) {
+            notify("Not carrying any entity");
+            return;
+        }
+        float speed = kDefaultCarryThrowSpeed;
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            speed = sanitize_carry_throw_speed(carry_.throw_speed);
+        }
+        release_carried_entity(ped, /*throw_forward=*/true, false);
+        char buf[64]{};
+        std::snprintf(buf, sizeof(buf), "Threw entity forward (%.0f m/s)!", static_cast<double>(speed));
+        notify(buf);
+    });
+}
+
+void Trainer::set_carry_active(bool enabled) {
+    if (!enabled) {
+        carry_drop_gently();
+        return;
+    }
+    enqueue([this]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+        if (carry_rt_.active) {
+            return;
+        }
+        if (pickup_nearest_carry_entity(ped, false)) {
+            notify("Carry Hold ON (NPC)");
+        } else if (pickup_nearest_carry_entity(ped, true)) {
+            notify("Carry Hold ON (Vehicle)");
+        } else {
+            notify("No nearby NPC or vehicle to carry");
+        }
+    });
+}
+
+void Trainer::set_carry_throw_speed(float speed_mps) {
+    const float clamped = sanitize_carry_throw_speed(speed_mps);
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    carry_.throw_speed = clamped;
+}
+
+void Trainer::set_carry_hold_distance(float dist_m) {
+    const float clamped = sanitize_carry_hold_distance(dist_m);
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    carry_.hold_distance = clamped;
+}
+
+bool Trainer::is_carrying_entity() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return carry_.active;
+}
+
+bool Trainer::is_carrying_vehicle() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return carry_.active && carry_.is_vehicle;
+}
+
+float Trainer::carry_throw_speed() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return sanitize_carry_throw_speed(carry_.throw_speed);
+}
+
+float Trainer::carry_hold_distance() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return sanitize_carry_hold_distance(carry_.hold_distance);
 }
 
 void Trainer::begin_vehicle_spawn(const std::string& model_name, const std::string& display_name,
@@ -5314,6 +5733,13 @@ std::vector<RecentVehicleEntry> Trainer::recent_vehicle_spawns() const {
 void Trainer::shutdown_restore() {
     shutting_down_.store(true, std::memory_order_release);
     clear_crash_guard();
+    {
+        std::lock_guard<std::mutex> qlk(queue_mutex_);
+        action_queue_.clear();
+    }
+    pending_weapon_kit_queue_.clear();
+    pending_kit_name_.clear();
+    pending_kit_granted_ = 0;
 
     auto& ext = runtime_ext(this);
 
@@ -5338,15 +5764,44 @@ void Trainer::shutdown_restore() {
         freecam_frozen_ent_ = {};
         stop_first_person_unconditionally(true);
         keep_area_clear_timer_ = 0.0;
+        carry_rt_ = {};
         bookmark_blips_.clear();
         spawned_vehicle_blips_.clear();
         pending_bg_spawn_ = {};
+        pending_obj_spawn_ = {};
+        pending_ped_morph_ = {};
+        pending_wardrobe_op_ = {};
+        pending_cannon_veh_ = {};
+        original_protagonist_ped_ = {};
+        original_protagonist_model_hash_ = 0u;
+        original_protagonist_perschar_hash_ = 0u;
+        original_protagonist_hidden_ = false;
+        morphed_temp_peds_.clear();
+        orig_weather_.reset();
+        orig_ms_per_game_minute_.reset();
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
+            self_.noclip = false;
+            self_.invisible = false;
+            self_.low_gravity = false;
+            self_.god_mode = false;
+            camera_.freecam = false;
             camera_.first_person = false;
             pop_.keep_area_clear = false;
             world_.show_bookmark_blips = false;
+            world_.time_scale = 1.0f;
+            world_.pausemap_zone_override = false;
             vehicle_.tag_spawned_vehicles_blip = false;
+            vehicle_.vehicle_invisible = false;
+            vehicle_.no_gravity = false;
+            vehicle_.god_mode = false;
+            carry_.active = false;
+            carry_.is_vehicle = false;
+            misc_.game_paused = false;
+            fx_.night_vision = false;
+            fx_.thermal_vision = false;
+            fx_.suspend_postfx = false;
+            fx_.postfx_active.fill(false);
         }
         return;
     }
@@ -5388,17 +5843,34 @@ void Trainer::shutdown_restore() {
     const auto veh = ped.valid() ? get_player_vehicle(ped) : vise::NativeHandle{};
     const auto target = veh.valid() ? veh : ped;
 
+    // Release any telekinetically carried entity cleanly before restoring player/camera/physics states.
+    release_carried_entity(ped, /*throw_forward=*/false, /*is_shutdown=*/true);
+
+    // Snapshot any existing temporary landing-grace entities BEFORE stop_noclip_unconditionally() overwrites them.
+    const vise::NativeHandle prev_land_ent = noclip_land_ent_;
+    const vise::NativeHandle prev_land_ped = noclip_land_ped_;
     const bool had_noclip_invincibility = prev_noclip_ || noclip_land_grace_sec_ > 0.0 ||
-                                          noclip_target_.valid() || ext.noclip_entity.valid();
+                                          noclip_target_.valid() || ext.noclip_entity.valid() ||
+                                          prev_land_ent.valid() || prev_land_ped.valid();
     stop_noclip_unconditionally(target, ped);
     if (had_noclip_invincibility) {
-        if (noclip_land_ent_.valid() &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ent_)) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ent_, false);
-        }
-        if (noclip_land_ped_.valid() && !handles_equal(noclip_land_ped_, noclip_land_ent_) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ped_)) {
-            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ped_, false);
+        std::array<vise::NativeHandle, 4> inv_ents = {
+            prev_land_ent, prev_land_ped, noclip_land_ent_, noclip_land_ped_
+        };
+        for (std::size_t i = 0u; i < inv_ents.size(); ++i) {
+            if (!inv_ents[i].valid()) {
+                continue;
+            }
+            bool dup = false;
+            for (std::size_t j = 0u; j < i; ++j) {
+                if (handles_equal(inv_ents[j], inv_ents[i])) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, inv_ents[i])) {
+                inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, inv_ents[i], false);
+            }
         }
     }
     noclip_land_ent_ = {};
@@ -5414,6 +5886,8 @@ void Trainer::shutdown_restore() {
     keep_area_clear_timer_ = 0.0;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
+        self_.noclip = false;
+        camera_.freecam = false;
         camera_.first_person = false;
         pop_.keep_area_clear = false;
         world_.show_bookmark_blips = false;
@@ -5468,8 +5942,18 @@ void Trainer::shutdown_restore() {
         }
     }
     cannon_vehicles_.clear();
-    if (original_protagonist_hidden_ && original_protagonist_ped_.valid()) {
+    if (original_protagonist_ped_.valid()) {
         (void)restore_original_protagonist_internal(true);
+    }
+    const auto restored_ped = get_player_ped();
+    for (const auto& tmp_ped : morphed_temp_peds_) {
+        if (tmp_ped.valid() &&
+            (!restored_ped.valid() || !handles_equal(tmp_ped, restored_ped)) &&
+            (!original_protagonist_ped_.valid() || !handles_equal(tmp_ped, original_protagonist_ped_)) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, tmp_ped)) {
+            natives::AlignedHandle aligned(tmp_ped);
+            inv_.call<void>(natives::hash::DELETE_PED, &aligned);
+        }
     }
     morphed_temp_peds_.clear();
     original_protagonist_ped_ = {};
@@ -5504,8 +5988,12 @@ void Trainer::shutdown_restore() {
         std::lock_guard<std::mutex> lk(state_mutex_);
         wardrobe_state_.has_saved_snapshot = false;
     }
-    if (facial_mood_applied_ && ped.valid()) {
-        inv_.call<void>(natives::hash::CLEAR_PLAYER_FACIAL_MOOD, ped);
+    if (facial_mood_applied_) {
+        if (restored_ped.valid()) {
+            inv_.call<void>(natives::hash::CLEAR_PLAYER_FACIAL_MOOD, restored_ped);
+        } else if (ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+            inv_.call<void>(natives::hash::CLEAR_PLAYER_FACIAL_MOOD, ped);
+        }
         facial_mood_applied_ = false;
     }
 
@@ -5607,35 +6095,38 @@ void Trainer::shutdown_restore() {
                         natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
     }
 
-    if (ped.valid()) {
-        restore_ped_visibility_state(inv_, ped);
-        restore_ped_gravity_state(inv_, ped);
-        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
-        inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, ped, static_cast<uint32_t>(0u), false);
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+    auto restore_ped_runtime_state = [&](vise::NativeHandle p) {
+        if (!p.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, p)) {
+            return;
+        }
+        restore_ped_visibility_state(inv_, p);
+        restore_ped_gravity_state(inv_, p);
+        inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, p, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_PROOFS, p, static_cast<uint32_t>(0u), false);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
                         natives::ped_config_flag::NO_CRITICAL_HITS, false);
-        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, ped, true);
-        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, ped, true);
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL, p, true);
+        inv_.call<void>(natives::hash::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT, p, true);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
                         natives::ped_config_flag::INFINITE_STAMINA, false);
-        inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, ped, 1.0f);
-        inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, ped, 1.0f);
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+        inv_.call<void>(natives::hash::SET_STAMINA_DEPLETION_MULT, p, 1.0f);
+        inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, p, 1.0f);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
                         natives::ped_config_flag::DROWNS_IN_WATER, true);
-        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, 1.0f);
-        inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, ped, false);
-        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, ped, false);
-        inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, ped, false);
-        clear_story_ignore_flags(ped, true);
-        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, ped, false);
-        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, ped, false);
-        apply_outgoing_damage_modifier(inv_, ped, 1.0f);
-        clear_seatbelt_flags(ped);
-        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, ped,
+        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, p, 1.0f);
+        inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, p, false);
+        inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, p, false);
+        inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, p, false);
+        clear_story_ignore_flags(p, true);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_ALL, p, false);
+        inv_.call<void>(natives::hash::SET_PED_INFINITE_AMMO_CLIP, p, false);
+        apply_outgoing_damage_modifier(inv_, p, 1.0f);
+        clear_seatbelt_flags(p);
+        inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
                         natives::ped_config_flag::PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT, false);
 
         if (longarm_limit_modified_) {
-            const int32_t cur_inv = inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+            const int32_t cur_inv = inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, p);
             if (cur_inv != -1 && cur_inv != 0 && cur_inv != ext.longarm_limit_inv_id) {
                 (void)inv_.call<bool>(natives::hash::SET_LONGARM_CARRY_LIMIT,
                                       cur_inv,
@@ -5643,35 +6134,57 @@ void Trainer::shutdown_restore() {
                 (void)inv_.call<bool>(natives::hash::RESET_LONGARM_CARRY_LIMIT, cur_inv);
             }
         }
+    };
 
-        if (veh.valid()) {
-            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, veh, false);
-            restore_veh_gravity_state(inv_, veh);
-            apply_vehicle_godmode_flags(inv_, veh, false);
-            inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, veh, 0.0f);
-            inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, veh, false);
-            bool restore_hazards = false;
-            std::array<bool, scarlett::kVerifiedLightGroups.size()> restore_lights{};
-            {
-                std::lock_guard<std::mutex> lk(state_mutex_);
-                restore_hazards = vehicle_.hazards;
-                restore_lights = vehicle_.light_group_overrides;
-            }
-            if (restore_hazards && !handles_equal(veh, ext.hazards_veh)) {
-                inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, veh, false);
-            }
-            if (!handles_equal(veh, ext.light_override_veh)) {
-                for (size_t i = 0u; i < scarlett::kVerifiedLightGroups.size(); ++i) {
-                    if (restore_lights[i]) {
-                        const uint32_t ghash = scarlett::kVerifiedLightGroups[i].hash;
-                        inv_.call<void>(natives::hash::SET_LIGHTS_STATE, veh, ghash, false,
-                                        static_cast<int32_t>(0), static_cast<int32_t>(0));
-                        inv_.call<void>(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE, veh, ghash, false,
-                                        static_cast<int32_t>(0), static_cast<int32_t>(0));
-                    }
+    const vise::NativeHandle active_ped = restored_ped.valid() ? restored_ped : ped;
+    if (active_ped.valid()) {
+        restore_ped_runtime_state(active_ped);
+    }
+    if (ped.valid() && !handles_equal(ped, active_ped)) {
+        restore_ped_runtime_state(ped);
+    }
+
+    const vise::NativeHandle active_veh = active_ped.valid() ? get_player_vehicle(active_ped) : veh;
+    auto restore_veh_runtime_state = [&](vise::NativeHandle v) {
+        if (!v.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, v)) {
+            return;
+        }
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, v, false);
+        restore_veh_visibility_state(inv_, v);
+        restore_veh_gravity_state(inv_, v);
+        apply_vehicle_godmode_flags(inv_, v, false);
+        inv_.call<void>(natives::hash::SET_MIN_PETROL_LEVEL_FRACTION, v, 0.0f);
+        inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, v, false);
+        if (!handles_equal(v, ext.top_speed_veh)) {
+            apply_vehicle_top_speed_mult(inv_, v, 1.0f);
+        }
+        bool restore_hazards = false;
+        std::array<bool, scarlett::kVerifiedLightGroups.size()> restore_lights{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            restore_hazards = vehicle_.hazards;
+            restore_lights = vehicle_.light_group_overrides;
+        }
+        if (restore_hazards && !handles_equal(v, ext.hazards_veh)) {
+            inv_.call<void>(natives::hash::SET_VEHICLE_ALL_LIGHTS_ON, v, false);
+        }
+        if (!handles_equal(v, ext.light_override_veh)) {
+            for (size_t i = 0u; i < scarlett::kVerifiedLightGroups.size(); ++i) {
+                if (restore_lights[i]) {
+                    const uint32_t ghash = scarlett::kVerifiedLightGroups[i].hash;
+                    inv_.call<void>(natives::hash::SET_LIGHTS_STATE, v, ghash, false,
+                                    static_cast<int32_t>(0), static_cast<int32_t>(0));
+                    inv_.call<void>(natives::hash::SET_LIGHTS_TO_CONTROL_INPUT_STATE, v, ghash, false,
+                                    static_cast<int32_t>(0), static_cast<int32_t>(0));
                 }
             }
         }
+    };
+    if (active_veh.valid()) {
+        restore_veh_runtime_state(active_veh);
+    }
+    if (veh.valid() && !handles_equal(veh, active_veh)) {
+        restore_veh_runtime_state(veh);
     }
 
     const int32_t pid = inv_.call<int32_t>(natives::hash::PLAYER_ID);
@@ -5681,9 +6194,11 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_MAX_WANTED_LEVEL, static_cast<int32_t>(kMaxWantedStars));
 
     if (orig_weather_.has_value()) {
+        const bool orig_frozen = (orig_weather_->frozen != 0u);
         inv_.call<void>(natives::hash::SET_CURR_WEATHER_STATE,
                         orig_weather_->prev_hash, orig_weather_->next_hash,
-                        orig_weather_->blend, orig_weather_->frozen != 0u);
+                        orig_weather_->blend, orig_frozen);
+        inv_.call<void>(natives::hash::SET_WEATHER_TYPE_FROZEN, orig_frozen);
         orig_weather_.reset();
     }
     inv_.call<void>(natives::hash::CLEAR_WETNESS_OVERRIDE);
@@ -5700,19 +6215,36 @@ void Trainer::shutdown_restore() {
     inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, true);
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
+        self_.invisible = false;
+        self_.low_gravity = false;
+        self_.god_mode = false;
+        self_.noclip = false;
+        camera_.freecam = false;
+        camera_.first_person = false;
         misc_.hide_hud = false;
         misc_.hide_minimap = false;
+        misc_.game_paused = false;
         world_.wetness_override = 0.0f;
         world_.wind_speed = 0.0f;
         world_.freeze_time = false;
         world_.time_scale = 1.0f;
         world_.clock_speed_mult = 1.0f;
         world_.blackout = false;
+        world_.pausemap_zone_override = false;
         world_.beaufort_scale = -1;
         world_.water_height_offset = 0.0f;
         world_.wave_height_scaler = 1.0f;
+        carry_.active = false;
+        carry_.is_vehicle = false;
+        vehicle_.vehicle_invisible = false;
+        vehicle_.no_gravity = false;
+        vehicle_.god_mode = false;
         vehicle_.hazards = false;
         vehicle_.light_group_overrides.fill(false);
+        fx_.night_vision = false;
+        fx_.thermal_vision = false;
+        fx_.suspend_postfx = false;
+        fx_.postfx_active.fill(false);
         pop_ = PopulationState{};
     }
     inv_.call<void>(natives::hash::DISABLE_FAR_ARTIFICIAL_LIGHTS, false);
@@ -6221,6 +6753,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "camera")          return build_camera_page();
     if (menu_id == "camera_freecam")  return build_camera_freecam_page();
     if (menu_id == "world")           return build_world_page();
+    if (menu_id == "world_carry")     return build_world_carry_page();
     if (menu_id == "world_zones")     return build_world_zones_page();
     if (menu_id == "world_audio")     return build_world_audio_page();
     if (menu_id == "world_weather")   return build_weather_page();
@@ -8979,6 +9512,22 @@ MenuPage Trainer::build_weapon_page() {
             notify(v ? "Launch Gun ON" : "Launch Gun OFF");
         }));
 
+    {
+        CarryState cst{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            cst = carry_;
+        }
+        MenuRow carry_sub = make_submenu(
+            "Carry / Gravity Hold",
+            "Telekinetically pick up, float, drop gently, or throw the nearest NPC or vehicle (15-80 m/s).",
+            "world_carry");
+        if (cst.active) {
+            carry_sub.right_text = cst.is_vehicle ? "HOLDING VEH" : "HOLDING NPC";
+        }
+        p.rows.push_back(std::move(carry_sub));
+    }
+
     p.rows.push_back(make_toggle("Explosion Gun", "Detonates an explosion at your weapon impact point.", wst.explosion_gun,
         [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); weapon_.explosion_gun = v; }));
 
@@ -10101,6 +10650,21 @@ MenuPage Trainer::build_world_page() {
     p.rows.push_back(make_submenu("Audio & Radio",          "Skip radio forward (+5 min), turn vehicle radio off, inspect hash.", "world_audio"));
     p.rows.push_back(make_submenu("Visual FX / PostFX",     "Verified 1.0.2.1 AnimPostFX stacks, vision modes, and timecycles.", "world_fx"));
     p.rows.push_back(make_submenu("Traffic & Population",   "Ghost Town 0x, Rush Hour 3x cap bypass, ped crowds, Clear Area.", "world_pop"));
+    {
+        CarryState cst{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            cst = carry_;
+        }
+        MenuRow carry_sub = make_submenu(
+            "Carry / Telekinesis Throw",
+            "Pick up nearest NPC or vehicle, float smoothly in front of camera, drop gently, or throw forward.",
+            "world_carry");
+        if (cst.active) {
+            carry_sub.right_text = cst.is_vehicle ? "HOLDING VEH" : "HOLDING NPC";
+        }
+        p.rows.push_back(std::move(carry_sub));
+    }
 
     p.rows.push_back(make_section("ATMOSPHERE PRESETS"));
 
@@ -10220,6 +10784,73 @@ MenuPage Trainer::build_world_page() {
             });
         },
         format_explosion_tag_label(exp_tag)));
+
+    return p;
+}
+
+MenuPage Trainer::build_world_carry_page() {
+    CarryState cst{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cst = carry_;
+    }
+
+    MenuPage p{};
+    p.id = "world_carry";
+    p.subtitle = "CARRY / TELEKINESIS";
+
+    p.rows.push_back(make_section("TELEKINESIS / GRAVITY HOLD"));
+
+    {
+        MenuRow hold_toggle = make_toggle(
+            "Carry / Gravity Hold",
+            "Toggle OFF to release any held entity cleanly; toggle ON to grab the nearest NPC or vehicle.",
+            cst.active,
+            [this](bool v) { set_carry_active(v); });
+        if (cst.active) {
+            hold_toggle.right_text = cst.is_vehicle ? "Vehicle" : "NPC";
+        }
+        p.rows.push_back(std::move(hold_toggle));
+    }
+
+    p.rows.push_back(make_action(
+        "Pick Up Nearest NPC",
+        "Grabs the closest non-protected NPC within 35m and floats them smoothly in front of your camera (spares player & preserved protagonist).",
+        [this]() { carry_pickup_nearest_npc(); }));
+
+    p.rows.push_back(make_action(
+        "Pick Up Nearest Vehicle",
+        "Grabs the closest non-protected vehicle within 45m and floats it smoothly in front of your camera (spares current player vehicle).",
+        [this]() { carry_pickup_nearest_vehicle(); }));
+
+    p.rows.push_back(make_action(
+        "Drop Gently",
+        "Safely lifts above ground geometry, restores collision & gravity, and sets down the carried entity gently.",
+        [this]() { carry_drop_gently(); }));
+
+    char throw_badge[32]{};
+    const float throw_spd = sanitize_carry_throw_speed(cst.throw_speed);
+    std::snprintf(throw_badge, sizeof(throw_badge), "%.0f m/s", static_cast<double>(throw_spd));
+
+    p.rows.push_back(make_action(
+        "Throw Forward!",
+        "Restores collision & gravity cleanly and launches the carried entity along your camera forward vector.",
+        [this]() { carry_throw_forward(); },
+        throw_badge));
+
+    p.rows.push_back(make_section("TUNING"));
+
+    p.rows.push_back(make_float_slider(
+        "Throw Strength",
+        "Forward launch speed applied by Throw Forward! (15 to 80 m/s).",
+        throw_spd, kMinCarryThrowSpeed, kMaxCarryThrowSpeed, 5.0f, "%.0f m/s",
+        [this](float v) { set_carry_throw_speed(v); }));
+
+    p.rows.push_back(make_float_slider(
+        "Hold Distance",
+        "Floating hold distance in front of the gameplay camera (3 to 15m; vehicles keep >= 7.5m clearance).",
+        sanitize_carry_hold_distance(cst.hold_distance), kMinCarryHoldDistance, kMaxCarryHoldDistance, 1.0f, "%.0f m",
+        [this](float v) { set_carry_hold_distance(v); }));
 
     return p;
 }
