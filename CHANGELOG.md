@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added machine-readable `vise-bundle.json` (`vise.bundle_manifest.v1`) to Windows and Linux release bundles (asserted in CI and tracked/cleaned by `Install-VISE.cmd`).
   - Added/upgraded `vise-manage.py` `doctor` (including `plugins/vise-mnk.ini` & `plugins/vise-menu-settings.json` health validation), `mods`, `toggle`, and `mnk` subcommands (`--json` + automatic `bin/` redirect, 27 unit tests).
   - Added `scripts/examples/photo_mode_director.luau`, `docs/sdk-quickstart.md`, `docs/luau-cookbook.md`, `docs/launcher-integration.md`, `docs/mnk-controls.md`, `docs/vfs-modding-guide.md`, `docs/releases/v0.3.1.md`, and `readme-doc-links` integrity check (`6/6`).
-- **Luau `buf` Native Arguments:** `vise.native.call` signatures accept `buf`/`buffer` arguments (one slot: the address of a non-empty Luau `buffer`'s bytes, valid for the call) for natives that read game strings, structs or out-arrays through a pointer; `buf` returns, empty buffers and non-buffer values are rejected before the native runs. The Luau sandbox now opens the `buffer` library.
+- **Luau `buf` Native Arguments (PR #14 — `@keiranross`):** `vise.native.call` and `interface_call` signatures accept `buf`/`buffer` arguments (one slot: the address of a non-empty Luau `buffer`'s bytes, valid for the call) for natives that read game strings, structs, or out-arrays through a pointer; `buf` returns, empty buffers, and non-buffer values are rejected before the native runs. The Luau sandbox now opens the `buffer` library, and `validate-luau-scripts.py` + `sdk/luau/vise.d.luau` support the new token.
 
 ### Fixed
 - **Noclip Lockup & Roof-Collision Exit Crash:** Replaced `SET_ENTITY_COMPLETELY_DISABLE_COL` with `SET_ENTITY_COLLISION`, added pre-exit `GET_GROUND_Z_AND_NORMAL` roof lift, 3-tick unfreeze/collision/gravity reinforcement, 4-second landing invincibility grace, Noclip <-> Freecam mutual exclusion, and death-safety cleanup.
@@ -39,7 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Startup Profile Schema Warnings:** Skipped `schema.json` / `*.schema.json` / `$schema` documents cleanly on both Windows and Linux.
 - **Instant Protagonist Restore:** Fixed story protagonist catalog re-select timeout by restoring the preserved protagonist immediately, and completed a full `shutdown_restore()` cleanup audit.
 - **Developer Portal & Tooling:** Repaired all 6 Wave-4..6 World & Systems explorer tabs in `site/app.js`, fixed PowerShell 5.1 compatibility in `scripts/smoke-offline-luau-starter.ps1`, and fixed `Install-VISE.cmd` under `pwsh` 7 (`PSModulePath` isolation + pure `.NET` SHA256 + CRLF).
-- **Script-Context Guard for Live Ticks:** Added the optional `hooks.script_context` profile entry (`rva` + 8–64 prologue bytes, checked before first use). With it, a due tick waits for a game script that has a resource container, so natives that dereference it (e.g. `ITEMSETS::CREATE_ITEMSET`) no longer fault on null and freeze the game. `profiles/1.0.2.1.json` names `0x00A54D90`.
+- **Script-Context Guard for Live Ticks (PR #13 — `@keiranross`):** Added the optional `hooks.script_context` profile entry (`rva` + 8–64 prologue bytes, checked before first use). With it, a due tick waits for a game script that has a resource container, so natives that dereference it (e.g. `ITEMSETS::CREATE_ITEMSET`) no longer fault on null and freeze the game. `profiles/1.0.2.1.json` names `0x00A54D90`.
 
 ---
 
