@@ -5867,10 +5867,12 @@ void Trainer::shutdown_restore() {
     // Snapshot any existing temporary landing-grace entities BEFORE stop_noclip_unconditionally() overwrites them.
     const vise::NativeHandle prev_land_ent = noclip_land_ent_;
     const vise::NativeHandle prev_land_ped = noclip_land_ped_;
-    const bool had_noclip_invincibility = prev_noclip_ || noclip_land_grace_sec_ > 0.0 ||
-                                          noclip_target_.valid() || ext.noclip_entity.valid() ||
+    const bool noclip_was_active = prev_noclip_ || noclip_target_.valid() || ext.noclip_entity.valid();
+    const bool had_noclip_invincibility = noclip_was_active || noclip_land_grace_sec_ > 0.0 ||
                                           prev_land_ent.valid() || prev_land_ped.valid();
-    stop_noclip_unconditionally(target, ped);
+    if (noclip_was_active) {
+        stop_noclip_unconditionally(target, ped);
+    }
     if (had_noclip_invincibility) {
         std::array<vise::NativeHandle, 4> inv_ents = {
             prev_land_ent, prev_land_ped, noclip_land_ent_, noclip_land_ped_
@@ -5897,7 +5899,9 @@ void Trainer::shutdown_restore() {
     noclip_release_ticks_ = 0;
     prev_noclip_ = false;
 
-    stop_freecam_unconditionally(ped);
+    if (prev_freecam_ || freecam_handle_ >= 0 || freecam_frozen_ent_.valid()) {
+        stop_freecam_unconditionally(ped);
+    }
     stop_first_person_unconditionally(true);
     clear_all_bookmark_blips();
     clear_all_spawned_vehicle_blips();
