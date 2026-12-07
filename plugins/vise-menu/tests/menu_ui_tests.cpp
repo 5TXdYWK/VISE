@@ -10515,6 +10515,246 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     s_wm = nullptr;
 }
 
+void test_milestone15_persistence_io_and_longarm_sync() {
+    using namespace vise_menu;
+
+    // 1. VehicleFavoritesStore string/escape-aware JSON parsing & atomic save + safe path check
+    {
+        VehicleFavoritesStore store{};
+        store.toggle_favorite("banshee");
+        store.toggle_favorite("tempesta");
+
+        VehiclePreset tricky{};
+        tricky.name = "Drift [Pro] {S+} \"model\":\"decoy\" \\ end";
+        tricky.model = "FURIA";
+        tricky.display_name = "Grotti [Furia] {GT}";
+        tricky.god_mode = true;
+        tricky.bulletproof_tyres = true;
+        tricky.nitrous = true;
+        tricky.top_speed_mult = 2.25f;
+        tricky.lights_mode = 2;
+        tricky.clean = false;
+        store.add_preset(tricky);
+
+        VehiclePreset second{};
+        second.name = "Cruise [2]";
+        second.model = "comet2";
+        second.display_name = "Pfister Comet {S2}";
+        second.top_speed_mult = 1.50f;
+        second.lights_mode = 1;
+        store.add_preset(second);
+
+        store.record_recent_spawn("banshee", "Bravado [Banshee] {900R}");
+        store.record_recent_spawn("furia", "Grotti \"Furia\" ] }");
+
+        const auto temp_dir = std::filesystem::temp_directory_path();
+        const auto fav_path = temp_dir / L"vise_menu_m15_favorites.json";
+        std::filesystem::path tmp_path = fav_path;
+        tmp_path += L".tmp";
+        std::error_code ec;
+        std::filesystem::remove(fav_path, ec);
+        std::filesystem::remove(tmp_path, ec);
+
+        CHECK(store.save_to_file(fav_path));
+        CHECK(std::filesystem::exists(fav_path, ec));
+        CHECK(!std::filesystem::exists(tmp_path, ec));
+
+        VehicleFavoritesStore reloaded{};
+        CHECK(reloaded.load_from_file(fav_path));
+        CHECK(reloaded.favorites().size() == 2u);
+        CHECK(reloaded.is_favorite("banshee"));
+        CHECK(reloaded.is_favorite("tempesta"));
+        CHECK(reloaded.presets().size() == 2u);
+        if (reloaded.presets().size() == 2u) {
+            CHECK(reloaded.presets()[0].name == tricky.name);
+            CHECK(reloaded.presets()[0].model == "furia");
+            CHECK(reloaded.presets()[0].display_name == tricky.display_name);
+            CHECK(reloaded.presets()[0].god_mode == true);
+            CHECK(reloaded.presets()[0].clean == false);
+            CHECK(approx_eq(reloaded.presets()[0].top_speed_mult, 2.25f));
+            CHECK(reloaded.presets()[0].lights_mode == 2);
+            CHECK(reloaded.presets()[1].name == "Cruise [2]");
+            CHECK(reloaded.presets()[1].model == "comet2");
+            CHECK(reloaded.presets()[1].display_name == "Pfister Comet {S2}");
+        }
+        CHECK(reloaded.recent_spawns().size() == 2u);
+        if (reloaded.recent_spawns().size() == 2u) {
+            CHECK(reloaded.recent_spawns()[0].model == "furia");
+            CHECK(reloaded.recent_spawns()[0].display_name == "Grotti \"Furia\" ] }");
+            CHECK(reloaded.recent_spawns()[1].model == "banshee");
+            CHECK(reloaded.recent_spawns()[1].display_name == "Bravado [Banshee] {900R}");
+        }
+
+        // Safe path checks reject empty and parent-traversal paths
+        CHECK(!store.save_to_file(std::filesystem::path{}));
+        CHECK(!store.save_to_file(temp_dir / L".." / L"vise_menu_m15_escape.json"));
+        CHECK(!reloaded.load_from_file(temp_dir / L".." / L"vise_menu_m15_escape.json"));
+
+        std::filesystem::remove(fav_path, ec);
+        std::filesystem::remove(tmp_path, ec);
+    }
+
+    // 2. Trainer set_favorites_file_path() isolation & serialized concurrent disk writes (io_mutex_)
+    {
+        const auto temp_dir = std::filesystem::temp_directory_path();
+        const auto prof_path = temp_dir / L"vise_menu_m15_profile.json";
+        const auto locs_path = temp_dir / L"vise_menu_m15_locations.json";
+        const auto favs_path = temp_dir / L"vise_menu_m15_trainer_favs.json";
+        std::error_code ec;
+        std::filesystem::remove(prof_path, ec);
+        std::filesystem::remove(locs_path, ec);
+        std::filesystem::remove(favs_path, ec);
+
+        Trainer trainer;
+        trainer.set_settings_file_path(prof_path);
+        trainer.set_saved_locations_file_path(locs_path);
+        trainer.set_favorites_file_path(favs_path);
+
+        trainer.record_recent_vehicle_spawn("furia", "Grotti [Furia] {Test}");
+        CHECK(trainer.save_favorites());
+        CHECK(std::filesystem::exists(favs_path, ec));
+
+        Trainer trainer2;
+        trainer2.set_favorites_file_path(favs_path);
+        CHECK(trainer2.load_favorites());
+        const auto recents = trainer2.recent_vehicle_spawns();
+        CHECK(recents.size() == 1u);
+        if (!recents.empty()) {
+            CHECK(recents[0].model == "furia");
+            CHECK(recents[0].display_name == "Grotti [Furia] {Test}");
+        }
+
+        // Concurrent saves across profile, saved locations, and favorites
+        std::atomic<int> failures{0};
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&, t]() {
+                for (int i = 0; i < 8; ++i) {
+                    if (!trainer.save_profile()) {
+                        failures.fetch_add(1);
+                    }
+                    if (!trainer.save_saved_locations()) {
+                        failures.fetch_add(1);
+                    }
+                    if ((t + i) % 2 == 0) {
+                        trainer.record_recent_vehicle_spawn("banshee", "Bravado Banshee");
+                    }
+                    if (!trainer.save_favorites()) {
+                        failures.fetch_add(1);
+                    }
+                }
+            });
+        }
+        for (auto& w : workers) {
+            w.join();
+        }
+        CHECK(failures.load() == 0);
+
+        VehicleFavoritesStore verify_favs{};
+        CHECK(verify_favs.load_from_file(favs_path));
+        CHECK(!verify_favs.recent_spawns().empty());
+
+        std::filesystem::remove(prof_path, ec);
+        std::filesystem::remove(locs_path, ec);
+        std::filesystem::remove(favs_path, ec);
+    }
+
+    // 3. Persisted weapon_.longarm_carry_limit live reconciliation in apply_weapon_tick()
+    {
+        const auto prof_path = std::filesystem::temp_directory_path() / L"vise_menu_m15_longarm.json";
+        std::error_code ec;
+        std::filesystem::remove(prof_path, ec);
+
+        {
+            MenuSettingsStore seed(prof_path);
+            MenuProfileData data{};
+            data.prefs.longarm_carry_limit = 18;
+            seed.set_data(data);
+            CHECK(seed.save());
+        }
+
+        struct LongarmSyncMock {
+            vise::NativeHandle player_ped{0x9001u, 0x1u};
+            int32_t inventory_id = 401;
+            std::vector<std::pair<int32_t, uint32_t>> set_calls;
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<LongarmSyncMock*>(ctx);
+                nc->return_count = 0u;
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    nc->returns[0] = st->player_ped.lo;
+                    nc->returns[1] = st->player_ped.hi;
+                    nc->return_count = 2u;
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    nc->returns[0] = 1u;
+                    nc->return_count = 1u;
+                } else if (hash == natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED) {
+                    nc->returns[0] = static_cast<uint64_t>(static_cast<uint32_t>(st->inventory_id));
+                    nc->return_count = 1u;
+                } else if (hash == natives::hash::SET_LONGARM_CARRY_LIMIT) {
+                    if (nc->arg_count >= 2u) {
+                        st->set_calls.emplace_back(static_cast<int32_t>(nc->args[0]),
+                                                   static_cast<uint32_t>(nc->args[1]));
+                    }
+                    nc->returns[0] = 1u;
+                    nc->return_count = 1u;
+                }
+                return VISE_OK;
+            }
+        };
+
+        LongarmSyncMock mock{};
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &LongarmSyncMock::log_fn;
+        host.query_capability = &LongarmSyncMock::query_cap_fn;
+        host.invoke_native = &LongarmSyncMock::invoke_fn;
+
+        Trainer trainer;
+        trainer.set_settings_file_path(prof_path);
+        (void)trainer.load_settings();
+        trainer.attach_host(&host);
+
+        // First live tick reconciles persisted limit (18) to active inventory_id (401).
+        trainer.on_script_tick(0.016);
+        CHECK(mock.set_calls.size() == 1u);
+        if (mock.set_calls.size() == 1u) {
+            CHECK(mock.set_calls[0].first == 401 && mock.set_calls[0].second == 18u);
+        }
+
+        // Second tick with unchanged inventory_id & limit does not spam native calls.
+        trainer.on_script_tick(0.016);
+        CHECK(mock.set_calls.size() == 1u);
+
+        // Protagonist/inventory swap (401 -> 502) automatically re-applies persisted limit (18).
+        mock.inventory_id = 502;
+        trainer.on_script_tick(0.016);
+        CHECK(mock.set_calls.size() == 2u);
+        if (mock.set_calls.size() == 2u) {
+            CHECK(mock.set_calls[1].first == 502 && mock.set_calls[1].second == 18u);
+        }
+
+        // Resetting settings to defaults reconciles live limit back down to 2.
+        trainer.reset_settings_to_defaults();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.set_calls.size() == 3u);
+        if (mock.set_calls.size() == 3u) {
+            CHECK(mock.set_calls[2].first == 502 && mock.set_calls[2].second == 2u);
+        }
+
+        trainer.detach_host();
+        std::filesystem::remove(prof_path, ec);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -10554,6 +10794,7 @@ int main() {
     test_wave10_blips_firstperson_hotkey_and_npc_inspector();
     test_wave11_carry_telekinesis_footer_hint_and_shutdown_audit();
     test_wave12_wardrobe_lucia_strip_and_retry();
+    test_milestone15_persistence_io_and_longarm_sync();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

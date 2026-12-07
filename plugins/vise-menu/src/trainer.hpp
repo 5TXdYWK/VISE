@@ -440,6 +440,7 @@ public:
     bool save_saved_locations() const;
     [[nodiscard]] std::vector<SavedLocation> saved_locations() const;
 
+    void set_favorites_file_path(std::filesystem::path path);
     bool load_favorites();
     bool save_favorites() const;
 
@@ -1131,6 +1132,7 @@ private:
     static std::filesystem::path locations_path();
     std::filesystem::path resolved_saved_locations_path() const;
     static std::filesystem::path favorites_path();
+    std::filesystem::path resolved_favorites_path() const;
     std::filesystem::path resolved_loadouts_path() const;
     static std::filesystem::path crash_guard_path();
     void clear_crash_guard();
@@ -1147,6 +1149,9 @@ private:
     // Script action queue.
     std::mutex queue_mutex_;
     std::deque<std::function<void()>> action_queue_;
+
+    // Serializes disk writes (profile, saved locations, favorites, loadouts).
+    mutable std::mutex io_mutex_;
 
     // Shared trainer configuration/state (guarded by state_mutex_).
     mutable std::mutex state_mutex_;
@@ -1187,6 +1192,7 @@ private:
     std::unordered_map<uint32_t, bool> wardrobe_owned_map_;
     uint64_t cached_player_model_hash_ = 0u;
     VehicleFavoritesStore favorites_{};
+    std::filesystem::path favorites_path_override_;
     SavedLocationStore saved_locations_{};
     std::filesystem::path saved_locations_path_override_;
     LoadoutPresetStore loadouts_{};
