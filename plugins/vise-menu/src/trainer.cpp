@@ -13984,8 +13984,13 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         pending_ped_morph_.target_seat = old_seat;
         pending_ped_morph_.new_ped = new_ped;
 
-        // 1. Make newly spawned ped visible & mission entity.
-        inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, new_ped, true, false);
+        // 1. Guard against degenerate handle aliasing, make newly spawned ped visible & mission entity.
+        if (handles_equal(new_ped, old_ped)) {
+            log(VISE_LOG_WARN, "Ped spawn returned active player handle for " + pending_ped_morph_.label);
+            abort_morph("Ped spawn returned active player ped: " + pending_ped_morph_.label);
+            return;
+        }
+        (void)scarlett::set_entity_visibility_safe(inv_, new_ped, true);
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, new_ped, true, true);
 
         // 2. Copy outfit if requested (e.g. Become Nearest / Nearby NPC).
@@ -14047,9 +14052,13 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, old_ped)) {
             if (handles_equal(old_ped, original_protagonist_ped_)) {
                 // Hide & freeze story protagonist safely without deleting it!
+                // NOTE: 0x7CD027BC15860A21 (_ENSURE_ENTITY_IS_HIGH_PRIORITY) does NOT hide entities;
+                // use SET_ENTITY_ALPHA(0) + SET_ENTITY_VISIBLE(false) so the preserved protagonist
+                // actually disappears instead of remaining visible on top of the morphed ped.
                 inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, old_ped, true);
                 inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, old_ped, false, false, false);
-                inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, old_ped, false, false);
+                (void)scarlett::set_entity_visibility_safe(inv_, old_ped, false);
+                inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE, old_ped, false);
                 original_protagonist_hidden_ = true;
             } else {
                 auto old_it = std::find_if(
@@ -14083,9 +14092,28 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
                             0.0f);
         }
 
+        // Re-assert full visibility after player handover (clears bit 0x02 on vis_comp+0x28 and resets alpha).
+        (void)scarlett::set_entity_visibility_safe(inv_, np, true);
+
+        const uint64_t actual_model = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, np);
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
-            cached_player_model_hash_ = pending_ped_morph_.model_hash;
+            cached_player_model_hash_ = (actual_model != 0u) ? actual_model : pending_ped_morph_.model_hash;
+        }
+        {
+            char diag[256]{};
+            std::snprintf(
+                diag, sizeof(diag),
+                "Ped morph settled: label=%s old=(0x%llX,0x%llX) new=(0x%llX,0x%llX) req_model=0x%016llX actual_model=0x%016llX protag_hidden=%d",
+                pending_ped_morph_.label.c_str(),
+                static_cast<unsigned long long>(old_ped.lo),
+                static_cast<unsigned long long>(old_ped.hi),
+                static_cast<unsigned long long>(np.lo),
+                static_cast<unsigned long long>(np.hi),
+                static_cast<unsigned long long>(pending_ped_morph_.model_hash),
+                static_cast<unsigned long long>(actual_model),
+                original_protagonist_hidden_ ? 1 : 0);
+            log(VISE_LOG_INFO, diag);
         }
 
         abort_morph("Morphed into " + pending_ped_morph_.label);
@@ -14471,7 +14499,7 @@ void Trainer::advance_bodyguard_spawn(vise::NativeHandle ped, double dt) {
             return;
         }
 
-        inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, guard_ped, true, false);
+        (void)scarlett::set_entity_visibility_safe(inv_, guard_ped, true);
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, guard_ped, true, true);
         if (pending_bg_spawn_.source_outfit_ped.valid() &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_bg_spawn_.source_outfit_ped)) {
@@ -14637,7 +14665,7 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
         if (original_protagonist_hidden_) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, original_protagonist_ped_, false);
             inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, original_protagonist_ped_, true, true, false);
-            inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, original_protagonist_ped_, true, false);
+            (void)scarlett::set_entity_visibility_safe(inv_, original_protagonist_ped_, true);
             original_protagonist_hidden_ = false;
         }
         if (!quiet_if_not_morphed) {
@@ -14658,7 +14686,7 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
     const auto orig = original_protagonist_ped_;
     inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, orig, false);
     inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, orig, true, true, false);
-    inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, orig, true, false);
+    (void)scarlett::set_entity_visibility_safe(inv_, orig, true);
     original_protagonist_hidden_ = false;
 
     if (finite_vec3(pos)) {

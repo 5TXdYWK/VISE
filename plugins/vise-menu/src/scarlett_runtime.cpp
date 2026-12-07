@@ -1300,6 +1300,7 @@ bool set_entity_visibility_safe(const natives::Invoker& inv,
         inv.call<void>(natives::hash::SET_ENTITY_ALPHA, entity, static_cast<int32_t>(0), false);
     } else {
         inv.call<void>(natives::hash::RESET_ENTITY_ALPHA, entity);
+        inv.call<void>(natives::hash::SET_ENTITY_VISIBLE, entity, true);
         inv.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, entity, true, true);
     }
     return true;
