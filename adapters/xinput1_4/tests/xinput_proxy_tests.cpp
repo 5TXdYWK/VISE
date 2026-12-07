@@ -409,8 +409,19 @@ int main(int argc, char** argv)
         }
 
         // 7. Multithreaded stress test: verify zero struct tearing & zero crashes.
+        // Reset prior full_pad state before spawning readers so readers never observe
+        // pre-stress fields (e.g. bRightTrigger == 222) before pad_writer's first write.
+        set_suppress_mask(0u);
+        set_virtual_pad(nullptr, 0);
+
         std::atomic<bool> stop{false};
         std::atomic<bool> torn_detected{false};
+        std::atomic<DWORD> torn_res{0u};
+        std::atomic<std::int16_t> torn_lx{0};
+        std::atomic<std::int16_t> torn_ly{0};
+        std::atomic<std::int16_t> torn_rx{0};
+        std::atomic<std::int16_t> torn_ry{0};
+        std::atomic<std::uint8_t> torn_rt{0u};
 
         std::thread pad_writer([&]() {
             for (int i = 1; i <= 4000; ++i) {
@@ -433,10 +444,10 @@ int main(int argc, char** argv)
         });
 
         std::thread mask_writer([&]() {
-            int i = 0;
+            std::size_t i = 0u;
             while (!stop.load(std::memory_order_acquire)) {
                 const std::uint16_t masks[] = {0u, kMenuSuppressMask, 0xFFFFu};
-                set_suppress_mask(masks[i++ % 3]);
+                set_suppress_mask(masks[i++ % 3u]);
             }
             set_suppress_mask(0u);
         });
@@ -451,10 +462,19 @@ int main(int argc, char** argv)
                         s.Gamepad.sThumbRX != s.Gamepad.sThumbLX ||
                         s.Gamepad.sThumbRY != s.Gamepad.sThumbLY ||
                         s.Gamepad.bRightTrigger != 0u) {
-                        torn_detected.store(true, std::memory_order_release);
+                        if (!torn_detected.exchange(true, std::memory_order_acq_rel)) {
+                            torn_res.store(r, std::memory_order_relaxed);
+                            torn_lx.store(s.Gamepad.sThumbLX, std::memory_order_relaxed);
+                            torn_ly.store(s.Gamepad.sThumbLY, std::memory_order_relaxed);
+                            torn_rx.store(s.Gamepad.sThumbRX, std::memory_order_relaxed);
+                            torn_ry.store(s.Gamepad.sThumbRY, std::memory_order_relaxed);
+                            torn_rt.store(s.Gamepad.bRightTrigger, std::memory_order_relaxed);
+                        }
                     }
                 } else if (r != ERROR_DEVICE_NOT_CONNECTED) {
-                    torn_detected.store(true, std::memory_order_release);
+                    if (!torn_detected.exchange(true, std::memory_order_acq_rel)) {
+                        torn_res.store(r, std::memory_order_relaxed);
+                    }
                 }
                 XInputStateRaw s_ex{};
                 (void)get_state_ex(0u, &s_ex);
@@ -470,6 +490,15 @@ int main(int argc, char** argv)
         reader2.join();
 
         if (torn_detected.load(std::memory_order_acquire)) {
+            std::fprintf(
+                stderr,
+                "torn snapshot: res=%lu lx=%d ly=%d rx=%d ry=%d rt=%u\n",
+                static_cast<unsigned long>(torn_res.load(std::memory_order_relaxed)),
+                static_cast<int>(torn_lx.load(std::memory_order_relaxed)),
+                static_cast<int>(torn_ly.load(std::memory_order_relaxed)),
+                static_cast<int>(torn_rx.load(std::memory_order_relaxed)),
+                static_cast<int>(torn_ry.load(std::memory_order_relaxed)),
+                static_cast<unsigned>(torn_rt.load(std::memory_order_relaxed)));
             return fail("concurrent read/write stress test detected torn state or unexpected error");
         }
 
