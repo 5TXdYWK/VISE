@@ -813,12 +813,14 @@ def suggest_fix_for_log_line(level: str, message: str) -> str:
         )
     if "luau directory watch skipped" in low:
         return "Create the scripts/ directory as a regular folder (not a symlink) and ensure enable_luau_watch = true."
+    if "profile" in low or "native map" in low:
+        return "Verify profiles/1.0.2.1.json and profiles/natives.1.0.2.1.json or reinstall profiles via 'vise-manage install'."
     if "vise_plugin_init" in low or "abi" in low or "plugin" in low or "failed to load" in low:
         return (
             "Rebuild the failing plugin against VISE C ABI 1.1 or temporarily disable it with "
             "'vise-manage plugins disable <name> --target <runner_dir>'."
         )
-    if "profile" in low or "native map" in low or "1.0.2.1" in low:
+    if "1.0.2.1" in low:
         return "Verify profiles/1.0.2.1.json and profiles/natives.1.0.2.1.json or reinstall profiles via 'vise-manage install'."
     if "vise_linux_skip_tls_check" in low:
         return "Unset VISE_LINUX_SKIP_TLS_CHECK unless your Linux runner uses a non-standard %gs TLS layout."

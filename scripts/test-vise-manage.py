@@ -546,6 +546,7 @@ class ViseManageTests(unittest.TestCase):
                 "\n".join(
                     [
                         "[WARN] script-thread inline hook skipped (mprotect denied)",
+                        "[WARN] failed to load profile 'schema.json': unknown profile field '$schema'",
                         "[ERROR] failed to load plugin 'no_init.asi': missing vise_plugin_init",
                         "[INFO] plugin directory load complete: loaded=2, failed=1",
                     ]
@@ -562,9 +563,10 @@ class ViseManageTests(unittest.TestCase):
             self.assertGreaterEqual(len(report["config"]["errors"]), 3)
             self.assertEqual(report["log"]["script_thread_hook"]["status"], "skipped")
             self.assertEqual(len(report["log"]["errors"]), 1)
-            self.assertTrue(report["log"]["errors"][0]["fix"])
-            self.assertEqual(len(report["log"]["warnings"]), 1)
+            self.assertIn("vise-manage plugins disable", report["log"]["errors"][0]["fix"])
+            self.assertEqual(len(report["log"]["warnings"]), 2)
             self.assertTrue(report["log"]["warnings"][0]["fix"])
+            self.assertIn("profiles/1.0.2.1.json", report["log"]["warnings"][1]["fix"])
 
             bad_plugin = next(p for p in report["plugins"] if p["name"] == "no_init.asi")
             self.assertTrue(bad_plugin["valid_binary"])
