@@ -30,6 +30,7 @@ inline constexpr uint64_t SET_PLAYER_INVINCIBLE              = 0x7FB384F8DD8F14D
 inline constexpr uint64_t SET_WANTED_ACTION_IGNORED_FOR_PED  = 0xC6E004E4798B2EC7ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_EXPLOSIVE_AMMO_CHEAT           = 0xFC2FB742A0E6A6F3ULL; // (i32, b) -> void (2 -> 0, persistent bit 0)
 inline constexpr uint64_t SET_FORCE_PLAYER_CHEAT_FLAG        = 0x080FFE81EDA3499EULL; // (i32, b) -> void (2 -> 0, persistent bit 1 Fire Ammo)
+inline constexpr uint64_t GET_PLAYERS_LAST_VEHICLE           = 0xF4F4E615D069188DULL; // () -> Vehicle (0 -> 2)
 // Binary-verified 1.0.2.1 Protagonist Switcher (Path A safe sync) & PersChar
 inline constexpr uint64_t GET_PLAYER_CHARACTER_HASH          = 0x6BB683FC651CCE47ULL; // (i32) -> u32 (1 -> 1)
 inline constexpr uint64_t GET_PARTNER_PLAYER_CHARACTER_HASH  = 0xD619914E19AA62DDULL; // () -> u32 (0 -> 1)
@@ -51,7 +52,12 @@ inline constexpr uint64_t IS_PED_READY_TO_RENDER               = 0x273014C35F437
 
 // Entity
 inline constexpr uint64_t DOES_ENTITY_EXIST                  = 0xD1F0E9882BD42914ULL; // (Entity) -> b (2 -> 1)
+inline constexpr uint64_t DELETE_ENTITY                      = 0x42E65B68B32C7387ULL; // (AlignedHandle*) -> void (1 -> 0, zeroes 16B!)
 inline constexpr uint64_t DELETE_ENTITY_DEFERRED             = 0x18DF83E9A16B15F6ULL; // (Entity) -> void (2 -> 0)
+inline constexpr uint64_t IS_ENTITY_A_PED                    = 0xD225B15A307E896EULL; // (Entity) -> b (2 -> 1)
+inline constexpr uint64_t IS_ENTITY_A_VEHICLE                = 0xA03313B33C26950BULL; // (Entity) -> b (2 -> 1)
+inline constexpr uint64_t IS_ENTITY_DEAD                     = 0x18AFB44582A4E077ULL; // (Entity) -> b (2 -> 1)
+inline constexpr uint64_t GET_ENTITY_POPULATION_TYPE         = 0x492847A4521D779DULL; // (Entity) -> u32 (2 -> 1, 7 = story mission)
 inline constexpr uint64_t SET_ENTITY_AS_MISSION_ENTITY       = 0xF7D1A79123E63D77ULL; // (Entity, b, b) -> void (4 -> 0)
 inline constexpr uint64_t GET_ENTITY_COORDS                  = 0x6C660BB25792A0F9ULL; // (Entity, b) -> Vec3 (3 -> 2)
 inline constexpr uint64_t SET_ENTITY_COORDS_NO_OFFSET        = 0x53E25C7ADC65CCAEULL; // (Entity, Vec3, b, b, b, f32) -> void (8 -> 0)
@@ -147,6 +153,10 @@ inline constexpr uint64_t SET_PED_ACCURACY                   = 0xE2B62149851047A
 inline constexpr uint64_t BUDDY_ADD_PED                      = 0xCB3636BCC4F7AAC1ULL; // (Ped owner, Ped buddy) -> void (4 -> 0)
 inline constexpr uint64_t SET_ENABLE_BUDDY_MODE              = 0xBF113FA5B6CEF325ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t GET_CLOSEST_PED                    = 0x58807E9B3CC54789ULL; // (Vec3, f32 rad, b, b, AlignedHandle* outPed, b, b, b, b) -> b (10 -> 1)
+inline constexpr uint64_t IS_PED_A_PLAYER                    = 0x73934974EDACB3CBULL; // (Ped) -> b (2 -> 1)
+inline constexpr uint64_t GET_PED_BONE_COORDS                = 0xBF1794B1E83F8039ULL; // (Ped, i32 boneId, Vec3 offset) -> Vec3 (5 -> 2)
+inline constexpr uint64_t GET_PED_NEARBY_PEDS                = 0x8173B594DC070A03ULL; // (Ped, void* outScrArrayPtr, i32 ignoreType) -> void (4 -> 0)
+inline constexpr uint64_t GET_PED_NEARBY_VEHICLES            = 0x05DEF27D30079634ULL; // (Ped, void* outScrArrayPtr) -> void (3 -> 0)
 
 // Binary-verified 1.0.2.1 Wardrobe, Outfit Collections, Grooming, Facial Mood & Ped Props
 // NOTE: PLAYER::SET_PLAYER_MODEL (0x895CEAF912BFC7FF) is a DEAD write-only ring buffer in 1.0.2.1 — NEVER call it.
@@ -284,17 +294,25 @@ inline constexpr uint64_t GET_CONVERTIBLE_ROOF_STATE         = 0xB0FD0B996326BA8
 inline constexpr uint64_t LOWER_CONVERTIBLE_ROOF             = 0x2B04D92D74EB602DULL; // (Vehicle, b instantly) -> void (3 -> 0)
 inline constexpr uint64_t RAISE_CONVERTIBLE_ROOF             = 0x7B979FB614C5499EULL; // (Vehicle, b instantly) -> void (3 -> 0)
 inline constexpr uint64_t SET_VEHICLE_HAS_UNBREAKABLE_LIGHTS = 0xFD75FA0D36FC7AA1ULL; // (Vehicle, b) -> void (3 -> 0)
+inline constexpr uint64_t DELETE_VEHICLE                     = 0x73B58F071DF56F62ULL; // (AlignedHandle*) -> void (1 -> 0, zeroes 16B!)
 
 // Weapons & Fire
 inline constexpr uint64_t IS_WEAPON_VALID                    = 0xA30CCB4C6C838EE9ULL; // (u32) -> b (1 -> 1)
 inline constexpr uint64_t HAS_PED_GOT_WEAPON                 = 0x770BD74372134FD0ULL; // (Ped, u32, i32, b) -> b (5 -> 1)
+inline constexpr uint64_t IS_PED_CARRYING_WEAPON             = 0x2BD74AAD0D65E791ULL; // (Ped, u32) -> b (3 -> 1)
 inline constexpr uint64_t GET_CURRENT_PED_WEAPON             = 0x465FE2ABC5781BB4ULL; // (Ped, u32*, i32, b) -> b (5 -> 1)
 inline constexpr uint64_t SET_CURRENT_PED_WEAPON             = 0xAB6883F352096D4DULL; // (Ped, u32, b, i32, b, b, i32) -> void (8 -> 0)
 inline constexpr uint64_t SET_PED_INFINITE_AMMO_ALL          = 0xB97496400434A90CULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_PED_INFINITE_AMMO_CLIP         = 0x494358BE0455E1F9ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t REMOVE_ALL_PED_WEAPONS_OF_CATEGORY = 0xB6BD7F776A5B4AECULL; // (Ped, i32 carryClass 1..3) -> void (3 -> 0)
+inline constexpr uint64_t REMOVE_PED_WEAPONS_OF_TYPE         = 0xEA2BB98924C11E6CULL; // (Ped, i32 carryClass 1..3, u64 unused0) -> void (4 -> 0)
+inline constexpr uint64_t GET_PED_AMMO_TYPE_FROM_WEAPON      = 0xCD94608B80152C74ULL; // (Ped, u32 weaponHash) -> u32 (3 -> 1)
+inline constexpr uint64_t GET_MAX_AMMO                       = 0x85DF36CC23E9EDD3ULL; // (Ped, i32* outMax, u32 weaponHash) -> b (4 -> 1)
+inline constexpr uint64_t SET_PED_AMMO_BY_TYPE               = 0xEE189281A02E1E0FULL; // (Ped, u32 ammoHash, i32 amount, u32 reason0) -> void (5 -> 0)
 inline constexpr uint64_t REFILL_CURRENT_WEAPON_AMMO         = 0x543FAA0BF5D54848ULL; // (Ped) -> b (2 -> 1)
 inline constexpr uint64_t ADD_EXPLOSION                      = 0x6256DACF8290A709ULL; // (Vec3, i32, f32, b, b, f32) -> void (7 -> 0)
+inline constexpr uint64_t STOP_FIRE_IN_RANGE                 = 0x42BDE8F724C70DB8ULL; // (Vec3, f32) -> void (3 -> 0)
+inline constexpr uint64_t REMOVE_DECALS_IN_RANGE             = 0xFD6FD4BF7921A605ULL; // (Vec3, f32) -> void (3 -> 0)
 
 // Inventory (binary-verified 1.0.2.1 INVENTORY:: natives including Story Wardrobe tree)
 inline constexpr uint64_t INVENTORY_GET_INVENTORY_ID_FROM_PED    = 0x5C09919CEC2DCB5DULL; // (Ped) -> i32 (2 -> 1)
@@ -340,6 +358,7 @@ inline constexpr uint64_t SET_CAM_ACTIVE                     = 0x9EC7FF3778D6A43
 inline constexpr uint64_t SET_CAM_COORD                      = 0x611B6219061182BEULL; // (i32, Vec3, b) -> void (4 -> 0, +0x18 dirty BOOL)
 inline constexpr uint64_t SET_CAM_ROT                        = 0xF52878E69C20597EULL; // (i32, Vec3, i32, b) -> void (5 -> 0, RADIANS, +0x20 dirty BOOL)
 inline constexpr uint64_t SET_CAM_FOV                        = 0x77262BD6D89991A6ULL; // (i32, f32) -> void (2 -> 0, DEGREES [1..130])
+inline constexpr uint64_t SET_CAM_NEAR_CLIP                  = 0x8D59EC9B56DBFD7DULL; // (i32, f32) -> void (2 -> 0)
 inline constexpr uint64_t SET_CAM_MOTION_BLUR_STRENGTH       = 0x9BE7E061BA0276ECULL; // (i32, f32) -> void (2 -> 0)
 inline constexpr uint64_t RENDER_SCRIPT_CAMS                 = 0x1B6BD1B0CCD7EE98ULL; // (b, b, i32, b, b, i32) -> void (6 -> 0)
 inline constexpr uint64_t DESTROY_CAM                        = 0x2802AEBAB1981F49ULL; // (i32, b) -> void (2 -> 0)
@@ -747,6 +766,33 @@ inline void delete_object_safe(const Invoker& inv, vise::NativeHandle object_han
     }
     AlignedHandle aligned(object_handle);
     inv.call<void>(hash::DELETE_OBJECT, &aligned);
+}
+
+// PED::DELETE_PED (1 cell, zeroes 16 bytes via vmovups — always pass alignas(16) AlignedHandle*).
+inline void delete_ped_safe(const Invoker& inv, vise::NativeHandle ped_handle) noexcept {
+    if (!ped_handle.valid()) {
+        return;
+    }
+    AlignedHandle aligned(ped_handle);
+    inv.call<void>(hash::DELETE_PED, &aligned);
+}
+
+// VEHICLE::DELETE_VEHICLE (1 cell, zeroes 16 bytes via vmovups — always pass alignas(16) AlignedHandle*).
+inline void delete_vehicle_safe(const Invoker& inv, vise::NativeHandle vehicle_handle) noexcept {
+    if (!vehicle_handle.valid()) {
+        return;
+    }
+    AlignedHandle aligned(vehicle_handle);
+    inv.call<void>(hash::DELETE_VEHICLE, &aligned);
+}
+
+// ENTITY::DELETE_ENTITY (1 cell, zeroes 16 bytes via vmovups — always pass alignas(16) AlignedHandle*).
+inline void delete_entity_safe(const Invoker& inv, vise::NativeHandle entity_handle) noexcept {
+    if (!entity_handle.valid()) {
+        return;
+    }
+    AlignedHandle aligned(entity_handle);
+    inv.call<void>(hash::DELETE_ENTITY, &aligned);
 }
 
 // ENTITY::ATTACH_ENTITY_TO_ENTITY (14 cells, 0 padding, rot_offset_rad in RADIANS!).

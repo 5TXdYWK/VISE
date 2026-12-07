@@ -1144,6 +1144,110 @@ bool find_nearest_empty_vehicle(const natives::Invoker& inv,
     return found;
 }
 
+std::vector<vise::NativeHandle> find_nearby_vehicles(const natives::Invoker& inv,
+                                                     vise::Vec3 center,
+                                                     float max_distance,
+                                                     vise::NativeHandle exclude_vehicle,
+                                                     size_t max_results) noexcept {
+    std::vector<vise::NativeHandle> out;
+    if (!inv.ready() || max_results == 0u || !finite_vec3(center)) {
+        return out;
+    }
+    const uintptr_t base = game_image_base();
+    RawVehiclePool raw{};
+    if (base == 0u || !is_exec_rva(kRvaEntityToGuid) || !read_raw_vehicle_pool(base, raw)) {
+        return out;
+    }
+
+    try {
+        std::vector<uint32_t> states(raw.capacity);
+        if (!safe_read_bytes(raw.slots, states.data(), states.size() * sizeof(uint32_t))) {
+            return out;
+        }
+        const float safe_max = (std::isfinite(max_distance) && max_distance > 0.5f) ? max_distance : 100.0f;
+
+        for (size_t i = 0u; i < states.size() && out.size() < max_results; ++i) {
+            if ((states[i] & raw.mask) == raw.mask) {
+                continue;
+            }
+            const uintptr_t entity_addr = raw.storage + i * raw.stride;
+            uint8_t ent_type = 0u;
+            if (!safe_read(entity_addr + 0x30u, ent_type) || ent_type != 2u) {
+                continue;
+            }
+            const auto guid = seh_entity_to_guid(base, entity_addr);
+            if (!guid.valid()) {
+                continue;
+            }
+            if (exclude_vehicle.valid() &&
+                guid.lo == exclude_vehicle.lo && guid.hi == exclude_vehicle.hi) {
+                continue;
+            }
+            if (!inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
+                continue;
+            }
+            const auto pos = inv.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, guid, true);
+            if (!finite_vec3(pos)) {
+                continue;
+            }
+            const float dist = std::hypot(pos.x - center.x,
+                                          pos.y - center.y,
+                                          pos.z - center.z);
+            if (!std::isfinite(dist) || dist > safe_max) {
+                continue;
+            }
+            out.push_back(guid);
+        }
+    } catch (...) {
+        out.clear();
+    }
+    return out;
+}
+
+bool scan_managed_entity_array(const uint64_t* raw_buf,
+                               std::vector<vise::NativeHandle>& out,
+                               size_t cap) noexcept {
+    // RAGE 9 managed scrArray* layout (MIT credit: ACDevkit/Kerosene src/game.cpp):
+    //   q[0..4] header, q[2] = element count, q[5 + i*2], q[6 + i*2] = 16-byte entity handles.
+    if (raw_buf == nullptr || cap == 0u) {
+        return false;
+    }
+    const uintptr_t arr = static_cast<uintptr_t>(raw_buf[0]);
+    if (arr < 0x10000u || !is_readable_region(arr, 0x30u)) {
+        return false;
+    }
+    uint64_t header[6]{};
+    if (!safe_read_bytes(arr, header, sizeof(header))) {
+        return false;
+    }
+    const uint64_t count = header[2];
+    if (count > 512u) {
+        return false;
+    }
+    if (count == 0u) {
+        return true;
+    }
+    const size_t elem_bytes = static_cast<size_t>(count) * 16u;
+    if (!is_readable_region(arr + 0x28u, elem_bytes)) {
+        return false;
+    }
+    try {
+        for (uint64_t i = 0u; i < count && out.size() < cap; ++i) {
+            uint64_t pair[2]{};
+            if (!safe_read_bytes(arr + 0x28u + static_cast<uintptr_t>(i) * 16u, pair, sizeof(pair))) {
+                break;
+            }
+            const vise::NativeHandle h{pair[0], pair[1]};
+            if (h.valid()) {
+                out.push_back(h);
+            }
+        }
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
 void unlock_and_clear_hotwire(const natives::Invoker& inv,
                               vise::NativeHandle vehicle) noexcept {
     if (!inv.ready() || !vehicle.valid()) {
@@ -2709,12 +2813,15 @@ bool submit_object_create_task(const natives::Invoker& inv,
     return true;
 }
 
-bool submit_give_item_task(const natives::Invoker& inv,
-                           vise::NativeHandle ped,
-                           uint32_t item_hash,
-                           int count,
-                           AsyncEntityTask& out_task,
-                           std::string* out_reason) noexcept {
+namespace {
+
+bool submit_give_item_task_impl(const natives::Invoker& inv,
+                                vise::NativeHandle ped,
+                                uint32_t item_hash,
+                                int count,
+                                uint64_t fit_cell,
+                                AsyncEntityTask& out_task,
+                                std::string* out_reason) noexcept {
     out_task = {};
     assign_diag_reason(out_reason, "");
     if (!inv.ready()) {
@@ -2744,7 +2851,8 @@ bool submit_give_item_task(const natives::Invoker& inv,
     }
 
     // VI_GIVE_ITEM_TO_PED_ASYNC (0xF6B90B9A3B4F8493, 10 cells):
-    // {ped.lo, ped.hi, 0, 0, item_hash, (u64(u32(count)) | (0xFFFFFFFFULL<<32)), (0xE4DF46D5ULL<<32), 1, 0, veh_token}
+    // {ped.lo, ped.hi, 0, 0, item_hash, (u64(u32(count)) | (0xFFFFFFFFULL<<32)),
+    //  (0xE4DF46D5ULL<<32), fit_cell, 0, veh_token}
     vise::NativeCall nc{};
     nc.push_handle(ped);
     nc.push_u64(0u);
@@ -2752,7 +2860,7 @@ bool submit_give_item_task(const natives::Invoker& inv,
     nc.push_u64(static_cast<uint64_t>(item_hash));
     nc.push_u64(static_cast<uint64_t>(static_cast<uint32_t>(count)) | (0xFFFFFFFFULL << 32u));
     nc.push_u64(0xE4DF46D5ULL << 32u);
-    nc.push_u64(1u);
+    nc.push_u64(fit_cell);
     nc.push_u64(0u);
     nc.push_u64(static_cast<uint64_t>(veh_token));
 
@@ -2774,6 +2882,28 @@ bool submit_give_item_task(const natives::Invoker& inv,
     out_task.frames_polled = 0;
     out_task.max_frames = 90;
     return true;
+}
+
+} // namespace
+
+bool submit_give_item_task(const natives::Invoker& inv,
+                           vise::NativeHandle ped,
+                           uint32_t item_hash,
+                           int count,
+                           AsyncEntityTask& out_task,
+                           std::string* out_reason) noexcept {
+    return submit_give_item_task_impl(inv, ped, item_hash, count, 1ULL, out_task, out_reason);
+}
+
+bool submit_give_item_task_ex(const natives::Invoker& inv,
+                              vise::NativeHandle ped,
+                              uint32_t item_hash,
+                              int count,
+                              GiveItemFit fit_mode,
+                              AsyncEntityTask& out_task,
+                              std::string* out_reason) noexcept {
+    return submit_give_item_task_impl(inv, ped, item_hash, count,
+                                      static_cast<uint64_t>(fit_mode), out_task, out_reason);
 }
 
 int poll_async_entity_task(AsyncEntityTask& task,
@@ -3020,6 +3150,397 @@ WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
     (void)set_wardrobe_guid_equipped(inv, state.inventory_id, owned->guid, false, 0u);
     clear_story_outfit_override();
     return WardrobeEquipStatus::EquippedImmediately;
+}
+
+// ---------------------------------------------------------------------------
+// 1.0.2.1 Engine-Native First-Person Camera View Mode Controller
+// Attribution (MIT License): ACDevkit/Kerosene (src/firstperson.cpp) &
+// ChuangHoward902/first-person-native.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr uintptr_t kFpCallSiteRva = 0x04224457u; // call rel32 -> view-mode switch (rcx = camera component)
+constexpr uintptr_t kFpSwitchRva   = 0x00AA00F0u; // void (component*)
+constexpr uintptr_t kFpVtableRva   = 0x065B7D70u; // camera component vtable
+constexpr uintptr_t kFpUpdateRva   = 0x042240E0u; // vtable slot 5 (per-frame update)
+constexpr uintptr_t kFpModeOff     = 0x98u;       // current view mode (0 third person, 2 first person)
+constexpr uintptr_t kFpRequestOff  = 0xA8u;       // requested view mode (-1 none, 0 third, 2 first)
+constexpr int32_t   kFpModeFirst   = 2;
+constexpr int32_t   kFpModeThird   = 0;
+
+struct FpSig {
+    uintptr_t rva;
+    uint8_t len;
+    uint8_t bytes[24];
+};
+
+constexpr FpSig kFpSigs[] = {
+    // mov rcx, rsi; call +0xFC87BC94 (-> 0xAA00F0); mov rcx, rsi
+    {kFpCallSiteRva - 3u, 11u, {0x48, 0x89, 0xF1, 0xE8, 0x94, 0xBC, 0x87, 0xFC, 0x48, 0x89, 0xF1}},
+    // push rsi/rdi/rbx; sub rsp, 20h; mov rsi, rcx; mov ecx, [rcx+0A4h]; mov ebx, [rsi+0A8h]
+    {kFpSwitchRva, 22u, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x8B, 0x89, 0xA4, 0x00, 0x00, 0x00,
+                         0x8B, 0x9E, 0xA8, 0x00, 0x00, 0x00}},
+    // cmp dword ptr [rsi+98h], 2
+    {kFpSwitchRva + 0x41u, 7u, {0x83, 0xBE, 0x98, 0x00, 0x00, 0x00, 0x02}},
+};
+
+struct FirstPersonNativeState {
+    int check_state = 0;         // 0 = unchecked, 1 = verified, -1 = unavailable
+    bool faulted = false;
+    bool patched = false;
+    bool applied = false;
+    bool restoring = false;
+    int32_t orig_rel = 0;
+    int32_t saved_req = -1;
+    uintptr_t base = 0u;
+    uint8_t* stub = nullptr;     // Allocated near game image; intentionally never freed to avoid dangling call
+    uintptr_t component = 0u;
+    double next_verify = 0.0;
+    double restore_by = 0.0;
+    const char* why = "";
+};
+
+FirstPersonNativeState g_fp{};
+
+bool seh_fp_write_rel32(uintptr_t addr, int32_t rel) noexcept {
+    void* target = reinterpret_cast<void*>(addr);
+    DWORD old_prot = 0u;
+    if (!VirtualProtect(target, 4u, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        return false;
+    }
+    bool ok = true;
+    __try {
+        *static_cast<volatile int32_t*>(target) = rel;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    DWORD tmp = 0u;
+    VirtualProtect(target, 4u, old_prot, &tmp);
+    FlushInstructionCache(GetCurrentProcess(), target, 4u);
+    return ok;
+}
+
+bool seh_fp_write_i32(uintptr_t addr, int32_t val) noexcept {
+    __try {
+        *reinterpret_cast<volatile int32_t*>(addr) = val;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uint8_t* fp_alloc_near(uintptr_t target_addr) noexcept {
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const uintptr_t gran = si.dwAllocationGranularity ? static_cast<uintptr_t>(si.dwAllocationGranularity) : 0x10000u;
+    const uintptr_t max_delta = 0x7FF00000u;
+    const uintptr_t lo = (target_addr > max_delta) ? (target_addr - max_delta) : gran;
+    const uintptr_t hi = target_addr + max_delta;
+    for (uintptr_t d = gran; d < max_delta; d += gran) {
+        for (int sgn = 0; sgn < 2; ++sgn) {
+            const uintptr_t cand = sgn ? ((target_addr + d) & ~(gran - 1u))
+                                       : ((target_addr > d) ? ((target_addr - d) & ~(gran - 1u)) : 0u);
+            if (cand < lo || cand > hi) {
+                continue;
+            }
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!VirtualQuery(reinterpret_cast<const void*>(cand), &mbi, sizeof(mbi)) ||
+                mbi.State != MEM_FREE) {
+                continue;
+            }
+            void* p = VirtualAlloc(reinterpret_cast<void*>(cand), 0x1000u,
+                                   MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            if (p != nullptr) {
+                return static_cast<uint8_t*>(p);
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool fp_build_stub() noexcept {
+    if (g_fp.stub != nullptr) {
+        return true;
+    }
+    g_fp.stub = fp_alloc_near(g_fp.base + kFpCallSiteRva);
+    if (g_fp.stub == nullptr) {
+        return false;
+    }
+    // mov [rip+0x39], rcx (stores rcx into stub+0x40); jmp qword ptr [rip+0]; dq target
+    static constexpr uint8_t kStubCode[] = {
+        0x48, 0x89, 0x0D, 0x39, 0x00, 0x00, 0x00,
+        0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
+    };
+    std::memcpy(g_fp.stub, kStubCode, sizeof(kStubCode));
+    const uint64_t switch_va = static_cast<uint64_t>(g_fp.base + kFpSwitchRva);
+    std::memcpy(g_fp.stub + sizeof(kStubCode), &switch_va, sizeof(switch_va));
+    std::memset(g_fp.stub + 0x40u, 0, 8u);
+    FlushInstructionCache(GetCurrentProcess(), g_fp.stub, 0x48u);
+    return true;
+}
+
+volatile uint64_t* fp_slot_ptr() noexcept {
+    return reinterpret_cast<volatile uint64_t*>(g_fp.stub + 0x40u);
+}
+
+void fp_disarm() noexcept {
+    if (!g_fp.patched) {
+        return;
+    }
+    if (seh_fp_write_rel32(g_fp.base + kFpCallSiteRva + 1u, g_fp.orig_rel)) {
+        g_fp.patched = false;
+    }
+}
+
+bool fp_arm() noexcept {
+    if (g_fp.patched) {
+        return true;
+    }
+    if (!fp_build_stub()) {
+        g_fp.why = "no free page near game image for camera stub";
+        return false;
+    }
+    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(g_fp.stub)) -
+                        static_cast<int64_t>(g_fp.base + kFpCallSiteRva + 5u);
+    if (rel < INT32_MIN || rel > INT32_MAX) {
+        g_fp.why = "camera capture stub out of rel32 range";
+        return false;
+    }
+    *fp_slot_ptr() = 0u;
+    if (!seh_fp_write_rel32(g_fp.base + kFpCallSiteRva + 1u, static_cast<int32_t>(rel))) {
+        g_fp.why = "camera call site not writable";
+        return false;
+    }
+    g_fp.patched = true;
+    return true;
+}
+
+bool fp_is_component(uintptr_t comp) noexcept {
+    uint64_t vtable = 0u;
+    return comp > 0x10000u &&
+           safe_read(comp, vtable) &&
+           vtable == static_cast<uint64_t>(g_fp.base + kFpVtableRva);
+}
+
+void fp_fault() noexcept {
+    g_fp.faulted = true;
+    g_fp.applied = false;
+    g_fp.restoring = false;
+    g_fp.component = 0u;
+    fp_disarm();
+    g_fp.why = "camera memory access faulted; disabled for session";
+}
+
+bool fp_check() noexcept {
+    if (g_fp.check_state != 0) {
+        return g_fp.check_state > 0;
+    }
+    g_fp.check_state = -1;
+    g_fp.base = game_image_base();
+    if (g_fp.base == 0u) {
+        g_fp.why = "GTA VI 1.0.2.1 image not mapped";
+        return false;
+    }
+    for (const auto& sig : kFpSigs) {
+        uint8_t buf[24]{};
+        if (!safe_read_bytes(g_fp.base + sig.rva, buf, sig.len) ||
+            std::memcmp(buf, sig.bytes, sig.len) != 0) {
+            g_fp.why = (sig.rva == kFpCallSiteRva - 3u)
+                ? "camera call site already modified by another plugin"
+                : "camera code signature mismatch";
+            return false;
+        }
+    }
+    uint64_t slot5 = 0u;
+    if (!safe_read(g_fp.base + kFpVtableRva + 5u * 8u, slot5) ||
+        slot5 != static_cast<uint64_t>(g_fp.base + kFpUpdateRva)) {
+        g_fp.why = "camera component vtable mismatch";
+        return false;
+    }
+    if (!safe_read(g_fp.base + kFpCallSiteRva + 1u, g_fp.orig_rel)) {
+        g_fp.why = "unable to read original camera call offset";
+        return false;
+    }
+    g_fp.check_state = 1;
+    g_fp.why = "";
+    return true;
+}
+
+void fp_adopt(uintptr_t comp) noexcept {
+    g_fp.component = comp;
+    g_fp.applied = false;
+    g_fp.restoring = false;
+    int32_t req = -1;
+    (void)safe_read(comp + kFpRequestOff, req);
+    g_fp.saved_req = (req == kFpModeFirst) ? -1 : req;
+}
+
+uintptr_t fp_acquire_component(double now_seconds) noexcept {
+    if (g_fp.component != 0u && !fp_is_component(g_fp.component)) {
+        g_fp.component = 0u;
+        g_fp.applied = false;
+        g_fp.restoring = false;
+    }
+    if (g_fp.patched) {
+        const uintptr_t caught = static_cast<uintptr_t>(*fp_slot_ptr());
+        if (caught != 0u && fp_is_component(caught)) {
+            fp_disarm();
+            g_fp.next_verify = now_seconds + 3.0;
+            if (caught != g_fp.component) {
+                fp_adopt(caught);
+            }
+        }
+    } else if (g_fp.component == 0u || now_seconds >= g_fp.next_verify) {
+        if (fp_arm()) {
+            // Wait for camera update on next frame(s).
+        } else if (g_fp.component != 0u) {
+            g_fp.next_verify = now_seconds + 30.0;
+        }
+    }
+    return g_fp.component;
+}
+
+void fp_put_back(double now_seconds) noexcept {
+    if (!g_fp.applied || g_fp.component == 0u) {
+        g_fp.applied = false;
+        return;
+    }
+    g_fp.applied = false;
+    int32_t cur = 0;
+    if (!safe_read(g_fp.component + kFpRequestOff, cur)) {
+        fp_fault();
+        return;
+    }
+    if (cur != kFpModeFirst) {
+        return;
+    }
+    const int32_t target = (g_fp.saved_req >= 0 && g_fp.saved_req != kFpModeFirst)
+        ? g_fp.saved_req
+        : kFpModeThird;
+    if (!seh_fp_write_i32(g_fp.component + kFpRequestOff, target)) {
+        fp_fault();
+        return;
+    }
+    g_fp.restoring = (target != g_fp.saved_req);
+    g_fp.restore_by = now_seconds + 2.0;
+}
+
+void fp_finish_restore(double now_seconds) noexcept {
+    if (!g_fp.restoring) {
+        return;
+    }
+    if (g_fp.component == 0u || !fp_is_component(g_fp.component)) {
+        g_fp.restoring = false;
+        return;
+    }
+    int32_t mode = 0;
+    int32_t req = 0;
+    if (!safe_read(g_fp.component + kFpModeOff, mode) ||
+        !safe_read(g_fp.component + kFpRequestOff, req)) {
+        fp_fault();
+        return;
+    }
+    if (mode == kFpModeFirst && now_seconds < g_fp.restore_by) {
+        return;
+    }
+    if (req == kFpModeThird && !seh_fp_write_i32(g_fp.component + kFpRequestOff, g_fp.saved_req)) {
+        fp_fault();
+        return;
+    }
+    g_fp.restoring = false;
+}
+
+} // namespace
+
+bool firstperson_native_supported(std::string* out_why) noexcept {
+    const bool ok = !g_fp.faulted && fp_check();
+    if (out_why != nullptr) {
+        try {
+            *out_why = ok ? std::string() : std::string(g_fp.why ? g_fp.why : "");
+        } catch (...) {
+        }
+    }
+    return ok;
+}
+
+void firstperson_native_tick(bool want_on, bool paused, double now_seconds) noexcept {
+    if (g_fp.faulted) {
+        return;
+    }
+    if (!want_on) {
+        if (g_fp.check_state > 0) {
+            fp_put_back(now_seconds);
+            fp_disarm();
+            fp_finish_restore(now_seconds);
+        }
+        return;
+    }
+    if (!fp_check()) {
+        return;
+    }
+    fp_finish_restore(now_seconds);
+    const uintptr_t comp = fp_acquire_component(now_seconds);
+    if (comp == 0u) {
+        return;
+    }
+    if (paused) {
+        fp_put_back(now_seconds);
+        return;
+    }
+    g_fp.restoring = false;
+    int32_t req = 0;
+    if (!safe_read(comp + kFpRequestOff, req)) {
+        fp_fault();
+        return;
+    }
+    if (req != kFpModeFirst) {
+        if (!g_fp.applied) {
+            g_fp.saved_req = req;
+        }
+        if (!seh_fp_write_i32(comp + kFpRequestOff, kFpModeFirst)) {
+            fp_fault();
+            return;
+        }
+    }
+    g_fp.applied = true;
+}
+
+void firstperson_native_shutdown() noexcept {
+    if (g_fp.check_state > 0 && !g_fp.faulted) {
+        fp_put_back(0.0);
+        g_fp.restoring = false;
+        fp_disarm();
+    }
+}
+
+int firstperson_native_mode() noexcept {
+    if (g_fp.component == 0u || g_fp.faulted) {
+        return -1;
+    }
+    int32_t mode = -1;
+    return safe_read(g_fp.component + kFpModeOff, mode) ? static_cast<int>(mode) : -1;
+}
+
+const char* firstperson_native_status(bool want_on,
+                                      bool paused_freecam,
+                                      bool paused_vehicle) noexcept {
+    if (!firstperson_native_supported(nullptr)) {
+        return "Scripted Fallback";
+    }
+    if (!want_on) {
+        return "Off";
+    }
+    if (paused_freecam) {
+        return "Paused (Freecam)";
+    }
+    if (paused_vehicle) {
+        return "Paused (Vehicle)";
+    }
+    if (g_fp.component == 0u) {
+        return "Binding Camera...";
+    }
+    return (firstperson_native_mode() == kFpModeFirst) ? "Active (1.0.2.1)" : "Switching...";
 }
 
 } // namespace vise_menu::scarlett

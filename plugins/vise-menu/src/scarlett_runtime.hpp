@@ -102,6 +102,21 @@ struct VehiclePoolSnapshot {
                                               float max_distance,
                                               vise::NativeHandle& out_vehicle) noexcept;
 
+// SEH-guarded walk of g_RawVehiclePool (0x0ABBE8C8) returning vehicles within max_distance
+// meters of center (excluding exclude_vehicle). Offline-safe (returns empty when image not mapped).
+[[nodiscard]] std::vector<vise::NativeHandle> find_nearby_vehicles(const natives::Invoker& inv,
+                                                                   vise::Vec3 center,
+                                                                   float max_distance,
+                                                                   vise::NativeHandle exclude_vehicle = {},
+                                                                   size_t max_results = 256u) noexcept;
+
+// Safely unpacks a RAGE 9 managed scrArray* written into raw_buf[0] by
+// PED::GET_PED_NEARBY_PEDS / PED::GET_PED_NEARBY_VEHICLES (MIT credit: ACDevkit/Kerosene).
+// Returns true if a valid managed array header was decoded (even if count == 0).
+[[nodiscard]] bool scan_managed_entity_array(const uint64_t* raw_buf,
+                                             std::vector<vise::NativeHandle>& out,
+                                             size_t cap = 256u) noexcept;
+
 // Unlocks doors (lock state = 1) and clears hotwire state flags on a vehicle.
 void unlock_and_clear_hotwire(const natives::Invoker& inv,
                               vise::NativeHandle vehicle) noexcept;
@@ -424,6 +439,15 @@ struct AsyncEntityTask {
                                              AsyncEntityTask& out_task,
                                              std::string* out_reason = nullptr) noexcept;
 
+// Fit selector passed in cell 7 of VI_GIVE_ITEM_TO_PED_ASYNC (0xF6B90B9A3B4F8493).
+// Attribution (MIT License): ACDevkit/Kerosene (src/weapons.cpp, RVA 0x192DE36 / 0x5D193E1).
+enum class GiveItemFit : uint64_t {
+    Keep       = 0ULL,                        // Equip only if there is room in that carry class
+    SwapDrop   = 1ULL | (1ULL << 32u),        // Pickup swap: drops replaced weapon on ground
+    SwapRemove = 1ULL | (2ULL << 32u),        // Clean swap: removes replaced weapon instead of dropping
+    Store      = 2ULL,                        // Store in inventory without equipping
+};
+
 // Submits VI_GIVE_ITEM_TO_PED_ASYNC (0xF6B90B9A3B4F8493, 10 cells) with kVehicleTaskTypeHash token
 // and pins the returned task handle. Never blocks.
 [[nodiscard]] bool submit_give_item_task(const natives::Invoker& inv,
@@ -432,6 +456,14 @@ struct AsyncEntityTask {
                                          int count,
                                          AsyncEntityTask& out_task,
                                          std::string* out_reason = nullptr) noexcept;
+
+[[nodiscard]] bool submit_give_item_task_ex(const natives::Invoker& inv,
+                                            vise::NativeHandle ped,
+                                            uint32_t item_hash,
+                                            int count,
+                                            GiveItemFit fit_mode,
+                                            AsyncEntityTask& out_task,
+                                            std::string* out_reason = nullptr) noexcept;
 
 // Non-blocking per-tick poller for an active AsyncEntityTask.
 // Returns:
@@ -541,5 +573,21 @@ struct PedPoolSnapshot {
 [[nodiscard]] std::vector<LiveWardrobeItemEntry> enumerate_loaded_outfit_items(uint32_t body_type,
                                                                                bool include_kits = true,
                                                                                size_t max_entries = 512u) noexcept;
+
+// ---------------------------------------------------------------------------
+// 1.0.2.1 Engine-Native First-Person Camera View Mode Controller
+// Attribution (MIT License): ACDevkit/Kerosene (src/firstperson.cpp) &
+// ChuangHoward902/first-person-native.
+// Verifies PE64 build stamp, image size, 3 byte signatures, and camera vtable
+// slot 5 before touching any code; all memory access is SEH-guarded and
+// restores both the view-mode request (+0xA8) and call site on OFF / unload.
+// ---------------------------------------------------------------------------
+[[nodiscard]] bool firstperson_native_supported(std::string* out_why = nullptr) noexcept;
+void firstperson_native_tick(bool want_on, bool paused, double now_seconds) noexcept;
+void firstperson_native_shutdown() noexcept;
+[[nodiscard]] int firstperson_native_mode() noexcept;
+[[nodiscard]] const char* firstperson_native_status(bool want_on,
+                                                    bool paused_freecam,
+                                                    bool paused_vehicle) noexcept;
 
 } // namespace vise_menu::scarlett

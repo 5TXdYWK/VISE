@@ -1388,5 +1388,406 @@ class ViseManageTests(unittest.TestCase):
             self.assertEqual(res_mismatch.returncode, 1)
             self.assertIn("mismatched", json.loads(res_mismatch.stdout)["error"].lower())
 
+    def _create_full_wave3_runner(self, runner_dir: Path) -> None:
+        """Populate a healthy Windows runner folder with bundle metadata, plugins, mods, and scripts."""
+        runner_dir.mkdir(parents=True, exist_ok=True)
+        (runner_dir / "larp.exe").write_bytes(build_minimal_pe64([]))
+        (runner_dir / "xinput1_4.dll").write_bytes(build_minimal_pe64(["XInputGetState"]))
+        (runner_dir / "vise_core.dll").write_bytes(build_minimal_pe64(["vise_core_bootstrap"]))
+        (runner_dir / "vise-bundle.json").write_text(
+            json.dumps(
+                {
+                    "schema": "vise.bundle_manifest.v1",
+                    "version": "0.3.1",
+                    "platform": "windows-x64",
+                    "target_build": "1.0.2.1",
+                    "abi": "1.1",
+                    "entry_proxy": "xinput1_4.dll",
+                    "core_library": "vise_core.dll",
+                    "bundled_plugins": [
+                        "plugins/vise-luau.asi",
+                        "plugins/vise-menu.asi",
+                        "plugins/vise-mnk.asi",
+                        "plugins/vise-vfs.asi",
+                    ],
+                    "preserved_user_files": [
+                        "vise.ini",
+                        "plugins/vise-menu-settings.json",
+                        "plugins/vise-mnk.ini",
+                    ],
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (runner_dir / "vise.ini").write_text(
+            "[vise]\ntick_hz = 60\nlog_level = info\nenable_luau_watch = true\nenable_overlay = false\n",
+            encoding="utf-8",
+        )
+        (runner_dir / "profiles").mkdir(parents=True, exist_ok=True)
+        (runner_dir / "profiles" / "1.0.2.1.json").write_bytes(sample_profile_bytes())
+        (runner_dir / "profiles" / "natives.1.0.2.1.json").write_bytes(sample_natives_bytes())
+
+        plugins_dir = runner_dir / "plugins"
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        for pname in ("vise-menu.asi", "vise-vfs.asi", "vise-mnk.asi"):
+            (plugins_dir / pname).write_bytes(
+                build_minimal_pe64(["vise_plugin_init", "vise_plugin_shutdown"])
+            )
+        (plugins_dir / "vise-luau.asi").write_bytes(
+            build_minimal_pe64(
+                ["vise_plugin_init", "vise_plugin_shutdown", "vise_luau_watch_directory"]
+            )
+        )
+
+        scripts_dir = runner_dir / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "vise_trainer.luau").write_text("vise.log('ok')\n", encoding="utf-8")
+
+        (runner_dir / "mods" / "common" / "data").mkdir(parents=True, exist_ok=True)
+        (runner_dir / "mods" / "common" / "data" / "handling.meta").write_text(
+            "<CHandlingDataMgr/>\n", encoding="utf-8"
+        )
+        (runner_dir / "mods" / "stream").mkdir(parents=True, exist_ok=True)
+        (runner_dir / "mods" / "stream" / "adder.zdr").write_bytes(b"RSC8" + b"\x00" * 28)
+
+    def test_doctor_wave3_healthy_disabled_missing_core_redirect_and_log_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. bin/ auto-redirect: <launcher_root>/bin/larp.exe exists while <launcher_root>/larp.exe does not
+            launcher_root = root / "CNF-Larp"
+            bin_dir = launcher_root / "bin"
+            self._create_full_wave3_runner(bin_dir)
+
+            res_ok = run_cli("doctor", str(launcher_root), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            rep_ok = json.loads(res_ok.stdout)
+            self.assertEqual(rep_ok["schema"], "vise.doctor.v1")
+            self.assertEqual(rep_ok["status"], "healthy")
+            self.assertTrue(rep_ok["redirected"])
+            self.assertEqual(Path(rep_ok["target"]).resolve(), bin_dir.resolve())
+            self.assertEqual(rep_ok["runner"]["executables"], ["larp.exe"])
+            self.assertTrue(rep_ok["runner"]["present"])
+            self.assertEqual(rep_ok["proxy_state"], "active")
+            self.assertTrue(rep_ok["bundle"]["present"])
+            self.assertTrue(rep_ok["bundle"]["valid"])
+            self.assertEqual(rep_ok["bundle"]["version"], "0.3.1")
+            self.assertEqual(rep_ok["bundle"]["target_build"], "1.0.2.1")
+            self.assertEqual(rep_ok["bundle"]["abi"], "1.1")
+            self.assertEqual(rep_ok["mods"]["layer1_count"], 1)
+            self.assertEqual(rep_ok["mods"]["layer2_count"], 1)
+            self.assertEqual(rep_ok["mods"]["layer2_rsc8_valid"], 1)
+            self.assertEqual(rep_ok["mods"]["layer2_non_rsc8"], 0)
+            self.assertEqual(len(rep_ok["plugins"]), 4)
+            self.assertEqual(len(rep_ok["scripts"]), 1)
+
+            # Plain text output smoke check
+            res_txt = run_cli("doctor", str(launcher_root))
+            self.assertEqual(res_txt.returncode, 0, res_txt.stdout + res_txt.stderr)
+            self.assertIn("Auto-redirected", res_txt.stdout)
+            self.assertIn("vise-bundle.json valid", res_txt.stdout)
+            self.assertIn("1 Layer 1 override(s), 1 Layer 2 stream asset(s)", res_txt.stdout)
+
+            # 2. Disabled proxy (xinput1_4.dll.off) -> warning (exit 0, proxy_state=disabled)
+            (bin_dir / "xinput1_4.dll").rename(bin_dir / "xinput1_4.dll.off")
+            res_off = run_cli("doctor", str(launcher_root), "--json")
+            self.assertEqual(res_off.returncode, 0, res_off.stdout + res_off.stderr)
+            rep_off = json.loads(res_off.stdout)
+            self.assertEqual(rep_off["status"], "warnings")
+            self.assertEqual(rep_off["proxy_state"], "disabled")
+            self.assertTrue(rep_off["runtime_binaries"]["xinput1_4.dll"]["disabled"])
+            checks_off = {c["id"]: c for c in rep_off["checks"]}
+            self.assertEqual(checks_off["core.xinput_proxy"]["status"], "warn")
+            self.assertIn("disabled", checks_off["core.xinput_proxy"]["message"].lower())
+            # Restore proxy for next checks
+            (bin_dir / "xinput1_4.dll.off").rename(bin_dir / "xinput1_4.dll")
+
+            # 3. vise.log [ERROR] / [WARN] detection -> exit 1
+            (bin_dir / "vise.log").write_text(
+                "\n".join(
+                    [
+                        "[INFO] matched target image: build='1.0.2.1' executable='game_scarlett_master.exe' base=0x00007FFB10000000",
+                        "[WARN] script-thread inline hook skipped (test warning)",
+                        "[ERROR] failed to load plugin 'broken.asi': ABI mismatch",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res_log = run_cli("doctor", str(launcher_root), "--json")
+            self.assertEqual(res_log.returncode, 1)
+            rep_log = json.loads(res_log.stdout)
+            self.assertEqual(rep_log["status"], "unhealthy")
+            self.assertEqual(len(rep_log["log"]["errors"]), 1)
+            self.assertEqual(len(rep_log["log"]["warnings"]), 1)
+            (bin_dir / "vise.log").unlink()
+
+            # 4. Missing vise_core.dll -> exit 1 (unhealthy)
+            (bin_dir / "vise_core.dll").unlink()
+            res_nocore = run_cli("doctor", str(launcher_root), "--json")
+            self.assertEqual(res_nocore.returncode, 1)
+            rep_nocore = json.loads(res_nocore.stdout)
+            self.assertEqual(rep_nocore["status"], "unhealthy")
+            self.assertFalse(rep_nocore["runtime_binaries"]["vise_core.dll"]["exists"])
+            checks_nocore = {c["id"]: c for c in rep_nocore["checks"]}
+            self.assertEqual(checks_nocore["core.runtime"]["status"], "error")
+
+    def test_mods_subcommand_layer1_layer2_rsc8_and_path_length_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher_root = root / "RunnerRoot"
+            bin_dir = launcher_root / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "larp.exe").write_bytes(b"stub")
+
+            # Layer 1 loose overrides (+ top-level README.txt ignored)
+            (bin_dir / "mods").mkdir()
+            (bin_dir / "mods" / "README.txt").write_text("readme\n", encoding="utf-8")
+            (bin_dir / "mods" / "common" / "data").mkdir(parents=True)
+            (bin_dir / "mods" / "common" / "data" / "handling.meta").write_text("<xml/>", encoding="utf-8")
+            (bin_dir / "mods" / "Platform" / "Levels").mkdir(parents=True)
+            (bin_dir / "mods" / "Platform" / "Levels" / "World.ymap").write_bytes(b"YMAP1234")
+
+            # Layer 2 streaming assets: valid RSC8, invalid magic, ignored README/txt/ini, and >250B UTF-8 path
+            stream_dir = bin_dir / "mods" / "stream"
+            (stream_dir / "pack").mkdir(parents=True)
+            (stream_dir / "README.txt").write_text("ignored\n", encoding="utf-8")
+            (stream_dir / "notes.md").write_text("ignored\n", encoding="utf-8")
+            (stream_dir / "config.ini").write_text("ignored\n", encoding="utf-8")
+            (stream_dir / "adder.zdr").write_bytes(b"RSC8" + b"\x01\x02\x03\x04" * 16)
+            (stream_dir / "pack" / "bad_asset.ztd").write_bytes(b"NOPE" + b"\x00" * 12)
+
+            # Construct a cross-platform path > 250 UTF-8 bytes while staying well under Windows 260-char MAX_PATH
+            # by using 2-byte UTF-8 characters ('é' = 2 bytes in UTF-8, 1 char in path).
+            base_len = len(str(stream_dir).encode("utf-8"))
+            needed_bytes = max(1, 260 - base_len)
+            long_stem = "é" * ((needed_bytes // 2) + 8)
+            long_file = stream_dir / f"{long_stem}.zft"
+            long_file.write_bytes(b"RSC8" + b"\xAA" * 12)
+            self.assertGreater(len(str(long_file).encode("utf-8")), 250)
+
+            res = run_cli("mods", str(launcher_root), "--json")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            data = json.loads(res.stdout)
+            self.assertEqual(data["schema"], "vise.mods.v1")
+            self.assertTrue(data["redirected"])
+            self.assertEqual(data["summary"]["layer1_count"], 2)
+            self.assertEqual(data["summary"]["layer1_mounts"], ["common", "platform"])
+            self.assertEqual(data["summary"]["layer2_count"], 3)
+            self.assertEqual(data["summary"]["layer2_rsc8_valid"], 2)
+            self.assertEqual(data["summary"]["layer2_non_rsc8"], 1)
+            self.assertEqual(data["summary"]["layer2_long_paths"], 1)
+            self.assertEqual(data["summary"]["skipped_stream_ignored"], 3)
+
+            l1_vfs = [item["vfs_path"] for item in data["layer1"]]
+            self.assertIn("common:/data/handling.meta", l1_vfs)
+            self.assertIn("platform:/levels/world.ymap", l1_vfs)
+            self.assertTrue(all(not item["vfs_path"].startswith("stream:") for item in data["layer1"]))
+
+            l2_by_rel = {item["rel_path"]: item for item in data["layer2"]}
+            self.assertTrue(l2_by_rel["adder.zdr"]["is_rsc8"])
+            self.assertEqual(l2_by_rel["adder.zdr"]["magic_hex"], "0x38435352")
+            self.assertFalse(l2_by_rel["adder.zdr"]["path_too_long"])
+
+            self.assertFalse(l2_by_rel["pack/bad_asset.ztd"]["is_rsc8"])
+            self.assertEqual(l2_by_rel["pack/bad_asset.ztd"]["magic_hex"], "0x45504F4E")
+
+            long_entry = l2_by_rel[f"{long_stem}.zft"]
+            self.assertTrue(long_entry["is_rsc8"])
+            self.assertTrue(long_entry["path_too_long"])
+            self.assertFalse(long_entry["path_ok"])
+            self.assertGreater(long_entry["path_bytes"], 250)
+
+            # Plain text output check
+            res_txt = run_cli("mods", str(launcher_root))
+            self.assertEqual(res_txt.returncode, 0, res_txt.stdout + res_txt.stderr)
+            self.assertIn("common:/data/handling.meta", res_txt.stdout)
+            self.assertIn("NON-RSC8", res_txt.stdout)
+            self.assertIn("PATH>250B", res_txt.stdout)
+
+    def test_toggle_subcommand_roundtrip_and_non_vise_safety_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher_root = root / "IgnitionRunner"
+            bin_dir = launcher_root / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "larp.exe").write_bytes(b"stub")
+            proxy_bytes = build_minimal_pe64(["XInputGetState"])
+            (bin_dir / "xinput1_4.dll").write_bytes(proxy_bytes)
+            (bin_dir / "vise_core.dll").write_bytes(build_minimal_pe64(["vise_core_bootstrap"]))
+
+            # 1. --status -> on (via auto-redirect)
+            st1 = run_cli("toggle", str(launcher_root), "--status", "--json")
+            self.assertEqual(st1.returncode, 0, st1.stdout + st1.stderr)
+            st1_data = json.loads(st1.stdout)
+            self.assertEqual(st1_data["schema"], "vise.toggle.v1")
+            self.assertTrue(st1_data["redirected"])
+            self.assertEqual(st1_data["state"], "on")
+
+            # 2. --off -> renames xinput1_4.dll -> xinput1_4.dll.off
+            off1 = run_cli("toggle", str(launcher_root), "--off", "--json")
+            self.assertEqual(off1.returncode, 0, off1.stdout + off1.stderr)
+            off1_data = json.loads(off1.stdout)
+            self.assertEqual(off1_data["state"], "off")
+            self.assertTrue(off1_data["changed"])
+            self.assertFalse((bin_dir / "xinput1_4.dll").exists())
+            self.assertTrue((bin_dir / "xinput1_4.dll.off").is_file())
+
+            # 3. --status -> off; second --off is idempotent (changed=False)
+            st2 = run_cli("toggle", str(launcher_root), "--status", "--json")
+            self.assertEqual(json.loads(st2.stdout)["state"], "off")
+            off2 = run_cli("toggle", str(launcher_root), "--off", "--json")
+            self.assertEqual(off2.returncode, 0)
+            self.assertFalse(json.loads(off2.stdout)["changed"])
+
+            # 4. --on -> renames xinput1_4.dll.off -> xinput1_4.dll
+            on1 = run_cli("toggle", str(launcher_root), "--on", "--json")
+            self.assertEqual(on1.returncode, 0, on1.stdout + on1.stderr)
+            on1_data = json.loads(on1.stdout)
+            self.assertEqual(on1_data["state"], "on")
+            self.assertTrue(on1_data["changed"])
+            self.assertTrue((bin_dir / "xinput1_4.dll").is_file())
+            self.assertFalse((bin_dir / "xinput1_4.dll.off").exists())
+            self.assertEqual((bin_dir / "xinput1_4.dll").read_bytes(), proxy_bytes)
+
+            # 5. Conflict guard: both xinput1_4.dll and xinput1_4.dll.off present -> refuses to clobber
+            (bin_dir / "xinput1_4.dll.off").write_bytes(proxy_bytes)
+            st_conf = run_cli("toggle", str(launcher_root), "--status", "--json")
+            self.assertEqual(json.loads(st_conf.stdout)["state"], "conflict")
+            on_conf = run_cli("toggle", str(launcher_root), "--on", "--json")
+            self.assertEqual(on_conf.returncode, 2)
+            self.assertIn("clobber", json.loads(on_conf.stdout)["error"].lower())
+
+            # 6. Safety guard: non-VISE xinput1_4.dll when vise_core.dll is absent -> refuses to touch it
+            non_vise_dir = root / "OtherModRunner"
+            non_vise_dir.mkdir()
+            third_party = b"THIRD_PARTY_XINPUT_DO_NOT_TOUCH"
+            (non_vise_dir / "xinput1_4.dll").write_bytes(third_party)
+
+            st_nv = run_cli("toggle", str(non_vise_dir), "--status", "--json")
+            self.assertEqual(st_nv.returncode, 0)
+            self.assertEqual(json.loads(st_nv.stdout)["state"], "non_vise")
+
+            off_nv = run_cli("toggle", str(non_vise_dir), "--off", "--json")
+            self.assertEqual(off_nv.returncode, 2)
+            self.assertIn("vise_core.dll", json.loads(off_nv.stdout)["error"])
+            self.assertEqual((non_vise_dir / "xinput1_4.dll").read_bytes(), third_party)
+            self.assertFalse((non_vise_dir / "xinput1_4.dll.off").exists())
+
+            on_nv = run_cli("toggle", str(non_vise_dir), "--on", "--json")
+            self.assertEqual(on_nv.returncode, 2)
+            self.assertIn("vise_core.dll", json.loads(on_nv.stdout)["error"])
+            self.assertEqual((non_vise_dir / "xinput1_4.dll").read_bytes(), third_party)
+
+    def test_mnk_subcommand_defaults_roundtrip_and_clamping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher_root = root / "MnkRunner"
+            bin_dir = launcher_root / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "larp.exe").write_bytes(b"stub")
+            ini_path = bin_dir / "plugins" / "vise-mnk.ini"
+
+            # 1. Read defaults without creating vise-mnk.ini
+            res_def = run_cli("mnk", str(launcher_root), "--json")
+            self.assertEqual(res_def.returncode, 0, res_def.stdout + res_def.stderr)
+            d_def = json.loads(res_def.stdout)
+            self.assertEqual(d_def["schema"], "vise.mnk.v1")
+            self.assertTrue(d_def["redirected"])
+            self.assertFalse(d_def["file_exists"])
+            self.assertFalse(d_def["updated"])
+            self.assertFalse(ini_path.exists())
+            self.assertTrue(d_def["config"]["enabled"])
+            self.assertAlmostEqual(d_def["config"]["sensitivity"], 1.00)
+            self.assertAlmostEqual(d_def["config"]["aim_sens_mult"], 0.60)
+            self.assertAlmostEqual(d_def["config"]["deadzone_comp"], 0.14)
+            self.assertFalse(d_def["config"]["invert_y"])
+
+            # 2. Write valid settings and verify file content + read round-trip
+            res_wr = run_cli(
+                "mnk",
+                str(launcher_root),
+                "--disable",
+                "--sens",
+                "2.25",
+                "--aim-sens",
+                "0.85",
+                "--deadzone",
+                "0.20",
+                "--invert-y",
+                "true",
+                "--json",
+            )
+            self.assertEqual(res_wr.returncode, 0, res_wr.stdout + res_wr.stderr)
+            d_wr = json.loads(res_wr.stdout)
+            self.assertTrue(d_wr["file_exists"])
+            self.assertTrue(d_wr["updated"])
+            self.assertEqual(d_wr["clamped"], [])
+            self.assertTrue(ini_path.is_file())
+            ini_text = ini_path.read_text(encoding="utf-8")
+            self.assertIn("[vise-mnk]", ini_text)
+            self.assertIn("enabled = 0", ini_text)
+            self.assertIn("sensitivity = 2.25", ini_text)
+            self.assertIn("aim_sens_mult = 0.85", ini_text)
+            self.assertIn("deadzone_comp = 0.20", ini_text)
+            self.assertIn("invert_y = 1", ini_text)
+
+            # Read back via mnk (no write flags)
+            res_rd = run_cli("mnk", str(launcher_root), "--json")
+            self.assertEqual(res_rd.returncode, 0, res_rd.stdout + res_rd.stderr)
+            d_rd = json.loads(res_rd.stdout)
+            self.assertTrue(d_rd["file_exists"])
+            self.assertFalse(d_rd["updated"])
+            self.assertFalse(d_rd["config"]["enabled"])
+            self.assertAlmostEqual(d_rd["config"]["sensitivity"], 2.25)
+            self.assertAlmostEqual(d_rd["config"]["aim_sens_mult"], 0.85)
+            self.assertAlmostEqual(d_rd["config"]["deadzone_comp"], 0.20)
+            self.assertTrue(d_rd["config"]["invert_y"])
+
+            # Partial update preserves existing float values
+            res_part = run_cli("mnk", str(launcher_root), "--enable", "--invert-y", "false", "--json")
+            self.assertEqual(res_part.returncode, 0, res_part.stdout + res_part.stderr)
+            d_part = json.loads(res_part.stdout)
+            self.assertTrue(d_part["config"]["enabled"])
+            self.assertFalse(d_part["config"]["invert_y"])
+            self.assertAlmostEqual(d_part["config"]["sensitivity"], 2.25)
+
+            # 3. Range clamping (upper bounds)
+            res_hi = run_cli(
+                "mnk",
+                str(launcher_root),
+                "--sens",
+                "99.0",
+                "--aim-sens",
+                "5.5",
+                "--deadzone",
+                "1.5",
+                "--json",
+            )
+            self.assertEqual(res_hi.returncode, 0, res_hi.stdout + res_hi.stderr)
+            d_hi = json.loads(res_hi.stdout)
+            self.assertAlmostEqual(d_hi["config"]["sensitivity"], 5.00)
+            self.assertAlmostEqual(d_hi["config"]["aim_sens_mult"], 1.50)
+            self.assertAlmostEqual(d_hi["config"]["deadzone_comp"], 0.35)
+            self.assertEqual(len(d_hi["clamped"]), 3)
+
+            # 4. Range clamping (lower bounds) + plain text output check
+            res_lo = run_cli(
+                "mnk",
+                str(launcher_root),
+                "--sens",
+                "0.01",
+                "--aim-sens",
+                "-1.0",
+                "--deadzone",
+                "-0.25",
+            )
+            self.assertEqual(res_lo.returncode, 0, res_lo.stdout + res_lo.stderr)
+            self.assertIn("[CLAMPED] sensitivity", res_lo.stdout)
+            self.assertIn("sensitivity         : 0.10", res_lo.stdout)
+            self.assertIn("aim_sens_mult       : 0.15", res_lo.stdout)
+            self.assertIn("deadzone_comp       : 0.00", res_lo.stdout)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

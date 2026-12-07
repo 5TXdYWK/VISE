@@ -51,6 +51,7 @@ jobs:
               'Install-VISE.cmd'
               'xinput1_4.dll'
               'vise_core.dll'
+              'vise-bundle.json'
               'plugins/vise-menu.asi'
               'plugins/vise-vfs.asi'
               'plugins/vise-mnk.asi'
@@ -156,6 +157,7 @@ jobs:
           bundle_root="${verify_dir}/VISE-Linux-Runner-Bundle-${version}-linux-x64"
           test -d "$bundle_root"
           test -f "$bundle_root/libvise_core.so"
+          test -f "$bundle_root/vise-bundle.json"
           test -f "$bundle_root/plugins/libvise-luau.so"
           test -f "$bundle_root/plugins/hello.so"
           test -f "$bundle_root/profiles/1.0.2.1.json"

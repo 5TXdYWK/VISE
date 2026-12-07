@@ -37,8 +37,29 @@ inline constexpr float kMinFreecamFovDeg     = 20.0f;
 inline constexpr float kMaxFreecamFovDeg     = 110.0f;
 inline constexpr float kMinFreecamSpeedMult  = 0.25f;
 inline constexpr float kMaxFreecamSpeedMult  = 5.0f;
+inline constexpr float kMinFirstPersonFovDeg = 50.0f;
+inline constexpr float kMaxFirstPersonFovDeg = 110.0f;
+inline constexpr float kMinFirstPersonForwardOffset = -0.20f;
+inline constexpr float kMaxFirstPersonForwardOffset = 0.40f;
+inline constexpr float kMinFirstPersonHeightOffset  = -0.25f;
+inline constexpr float kMaxFirstPersonHeightOffset  = 0.25f;
+inline constexpr std::array<float, 4> kClearAreaRadii = {
+    25.0f, 50.0f, 100.0f, 200.0f,
+};
 inline constexpr std::array<float, 4> kSlowMoTimeScalePresets = {
     1.0f, 0.5f, 0.25f, 0.1f,
+};
+
+enum class ClearAreaMode : int {
+    Everything = 0,
+    Vehicles   = 1,
+    Peds       = 2,
+};
+
+struct ClearAreaResult {
+    int peds_removed = 0;
+    int vehicles_removed = 0;
+    int kept_protected = 0;
 };
 
 [[nodiscard]] inline float sanitize_time_scale(float value) noexcept {
@@ -60,6 +81,27 @@ inline constexpr std::array<float, 4> kSlowMoTimeScalePresets = {
         return 1.0f;
     }
     return std::clamp(value, kMinFreecamSpeedMult, kMaxFreecamSpeedMult);
+}
+
+[[nodiscard]] inline float sanitize_first_person_fov(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 75.0f;
+    }
+    return std::clamp(value, kMinFirstPersonFovDeg, kMaxFirstPersonFovDeg);
+}
+
+[[nodiscard]] inline float sanitize_first_person_forward(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 0.16f;
+    }
+    return std::clamp(value, kMinFirstPersonForwardOffset, kMaxFirstPersonForwardOffset);
+}
+
+[[nodiscard]] inline float sanitize_first_person_height(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 0.06f;
+    }
+    return std::clamp(value, kMinFirstPersonHeightOffset, kMaxFirstPersonHeightOffset);
 }
 
 [[nodiscard]] inline int time_scale_to_preset_index(float value) noexcept {
@@ -132,6 +174,65 @@ inline constexpr std::array<WeaponKitDef, 4> kCuratedWeaponKits = {{
             {0x9FCAD864u, "Schlamm DRX",    120u},
             {0x78F78BADu, "AdB PD-90",      250u},
             {0x2F824957u, "Fairview FF-SR",  60u},
+            {0x82ACE2D4u, "Flash Grenade",   10u},
+        }}
+    },
+}};
+
+struct WeaponLoadoutDef {
+    const char* name;
+    const char* description;
+    const char* badge;
+    std::array<WeaponKitItem, 5> items;
+};
+
+// 100% verified GTA VI 1.0.2.1 1-click Weapon Loadout Presets (every hash verified in kWeaponCatalog).
+inline constexpr std::array<WeaponLoadoutDef, 4> kWeaponLoadoutPresets = {{
+    {
+        "Street Starter",
+        "Everyday Leonida loadout: Klose K17, Vom Feuer VF5, Girardi AZ1200, Combat Knife, and Molotovs.",
+        "5 Weapons",
+        {{
+            {0x5875B5DCu, "Klose K17",       120u},
+            {0x9B877501u, "Vom Feuer VF5",   250u},
+            {0x2E40179Cu, "Girardi AZ1200",   80u},
+            {0x4969611Cu, "Combat Knife",      1u},
+            {0x517AB3F0u, "Molotov",          10u},
+        }}
+    },
+    {
+        "Tactical SWAT",
+        "Breach & clear loadout: Duke 556, Goodwin Comshot 12, Klose K17 MCD, Baton, and Flash Grenades.",
+        "5 Weapons",
+        {{
+            {0x298D4E30u, "Duke 556",           240u},
+            {0x8A47693Cu, "Goodwin Comshot 12",  80u},
+            {0x58A6DAA2u, "Klose K17 MCD",      150u},
+            {0x304358EDu, "Baton",                1u},
+            {0x82ACE2D4u, "Flash Grenade",       10u},
+        }}
+    },
+    {
+        "Heavy Firepower",
+        "All-out firepower: AdB M350 Combat MG, Hauners H-AT RPG, Wortham WCR1, Sledgehammer, and Sticky Bombs.",
+        "5 Weapons",
+        {{
+            {0xD1882243u, "AdB M350 Combat MG", 300u},
+            {0x1FEF3CBDu, "Hauners H-AT RPG",    20u},
+            {0x40C2BFB8u, "Wortham WCR1",        90u},
+            {0x027DF103u, "Sledgehammer",         1u},
+            {0x25EAE03Cu, "Sticky Bomb",         10u},
+        }}
+    },
+    {
+        "Stealth Ops",
+        "Silent recon loadout: Fairview FF-SR, AdB PD-90, Schlamm DRX, Hunting Knife, and Flash Grenades.",
+        "5 Weapons",
+        {{
+            {0x2F824957u, "Fairview FF-SR",  60u},
+            {0x78F78BADu, "AdB PD-90",      250u},
+            {0x9FCAD864u, "Schlamm DRX",    120u},
+            {0x6B992EEEu, "Hunting Knife",    1u},
             {0x82ACE2D4u, "Flash Grenade",   10u},
         }}
     },
@@ -281,6 +382,7 @@ public:
     void trigger_quick_heal_and_repair();
     void set_noclip_enabled(bool enabled);
     void set_freecam_enabled(bool enabled, bool photo_mode_label = false);
+    void set_first_person_enabled(bool enabled);
     [[nodiscard]] QuickHotkeyBindings quick_hotkeys() const;
     void set_quick_hotkeys(const QuickHotkeyBindings& bindings);
 
@@ -288,6 +390,8 @@ public:
     void set_menu_input_state(bool menu_open, bool search_active) noexcept;
     [[nodiscard]] bool is_menu_search_active() const noexcept;
     [[nodiscard]] bool is_freecam_active() const noexcept;
+    [[nodiscard]] bool is_first_person_active() const noexcept;
+    [[nodiscard]] std::vector<uint32_t> saved_weapon_loadout_snapshot() const;
 
     // Thread-safe recent vehicle spawn history helpers (last 10 spawned vehicles).
     void record_recent_vehicle_spawn(std::string_view model, std::string_view display_name);
@@ -502,6 +606,7 @@ private:
         bool launch_gun = false;
         int vehicle_cannon_model_idx = 0;
         int explosion_type = kExplosionTagDefault; // Verified eExplosionTag range 0..67 (38 = Rocket)
+        bool loadout_clear_existing = true;        // Clear existing carry slots before applying a Weapon Loadout preset
     };
 
     struct TeleportState {
@@ -544,6 +649,12 @@ private:
         float fov = 60.0f;
         float motion_blur = 0.0f;
         float shake_amplitude = 1.0f;
+        bool first_person = false;
+        int first_person_mode = 0; // 0 = Native (1.0.2.1 Engine), 1 = Scripted Eye Cam
+        bool first_person_in_vehicles = false;
+        float first_person_fov = 75.0f;
+        float first_person_head_forward = 0.16f;
+        float first_person_head_height = 0.06f;
     };
 
     struct VisualFxState {
@@ -564,6 +675,9 @@ private:
         bool random_boats = true;
         bool random_trains = true;
         bool random_cops = true;
+        int clear_area_radius_idx = 2; // 0=25m, 1=50m, 2=100m, 3=200m
+        bool clear_spare_mission_entities = true;
+        bool keep_area_clear = false;
     };
 
     struct MiscState {
@@ -604,6 +718,8 @@ private:
         std::string display_name;
         bool already_owned = false;
         bool quiet_toast = false;
+        bool use_give_task = false;
+        scarlett::AsyncEntityTask give_task{};
         double elapsed_sec = 0.0;
     };
 
@@ -758,7 +874,10 @@ private:
     void stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped);
     void apply_camera_tick(vise::NativeHandle ped, double dt);
     void stop_freecam_unconditionally(vise::NativeHandle ped);
-    void apply_population_tick();
+    void apply_first_person_tick(vise::NativeHandle ped, double dt);
+    void stop_first_person_unconditionally(bool is_shutdown = false);
+    void apply_population_tick(double dt);
+    ClearAreaResult clear_area_entities(ClearAreaMode mode, float radius, bool silent = false);
     void apply_world_tick(double dt);
     void apply_wanted_tick(vise::NativeHandle ped);
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
@@ -793,6 +912,9 @@ private:
     void begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
                               const std::string& display_name, uint32_t ammo_qty);
     void begin_weapon_kit(vise::NativeHandle ped, std::size_t kit_index);
+    void begin_weapon_loadout_preset(vise::NativeHandle ped, std::size_t preset_index);
+    void save_current_weapon_loadout(vise::NativeHandle ped);
+    void apply_saved_weapon_loadout(vise::NativeHandle ped);
     void advance_weapon_kit_queue(vise::NativeHandle ped);
     void refill_all_weapon_ammo(vise::NativeHandle ped);
     void apply_atmosphere_preset(std::size_t preset_index);
@@ -831,6 +953,7 @@ private:
     MenuPage build_vehicle_spawn_opts_page();
     MenuRow make_vehicle_spawn_row(const std::string& model, const std::string& display, bool is_fav);
     MenuPage build_weapon_page();
+    MenuPage build_weapon_loadouts_page();
     MenuPage build_weapon_give_page();
     MenuPage build_weapon_category_page(const std::string& category_id);
     MenuPage build_teleport_page();
@@ -952,6 +1075,8 @@ private:
     std::filesystem::path saved_locations_path_override_;
     LoadoutPresetStore loadouts_{};
     std::filesystem::path loadouts_path_override_;
+    std::vector<uint32_t> saved_weapon_loadout_;
+    uint32_t saved_weapon_loadout_active_ = 0u;
     bool has_pre_swap_spot_ = false;
     vise::Vec3 last_pre_swap_pos_{};
     float last_pre_swap_hdg_ = 0.0f;
@@ -1041,6 +1166,13 @@ private:
     float last_freecam_fov_ = 60.0f;
     float last_freecam_blur_ = 0.0f;
     vise::NativeHandle freecam_frozen_ent_{};
+
+    int32_t fp_cam_handle_ = -1;
+    bool prev_first_person_ = false;
+    bool fp_using_script_cam_ = false;
+    float last_fp_fov_ = 75.0f;
+    double fp_clock_sec_ = 0.0;
+    double keep_area_clear_timer_ = 0.0;
 
     vise::NativeHandle last_veh_handle_{};
     vise::NativeHandle last_spawned_veh_{};

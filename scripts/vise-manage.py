@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -85,6 +86,43 @@ WINDOWS_RESERVED_NAMES = frozenset(
 
 MANIFEST_FILE_NAME = ".vise-manage-manifest.json"
 MANIFEST_SCHEMA = "vise.manage-manifest.v1"
+
+PRIMARY_RUNNER_EXES: Tuple[str, ...] = (
+    "larp.exe",
+    "larpslop.exe",
+    "vesper.exe",
+    "victory.exe",
+    "foxhound.exe",
+    "darner.exe",
+    "oceandrive.exe",
+)
+RUNNER_EXES: Tuple[str, ...] = PRIMARY_RUNNER_EXES + ("game_scarlett_master.exe",)
+LINUX_RUNNER_BINS: Tuple[str, ...] = ("xmem", "vesper", "victory", "larp")
+
+# Layer 1 & Layer 2 VFS limits (mirrors plugins/vise-vfs/src/vfs_index.hpp & stream_index.hpp)
+VFS_MAX_LOCAL_PATH_BYTES = 250
+RSC8_MAGIC = 0x38435352  # Little-endian "RSC8"
+STREAM_IGNORED_EXTENSIONS = frozenset({"txt", "md", "ini"})
+
+# Mouse & Keyboard config defaults & clamp bounds (mirrors plugins/vise-mnk/src/mnk_config.hpp)
+MNK_DEFAULTS: Dict[str, Any] = {
+    "enabled": True,
+    "mouse_look_on_start": False,
+    "sensitivity": 1.00,
+    "aim_sens_mult": 0.60,
+    "deadzone_comp": 0.14,
+    "mouse_smoothing": 0.35,
+    "invert_y": False,
+    "walk_scale": 0.45,
+    "mouse_wheel_enabled": False,
+}
+MNK_FLOAT_BOUNDS: Dict[str, Tuple[float, float]] = {
+    "sensitivity": (0.10, 5.00),
+    "aim_sens_mult": (0.15, 1.50),
+    "deadzone_comp": (0.00, 0.35),
+    "mouse_smoothing": (0.00, 0.80),
+    "walk_scale": (0.20, 0.80),
+}
 
 # ---------------------------------------------------------------------------
 # Path & Input Validation
@@ -697,6 +735,7 @@ def detect_platform(
         win_hints = (
             (target_dir / "vise_core.dll").is_file()
             or (target_dir / "xinput1_4.dll").is_file()
+            or (target_dir / "xinput1_4.dll.off").is_file()
             or (target_dir / "victory.exe").is_file()
             or any(target_dir.glob("*.exe"))
             or any((target_dir / "plugins").glob("*.asi"))
@@ -1063,6 +1102,8 @@ def discover_default_bundle(platform: str) -> Dict[str, bytes]:
                     entries["xinput1_4.dll"] = proxy_dll.read_bytes()
                 for plugin_rel, sub in (
                     ("plugins/vise-menu.asi", Path("plugins/vise-menu") / cfg / "vise-menu.asi"),
+                    ("plugins/vise-vfs.asi", Path("plugins/vise-vfs") / cfg / "vise-vfs.asi"),
+                    ("plugins/vise-mnk.asi", Path("plugins/vise-mnk") / cfg / "vise-mnk.asi"),
                     ("plugins/vise-luau.asi", Path("plugins/luau") / cfg / "vise-luau.asi"),
                     ("plugins/hello.asi", Path("plugins/hello-asi") / cfg / "hello.asi"),
                 ):
@@ -1128,7 +1169,7 @@ def load_bundle_entries(bundle_arg: Optional[str], platform_hint: str) -> Dict[s
 def _is_installable_vise_file(rel: str, platform: str) -> bool:
     """Strict allowlist of VISE runtime files so install NEVER touches user save files or runner binaries."""
     low = rel.lower()
-    if low == "vise.ini":
+    if low in ("vise.ini", "vise-bundle.json"):
         return True
     if platform == "windows":
         if low in ("vise_core.dll", "xinput1_4.dll"):
@@ -1311,8 +1352,306 @@ def cmd_install(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Doctor Subcommand
+# Runner Directory Resolution, Bundle Manifest, Mods Scanner & Doctor
 # ---------------------------------------------------------------------------
+
+
+def _find_runner_executables(directory: Path, *, primary_only: bool = False) -> List[str]:
+    """Return known Windows/Linux runner executables present directly inside directory."""
+    if not directory.is_dir():
+        return []
+    win_targets = PRIMARY_RUNNER_EXES if primary_only else RUNNER_EXES
+    win_lookup = {name.lower(): name for name in win_targets}
+    linux_lookup = {name: name for name in LINUX_RUNNER_BINS}
+    found: List[str] = []
+    seen: set[str] = set()
+    try:
+        entries = sorted(directory.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        low = entry.name.lower()
+        if low in win_lookup and low not in seen:
+            found.append(entry.name)
+            seen.add(low)
+        elif not primary_only and entry.name in linux_lookup and entry.name not in seen:
+            found.append(entry.name)
+            seen.add(entry.name)
+    return found
+
+
+def resolve_runner_dir(raw_path: str) -> Tuple[Path, Path, bool, List[str]]:
+    """Resolve runner directory with automatic subfolder redirect matching Install-VISE.cmd.
+
+    Returns (resolved_dir, requested_dir, redirected, runner_executables).
+    """
+    requested_dir = Path(raw_path).resolve()
+    if not requested_dir.is_dir():
+        raise CliError(f"Target runner directory does not exist: '{requested_dir}'")
+
+    direct_primary = _find_runner_executables(requested_dir, primary_only=True)
+    if direct_primary:
+        return requested_dir, requested_dir, False, direct_primary
+
+    # Auto-redirect <root> -> <root>/bin, <root>/larp/bin, <root>/target/release, <root>/target/diag
+    # when a primary runner executable (e.g. larp.exe, vesper.exe, victory.exe) lives there.
+    for rel_sub in (("bin",), ("larp", "bin"), ("target", "release"), ("target", "diag")):
+        candidate = requested_dir.joinpath(*rel_sub)
+        if candidate.is_dir():
+            sub_exes = _find_runner_executables(candidate, primary_only=True)
+            if sub_exes:
+                return candidate.resolve(), requested_dir, True, sub_exes
+
+    fallback_exes = _find_runner_executables(requested_dir, primary_only=False)
+    return requested_dir, requested_dir, False, fallback_exes
+
+
+def _extract_runner_dir_arg(args: argparse.Namespace) -> str:
+    """Support both positional <runner_dir> and legacy --target <runner_dir>."""
+    pos = getattr(args, "runner_dir", None)
+    opt = getattr(args, "target_opt", None)
+    if pos and opt:
+        if Path(pos).resolve() != Path(opt).resolve():
+            raise CliError("Specify either positional <runner_dir> or --target, not both.")
+        return pos
+    chosen = pos or opt
+    if not chosen:
+        raise CliError("Missing runner directory. Pass <runner_dir> or --target <dir>.")
+    return chosen
+
+
+def _validate_bundle_manifest_json(path: Path) -> Dict[str, Any]:
+    """Read and validate vise-bundle.json (schema vise.bundle_manifest.v1)."""
+    info: Dict[str, Any] = {
+        "path": str(path),
+        "present": path.is_file(),
+        "valid": False,
+        "schema": None,
+        "version": None,
+        "platform": None,
+        "target_build": None,
+        "abi": None,
+        "entry_proxy": None,
+        "core_library": None,
+        "bundled_plugins": [],
+        "preserved_user_files": [],
+        "error": None,
+    }
+    if not info["present"]:
+        return info
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        info["error"] = f"Failed to parse vise-bundle.json: {exc}"
+        return info
+
+    if not isinstance(data, dict):
+        info["error"] = "vise-bundle.json root must be a JSON object."
+        return info
+
+    info["schema"] = data.get("schema")
+    info["version"] = data.get("version")
+    info["platform"] = data.get("platform")
+    info["target_build"] = data.get("target_build")
+    info["abi"] = data.get("abi")
+    info["entry_proxy"] = data.get("entry_proxy")
+    info["core_library"] = data.get("core_library")
+    if isinstance(data.get("bundled_plugins"), list):
+        info["bundled_plugins"] = [str(p) for p in data["bundled_plugins"]]
+    if isinstance(data.get("preserved_user_files"), list):
+        info["preserved_user_files"] = [str(p) for p in data["preserved_user_files"]]
+
+    errors: List[str] = []
+    if info["schema"] != "vise.bundle_manifest.v1":
+        errors.append(
+            f"unexpected schema '{info['schema']}' (expected 'vise.bundle_manifest.v1')"
+        )
+    for req_key in ("version", "target_build", "abi"):
+        val = info[req_key]
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"missing or empty '{req_key}'")
+
+    if errors:
+        info["error"] = "; ".join(errors)
+        return info
+
+    info["valid"] = True
+    return info
+
+
+def _is_ignored_stream_file(name: str) -> bool:
+    """Matches plugins/vise-vfs/src/stream_index.hpp is_ignored_stream_file."""
+    dot = name.rfind(".")
+    if dot > 0 and dot + 1 < len(name):
+        ext = name[dot + 1 :].lower()
+        return ext in STREAM_IGNORED_EXTENSIONS
+    return name.lower() == "readme"
+
+
+def _scan_mods(target_dir: Path) -> Dict[str, Any]:
+    """Scan mods/ Layer 1 loose overrides and mods/stream/ Layer 2 streaming assets."""
+    mods_dir = target_dir / "mods"
+    stream_dir = mods_dir / "stream"
+    exists = mods_dir.is_dir() and not mods_dir.is_symlink()
+
+    layer1: List[Dict[str, Any]] = []
+    layer2: List[Dict[str, Any]] = []
+    mounts_set: set[str] = set()
+    layer1_bytes = 0
+    layer2_bytes = 0
+    layer1_long_paths = 0
+    layer2_long_paths = 0
+    layer2_rsc8_valid = 0
+    layer2_non_rsc8 = 0
+    skipped_stream_ignored = 0
+
+    def _walk_layer1(current: Path, mount_raw: str, rel_subparts: List[str]) -> None:
+        nonlocal layer1_bytes, layer1_long_paths
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            is_sym = entry.is_symlink()
+            if entry.is_dir() and not is_sym:
+                _walk_layer1(entry, mount_raw, rel_subparts + [entry.name])
+                continue
+            if not is_sym and not entry.is_file():
+                continue
+            subparts = rel_subparts + [entry.name]
+            mount_low = mount_raw.lower()
+            vfs_path = f"{mount_low}:/" + "/".join(p.lower() for p in subparts)
+            rel_posix = "/".join([mount_raw] + subparts)
+            local_str = str(entry)
+            path_bytes = len(local_str.encode("utf-8", errors="replace"))
+            too_long = path_bytes > VFS_MAX_LOCAL_PATH_BYTES
+            size_bytes = 0
+            if not is_sym:
+                try:
+                    size_bytes = entry.stat().st_size
+                except OSError:
+                    size_bytes = 0
+            layer1_bytes += size_bytes
+            if too_long:
+                layer1_long_paths += 1
+            mounts_set.add(mount_low)
+            layer1.append(
+                {
+                    "vfs_path": vfs_path,
+                    "mount": mount_low,
+                    "rel_path": rel_posix,
+                    "local_path": local_str,
+                    "size_bytes": size_bytes,
+                    "path_bytes": path_bytes,
+                    "path_ok": (not too_long) and (not is_sym),
+                    "path_too_long": too_long,
+                    "is_symlink": is_sym,
+                }
+            )
+
+    def _walk_layer2(current: Path, rel_parts: List[str]) -> None:
+        nonlocal layer2_bytes, layer2_long_paths, layer2_rsc8_valid, layer2_non_rsc8, skipped_stream_ignored
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for entry in entries:
+            is_sym = entry.is_symlink()
+            if entry.is_dir() and not is_sym:
+                _walk_layer2(entry, rel_parts + [entry.name])
+                continue
+            if not is_sym and not entry.is_file():
+                continue
+            if _is_ignored_stream_file(entry.name):
+                skipped_stream_ignored += 1
+                continue
+            rel_posix = "/".join(rel_parts + [entry.name])
+            dot = entry.name.rfind(".")
+            if dot > 0 and dot + 1 < len(entry.name):
+                stem = entry.name[:dot].lower()
+                ext = entry.name[dot + 1 :].lower()
+            else:
+                stem = entry.name.lower()
+                ext = ""
+            local_str = str(entry)
+            path_bytes = len(local_str.encode("utf-8", errors="replace"))
+            too_long = path_bytes > VFS_MAX_LOCAL_PATH_BYTES
+            size_bytes = 0
+            is_rsc8 = False
+            magic_hex: Optional[str] = None
+            if not is_sym:
+                try:
+                    size_bytes = entry.stat().st_size
+                    with entry.open("rb") as fh:
+                        hdr = fh.read(4)
+                    if len(hdr) == 4:
+                        magic_u32 = struct.unpack_from("<I", hdr, 0)[0]
+                        magic_hex = f"0x{magic_u32:08X}"
+                        is_rsc8 = magic_u32 == RSC8_MAGIC
+                except OSError:
+                    size_bytes = 0
+            layer2_bytes += size_bytes
+            if too_long:
+                layer2_long_paths += 1
+            if is_rsc8:
+                layer2_rsc8_valid += 1
+            else:
+                layer2_non_rsc8 += 1
+            layer2.append(
+                {
+                    "rel_path": rel_posix,
+                    "name": entry.name,
+                    "stem": stem,
+                    "ext": ext,
+                    "local_path": local_str,
+                    "size_bytes": size_bytes,
+                    "path_bytes": path_bytes,
+                    "path_ok": (not too_long) and (not is_sym),
+                    "path_too_long": too_long,
+                    "is_rsc8": is_rsc8,
+                    "magic_hex": magic_hex,
+                    "is_symlink": is_sym,
+                }
+            )
+
+    if exists:
+        try:
+            top_entries = sorted(mods_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            top_entries = []
+        for top in top_entries:
+            if top.is_symlink() or not top.is_dir():
+                continue
+            if top.name.lower() == "stream":
+                continue
+            _walk_layer1(top, top.name, [])
+
+        if stream_dir.is_dir() and not stream_dir.is_symlink():
+            _walk_layer2(stream_dir, [])
+
+    return {
+        "mods_dir": str(mods_dir),
+        "stream_dir": str(stream_dir),
+        "exists": exists,
+        "stream_exists": stream_dir.is_dir() and not stream_dir.is_symlink(),
+        "layer1_count": len(layer1),
+        "layer1_mounts": sorted(mounts_set),
+        "layer1_bytes": layer1_bytes,
+        "layer1_long_paths": layer1_long_paths,
+        "layer2_count": len(layer2),
+        "layer2_bytes": layer2_bytes,
+        "layer2_rsc8_valid": layer2_rsc8_valid,
+        "layer2_non_rsc8": layer2_non_rsc8,
+        "layer2_long_paths": layer2_long_paths,
+        "skipped_stream_ignored": skipped_stream_ignored,
+        "total_files": len(layer1) + len(layer2),
+        "total_bytes": layer1_bytes + layer2_bytes,
+        "layer1": layer1,
+        "layer2": layer2,
+    }
 
 
 def _validate_profile_json(path: Path) -> Tuple[bool, Dict[str, Any], Optional[str]]:
@@ -1752,9 +2091,8 @@ def _scan_lib_modules(
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    target_dir = Path(args.target).resolve()
-    if not target_dir.is_dir():
-        raise CliError(f"Target runner directory does not exist: '{target_dir}'")
+    raw_target = _extract_runner_dir_arg(args)
+    target_dir, requested_dir, redirected, runner_exes = resolve_runner_dir(raw_target)
 
     platform = detect_platform(args.platform, target_dir)
     checks: List[Dict[str, Any]] = []
@@ -1765,20 +2103,45 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             item["fix"] = fix
         checks.append(item)
 
-    # 1. Core runtime binaries
+    # 0. Runner folder & executable detection
+    if redirected:
+        add_check(
+            "runner.redirect",
+            "ok",
+            f"Auto-redirected '{requested_dir}' -> '{target_dir}' (runner exe in subfolder)",
+        )
+    if runner_exes:
+        add_check(
+            "runner.executable",
+            "ok",
+            f"Runner executable detected: {', '.join(runner_exes)}",
+        )
+    else:
+        add_check(
+            "runner.executable",
+            "ok",
+            "No known runner executable found in target directory (isolated/staged folder)",
+        )
+
+    # 1. Core runtime binaries & VISE proxy state
     runtime_binaries: Dict[str, Any] = {}
+    proxy_state = "n/a"
     if platform == "windows":
         proxy_path = target_dir / "xinput1_4.dll"
+        proxy_off_path = target_dir / "xinput1_4.dll.off"
         if proxy_path.is_file():
+            proxy_state = "active"
             pinfo = inspect_binary_file(proxy_path)
             runtime_binaries["xinput1_4.dll"] = {
                 "exists": True,
+                "disabled": False,
+                "state": "active",
                 "format": pinfo.format,
                 "valid": pinfo.valid,
                 "error": pinfo.error,
             }
             if pinfo.valid and pinfo.format == "PE64":
-                add_check("core.xinput_proxy", "ok", "xinput1_4.dll present (valid PE64 x86_64)")
+                add_check("core.xinput_proxy", "ok", "xinput1_4.dll active (valid PE64 x86_64)")
             else:
                 add_check(
                     "core.xinput_proxy",
@@ -1786,8 +2149,46 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     f"xinput1_4.dll invalid: {pinfo.error or pinfo.format}",
                     "Reinstall VISE Windows runner bundle via 'vise-manage install'.",
                 )
+            if proxy_off_path.is_file():
+                add_check(
+                    "core.xinput_proxy_conflict",
+                    "warn",
+                    "Both xinput1_4.dll and xinput1_4.dll.off exist in the runner directory",
+                    "Remove the stale copy so 'vise-manage toggle' can switch cleanly.",
+                )
+        elif proxy_off_path.is_file():
+            proxy_state = "disabled"
+            pinfo = inspect_binary_file(proxy_off_path)
+            runtime_binaries["xinput1_4.dll"] = {
+                "exists": False,
+                "disabled": True,
+                "state": "disabled",
+                "off_path": str(proxy_off_path),
+                "format": pinfo.format,
+                "valid": pinfo.valid,
+                "error": pinfo.error,
+            }
+            if pinfo.valid and pinfo.format == "PE64":
+                add_check(
+                    "core.xinput_proxy",
+                    "warn",
+                    "VISE proxy is disabled (xinput1_4.dll.off present; valid PE64 x86_64)",
+                    f"Run 'vise-manage toggle \"{target_dir}\" --on' to re-enable VISE.",
+                )
+            else:
+                add_check(
+                    "core.xinput_proxy",
+                    "error",
+                    f"xinput1_4.dll.off invalid: {pinfo.error or pinfo.format}",
+                    "Reinstall VISE Windows runner bundle via 'vise-manage install'.",
+                )
         else:
-            runtime_binaries["xinput1_4.dll"] = {"exists": False}
+            proxy_state = "missing"
+            runtime_binaries["xinput1_4.dll"] = {
+                "exists": False,
+                "disabled": False,
+                "state": "missing",
+            }
             add_check(
                 "core.xinput_proxy",
                 "error",
@@ -1864,6 +2265,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "error",
                 "Missing libvise_core.so Linux LD_PRELOAD runtime",
                 "Install VISE Linux runner bundle via 'vise-manage install --platform linux --target <runner_dir>'.",
+            )
+
+    # 1b. Bundle metadata manifest (vise-bundle.json)
+    bundle_info = _validate_bundle_manifest_json(target_dir / "vise-bundle.json")
+    if bundle_info["present"]:
+        if bundle_info["valid"]:
+            add_check(
+                "bundle.manifest",
+                "ok",
+                (
+                    f"vise-bundle.json valid (version={bundle_info['version']}, "
+                    f"target_build={bundle_info['target_build']}, abi={bundle_info['abi']})"
+                ),
+            )
+        else:
+            add_check(
+                "bundle.manifest",
+                "warn",
+                f"vise-bundle.json invalid: {bundle_info['error']}",
+                "Reinstall VISE from an official release bundle to refresh vise-bundle.json.",
             )
 
     # 2. vise.ini
@@ -2210,7 +2631,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     modified_files.append(rel)
                     continue
                 if not file_path.is_file():
-                    missing_files.append(norm_rel)
+                    if norm_rel.lower() == "xinput1_4.dll" and (target_dir / "xinput1_4.dll.off").is_file():
+                        off_path = target_dir / "xinput1_4.dll.off"
+                        if sha256_file(off_path).lower() != expected_sha.lower():
+                            modified_files.append(norm_rel)
+                    else:
+                        missing_files.append(norm_rel)
                 elif sha256_file(file_path).lower() != expected_sha.lower():
                     modified_files.append(norm_rel)
             manifest_info["checked"] = checked_files
@@ -2236,6 +2662,46 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "ok",
                     f"Install manifest verified ({checked_files} file(s) match SHA-256)",
                 )
+
+    # 5c. mods/ Layer 1 loose overrides & mods/stream/ Layer 2 streaming assets
+    mods_info = _scan_mods(target_dir)
+    if mods_info["exists"]:
+        add_check(
+            "mods.inventory",
+            "ok",
+            (
+                f"mods/ inventory: {mods_info['layer1_count']} Layer 1 override(s), "
+                f"{mods_info['layer2_count']} Layer 2 stream asset(s) "
+                f"({mods_info['layer2_rsc8_valid']} RSC8 valid)"
+            ),
+        )
+        if mods_info["layer2_non_rsc8"] > 0:
+            bad_names = [a["rel_path"] for a in mods_info["layer2"] if not a["is_rsc8"]][:5]
+            extra = (
+                f" (+{mods_info['layer2_non_rsc8'] - len(bad_names)} more)"
+                if mods_info["layer2_non_rsc8"] > len(bad_names)
+                else ""
+            )
+            add_check(
+                "mods.stream_rsc8",
+                "warn",
+                (
+                    f"{mods_info['layer2_non_rsc8']} Layer 2 asset(s) in mods/stream/ lack "
+                    f"RSC8 magic (0x38435352): {', '.join(bad_names)}{extra}"
+                ),
+                "Verify non-RSC8 files in mods/stream/ are valid RAGE9 streaming resources or move loose data into mods/<mount>/.",
+            )
+        total_long = mods_info["layer1_long_paths"] + mods_info["layer2_long_paths"]
+        if total_long > 0:
+            add_check(
+                "mods.path_length",
+                "warn",
+                (
+                    f"{total_long} mod file(s) exceed RAGE's {VFS_MAX_LOCAL_PATH_BYTES}-byte local path limit "
+                    f"(Layer 1={mods_info['layer1_long_paths']}, Layer 2={mods_info['layer2_long_paths']})"
+                ),
+                "Move the runner folder closer to drive root or shorten mod filenames below 250 UTF-8 bytes.",
+            )
 
     # 6. vise.log analysis
     log_info = parse_vise_log(target_dir / "vise.log")
@@ -2306,9 +2772,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     report = {
         "schema": "vise.doctor.v1",
         "target": str(target_dir),
+        "requested_target": str(requested_dir),
+        "redirected": redirected,
         "platform": platform,
         "status": overall,
         "summary": {"ok": ok_count, "warnings": warn_count, "errors": error_count},
+        "runner": {
+            "executables": runner_exes,
+            "present": bool(runner_exes),
+            "redirected": redirected,
+        },
+        "proxy_state": proxy_state,
+        "bundle": bundle_info,
         "runtime_binaries": runtime_binaries,
         "config": {
             "path": str(ini_path),
@@ -2329,6 +2804,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "scripts": scripts,
         "lib_dir": lib_dir_info,
         "lib_modules": lib_modules,
+        "mods": mods_info,
         "manifest": manifest_info,
         "log": log_info,
         "checks": checks,
@@ -3666,6 +4142,448 @@ def cmd_new_mod(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# mods Subcommand (Layer 1 Loose Overrides & Layer 2 Streaming Assets)
+# ---------------------------------------------------------------------------
+
+
+def _format_size_human(size_bytes: int) -> str:
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024.0:.1f} KiB"
+    return f"{size_bytes / (1024.0 * 1024.0):.2f} MiB"
+
+
+def cmd_mods(args: argparse.Namespace) -> int:
+    raw_target = _extract_runner_dir_arg(args)
+    target_dir, requested_dir, redirected, _ = resolve_runner_dir(raw_target)
+    mods_info = _scan_mods(target_dir)
+
+    payload: Dict[str, Any] = {
+        "schema": "vise.mods.v1",
+        "target": str(target_dir),
+        "requested_target": str(requested_dir),
+        "redirected": redirected,
+        "mods_dir": mods_info["mods_dir"],
+        "stream_dir": mods_info["stream_dir"],
+        "exists": mods_info["exists"],
+        "summary": {
+            "layer1_count": mods_info["layer1_count"],
+            "layer1_mounts": mods_info["layer1_mounts"],
+            "layer1_bytes": mods_info["layer1_bytes"],
+            "layer1_long_paths": mods_info["layer1_long_paths"],
+            "layer2_count": mods_info["layer2_count"],
+            "layer2_bytes": mods_info["layer2_bytes"],
+            "layer2_rsc8_valid": mods_info["layer2_rsc8_valid"],
+            "layer2_non_rsc8": mods_info["layer2_non_rsc8"],
+            "layer2_long_paths": mods_info["layer2_long_paths"],
+            "skipped_stream_ignored": mods_info["skipped_stream_ignored"],
+            "total_files": mods_info["total_files"],
+            "total_bytes": mods_info["total_bytes"],
+        },
+        "layer1": mods_info["layer1"],
+        "layer2": mods_info["layer2"],
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"VISE Mods Inventory - {target_dir}")
+        if redirected:
+            print(f"  (Auto-redirected from {requested_dir})")
+        if not mods_info["exists"]:
+            print("  mods/ directory not found (0 Layer 1 overrides, 0 Layer 2 stream assets).")
+            return 0
+
+        print()
+        print(
+            f"Layer 1 Loose Overrides ({mods_info['layer1_count']} file(s), "
+            f"{_format_size_human(mods_info['layer1_bytes'])}):"
+        )
+        if not mods_info["layer1"]:
+            print("  (none)")
+        for item in mods_info["layer1"]:
+            flags: List[str] = []
+            if item["path_too_long"]:
+                flags.append(f"PATH>{VFS_MAX_LOCAL_PATH_BYTES}B ({item['path_bytes']}B)")
+            if item["is_symlink"]:
+                flags.append("SYMLINK")
+            flag_str = f" [{' | '.join(flags)}]" if flags else ""
+            print(
+                f"  {item['vfs_path']}  ({item['rel_path']}, {_format_size_human(item['size_bytes'])}){flag_str}"
+            )
+
+        print()
+        print(
+            f"Layer 2 Streaming Assets - mods/stream/ ({mods_info['layer2_count']} file(s), "
+            f"{mods_info['layer2_rsc8_valid']} RSC8 valid, {mods_info['layer2_non_rsc8']} non-RSC8, "
+            f"{_format_size_human(mods_info['layer2_bytes'])}):"
+        )
+        if not mods_info["layer2"]:
+            print("  (none)")
+        for item in mods_info["layer2"]:
+            rsc_tag = "RSC8" if item["is_rsc8"] else f"NON-RSC8:{item['magic_hex'] or 'SHORT'}"
+            flags = [rsc_tag]
+            if item["path_too_long"]:
+                flags.append(f"PATH>{VFS_MAX_LOCAL_PATH_BYTES}B ({item['path_bytes']}B)")
+            if item["is_symlink"]:
+                flags.append("SYMLINK")
+            print(
+                f"  {item['rel_path']}  ({_format_size_human(item['size_bytes'])}, {', '.join(flags)})"
+            )
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# toggle Subcommand (xinput1_4.dll <-> xinput1_4.dll.off)
+# ---------------------------------------------------------------------------
+
+
+def cmd_toggle(args: argparse.Namespace) -> int:
+    raw_target = _extract_runner_dir_arg(args)
+    target_dir, requested_dir, redirected, _ = resolve_runner_dir(raw_target)
+
+    active_path = target_dir / "xinput1_4.dll"
+    off_path = target_dir / "xinput1_4.dll.off"
+    core_path = target_dir / "vise_core.dll"
+
+    has_active = active_path.is_file()
+    has_off = off_path.is_file()
+    has_core = core_path.is_file()
+
+    def _current_state() -> str:
+        if has_active and has_off:
+            return "conflict"
+        if has_active:
+            return "on" if has_core else "non_vise"
+        if has_off:
+            return "off"
+        return "missing"
+
+    if args.status:
+        state = _current_state()
+        payload: Dict[str, Any] = {
+            "schema": "vise.toggle.v1",
+            "action": "status",
+            "target": str(target_dir),
+            "requested_target": str(requested_dir),
+            "redirected": redirected,
+            "state": state,
+            "changed": False,
+            "active_proxy_exists": has_active,
+            "disabled_proxy_exists": has_off,
+            "vise_core_exists": has_core,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            labels = {
+                "on": "ON (xinput1_4.dll active)",
+                "off": "OFF (xinput1_4.dll.off disabled)",
+                "non_vise": "NON-VISE (xinput1_4.dll present without vise_core.dll)",
+                "conflict": "CONFLICT (both xinput1_4.dll and xinput1_4.dll.off exist)",
+                "missing": "MISSING (no xinput1_4.dll or xinput1_4.dll.off found)",
+            }
+            print(f"VISE Proxy Status ({target_dir}): {labels[state]}")
+        return 0
+
+    if args.off:
+        if not has_core:
+            raise CliError(
+                "Refusing to toggle xinput1_4.dll because vise_core.dll is absent "
+                "(xinput1_4.dll may belong to another tool or runner)."
+            )
+        if has_active and has_off:
+            raise CliError(
+                "Both xinput1_4.dll and xinput1_4.dll.off exist; resolve the conflict manually before toggling off."
+            )
+        if has_off and not has_active:
+            payload = {
+                "schema": "vise.toggle.v1",
+                "action": "off",
+                "target": str(target_dir),
+                "requested_target": str(requested_dir),
+                "redirected": redirected,
+                "state": "off",
+                "changed": False,
+                "active_proxy_exists": False,
+                "disabled_proxy_exists": True,
+                "vise_core_exists": True,
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"VISE is already OFF ({off_path}).")
+            return 0
+        if not has_active:
+            raise CliError(f"No xinput1_4.dll found in '{target_dir}' to disable.")
+
+        active_path.rename(off_path)
+        payload = {
+            "schema": "vise.toggle.v1",
+            "action": "off",
+            "target": str(target_dir),
+            "requested_target": str(requested_dir),
+            "redirected": redirected,
+            "state": "off",
+            "changed": True,
+            "from": str(active_path),
+            "to": str(off_path),
+            "active_proxy_exists": False,
+            "disabled_proxy_exists": True,
+            "vise_core_exists": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"VISE toggled OFF: {active_path.name} -> {off_path.name} ({target_dir})")
+        return 0
+
+    if args.on:
+        if not has_core:
+            raise CliError(
+                "Refusing to enable VISE proxy because vise_core.dll is absent "
+                "(will not clobber or activate without a VISE installation)."
+            )
+        if has_active and has_off:
+            raise CliError(
+                "Refusing to clobber existing xinput1_4.dll while xinput1_4.dll.off is also present; "
+                "back up or remove xinput1_4.dll first."
+            )
+        if has_active and not has_off:
+            payload = {
+                "schema": "vise.toggle.v1",
+                "action": "on",
+                "target": str(target_dir),
+                "requested_target": str(requested_dir),
+                "redirected": redirected,
+                "state": "on",
+                "changed": False,
+                "active_proxy_exists": True,
+                "disabled_proxy_exists": False,
+                "vise_core_exists": True,
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"VISE is already ON ({active_path}).")
+            return 0
+        if not has_off:
+            raise CliError(f"No xinput1_4.dll.off found in '{target_dir}' to enable.")
+
+        off_path.rename(active_path)
+        payload = {
+            "schema": "vise.toggle.v1",
+            "action": "on",
+            "target": str(target_dir),
+            "requested_target": str(requested_dir),
+            "redirected": redirected,
+            "state": "on",
+            "changed": True,
+            "from": str(off_path),
+            "to": str(active_path),
+            "active_proxy_exists": True,
+            "disabled_proxy_exists": False,
+            "vise_core_exists": True,
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"VISE toggled ON: {off_path.name} -> {active_path.name} ({target_dir})")
+        return 0
+
+    raise CliError("Specify one of --on, --off, or --status.")
+
+
+# ---------------------------------------------------------------------------
+# mnk Subcommand (plugins/vise-mnk.ini reader & writer)
+# ---------------------------------------------------------------------------
+
+
+def _parse_mnk_bool(raw: str, *, flag_name: Optional[str] = None, fallback: Optional[bool] = None) -> bool:
+    low = raw.strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    if fallback is not None:
+        return fallback
+    label = f" for {flag_name}" if flag_name else ""
+    raise CliError(f"Invalid boolean value '{raw}'{label}: expected true or false.")
+
+
+def _clamp_mnk_float(key: str, val: float) -> Tuple[float, bool]:
+    min_v, max_v = MNK_FLOAT_BOUNDS[key]
+    if not math.isfinite(val):
+        raise CliError(f"Invalid non-finite float value for '{key}'.")
+    clamped = max(min_v, min(max_v, val))
+    return round(clamped, 2), (clamped != val)
+
+
+def _parse_mnk_ini_text(text: str) -> Dict[str, Any]:
+    """Parse plugins/vise-mnk.ini matching plugins/vise-mnk/src/mnk_config.hpp."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    cfg = dict(MNK_DEFAULTS)
+    for raw_line in text.splitlines():
+        line = _strip_inline_comment(raw_line)
+        if not line or line.startswith("[") or "=" not in line:
+            continue
+        raw_k, raw_v = line.split("=", 1)
+        key = raw_k.strip().lower()
+        val = raw_v.strip()
+        if not key or not val:
+            continue
+
+        if key == "enabled":
+            cfg["enabled"] = _parse_mnk_bool(val, fallback=cfg["enabled"])
+        elif key == "mouse_look_on_start":
+            cfg["mouse_look_on_start"] = _parse_mnk_bool(val, fallback=cfg["mouse_look_on_start"])
+        elif key == "invert_y":
+            cfg["invert_y"] = _parse_mnk_bool(val, fallback=cfg["invert_y"])
+        elif key in ("mouse_wheel_enabled", "wheel_dpad"):
+            cfg["mouse_wheel_enabled"] = _parse_mnk_bool(val, fallback=cfg["mouse_wheel_enabled"])
+        elif key in ("sensitivity", "aim_sens_mult", "aim_sensitivity", "deadzone_comp", "mouse_smoothing", "walk_scale"):
+            norm_key = "aim_sens_mult" if key == "aim_sensitivity" else key
+            try:
+                parsed_f = float(val)
+            except ValueError:
+                continue
+            if math.isfinite(parsed_f):
+                min_v, max_v = MNK_FLOAT_BOUNDS[norm_key]
+                cfg[norm_key] = round(max(min_v, min(max_v, parsed_f)), 2)
+    return cfg
+
+
+def _serialize_mnk_ini(cfg: Dict[str, Any]) -> str:
+    """Serialize plugins/vise-mnk.ini matching plugins/vise-mnk/src/mnk_config.hpp."""
+    clamped_cfg = dict(cfg)
+    for key, (min_v, max_v) in MNK_FLOAT_BOUNDS.items():
+        val = float(clamped_cfg.get(key, MNK_DEFAULTS[key]))
+        if not math.isfinite(val):
+            val = float(MNK_DEFAULTS[key])
+        clamped_cfg[key] = max(min_v, min(max_v, val))
+
+    lines = [
+        "# VISE Universal PC Mouse & Keyboard Plugin (vise-mnk.asi)",
+        "[vise-mnk]",
+        f"enabled = {'1' if clamped_cfg['enabled'] else '0'}",
+        f"mouse_look_on_start = {'1' if clamped_cfg['mouse_look_on_start'] else '0'}",
+        f"sensitivity = {clamped_cfg['sensitivity']:.2f}",
+        f"aim_sens_mult = {clamped_cfg['aim_sens_mult']:.2f}",
+        f"deadzone_comp = {clamped_cfg['deadzone_comp']:.2f}",
+        f"mouse_smoothing = {clamped_cfg['mouse_smoothing']:.2f}",
+        f"invert_y = {'1' if clamped_cfg['invert_y'] else '0'}",
+        f"walk_scale = {clamped_cfg['walk_scale']:.2f}",
+        f"mouse_wheel_enabled = {'1' if clamped_cfg['mouse_wheel_enabled'] else '0'}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_mnk(args: argparse.Namespace) -> int:
+    raw_target = _extract_runner_dir_arg(args)
+    target_dir, requested_dir, redirected, _ = resolve_runner_dir(raw_target)
+    plugins_dir, _ = _resolve_managed_dirs(target_dir, "plugins_dir", "plugins")
+    ini_path = plugins_dir / "vise-mnk.ini"
+
+    file_exists = ini_path.is_file()
+    if file_exists:
+        cfg = _parse_mnk_ini_text(ini_path.read_text(encoding="utf-8", errors="replace"))
+    else:
+        cfg = dict(MNK_DEFAULTS)
+
+    clamped_notes: List[Dict[str, Any]] = []
+    updated = False
+
+    if args.enable:
+        cfg["enabled"] = True
+        updated = True
+    elif args.disable:
+        cfg["enabled"] = False
+        updated = True
+
+    float_flag_map = (
+        ("sens", "sensitivity"),
+        ("aim_sens", "aim_sens_mult"),
+        ("deadzone", "deadzone_comp"),
+        ("smoothing", "mouse_smoothing"),
+        ("walk_scale", "walk_scale"),
+    )
+    for attr_name, cfg_key in float_flag_map:
+        raw_val = getattr(args, attr_name, None)
+        if raw_val is not None:
+            clamped_val, was_clamped = _clamp_mnk_float(cfg_key, float(raw_val))
+            cfg[cfg_key] = clamped_val
+            updated = True
+            if was_clamped:
+                min_v, max_v = MNK_FLOAT_BOUNDS[cfg_key]
+                clamped_notes.append(
+                    {
+                        "key": cfg_key,
+                        "requested": float(raw_val),
+                        "clamped": clamped_val,
+                        "min": min_v,
+                        "max": max_v,
+                    }
+                )
+
+    if args.invert_y is not None:
+        cfg["invert_y"] = _parse_mnk_bool(args.invert_y, flag_name="--invert-y")
+        updated = True
+    if args.mouse_look_on_start is not None:
+        cfg["mouse_look_on_start"] = _parse_mnk_bool(
+            args.mouse_look_on_start, flag_name="--mouse-look-on-start"
+        )
+        updated = True
+    if args.mouse_wheel is not None:
+        cfg["mouse_wheel_enabled"] = _parse_mnk_bool(
+            args.mouse_wheel, flag_name="--mouse-wheel"
+        )
+        updated = True
+
+    if updated:
+        ini_path.parent.mkdir(parents=True, exist_ok=True)
+        ini_path.write_text(_serialize_mnk_ini(cfg), encoding="utf-8")
+        file_exists = True
+
+    payload: Dict[str, Any] = {
+        "schema": "vise.mnk.v1",
+        "target": str(target_dir),
+        "requested_target": str(requested_dir),
+        "redirected": redirected,
+        "config_path": str(ini_path),
+        "file_exists": file_exists,
+        "updated": updated,
+        "config": cfg,
+        "clamped": clamped_notes,
+        "bounds": {k: {"min": v[0], "max": v[1]} for k, v in MNK_FLOAT_BOUNDS.items()},
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        status_note = "updated" if updated else ("loaded" if file_exists else "defaults (file not yet created)")
+        print(f"VISE Mouse & Keyboard Config ({status_note}) - {ini_path}")
+        print(f"  enabled             : {'true' if cfg['enabled'] else 'false'}")
+        print(f"  sensitivity         : {cfg['sensitivity']:.2f}  [0.10..5.00]")
+        print(f"  aim_sens_mult       : {cfg['aim_sens_mult']:.2f}  [0.15..1.50]")
+        print(f"  deadzone_comp       : {cfg['deadzone_comp']:.2f}  [0.00..0.35]")
+        print(f"  mouse_smoothing     : {cfg['mouse_smoothing']:.2f}  [0.00..0.80]")
+        print(f"  invert_y            : {'true' if cfg['invert_y'] else 'false'}")
+        print(f"  walk_scale          : {cfg['walk_scale']:.2f}  [0.20..0.80]")
+        print(f"  mouse_look_on_start : {'true' if cfg['mouse_look_on_start'] else 'false'}")
+        print(f"  mouse_wheel_enabled : {'true' if cfg['mouse_wheel_enabled'] else 'false'}")
+        for note in clamped_notes:
+            print(
+                f"  [CLAMPED] {note['key']}: requested {note['requested']} -> "
+                f"{note['clamped']:.2f} (valid range [{note['min']:.2f}, {note['max']:.2f}])"
+            )
+
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # CLI Argument Parser
 # ---------------------------------------------------------------------------
 
@@ -3713,7 +4631,18 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="Run comprehensive health checks on a VISE runner installation and vise.log.",
     )
-    p_doctor.add_argument("--target", required=True, help="Target runner directory to inspect.")
+    p_doctor.add_argument(
+        "runner_dir",
+        nargs="?",
+        default=None,
+        help="Target runner directory to inspect (auto-redirects <root> -> <root>/bin when applicable).",
+    )
+    p_doctor.add_argument(
+        "--target",
+        dest="target_opt",
+        default=None,
+        help="Target runner directory to inspect (alias for positional runner_dir).",
+    )
     p_doctor.add_argument(
         "--platform",
         choices=("auto", "windows", "linux"),
@@ -3722,6 +4651,81 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_doctor.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     p_doctor.set_defaults(func=cmd_doctor)
+
+    # mods
+    p_mods = sub.add_parser(
+        "mods",
+        help="List Layer 1 loose overrides (mods/<mount>/) and Layer 2 streaming assets (mods/stream/).",
+    )
+    p_mods.add_argument(
+        "runner_dir",
+        nargs="?",
+        default=None,
+        help="Target runner directory (auto-redirects <root> -> <root>/bin when applicable).",
+    )
+    p_mods.add_argument(
+        "--target",
+        dest="target_opt",
+        default=None,
+        help="Target runner directory (alias for positional runner_dir).",
+    )
+    p_mods.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_mods.set_defaults(func=cmd_mods)
+
+    # toggle
+    p_toggle = sub.add_parser(
+        "toggle",
+        help="Cleanly enable, disable, or inspect the VISE proxy (xinput1_4.dll <-> xinput1_4.dll.off).",
+    )
+    p_toggle.add_argument(
+        "runner_dir",
+        nargs="?",
+        default=None,
+        help="Target runner directory (auto-redirects <root> -> <root>/bin when applicable).",
+    )
+    p_toggle.add_argument(
+        "--target",
+        dest="target_opt",
+        default=None,
+        help="Target runner directory (alias for positional runner_dir).",
+    )
+    toggle_grp = p_toggle.add_mutually_exclusive_group(required=True)
+    toggle_grp.add_argument("--on", action="store_true", help="Enable VISE proxy (xinput1_4.dll.off -> xinput1_4.dll).")
+    toggle_grp.add_argument("--off", action="store_true", help="Disable VISE proxy (xinput1_4.dll -> xinput1_4.dll.off).")
+    toggle_grp.add_argument("--status", action="store_true", help="Inspect current VISE proxy toggle state.")
+    p_toggle.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_toggle.set_defaults(func=cmd_toggle)
+
+    # mnk
+    p_mnk = sub.add_parser(
+        "mnk",
+        help="Read or update plugins/vise-mnk.ini for the PC Mouse & Keyboard plugin.",
+    )
+    p_mnk.add_argument(
+        "runner_dir",
+        nargs="?",
+        default=None,
+        help="Target runner directory (auto-redirects <root> -> <root>/bin when applicable).",
+    )
+    p_mnk.add_argument(
+        "--target",
+        dest="target_opt",
+        default=None,
+        help="Target runner directory (alias for positional runner_dir).",
+    )
+    mnk_en_grp = p_mnk.add_mutually_exclusive_group(required=False)
+    mnk_en_grp.add_argument("--enable", action="store_true", help="Enable vise-mnk plugin (enabled = 1).")
+    mnk_en_grp.add_argument("--disable", action="store_true", help="Disable vise-mnk plugin (enabled = 0).")
+    p_mnk.add_argument("--sens", type=float, default=None, help="Camera sensitivity [0.10..5.00].")
+    p_mnk.add_argument("--aim-sens", dest="aim_sens", type=float, default=None, help="Aim sensitivity multiplier [0.15..1.50].")
+    p_mnk.add_argument("--deadzone", type=float, default=None, help="Deadzone compensation [0.00..0.35].")
+    p_mnk.add_argument("--invert-y", dest="invert_y", default=None, help="Invert mouse Y axis (true|false).")
+    p_mnk.add_argument("--smoothing", type=float, default=None, help="Mouse smoothing [0.00..0.80].")
+    p_mnk.add_argument("--walk-scale", dest="walk_scale", type=float, default=None, help="Walk stick scale [0.20..0.80].")
+    p_mnk.add_argument("--mouse-look-on-start", dest="mouse_look_on_start", default=None, help="Start with mouse look enabled (true|false).")
+    p_mnk.add_argument("--mouse-wheel", dest="mouse_wheel", default=None, help="Enable mouse wheel D-pad mapping (true|false).")
+    p_mnk.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_mnk.set_defaults(func=cmd_mnk)
 
     # plugins
     p_plugins = sub.add_parser(

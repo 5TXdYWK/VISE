@@ -8455,6 +8455,646 @@ void test_wave8_opt_in_hotkeys_and_ped_quick_picks() {
     }
 }
 
+void test_wave9_firstperson_clear_area_and_weapon_loadouts() {
+    using namespace vise_menu;
+
+    auto find_row = [](const MenuPage& page, const char* label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+
+    // 1. First-Person View sanitizers, scripted eye-cam lifecycle, ped death & vehicle pause,
+    //    mutual exclusion with Freecam, and clean restore on OFF / shutdown_restore().
+    {
+        CHECK(approx_eq(sanitize_first_person_fov(std::numeric_limits<float>::quiet_NaN()), 75.0f));
+        CHECK(approx_eq(sanitize_first_person_fov(10.0f), kMinFirstPersonFovDeg));
+        CHECK(approx_eq(sanitize_first_person_fov(160.0f), kMaxFirstPersonFovDeg));
+        CHECK(approx_eq(sanitize_first_person_forward(std::numeric_limits<float>::infinity()), 0.16f));
+        CHECK(approx_eq(sanitize_first_person_forward(-5.0f), kMinFirstPersonForwardOffset));
+        CHECK(approx_eq(sanitize_first_person_forward(5.0f), kMaxFirstPersonForwardOffset));
+        CHECK(approx_eq(sanitize_first_person_height(std::numeric_limits<float>::quiet_NaN()), 0.06f));
+        CHECK(approx_eq(sanitize_first_person_height(-2.0f), kMinFirstPersonHeightOffset));
+        CHECK(approx_eq(sanitize_first_person_height(2.0f), kMaxFirstPersonHeightOffset));
+
+        struct CallRec {
+            uint64_t hash = 0u;
+            uint32_t argc = 0u;
+            std::array<uint64_t, 8> args{};
+        };
+
+        struct FpMock {
+            vise::NativeHandle player_ped{0xA101ULL, 0xB101ULL};
+            vise::NativeHandle player_veh{0xA202ULL, 0xB202ULL};
+            bool ped_dead = false;
+            bool in_vehicle = false;
+            int32_t next_cam_id = 300;
+            std::unordered_set<int32_t> live_cams;
+            bool rendering_script_cams = false;
+            std::vector<CallRec> calls;
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static bool same_h(const vise_native_ctx_v1* nc, vise::NativeHandle h) noexcept {
+                return nc->arg_count >= 2u && nc->args[0] == h.lo && nc->args[1] == h.hi;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<FpMock*>(ctx);
+                CallRec rec{};
+                rec.hash = hash;
+                rec.argc = nc->arg_count;
+                for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                    rec.args[i] = nc->args[i];
+                }
+                st->calls.push_back(rec);
+
+                nc->return_count = 0u;
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](vise::Vec3 v) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &v.x, sizeof(bx));
+                    std::memcpy(&by, &v.y, sizeof(by));
+                    std::memcpy(&bz, &v.z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    ret_handle(st->player_ped);
+                } else if (hash == natives::hash::PLAYER_ID) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    const bool ok = same_h(nc, st->player_ped) ||
+                                    (st->in_vehicle && same_h(nc, st->player_veh));
+                    ret_u64(ok ? 1u : 0u);
+                } else if (hash == natives::hash::IS_ENTITY_DEAD) {
+                    ret_u64(st->ped_dead ? 1u : 0u);
+                } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                    ret_handle(st->in_vehicle ? st->player_veh : vise::NativeHandle{});
+                } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                    ret_vec3({100.0f, 200.0f, 30.0f});
+                } else if (hash == natives::hash::GET_PED_BONE_COORDS) {
+                    ret_vec3({100.0f, 200.0f, 30.72f});
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_COORD) {
+                    ret_vec3({98.0f, 198.0f, 31.0f});
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_ROT) {
+                    ret_vec3({0.05f, 0.0f, 0.5f});
+                } else if (hash == natives::hash::CREATE_CAMERA_WITH_PARAMS || hash == natives::hash::CREATE_CAMERA) {
+                    const int32_t id = st->next_cam_id++;
+                    st->live_cams.insert(id);
+                    ret_u64(static_cast<uint64_t>(id));
+                } else if (hash == natives::hash::DOES_CAM_EXIST) {
+                    const int32_t cid = nc->arg_count >= 1u ? static_cast<int32_t>(nc->args[0]) : -1;
+                    ret_u64(st->live_cams.count(cid) > 0u ? 1u : 0u);
+                } else if (hash == natives::hash::DESTROY_CAM) {
+                    const int32_t cid = nc->arg_count >= 1u ? static_cast<int32_t>(nc->args[0]) : -1;
+                    st->live_cams.erase(cid);
+                } else if (hash == natives::hash::RENDER_SCRIPT_CAMS) {
+                    st->rendering_script_cams = (nc->arg_count >= 1u && nc->args[0] != 0u);
+                }
+                return VISE_OK;
+            }
+        };
+
+        FpMock mock{};
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &FpMock::log_fn;
+        host.query_capability = &FpMock::query_cap_fn;
+        host.invoke_native = &FpMock::invoke_fn;
+
+        Trainer trainer;
+        std::vector<std::string> toasts;
+        trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+        trainer.attach_host(&host);
+        trainer.on_script_tick(0.016);
+
+        // Verify Camera submenu exposes all First-Person rows.
+        const MenuPage cam_page = trainer.build_page("camera");
+        const MenuRow* fp_toggle = find_row(cam_page, "First-Person View");
+        const MenuRow* fp_mode   = find_row(cam_page, "First-Person Mode");
+        const MenuRow* fp_veh    = find_row(cam_page, "First-Person in Vehicles");
+        const MenuRow* fp_fov    = find_row(cam_page, "First-Person FOV");
+        const MenuRow* fp_fwd    = find_row(cam_page, "Head Forward Offset");
+        const MenuRow* fp_ht     = find_row(cam_page, "Head Height Offset");
+        CHECK(fp_toggle != nullptr && fp_toggle->kind == RowKind::Toggle && fp_toggle->on_toggle);
+        CHECK(fp_mode != nullptr && fp_mode->kind == RowKind::Choice && fp_mode->choices.size() == 2u);
+        CHECK(fp_veh != nullptr && fp_veh->kind == RowKind::Toggle && !fp_veh->bool_val);
+        CHECK(fp_fov != nullptr && fp_fov->kind == RowKind::FloatSlider && fp_fov->on_float);
+        CHECK(fp_fwd != nullptr && fp_fwd->kind == RowKind::FloatSlider && fp_fwd->on_float);
+        CHECK(fp_ht != nullptr && fp_ht->kind == RowKind::FloatSlider && fp_ht->on_float);
+
+        auto count_calls = [&](uint64_t hash) -> std::size_t {
+            std::size_t n = 0u;
+            for (const auto& c : mock.calls) {
+                if (c.hash == hash) ++n;
+            }
+            return n;
+        };
+
+        // Enable First-Person -> creates exactly 1 scripted cam, sets near clip, renders script cams.
+        mock.calls.clear();
+        fp_toggle->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_first_person_active());
+        CHECK(mock.live_cams.size() == 1u);
+        CHECK(mock.rendering_script_cams);
+        CHECK(count_calls(natives::hash::SET_CAM_NEAR_CLIP) == 1u);
+
+        // Second tick updates coord/rot without leaking a second cam.
+        mock.calls.clear();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_cams.size() == 1u);
+        CHECK(count_calls(natives::hash::CREATE_CAMERA_WITH_PARAMS) == 0u);
+        CHECK(count_calls(natives::hash::SET_CAM_COORD) == 1u);
+        CHECK(count_calls(natives::hash::SET_CAM_ROT) == 1u);
+
+        // Adjusting First-Person FOV live updates the active camera.
+        mock.calls.clear();
+        fp_fov->on_float(92.0f);
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::SET_CAM_FOV) >= 1u);
+
+        // Ped death pauses First-Person cleanly (destroys script cam & stops rendering script cams).
+        mock.ped_dead = true;
+        mock.calls.clear();
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_first_person_active());
+        CHECK(mock.live_cams.empty());
+        CHECK(!mock.rendering_script_cams);
+        CHECK(count_calls(natives::hash::DESTROY_CAM) == 1u);
+
+        // Respawn restores First-Person cam cleanly.
+        mock.ped_dead = false;
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_cams.size() == 1u);
+        CHECK(mock.rendering_script_cams);
+
+        // Entering a vehicle (with First-Person in Vehicles OFF) pauses & destroys cam cleanly.
+        mock.in_vehicle = true;
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_cams.empty());
+        CHECK(!mock.rendering_script_cams);
+
+        // Exiting vehicle resumes First-Person cam cleanly.
+        mock.in_vehicle = false;
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_cams.size() == 1u);
+        CHECK(mock.rendering_script_cams);
+
+        // Mutual exclusion: enabling Freecam disables First-Person & leaves only 1 cam (Freecam).
+        toasts.clear();
+        trainer.set_freecam_enabled(true, false);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_freecam_active());
+        CHECK(!trainer.is_first_person_active());
+        CHECK(mock.live_cams.size() == 1u);
+        CHECK(!toasts.empty() && toasts.back().find("First-Person disabled") != std::string::npos);
+
+        // Mutual exclusion reverse: enabling First-Person disables Freecam & leaves only 1 cam (FP).
+        toasts.clear();
+        trainer.set_first_person_enabled(true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_first_person_active());
+        CHECK(!trainer.is_freecam_active());
+        CHECK(mock.live_cams.size() == 1u);
+        CHECK(!toasts.empty() && toasts.back().find("Freecam disabled") != std::string::npos);
+
+        // Toggle First-Person OFF -> RENDER_SCRIPT_CAMS(false) + DESTROY_CAM, zero leaked cameras!
+        mock.calls.clear();
+        trainer.set_first_person_enabled(false);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_first_person_active());
+        CHECK(mock.live_cams.empty());
+        CHECK(!mock.rendering_script_cams);
+        CHECK(count_calls(natives::hash::DESTROY_CAM) == 1u);
+        CHECK(count_calls(natives::hash::RENDER_SCRIPT_CAMS) >= 1u);
+
+        // Re-enable and verify shutdown_restore() cleans up with zero leaked cameras.
+        trainer.set_first_person_enabled(true);
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_cams.size() == 1u);
+        trainer.shutdown_restore();
+        CHECK(!trainer.is_first_person_active());
+        CHECK(mock.live_cams.empty());
+        CHECK(!mock.rendering_script_cams);
+        trainer.detach_host();
+    }
+
+    // 2. Working Clear Area: respects radius (25/50/100/200m), mode (Vehicles/Peds/Everything),
+    //    mission entity sparing, and NEVER deletes player ped, current/last vehicle, or preserved protagonist!
+    {
+        struct EntState {
+            vise::NativeHandle handle{};
+            vise::Vec3 pos{};
+            bool is_ped = false;
+            bool is_veh = false;
+            bool is_player = false;
+            uint32_t pop_type = 4u; // 4 = ambient, 7 = story mission
+            bool exists = true;
+            vise::NativeHandle driver{};
+        };
+
+        struct ClearMock {
+            vise::NativeHandle player_ped{0xC100ULL, 0xD100ULL};
+            vise::NativeHandle player_veh{0xC101ULL, 0xD101ULL};
+            vise::NativeHandle orig_protag{0xC102ULL, 0xD102ULL};
+            vise::NativeHandle last_veh{0xC103ULL, 0xD103ULL};
+            vise::NativeHandle mission_ped{0xC104ULL, 0xD104ULL};
+            vise::NativeHandle near_npc{0xC105ULL, 0xD105ULL};
+            vise::NativeHandle far_npc{0xC106ULL, 0xD106ULL};
+            vise::NativeHandle near_veh{0xC107ULL, 0xD107ULL};
+            vise::NativeHandle near_driver{0xC108ULL, 0xD108ULL};
+            vise::NativeHandle far_veh{0xC109ULL, 0xD109ULL};
+
+            std::vector<EntState> ents;
+            std::vector<uint64_t> ped_scr_array;
+            std::vector<uint64_t> veh_scr_array;
+            std::vector<uint64_t> called_hashes;
+
+            void rebuild_arrays() {
+                ped_scr_array.clear();
+                veh_scr_array.clear();
+                ped_scr_array.resize(5u, 0u);
+                veh_scr_array.resize(5u, 0u);
+                uint64_t pcnt = 0u;
+                uint64_t vcnt = 0u;
+                for (const auto& e : ents) {
+                    if (!e.exists) continue;
+                    if (e.is_ped) {
+                        ped_scr_array.push_back(e.handle.lo);
+                        ped_scr_array.push_back(e.handle.hi);
+                        ++pcnt;
+                    } else if (e.is_veh) {
+                        veh_scr_array.push_back(e.handle.lo);
+                        veh_scr_array.push_back(e.handle.hi);
+                        ++vcnt;
+                    }
+                }
+                ped_scr_array[2] = pcnt;
+                veh_scr_array[2] = vcnt;
+            }
+
+            EntState* find_ent(vise::NativeHandle h) noexcept {
+                for (auto& e : ents) {
+                    if (e.handle.lo == h.lo && e.handle.hi == h.hi) return &e;
+                }
+                return nullptr;
+            }
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<ClearMock*>(ctx);
+                st->called_hashes.push_back(hash);
+                nc->return_count = 0u;
+
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](vise::Vec3 v) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &v.x, sizeof(bx));
+                    std::memcpy(&by, &v.y, sizeof(by));
+                    std::memcpy(&bz, &v.z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+                auto arg_h = [&]() -> vise::NativeHandle {
+                    if (nc->arg_count < 2u) return {};
+                    return {nc->args[0], nc->args[1]};
+                };
+
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    ret_handle(st->player_ped);
+                } else if (hash == natives::hash::PLAYER_ID) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                    ret_handle(st->player_veh);
+                } else if (hash == natives::hash::GET_PLAYERS_LAST_VEHICLE) {
+                    ret_handle(st->last_veh);
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && e->exists) ? 1u : 0u);
+                } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_vec3(e != nullptr ? e->pos : vise::Vec3{});
+                } else if (hash == natives::hash::IS_PED_A_PLAYER) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64((e != nullptr && e->is_player) ? 1u : 0u);
+                } else if (hash == natives::hash::GET_ENTITY_POPULATION_TYPE) {
+                    const EntState* e = st->find_ent(arg_h());
+                    ret_u64(e != nullptr ? static_cast<uint64_t>(e->pop_type) : 0u);
+                } else if (hash == natives::hash::GET_PED_IN_VEHICLE_SEAT) {
+                    const EntState* e = st->find_ent(arg_h());
+                    const int32_t seat = nc->arg_count >= 3u ? static_cast<int32_t>(nc->args[2]) : -2;
+                    if (e != nullptr && e->exists && seat == -1 && e->driver.valid()) {
+                        const EntState* drv = st->find_ent(e->driver);
+                        ret_handle((drv != nullptr && drv->exists) ? e->driver : vise::NativeHandle{});
+                    } else {
+                        ret_handle({});
+                    }
+                } else if (hash == natives::hash::GET_PED_NEARBY_PEDS) {
+                    st->rebuild_arrays();
+                    if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                        auto* buf = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(nc->args[2]));
+                        buf[0] = reinterpret_cast<uintptr_t>(st->ped_scr_array.data());
+                    }
+                } else if (hash == natives::hash::GET_PED_NEARBY_VEHICLES) {
+                    st->rebuild_arrays();
+                    if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                        auto* buf = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(nc->args[2]));
+                        buf[0] = reinterpret_cast<uintptr_t>(st->veh_scr_array.data());
+                    }
+                } else if (hash == natives::hash::DELETE_PED ||
+                           hash == natives::hash::DELETE_VEHICLE ||
+                           hash == natives::hash::DELETE_ENTITY) {
+                    if (nc->arg_count >= 1u && nc->args[0] != 0u) {
+                        auto* ptr = reinterpret_cast<natives::AlignedHandle*>(static_cast<uintptr_t>(nc->args[0]));
+                        if (EntState* e = st->find_ent(ptr->to_handle())) {
+                            e->exists = false;
+                        }
+                        ptr->lo = 0u;
+                        ptr->hi = 0u;
+                    }
+                } else if (hash == natives::hash::DELETE_ENTITY_DEFERRED) {
+                    if (EntState* e = st->find_ent(arg_h())) {
+                        e->exists = false;
+                    }
+                }
+                return VISE_OK;
+            }
+        };
+
+        ClearMock mock{};
+        mock.ents = {
+            {mock.player_ped,  {0.0f, 0.0f, 0.0f},    true,  false, true,  4u, true, {}},
+            {mock.player_veh,  {0.0f, 0.0f, 0.0f},    false, true,  false, 4u, true, mock.player_ped},
+            {mock.orig_protag, {0.0f, 0.0f, -20.0f},  true,  false, false, 4u, true, {}},
+            {mock.last_veh,    {10.0f, 0.0f, 0.0f},   false, true,  false, 4u, true, {}},
+            {mock.mission_ped, {15.0f, 0.0f, 0.0f},   true,  false, false, 7u, true, {}},
+            {mock.near_npc,    {20.0f, 0.0f, 0.0f},   true,  false, false, 4u, true, {}},
+            {mock.far_npc,     {80.0f, 0.0f, 0.0f},   true,  false, false, 4u, true, {}},
+            {mock.near_veh,    {30.0f, 0.0f, 0.0f},   false, true,  false, 4u, true, mock.near_driver},
+            {mock.near_driver, {30.0f, 0.0f, 0.0f},   true,  false, false, 4u, true, {}},
+            {mock.far_veh,     {150.0f, 0.0f, 0.0f},  false, true,  false, 4u, true, {}},
+        };
+
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &ClearMock::log_fn;
+        host.query_capability = &ClearMock::query_cap_fn;
+        host.invoke_native = &ClearMock::invoke_fn;
+
+        Trainer trainer;
+        trainer.attach_host(&host);
+        // Preserve original protagonist ped (simulates active model morph).
+        TrainerTestAccess::seed_morphed_state(trainer, mock.orig_protag, 0x1111ULL, scarlett::kPersCharJason, {});
+        trainer.on_script_tick(0.016);
+
+        MenuPage pop_page = trainer.build_page("world_pop");
+        const MenuRow* rad_row   = find_row(pop_page, "Clear Area Radius");
+        const MenuRow* spare_row = find_row(pop_page, "Spare Story Mission Entities");
+        const MenuRow* clr_all   = find_row(pop_page, "Clear Everything (Radius)");
+        const MenuRow* clr_veh   = find_row(pop_page, "Clear Vehicles (Radius)");
+        const MenuRow* clr_peds  = find_row(pop_page, "Clear NPCs / Peds (Radius)");
+        const MenuRow* keep_clr  = find_row(pop_page, "Keep Area Clear");
+        CHECK(rad_row != nullptr && rad_row->kind == RowKind::Choice && rad_row->choices.size() == 4u);
+        CHECK(spare_row != nullptr && spare_row->kind == RowKind::Toggle && spare_row->bool_val);
+        CHECK(clr_all != nullptr && clr_all->on_activate);
+        CHECK(clr_veh != nullptr && clr_veh->on_activate);
+        CHECK(clr_peds != nullptr && clr_peds->on_activate);
+        CHECK(keep_clr != nullptr && keep_clr->kind == RowKind::Toggle);
+
+        // Select 50m radius (index 1) and run Clear Vehicles -> deletes near_veh + near_driver ONLY!
+        rad_row->on_choice(1);
+        clr_veh->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!mock.find_ent(mock.near_veh)->exists);
+        CHECK(!mock.find_ent(mock.near_driver)->exists);
+        CHECK(mock.find_ent(mock.far_veh)->exists);      // 150m > 50m -> untouched
+        CHECK(mock.find_ent(mock.player_veh)->exists);   // player's current vehicle -> NEVER deleted
+        CHECK(mock.find_ent(mock.last_veh)->exists);     // player's last vehicle -> NEVER deleted
+        CHECK(mock.find_ent(mock.player_ped)->exists);   // player ped -> NEVER deleted
+        CHECK(mock.find_ent(mock.orig_protag)->exists);  // preserved protagonist -> NEVER deleted
+        CHECK(mock.find_ent(mock.near_npc)->exists);     // Clear Vehicles mode spares pedestrians
+        CHECK(mock.find_ent(mock.mission_ped)->exists);
+
+        // Run Clear NPCs / Peds (50m) -> deletes near_npc (20m), spares far_npc (80m), mission_ped, player, orig_protag!
+        clr_peds->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!mock.find_ent(mock.near_npc)->exists);
+        CHECK(mock.find_ent(mock.far_npc)->exists);      // 80m > 50m -> untouched
+        CHECK(mock.find_ent(mock.mission_ped)->exists);  // pop_type 7 spared
+        CHECK(mock.find_ent(mock.player_ped)->exists);   // NEVER deleted
+        CHECK(mock.find_ent(mock.orig_protag)->exists);  // NEVER deleted
+
+        // Raise radius to 200m (index 3) and run Clear Everything -> clears far_npc & far_veh,
+        // invokes STOP_FIRE_IN_RANGE & REMOVE_DECALS_IN_RANGE, STILL spares player/vehicles/protagonist/mission!
+        mock.called_hashes.clear();
+        rad_row->on_choice(3);
+        clr_all->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!mock.find_ent(mock.far_npc)->exists);
+        CHECK(!mock.find_ent(mock.far_veh)->exists);
+        CHECK(mock.find_ent(mock.player_ped)->exists);
+        CHECK(mock.find_ent(mock.player_veh)->exists);
+        CHECK(mock.find_ent(mock.last_veh)->exists);
+        CHECK(mock.find_ent(mock.orig_protag)->exists);
+        CHECK(mock.find_ent(mock.mission_ped)->exists);
+        bool saw_stop_fire = false;
+        bool saw_decals = false;
+        for (uint64_t h : mock.called_hashes) {
+            if (h == natives::hash::STOP_FIRE_IN_RANGE) saw_stop_fire = true;
+            if (h == natives::hash::REMOVE_DECALS_IN_RANGE) saw_decals = true;
+        }
+        CHECK(saw_stop_fire);
+        CHECK(saw_decals);
+
+        // Disable Spare Story Mission Entities -> mission_ped is now cleared, player/protagonist/vehicles STILL protected!
+        spare_row->on_toggle(false);
+        clr_all->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(!mock.find_ent(mock.mission_ped)->exists);
+        CHECK(mock.find_ent(mock.player_ped)->exists);
+        CHECK(mock.find_ent(mock.player_veh)->exists);
+        CHECK(mock.find_ent(mock.last_veh)->exists);
+        CHECK(mock.find_ent(mock.orig_protag)->exists);
+
+        trainer.shutdown_restore();
+        trainer.detach_host();
+    }
+
+    // 3. Weapon Loadout Presets (Street Starter, Tactical SWAT, Heavy Firepower, Stealth Ops + Save/Apply Saved Loadout)
+    {
+        struct WeaponMock {
+            vise::NativeHandle player_ped{0xE100ULL, 0xF100ULL};
+            std::unordered_set<uint32_t> carried_weapons;
+            uint32_t current_weapon = 0x5875B5DCu; // Klose K17
+            std::vector<uint32_t> equipped_hashes;
+            std::vector<uint32_t> validated_hashes;
+            int clear_cat_calls = 0;
+            int refill_calls = 0;
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<WeaponMock*>(ctx);
+                nc->return_count = 0u;
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    ret_handle(st->player_ped);
+                } else if (hash == natives::hash::PLAYER_ID) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    ret_u64(1u);
+                } else if (hash == natives::hash::IS_WEAPON_VALID) {
+                    const uint32_t w = nc->arg_count >= 1u ? static_cast<uint32_t>(nc->args[0]) : 0u;
+                    st->validated_hashes.push_back(w);
+                    ret_u64(w != 0u ? 1u : 0u);
+                } else if (hash == natives::hash::HAS_PED_GOT_WEAPON) {
+                    ret_u64(1u);
+                } else if (hash == natives::hash::IS_PED_CARRYING_WEAPON) {
+                    const uint32_t w = nc->arg_count >= 3u ? static_cast<uint32_t>(nc->args[2]) : 0u;
+                    ret_u64(st->carried_weapons.count(w) > 0u ? 1u : 0u);
+                } else if (hash == natives::hash::GET_CURRENT_PED_WEAPON) {
+                    if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                        *reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(nc->args[2])) = st->current_weapon;
+                    }
+                    ret_u64(1u);
+                } else if (hash == natives::hash::SET_CURRENT_PED_WEAPON) {
+                    const uint32_t w = nc->arg_count >= 3u ? static_cast<uint32_t>(nc->args[2]) : 0u;
+                    st->equipped_hashes.push_back(w);
+                    st->current_weapon = w;
+                } else if (hash == natives::hash::REFILL_CURRENT_WEAPON_AMMO) {
+                    ++st->refill_calls;
+                    ret_u64(1u);
+                } else if (hash == natives::hash::REMOVE_ALL_PED_WEAPONS_OF_CATEGORY) {
+                    ++st->clear_cat_calls;
+                }
+                return VISE_OK;
+            }
+        };
+
+        // Sanity-check all 4 presets have unique, non-zero verified weapon hashes.
+        CHECK(kWeaponLoadoutPresets.size() == 4u);
+        for (const auto& preset : kWeaponLoadoutPresets) {
+            std::unordered_set<uint32_t> seen;
+            for (const auto& item : preset.items) {
+                CHECK(item.key != 0u);
+                CHECK(item.ammo >= 1u);
+                CHECK(seen.insert(item.key).second);
+            }
+        }
+
+        WeaponMock mock{};
+        mock.carried_weapons = {0x298D4E30u, 0x5875B5DCu, 0x4969611Cu}; // Duke 556, Klose K17, Combat Knife
+        mock.current_weapon = 0x298D4E30u;
+
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &WeaponMock::log_fn;
+        host.query_capability = &WeaponMock::query_cap_fn;
+        host.invoke_native = &WeaponMock::invoke_fn;
+
+        Trainer trainer;
+        std::vector<std::string> toasts;
+        trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+        trainer.attach_host(&host);
+        trainer.on_script_tick(0.016);
+
+        const MenuPage weap_page = trainer.build_page("weapon");
+        const MenuRow* lo_sub = find_row(weap_page, "Weapon Loadout Presets");
+        CHECK(lo_sub != nullptr && lo_sub->kind == RowKind::Submenu && lo_sub->target_menu == "weap_loadouts");
+
+        const MenuPage lo_page = trainer.build_page("weap_loadouts");
+        const MenuRow* r_street  = find_row(lo_page, "Street Starter");
+        const MenuRow* r_swat    = find_row(lo_page, "Tactical SWAT");
+        const MenuRow* r_heavy   = find_row(lo_page, "Heavy Firepower");
+        const MenuRow* r_stealth = find_row(lo_page, "Stealth Ops");
+        const MenuRow* r_save    = find_row(lo_page, "Save Current Loadout");
+        const MenuRow* r_apply   = find_row(lo_page, "Apply Saved Loadout");
+        const MenuRow* r_clear   = find_row(lo_page, "Clear Saved Loadout");
+        CHECK(r_street != nullptr && r_street->on_activate);
+        CHECK(r_swat != nullptr && r_swat->on_activate);
+        CHECK(r_heavy != nullptr && r_heavy->on_activate);
+        CHECK(r_stealth != nullptr && r_stealth->on_activate);
+        CHECK(r_save != nullptr && r_save->on_activate);
+        CHECK(r_apply != nullptr && r_apply->on_activate);
+        CHECK(r_clear != nullptr && r_clear->on_activate);
+
+        // Activate Tactical SWAT -> clears 3 carry classes & dispatches all 5 verified hashes cleanly.
+        mock.validated_hashes.clear();
+        mock.equipped_hashes.clear();
+        mock.clear_cat_calls = 0;
+        mock.refill_calls = 0;
+        r_swat->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.clear_cat_calls == 3);
+        CHECK(mock.validated_hashes.size() == 5u);
+        CHECK(mock.equipped_hashes.size() == 5u);
+        CHECK(mock.refill_calls == 5);
+        for (std::size_t i = 0u; i < kWeaponLoadoutPresets[1].items.size(); ++i) {
+            CHECK(mock.equipped_hashes[i] == kWeaponLoadoutPresets[1].items[i].key);
+        }
+
+        // Save Current Loadout -> captures 3 carried weapons, then Apply Saved Loadout dispatches them with active weapon last.
+        mock.current_weapon = 0x298D4E30u;
+        r_save->on_activate();
+        trainer.on_script_tick(0.016);
+        const auto saved = trainer.saved_weapon_loadout_snapshot();
+        CHECK(saved.size() == 3u);
+
+        mock.equipped_hashes.clear();
+        r_apply->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.equipped_hashes.size() == 3u);
+        CHECK(!mock.equipped_hashes.empty() && mock.equipped_hashes.back() == 0x298D4E30u);
+
+        // Clear Saved Loadout empties the snapshot cleanly.
+        r_clear->on_activate();
+        CHECK(trainer.saved_weapon_loadout_snapshot().empty());
+
+        trainer.shutdown_restore();
+        trainer.detach_host();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -8490,6 +9130,7 @@ int main() {
     test_wave7_objects_models_wardrobe_and_text_input();
     test_noclip_safety_and_protagonist_reselect();
     test_wave8_opt_in_hotkeys_and_ped_quick_picks();
+    test_wave9_firstperson_clear_area_and_weapon_loadouts();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);
