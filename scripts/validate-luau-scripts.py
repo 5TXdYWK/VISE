@@ -289,7 +289,12 @@ RUNTIME_SLOT_TYPES: dict[str, tuple[int, int]] = {
     "handle": (2, 1),
     "v3": (2, 3),
     "vec3": (2, 3),
+    "buf": (1, 1),
+    "buffer": (1, 1),
 }
+
+# Slot types parse_signature() accepts only on the argument side.
+ARGUMENT_ONLY_SLOT_TYPES: frozenset[str] = frozenset({"buf", "buffer"})
 
 # Exact named key table from plugins/luau/src/input_keys.cpp (kNamedKeys + kExtraPunctuation).
 INPUT_NAMED_KEYS: frozenset[str] = frozenset({
@@ -953,7 +958,26 @@ def check_runtime_signature_and_arity(
                         message=(
                             f"{call_kind} signature `{luau_sig}` uses unsupported {side_name} "
                             f"token `{tok}` (runtime parse_slot_type accepts only: "
-                            "i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3)."
+                            "i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3, "
+                            "and for arguments buf/buffer)."
+                        ),
+                    )
+                )
+                continue
+            if side_name == "return" and tok in ARGUMENT_ONLY_SLOT_TYPES:
+                sig_valid = False
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unsupported-signature-token",
+                        native=native_name,
+                        hash=norm_hash,
+                        message=(
+                            f"{call_kind} signature `{luau_sig}` returns `{tok}`; "
+                            "buf/buffer is only allowed as a native argument."
                         ),
                     )
                 )
