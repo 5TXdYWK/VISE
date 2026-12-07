@@ -166,6 +166,8 @@ struct ReadTitleTlsContext {
     uint32_t thread_id = 0xFFFFFFFFu;
 };
 
+bool is_readable_addr(uintptr_t addr, std::size_t bytes) noexcept;
+
 void read_title_tls_thunk(void* user)
 {
     auto& ctx = *static_cast<ReadTitleTlsContext*>(user);
@@ -176,6 +178,17 @@ void read_title_tls_thunk(void* user)
     const uintptr_t slot0 = tls_array[0];
     if (slot0 == 0u)
         return;
+    // On some threads that run game scripts, TLS slot 0 holds a smaller block with no
+    // readable memory at +0x1454. Check before reading instead of letting the guard
+    // catch a fault: a fault costs far more than the check (a host may log a report for
+    // each one), and this runs on every due script tick. A block that passed once is
+    // remembered for its thread; the guard still covers a block freed after that.
+    thread_local uintptr_t readable_slot0 = 0u;
+    if (slot0 != readable_slot0) {
+        if (!is_readable_addr(slot0 + 0x1454u, sizeof(uint32_t)))
+            return;
+        readable_slot0 = slot0;
+    }
     uint32_t tid = 0xFFFFFFFFu;
     std::memcpy(&tid, reinterpret_cast<const void*>(slot0 + 0x1454u), sizeof(tid));
     ctx.thread_id = tid;
