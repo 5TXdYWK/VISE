@@ -94,7 +94,7 @@ struct LiveScriptBridge {
     vise::core::ScriptTickScheduler scheduler{};
     std::atomic<uint64_t> total_ticks{0u};
     std::atomic<bool> logged_rich_program{false};
-    std::array<ScriptProgramTaskCacheEntry, 64> program_cache{};
+    std::array<ScriptProgramTaskCacheEntry, 256> program_cache{};
     std::size_t program_cache_cursor = 0u;
 };
 

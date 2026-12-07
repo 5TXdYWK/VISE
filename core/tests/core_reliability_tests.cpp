@@ -237,13 +237,13 @@ bool test_scheduler_ped_only_deferral()
 
     // First call is ped-only -> starts deferring to give a full ped+obj script a chance.
     CHECK(sched.evaluate(t0, true, true, false) == ScriptTickDecision::defer);
-    CHECK(sched.evaluate(t0 + ms(9), true, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(14), true, true, false) == ScriptTickDecision::defer);
 
-    // At >= 10ms since first_deferred_at, ped-only script dispatches cleanly.
-    CHECK(sched.evaluate(t0 + ms(10), true, true, false) == ScriptTickDecision::dispatch_ped_only);
+    // At >= 15ms since first_deferred_at, ped-only script dispatches cleanly.
+    CHECK(sched.evaluate(t0 + ms(15), true, true, false) == ScriptTickDecision::dispatch_ped_only);
     CHECK(!sched.deferring);
     CHECK(sched.deferred_calls == 0u);
-    (void)sched.commit_dispatch(t0 + ms(10));
+    (void)sched.commit_dispatch(t0 + ms(15));
 
     return true;
 }
@@ -255,16 +255,16 @@ bool test_scheduler_main_menu_time_fallback()
 
     // Even after an arbitrarily large gap, the first non-rich call anchors `first_deferred_at`.
     CHECK(sched.evaluate(t0, true, false, false) == ScriptTickDecision::defer);
-    CHECK(sched.evaluate(t0 + ms(10), true, false, false) == ScriptTickDecision::defer);
-    CHECK(sched.evaluate(t0 + ms(34), true, false, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(35), true, false, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(79), true, false, false) == ScriptTickDecision::defer);
 
-    // At >= 35ms real wall-clock wait within deferral window, fallback fires.
-    const auto decision = sched.evaluate(t0 + ms(35), true, false, false);
+    // At >= 80ms real wall-clock wait within deferral window, fallback fires.
+    const auto decision = sched.evaluate(t0 + ms(80), true, false, false);
     CHECK(decision == ScriptTickDecision::dispatch_fallback);
     CHECK(is_dispatch_decision(decision));
     CHECK(!sched.deferring);
     CHECK(sched.deferred_calls == 0u);
-    (void)sched.commit_dispatch(t0 + ms(35));
+    (void)sched.commit_dispatch(t0 + ms(80));
 
     return true;
 }
@@ -274,20 +274,20 @@ bool test_scheduler_main_menu_call_count_fallback()
     auto sched = make_60hz_scheduler();
     const TimePoint t0 = TimePoint{} + ms(3000);
 
-    // 63 non-rich calls within < 1ms must all defer.
-    for (uint32_t i = 1u; i <= 63u; ++i) {
+    // 255 non-rich calls within < 3ms must all defer (handles 100+ active ambient scripts per frame).
+    for (uint32_t i = 1u; i <= 255u; ++i) {
         const auto decision = sched.evaluate(t0 + us(i * 10u), true, false, false);
         CHECK(decision == ScriptTickDecision::defer);
         CHECK(sched.deferring);
         CHECK(sched.deferred_calls == i);
     }
 
-    // 64th non-rich call triggers fallback even if < 35ms elapsed.
-    const auto decision = sched.evaluate(t0 + us(640u), true, false, false);
+    // 256th non-rich call triggers fallback even if < 80ms elapsed.
+    const auto decision = sched.evaluate(t0 + us(2560u), true, false, false);
     CHECK(decision == ScriptTickDecision::dispatch_fallback);
     CHECK(!sched.deferring);
     CHECK(sched.deferred_calls == 0u);
-    (void)sched.commit_dispatch(t0 + us(640u));
+    (void)sched.commit_dispatch(t0 + us(2560u));
 
     return true;
 }
@@ -299,8 +299,8 @@ bool test_scheduler_non_running_vm_never_rich()
 
     // A non-running VM (vm_state != 1) must not be treated as rich even if task flags are set.
     CHECK(sched.evaluate(t0, false, true, true) == ScriptTickDecision::defer);
-    CHECK(sched.evaluate(t0 + ms(12), false, true, false) == ScriptTickDecision::defer);
-    CHECK(sched.evaluate(t0 + ms(35), false, false, false) == ScriptTickDecision::dispatch_fallback);
+    CHECK(sched.evaluate(t0 + ms(16), false, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(80), false, false, false) == ScriptTickDecision::dispatch_fallback);
     return true;
 }
 

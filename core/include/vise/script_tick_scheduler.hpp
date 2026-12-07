@@ -36,9 +36,9 @@ struct ScriptTickScheduler {
     using TimePoint = Clock::time_point;
     using Duration = Clock::duration;
 
-    static constexpr auto kDefaultPedOnlyDeferWait = std::chrono::milliseconds(10);
-    static constexpr auto kDefaultFallbackDeferWait = std::chrono::milliseconds(35);
-    static constexpr uint32_t kDefaultFallbackMaxDeferredCalls = 64u;
+    static constexpr auto kDefaultPedOnlyDeferWait = std::chrono::milliseconds(15);
+    static constexpr auto kDefaultFallbackDeferWait = std::chrono::milliseconds(80);
+    static constexpr uint32_t kDefaultFallbackMaxDeferredCalls = 256u;
 
     Duration tick_interval = std::chrono::duration_cast<Duration>(
         std::chrono::duration<double>(1.0 / 60.0));

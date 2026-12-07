@@ -2381,6 +2381,8 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
         }
 
         // Pass 2: Fill remaining slots from CModelInfo (type_byte & 7 == 1, 0.25m..12.0m, no >14m shells).
+        // Bulk-reads the occupancy bitmap & slot pointer pages and reads each CBaseModelInfo header
+        // in one 112-byte chunk, hard-capped at 8 ms so opening Object Spawner never stalls the script thread.
         if (candidates.size() < max_results) {
             uintptr_t slot_base = 0u;
             uint32_t stride = 0u;
@@ -2390,55 +2392,114 @@ std::vector<LiveModelEntry> enumerate_human_scale_props(size_t max_results) noex
                 safe_read(base + kRvaModelSlotStride, stride) &&
                 safe_read(base + kRvaModelMaxSlots, max_slots) &&
                 safe_read(base + kRvaModelOccupiedBitmap, bitmap) &&
-                slot_base >= 0x10000u && stride > 0u && stride <= 0x1000u &&
+                slot_base >= 0x10000u && stride >= sizeof(uintptr_t) && stride <= 0x1000u &&
                 bitmap >= 0x10000u && max_slots > 0u && max_slots <= 0x3FFFFFu) {
                 const size_t fallback_cap = std::max<size_t>(max_results * 2u, 512u);
-                for (uint32_t s = 0u; s < max_slots && candidates.size() < fallback_cap; ++s) {
-                    uint8_t byte_val = 0u;
-                    if (!safe_read(bitmap + static_cast<uintptr_t>(s >> 3u), byte_val)) {
-                        break;
+                const size_t bitmap_bytes = (static_cast<size_t>(max_slots) + 7u) / 8u;
+                std::vector<uint8_t> bmp(std::min<size_t>(bitmap_bytes, 512u * 1024u));
+                if (!bmp.empty() && safe_read_bytes(bitmap, bmp.data(), bmp.size())) {
+                    const uint32_t clamped_slots = static_cast<uint32_t>(
+                        std::min<size_t>(max_slots, bmp.size() * 8u));
+                    constexpr uint32_t kChunkSlots = 512u;
+                    std::vector<uint8_t> slot_chunk(static_cast<size_t>(kChunkSlots) * stride);
+                    const uint64_t deadline_ms = GetTickCount64() + 8ull;
+                    uint32_t inspected_models = 0u;
+                    constexpr uint32_t kMaxInspectedModels = 8192u;
+
+                    for (uint32_t chunk_start = 0u;
+                         chunk_start < clamped_slots &&
+                         candidates.size() < fallback_cap &&
+                         inspected_models < kMaxInspectedModels;
+                         chunk_start += kChunkSlots) {
+                        if ((chunk_start & 2047u) == 0u && GetTickCount64() >= deadline_ms) {
+                            break;
+                        }
+                        const uint32_t chunk_count = std::min<uint32_t>(kChunkSlots, clamped_slots - chunk_start);
+                        // Skip entirely empty bitmap chunks without touching slot_base.
+                        bool any_set = false;
+                        const size_t first_byte = chunk_start >> 3u;
+                        const size_t last_byte = (chunk_start + chunk_count - 1u) >> 3u;
+                        for (size_t b = first_byte; b <= last_byte; ++b) {
+                            if (bmp[b] != 0u) {
+                                any_set = true;
+                                break;
+                            }
+                        }
+                        if (!any_set) {
+                            continue;
+                        }
+                        const size_t chunk_bytes = static_cast<size_t>(chunk_count) * stride;
+                        if (!safe_read_bytes(slot_base + static_cast<uintptr_t>(chunk_start) * stride,
+                                             slot_chunk.data(), chunk_bytes)) {
+                            continue;
+                        }
+                        for (uint32_t j = 0u;
+                             j < chunk_count &&
+                             candidates.size() < fallback_cap &&
+                             inspected_models < kMaxInspectedModels;
+                             ++j) {
+                            const uint32_t s = chunk_start + j;
+                            if (((bmp[s >> 3u] >> (s & 7u)) & 1u) == 0u) {
+                                continue;
+                            }
+                            uintptr_t mi = 0u;
+                            std::memcpy(&mi, slot_chunk.data() + static_cast<size_t>(j) * stride, sizeof(mi));
+                            if (mi < 0x10000u) {
+                                continue;
+                            }
+                            ++inspected_models;
+                            // Single 112-byte read covering [mi+0x30..mi+0x9F]:
+                            //   +0x30 bmin[4], +0x40 bmax[4], +0x52 flags52, +0x60 model64, +0x99 type_byte.
+                            alignas(8) uint8_t hdr[0x70]{};
+                            if (!safe_read_bytes(mi + 0x30u, hdr, sizeof(hdr))) {
+                                continue;
+                            }
+                            const uint8_t flags52 = hdr[0x52u - 0x30u];
+                            const uint8_t type_byte = hdr[0x99u - 0x30u];
+                            if ((flags52 & 0x02u) == 0u || (type_byte & 0x07u) != 1u) {
+                                continue;
+                            }
+                            uint64_t model64 = 0u;
+                            std::memcpy(&model64, hdr + (0x60u - 0x30u), sizeof(model64));
+                            if (model64 == 0u || !seen.insert(model64).second) {
+                                continue;
+                            }
+                            float bmin[4]{};
+                            float bmax[4]{};
+                            std::memcpy(bmin, hdr + 0x00u, sizeof(bmin));
+                            std::memcpy(bmax, hdr + 0x10u, sizeof(bmax));
+                            bool valid_aabb = true;
+                            for (int k = 0; k < 3; ++k) {
+                                if (!std::isfinite(bmin[k]) || !std::isfinite(bmax[k]) || bmax[k] < bmin[k]) {
+                                    valid_aabb = false;
+                                    break;
+                                }
+                            }
+                            if (!valid_aabb) {
+                                continue;
+                            }
+                            const float dx = bmax[0] - bmin[0];
+                            const float dy = bmax[1] - bmin[1];
+                            const float dz = bmax[2] - bmin[2];
+                            int tier = 2;
+                            float score = 0.0f;
+                            if (!evaluate_human_scale_prop_aabb(dx, dy, dz, false, tier, score)) {
+                                continue;
+                            }
+                            const char* known = lookup_known_prop_name(model64);
+                            PropCandidate cand{};
+                            cand.hash64 = model64;
+                            cand.dx = dx;
+                            cand.dy = dy;
+                            cand.dz = dz;
+                            cand.tier = tier;
+                            cand.score = score;
+                            cand.from_world_pool = false;
+                            cand.is_known = (known != nullptr && known[0] != '\0');
+                            cand.known_name = cand.is_known ? known : "";
+                            candidates.push_back(cand);
+                        }
                     }
-                    if (((byte_val >> (s & 7u)) & 1u) == 0u) {
-                        continue;
-                    }
-                    uintptr_t mi = 0u;
-                    if (!safe_read(slot_base + static_cast<uintptr_t>(s) * stride, mi) || mi < 0x10000u) {
-                        continue;
-                    }
-                    uint8_t flags52 = 0u;
-                    uint8_t type_byte = 0u;
-                    if (!safe_read(mi + 0x52u, flags52) || (flags52 & 0x02u) == 0u ||
-                        !safe_read(mi + 0x99u, type_byte) || (type_byte & 0x07u) != 1u) {
-                        continue;
-                    }
-                    uint64_t model64 = 0u;
-                    if (!safe_read(mi + 0x60u, model64) || model64 == 0u) {
-                        continue;
-                    }
-                    if (!seen.insert(model64).second) {
-                        continue;
-                    }
-                    float dx = 0.0f;
-                    float dy = 0.0f;
-                    float dz = 0.0f;
-                    int tier = 2;
-                    float score = 0.0f;
-                    if (!read_model_aabb(mi, dx, dy, dz) ||
-                        !evaluate_human_scale_prop_aabb(dx, dy, dz, false, tier, score)) {
-                        continue;
-                    }
-                    const char* known = lookup_known_prop_name(model64);
-                    PropCandidate cand{};
-                    cand.hash64 = model64;
-                    cand.dx = dx;
-                    cand.dy = dy;
-                    cand.dz = dz;
-                    cand.tier = tier;
-                    cand.score = score;
-                    cand.from_world_pool = false;
-                    cand.is_known = (known != nullptr && known[0] != '\0');
-                    cand.known_name = cand.is_known ? known : "";
-                    candidates.push_back(cand);
                 }
             }
         }

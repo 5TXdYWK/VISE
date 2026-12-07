@@ -13885,7 +13885,16 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
     pending_ped_morph_.elapsed_sec += dt;
     pending_ped_morph_.poll_timer_sec += dt;
 
-    auto abort_morph = [&](const std::string& msg) {
+    auto abort_morph = [&](const std::string& msg, bool cleanup_pending_ped = false) {
+        if (cleanup_pending_ped && pending_ped_morph_.new_ped.valid()) {
+            const auto active_now = get_player_ped();
+            if (!handles_equal(pending_ped_morph_.new_ped, active_now) &&
+                !handles_equal(pending_ped_morph_.new_ped, original_protagonist_ped_) &&
+                inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_ped_morph_.new_ped)) {
+                natives::AlignedHandle aligned(pending_ped_morph_.new_ped);
+                inv_.call<void>(natives::hash::DELETE_PED, &aligned);
+            }
+        }
         if (pending_ped_morph_.model_hash != 0u) {
             inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_morph_.model_hash);
         }
@@ -13895,8 +13904,8 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         }
     };
 
-    if (pending_ped_morph_.elapsed_sec > 12.0) {
-        abort_morph("Ped model morph timed out: " + pending_ped_morph_.label);
+    if (pending_ped_morph_.elapsed_sec > 18.0) {
+        abort_morph("Ped model morph timed out: " + pending_ped_morph_.label, true);
         return;
     }
 
@@ -13931,7 +13940,7 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         pending_ped_morph_.target_seat = cur_seat;
 
         // Crash-free 1.0.2.1 TLS script-program task-token ped spawner (NEVER calls resId=0).
-        constexpr int32_t kMaxTaskSubmitRetries = 30;
+        constexpr int32_t kMaxTaskSubmitRetries = 90;
         const int32_t retries = pending_ped_morph_.spawn_task.submit_retries;
         std::string reason;
         if (!scarlett::submit_ped_create_task(
@@ -13984,12 +13993,17 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         pending_ped_morph_.target_seat = old_seat;
         pending_ped_morph_.new_ped = new_ped;
 
-        // 1. Guard against degenerate handle aliasing, make newly spawned ped visible & mission entity.
+        // 1. Guard against degenerate handle aliasing, immobilize & disarm newly spawned ped
+        // before handover so hostile animals (alligators/sharks/snakes) cannot bite the player
+        // during the 1-2 tick swap window.
         if (handles_equal(new_ped, old_ped)) {
             log(VISE_LOG_WARN, "Ped spawn returned active player handle for " + pending_ped_morph_.label);
             abort_morph("Ped spawn returned active player ped: " + pending_ped_morph_.label);
             return;
         }
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, new_ped, true);
+        inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, new_ped, false, false, false);
+        inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, new_ped, false, false);
         (void)scarlett::set_entity_visibility_safe(inv_, new_ped, true);
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, new_ped, true, true);
 
@@ -14041,8 +14055,8 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         const auto np = pending_ped_morph_.new_ped;
         const auto cur_player = get_player_ped();
         if (!handles_equal(cur_player, np)) {
-            if (pending_ped_morph_.elapsed_sec > 3.0) {
-                abort_morph("Player switch did not settle for: " + pending_ped_morph_.label);
+            if (pending_ped_morph_.elapsed_sec > 4.0) {
+                abort_morph("Player switch did not settle for: " + pending_ped_morph_.label, true);
             }
             return;
         }
@@ -14092,7 +14106,9 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
                             0.0f);
         }
 
-        // Re-assert full visibility after player handover (clears bit 0x02 on vis_comp+0x28 and resets alpha).
+        // Unfreeze, re-enable collision, and re-assert full visibility after player handover.
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, np, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, np, true, true, false);
         (void)scarlett::set_entity_visibility_safe(inv_, np, true);
 
         const uint64_t actual_model = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, np);
