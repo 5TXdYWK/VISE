@@ -9,8 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased] - v0.3.1
 
 ### Added
-- **Core Runtime & Linux Parity (PR #11 — `@iWebbIO`):**
-  - Exported `vise_core_bootstrap_utf8` in `core/include/vise/core_runtime.h` with Windows parity, Linux `VISE_ROOT_DIR` precedence docs, and the `vise.adapter.linux_core_boot` Linux `dlopen` CTest.
+- **Core Runtime & Linux Parity (PR #11, PR #23 — `@iWebbIO`):**
+  - Exported `vise_core_bootstrap_utf8` in `core/include/vise/core_runtime.h` with Windows parity, Linux `VISE_ROOT_DIR` precedence docs, and the `vise.adapter.linux_core_boot` Linux `dlopen` CTest (PR #11).
+  - Implemented the Linux cooperative `FiberScheduler` backend (`core/src/fiber_scheduler.cpp`) and enabled the full CTest suite on Linux (PR #23).
   - Added `ScriptTickScheduler` (`core/include/vise/script_tick_scheduler.hpp`) and `vise.core.reliability` CTest suite.
   - Added `VISE_XINPUT_NO_BOOTSTRAP` opt-out and the `vise.adapter.xinput_proxy` CTest suite for `adapters/xinput1_4/proxy.cpp`.
 - **Trainer (`vise-menu.asi`) Major Feature Expansion:**
@@ -24,14 +25,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added RMB `aim_sens_mult`, 2D radial `deadzone_comp`, low-FPS EMA smoothing, opt-in scroll-wheel D-Pad pulse, live backend status row, and auto-saving `plugins/vise-mnk.ini`.
   - Added live Layer 1 + Layer 2 VFS status rows inside VISE Menu and stream-exclusion / `RSC8` safety tests.
 - **C++20 SDK, Launcher Contract, CLI & Docs:**
-  - Added binary-verified `1.0.2.1` `Map`, `Entity`, and `World` helpers in `sdk/include/vise_game.hpp` + expanded `vise.offline.sdk_game_helpers` CTests.
+  - Added binary-verified `1.0.2.1` `Map`, `Entity`, `World`, and Wave 9 `LAW` / `PATH` / `INTERIOR` (PR #24 — `@iWebbIO`) helpers in `sdk/include/vise_game.hpp` + expanded `vise.offline.sdk_game_helpers` CTests.
+  - Indexed Wave 7 `zones-pathfind-scripts-1.0.2.1.json` in `scripts/build-docs-site.py` & the Developer Portal (PR #29 — `@iWebbIO`), added WCAG keyboard tablist/modal accessibility (PR #27 — `@iWebbIO`), and enforced `build-docs-site.py --check` in PR CI (PR #26 — `@iWebbIO`).
   - Added machine-readable `vise-bundle.json` (`vise.bundle_manifest.v1`) to Windows and Linux release bundles (asserted in CI and tracked/cleaned by `Install-VISE.cmd`).
   - Added/upgraded `vise-manage.py` `doctor` (including `plugins/vise-mnk.ini` & `plugins/vise-menu-settings.json` health validation, legacy starter demo checks, `hooks.script_context` profile freshness, and `vise.log` tail health), `mods`, `toggle`, and `mnk` subcommands (`--json` + automatic `bin/` redirect, 28 unit tests).
   - Added `scripts/examples/photo_mode_director.luau`, `docs/sdk-quickstart.md`, `docs/luau-cookbook.md` (including a Luau `buf`/`buffer` native-argument recipe), `docs/launcher-integration.md`, `docs/mnk-controls.md`, `docs/vfs-modding-guide.md`, `docs/releases/v0.3.1.md`, and `readme-doc-links` integrity check (`6/6`).
 - **Luau `buf` Native Arguments (PR #14 — `@keiranross`):** `vise.native.call` and `interface_call` signatures accept `buf`/`buffer` arguments (one slot: the address of a non-empty Luau `buffer`'s bytes, valid for the call) for natives that read game strings, structs, or out-arrays through a pointer; `buf` returns, empty buffers, and non-buffer values are rejected before the native runs. The Luau sandbox now opens the `buffer` library, and `validate-luau-scripts.py` + `sdk/luau/vise.d.luau` support the new token.
 
 ### Fixed
-- **Title-thread TLS check no longer faults:** `has_valid_title_thread_tls()` read `tls[0] + 0x1454` and let the fault guard catch the access violation on threads where that address is not mapped. On some loads this happened thousands of times, each one a first-chance exception on the script thread that a runner may also log with a stack trace. It now checks the address with `VirtualQuery` first and remembers a block that passed for its thread.
+- **Title-Thread TLS Check No Longer Faults (PR #20 — `@keiranross`):** `has_valid_title_thread_tls()` previously read `tls[0] + 0x1454` and relied on the fault guard on unmapped threads, triggering thousands of first-chance exceptions on some loads. `read_title_tls_thunk` now checks the address with `VirtualQuery` (`is_readable_addr()`) first and caches validated per-thread slot-0 blocks.
+- **Plugin Hardening & Portable Tests (PR #28, PR #30, PR #31, PR #32 — `@iWebbIO`):**
+  - Hardened `vise-menu.asi` idle shutdown restores + added Linux-runnable `vise_menu_portable_tests` CTest (PR #28), and hardened atomic favorites persistence, string-safe JSON parsing, serialized profile I/O, and live longarm carry limit sync (PR #32).
+  - Hardened `vise-mnk.asi` INI parsing, numeric bounds, bridge re-attach, and path handling (PR #30).
+  - Hardened `vise-vfs.asi` path traversal, canonical root containment, UTF-8/BOM config parsing, and hook/stream teardown (PR #31).
 - **Noclip Lockup & Roof-Collision Exit Crash:** Replaced `SET_ENTITY_COMPLETELY_DISABLE_COL` with `SET_ENTITY_COLLISION`, added pre-exit `GET_GROUND_Z_AND_NORMAL` roof lift, 3-tick unfreeze/collision/gravity reinforcement, 4-second landing invincibility grace, Noclip <-> Freecam mutual exclusion, and death-safety cleanup.
 - **Zero-Stutter Core Script Probe, Pinned Rich-Thread Fast-Path & VFS Standby (Issue #22 — `@hajrs`):** Eliminated per-call `VirtualQuery` storms in `core_dll.cpp` (`probe_script_thread_thunk`) with an 8-slot readable-region cache, cached `(vtbl, GetProgram)` verification, and one-shot `script_hash` read; added `RichThreadPin` in `core/include/vise/script_tick_scheduler.hpp` + `core_dll.cpp` so once a full `ped+obj+veh` thread is pinned, non-pinned script threads bypass probing via a single O(1) pointer compare with automatic unpin/fallback on thread exit or context block (4 new `rich_pin_*` tests in `vise.core.reliability`); added a lock-free `has_active_overrides()` fast-path in `vise-vfs.asi` and kept `fiDevice::GetDevice` / `RegisterStreamingFile` unpatched in standby when `0` mods are present (zero cross-thread I/O overhead).
 - **Low-FPS Rich-Script Deferral & `veh_task` Token Selection:** Anchored `script_tick_detour` deferral at `first_deferred_at`, expanded `program_cache` (`64 -> 256`) and fallback deferral (`256` calls / `80 ms`), and included `veh_task` (`kVehicleTaskTypeHash`) in `ScriptTickScheduler` so 5–20 FPS sessions catch full `ped+obj+veh` gameplay scripts for async entity & item tasks.
