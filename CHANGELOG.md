@@ -6,7 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
-## [Unreleased] - v0.3.0
+## [Unreleased] - v0.3.1
+
+### Added
+- **Core Runtime & Linux Parity (PR #11 — `@iWebbIO`):**
+  - Exported `vise_core_bootstrap_utf8` in `core/include/vise/core_runtime.h` with Windows parity, Linux `VISE_ROOT_DIR` precedence docs, and the `vise.adapter.linux_core_boot` Linux `dlopen` CTest.
+  - Added `ScriptTickScheduler` (`core/include/vise/script_tick_scheduler.hpp`) and `vise.core.reliability` CTest suite.
+  - Added `VISE_XINPUT_NO_BOOTSTRAP` opt-out and the `vise.adapter.xinput_proxy` CTest suite for `adapters/xinput1_4/proxy.cpp`.
+- **Trainer (`vise-menu.asi`) Major Feature Expansion:**
+  - **Engine-Native `1.0.2.1` First-Person View** (with Scripted Eye Cam fallback, vehicle toggle, FOV 50–110°, head offsets, and Freecam mutual exclusion).
+  - **Carry / Telekinesis Throw** (pick up nearest NPC or vehicle, float ahead of camera, safe `GET_GROUND_Z_AND_NORMAL` drop, directional launch `15–80 m/s`, strict player/vehicle/protagonist guards).
+  - **Pool-Backed Clear Area** (`25m–200m` Clear Vehicles / NPCs / Everything + Keep Area Clear loop with mission-entity protection).
+  - **Weapon Loadout Presets** (`Street Starter`, `Tactical SWAT`, `Heavy Firepower`, `Stealth Ops` + Save/Apply custom loadout).
+  - **Minimap Blips** (Saved Bookmarks & Spawned Vehicles with zero-leak cleanup), **Nearby NPC Inspector & Quick Actions**, **22 Verified Quick-Pick Peds**, **Opt-In Quick Hotkeys (Default Off)**, and `PgUp/PgDn: Fast` footer hint on catalogs `> 24` rows.
+- **PC Mouse & Keyboard (`vise-mnk.asi`) & Runtime VFS (`vise-vfs.asi`):**
+  - Added RMB `aim_sens_mult`, 2D radial `deadzone_comp`, low-FPS EMA smoothing, opt-in scroll-wheel D-Pad pulse, live backend status row, and auto-saving `plugins/vise-mnk.ini`.
+  - Added live Layer 1 + Layer 2 VFS status rows inside VISE Menu and stream-exclusion / `RSC8` safety tests.
+- **C++20 SDK, Launcher Contract, CLI & Docs:**
+  - Added binary-verified `1.0.2.1` `Map`, `Entity`, and `World` helpers in `sdk/include/vise_game.hpp` + expanded `vise.offline.sdk_game_helpers` CTests.
+  - Added machine-readable `vise-bundle.json` (`vise.bundle_manifest.v1`) to Windows and Linux release bundles (asserted in CI and tracked/cleaned by `Install-VISE.cmd`).
+  - Added/upgraded `vise-manage.py` `doctor` (including `plugins/vise-mnk.ini` & `plugins/vise-menu-settings.json` health validation), `mods`, `toggle`, and `mnk` subcommands (`--json` + automatic `bin/` redirect, 27 unit tests).
+  - Added `scripts/examples/photo_mode_director.luau`, `docs/sdk-quickstart.md`, `docs/luau-cookbook.md`, `docs/launcher-integration.md`, `docs/mnk-controls.md`, `docs/vfs-modding-guide.md`, `docs/releases/v0.3.1.md`, and `readme-doc-links` integrity check (`6/6`).
+
+### Fixed
+- **Noclip Lockup & Roof-Collision Exit Crash:** Replaced `SET_ENTITY_COMPLETELY_DISABLE_COL` with `SET_ENTITY_COLLISION`, added pre-exit `GET_GROUND_Z_AND_NORMAL` roof lift, 3-tick unfreeze/collision/gravity reinforcement, 4-second landing invincibility grace, Noclip <-> Freecam mutual exclusion, and death-safety cleanup.
+- **Low-FPS Rich-Script Deferral:** Anchored `script_tick_detour` deferral at `first_deferred_at` so 5–20 FPS sessions still catch rich gameplay scripts with ped/object task tokens.
+- **Startup Profile Schema Warnings:** Skipped `schema.json` / `*.schema.json` / `$schema` documents cleanly on both Windows and Linux.
+- **Instant Protagonist Restore:** Fixed story protagonist catalog re-select timeout by restoring the preserved protagonist immediately, and completed a full `shutdown_restore()` cleanup audit.
+- **Developer Portal & Tooling:** Repaired all 6 Wave-4..6 World & Systems explorer tabs in `site/app.js`, fixed PowerShell 5.1 compatibility in `scripts/smoke-offline-luau-starter.ps1`, and fixed `Install-VISE.cmd` under `pwsh` 7 (`PSModulePath` isolation + pure `.NET` SHA256 + CRLF).
+
+---
+
+## [0.3.0] - 2026-12-06
 
 ### Added
 - **Loose-File VFS & Streaming Override Loader (`plugins/vise-vfs.asi`):**
