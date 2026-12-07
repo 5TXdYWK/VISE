@@ -3402,6 +3402,14 @@ def run_build(check_only: bool) -> int:
                     f"Stale asset: {dst.relative_to(REPO_ROOT)} differs from {src.relative_to(REPO_ROOT)}"
                 )
 
+        if ASSETS_OUT_DIR.is_dir():
+            for existing_asset in sorted(ASSETS_OUT_DIR.iterdir()):
+                if existing_asset.is_file() and existing_asset.name not in source_assets:
+                    errors.append(
+                        f"Orphaned asset: {existing_asset.relative_to(REPO_ROOT)} "
+                        "(re-run `python scripts/build-docs-site.py`)"
+                    )
+
         for required in ("index.html", "styles.css", "app.js"):
             req_path = SITE_DIR / required
             if not req_path.is_file():
@@ -3445,10 +3453,15 @@ def run_build(check_only: bool) -> int:
         out_path.write_bytes(data_bytes)
 
     ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    removed_orphans = 0
+    for existing_asset in sorted(ASSETS_OUT_DIR.iterdir()):
+        if existing_asset.is_file() and existing_asset.name not in source_assets:
+            existing_asset.unlink()
+            removed_orphans += 1
     for name, src in sorted(source_assets.items()):
         dst = ASSETS_OUT_DIR / name
         if not dst.is_file() or sha256_bytes(dst.read_bytes()) != sha256_bytes(src.read_bytes()):
-            shutil.copy2(src, dst)
+            shutil.copyfile(src, dst)
 
     nstats = natives_payload["stats"]
     astats = assets_payload["stats"]
@@ -3490,10 +3503,11 @@ def run_build(check_only: bool) -> int:
         f"Built {META_OUT_PATH.relative_to(REPO_ROOT)}: "
         f"unified 1.0.2.1 portal metadata [{len(meta_bytes) / 1024:.1f} KiB]."
     )
+    orphan_note = f" (removed {removed_orphans} orphaned)" if removed_orphans else ""
     print(
         f"Combined site/data/*.json: {total_data_bytes / 1024:.1f} KiB "
         f"(budget: {MAX_TOTAL_DATA_BYTES / 1024:.0f} KiB). "
-        f"Synced {len(source_assets)} showcase assets into {ASSETS_OUT_DIR.relative_to(REPO_ROOT)}/."
+        f"Synced {len(source_assets)} showcase assets into {ASSETS_OUT_DIR.relative_to(REPO_ROOT)}/{orphan_note}."
     )
     return 0
 

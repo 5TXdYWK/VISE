@@ -9,6 +9,8 @@ on:
       - 'docs/ragetools-pr-patches.json'
       - 'docs/re-deep/*.json'
       - 'docs/assets/**'
+      - 'plugins/vise-menu/src/trainer.cpp'
+      - 'plugins/vise-menu/src/leonida_landmarks.hpp'
       - 'scripts/build-docs-site.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -39,9 +41,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Build and validate static portal index & assets
+      - name: Validate static portal index & assets
         run: |
-          python3 scripts/build-docs-site.py
           python3 scripts/build-docs-site.py --check
           node --check site/app.js
 
