@@ -83,6 +83,11 @@ struct ScriptProgramTaskCacheEntry {
     uint8_t flags = 0u;
 };
 
+struct ScriptReadableRegionEntry {
+    uintptr_t base = 0u;
+    uintptr_t end = 0u;
+};
+
 struct LiveScriptBridge {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> in_dispatch{0u};
@@ -96,6 +101,10 @@ struct LiveScriptBridge {
     std::atomic<bool> logged_rich_program{false};
     std::array<ScriptProgramTaskCacheEntry, 256> program_cache{};
     std::size_t program_cache_cursor = 0u;
+    std::array<ScriptReadableRegionEntry, 8> region_cache{};
+    std::size_t region_cache_cursor = 0u;
+    uintptr_t cached_vtbl = 0u;
+    uintptr_t cached_get_program_fn = 0u;
 };
 
 LiveScriptBridge g_script_bridge{};
@@ -485,21 +494,59 @@ constexpr uint8_t kScriptTaskFlagObject  = 0x02u;
 constexpr uint8_t kScriptTaskFlagVehicle = 0x04u;
 constexpr uint8_t kScriptTaskFlagAll     = kScriptTaskFlagPed | kScriptTaskFlagObject | kScriptTaskFlagVehicle;
 
+constexpr uintptr_t kMaxUserAddress = 0x00007FFFFFFEFFFFull;
+constexpr DWORD kReadProtectMask =
+    PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
 bool is_readable_addr(uintptr_t addr, std::size_t bytes) noexcept
 {
-    if (addr < 0x10000u || bytes == 0u)
+    if (addr < 0x10000u || addr > kMaxUserAddress || bytes == 0u)
         return false;
-    if (addr > (std::numeric_limits<uintptr_t>::max)() - bytes)
+    if (addr > (std::numeric_limits<uintptr_t>::max)() - bytes ||
+        (addr + bytes) > (kMaxUserAddress + 1u))
         return false;
     MEMORY_BASIC_INFORMATION mbi{};
     if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)))
         return false;
     if (mbi.State != MEM_COMMIT)
         return false;
-    if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u)
+    if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
+        (mbi.Protect & kReadProtectMask) == 0u)
         return false;
     const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     return (addr + bytes) <= region_end;
+}
+
+bool is_readable_addr_cached_locked(uintptr_t addr, std::size_t bytes) noexcept
+{
+    if (addr < 0x10000u || addr > kMaxUserAddress || bytes == 0u ||
+        addr > (std::numeric_limits<uintptr_t>::max)() - bytes ||
+        (addr + bytes) > (kMaxUserAddress + 1u)) {
+        return false;
+    }
+    const uintptr_t end = addr + bytes;
+    for (const auto& entry : g_script_bridge.region_cache) {
+        if (addr >= entry.base && end <= entry.end)
+            return true;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)))
+        return false;
+    if (mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
+        (mbi.Protect & kReadProtectMask) == 0u) {
+        return false;
+    }
+    const uintptr_t region_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+    const uintptr_t region_end = region_base + mbi.RegionSize;
+    if (end > region_end)
+        return false;
+    g_script_bridge.region_cache[g_script_bridge.region_cache_cursor] =
+        ScriptReadableRegionEntry{region_base, region_end};
+    g_script_bridge.region_cache_cursor =
+        (g_script_bridge.region_cache_cursor + 1u) % g_script_bridge.region_cache.size();
+    return true;
 }
 
 bool is_exec_in_image_bounds(uintptr_t addr, uint64_t img_base, uint32_t img_size) noexcept
@@ -520,6 +567,7 @@ struct ScriptThreadProbeContext {
     void* script_thread = nullptr;
     uint64_t img_base = 0u;
     uint32_t img_size = 0u;
+    bool want_script_hash = false;
     uint8_t vm_state = 0u;
     uintptr_t program = 0u;
     uint32_t range_count = 0u;
@@ -530,17 +578,19 @@ void probe_script_thread_thunk(void* user)
 {
     auto& ctx = *static_cast<ScriptThreadProbeContext*>(user);
     const auto thread_addr = reinterpret_cast<uintptr_t>(ctx.script_thread);
-    if (!is_readable_addr(thread_addr, 0x58u))
+    if (!is_readable_addr_cached_locked(thread_addr, 0x58u))
         return;
 
     std::memcpy(&ctx.vm_state, reinterpret_cast<const void*>(thread_addr + 0x10u), sizeof(ctx.vm_state));
 
-    uintptr_t owner_thread = 0u;
-    std::memcpy(&owner_thread, reinterpret_cast<const void*>(thread_addr + 0x08u), sizeof(owner_thread));
-    if (owner_thread >= 0x10000u &&
-        owner_thread <= (std::numeric_limits<uintptr_t>::max)() - 0x2BCu &&
-        is_readable_addr(owner_thread + 0x2B8u, sizeof(ctx.script_hash))) {
-        std::memcpy(&ctx.script_hash, reinterpret_cast<const void*>(owner_thread + 0x2B8u), sizeof(ctx.script_hash));
+    if (ctx.want_script_hash) {
+        uintptr_t owner_thread = 0u;
+        std::memcpy(&owner_thread, reinterpret_cast<const void*>(thread_addr + 0x08u), sizeof(owner_thread));
+        if (owner_thread >= 0x10000u &&
+            owner_thread <= (std::numeric_limits<uintptr_t>::max)() - 0x2BCu &&
+            is_readable_addr_cached_locked(owner_thread + 0x2B8u, sizeof(ctx.script_hash))) {
+            std::memcpy(&ctx.script_hash, reinterpret_cast<const void*>(owner_thread + 0x2B8u), sizeof(ctx.script_hash));
+        }
     }
 
     if (ctx.vm_state != 1u)
@@ -557,27 +607,32 @@ void probe_script_thread_thunk(void* user)
 
     uintptr_t vtbl = 0u;
     std::memcpy(&vtbl, reinterpret_cast<const void*>(thread_addr), sizeof(vtbl));
-    if (ctx.img_base == 0u || ctx.img_size == 0u ||
-        vtbl < ctx.img_base || vtbl >= ctx.img_base + ctx.img_size ||
-        !is_readable_addr(vtbl + 0x20u, sizeof(uintptr_t))) {
-        return;
-    }
-
     uintptr_t fn4 = 0u;
-    std::memcpy(&fn4, reinterpret_cast<const void*>(vtbl + 0x20u), sizeof(fn4));
-    if (!is_exec_in_image_bounds(fn4, ctx.img_base, ctx.img_size))
-        return;
+    if (vtbl != 0u && vtbl == g_script_bridge.cached_vtbl && g_script_bridge.cached_get_program_fn != 0u) {
+        fn4 = g_script_bridge.cached_get_program_fn;
+    } else {
+        if (ctx.img_base == 0u || ctx.img_size == 0u ||
+            vtbl < ctx.img_base || vtbl >= ctx.img_base + ctx.img_size ||
+            !is_readable_addr_cached_locked(vtbl + 0x20u, sizeof(uintptr_t))) {
+            return;
+        }
+        std::memcpy(&fn4, reinterpret_cast<const void*>(vtbl + 0x20u), sizeof(fn4));
+        if (!is_exec_in_image_bounds(fn4, ctx.img_base, ctx.img_size))
+            return;
+        g_script_bridge.cached_vtbl = vtbl;
+        g_script_bridge.cached_get_program_fn = fn4;
+    }
 
     using GetProgramFn = uintptr_t (*)(void*);
     const uintptr_t prog = reinterpret_cast<GetProgramFn>(fn4)(ctx.script_thread);
-    if (!is_readable_addr(prog, 0x150u))
+    if (!is_readable_addr_cached_locked(prog, 0x150u))
         return;
 
     uint32_t count = 0u;
     uintptr_t tab = 0u;
     std::memcpy(&count, reinterpret_cast<const void*>(prog + 0x144u), sizeof(count));
     std::memcpy(&tab, reinterpret_cast<const void*>(prog + 0x148u), sizeof(tab));
-    if (count == 0u || count > 64u || !is_readable_addr(tab, 24u))
+    if (count == 0u || count > 64u || !is_readable_addr_cached_locked(tab, 24u))
         return;
 
     ctx.program = prog;
@@ -708,7 +763,14 @@ void script_tick_detour(void* script_thread)
                     probe.script_thread = script_thread;
                     probe.img_base = g_script_bridge.image_base;
                     probe.img_size = g_script_bridge.image_size;
+                    probe.want_script_hash = !g_script_bridge.logged_rich_program.load(std::memory_order_relaxed);
                     const auto probe_report = vise::core::invoke_guarded(probe_script_thread_thunk, &probe);
+                    if (probe_report.faulted) {
+                        g_script_bridge.region_cache.fill(ScriptReadableRegionEntry{});
+                        g_script_bridge.region_cache_cursor = 0u;
+                        g_script_bridge.cached_vtbl = 0u;
+                        g_script_bridge.cached_get_program_fn = 0u;
+                    }
                     const uint8_t task_flags =
                         (!probe_report.faulted && probe.vm_state == 1u && probe.program != 0u)
                             ? lookup_program_task_flags_locked(probe.program, probe.range_count)
@@ -1453,6 +1515,10 @@ private:
                 g_script_bridge.logged_rich_program.store(false, std::memory_order_relaxed);
                 g_script_bridge.program_cache.fill(ScriptProgramTaskCacheEntry{});
                 g_script_bridge.program_cache_cursor = 0u;
+                g_script_bridge.region_cache.fill(ScriptReadableRegionEntry{});
+                g_script_bridge.region_cache_cursor = 0u;
+                g_script_bridge.cached_vtbl = 0u;
+                g_script_bridge.cached_get_program_fn = 0u;
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
 
                 if (script_hook.install(target_addr,
