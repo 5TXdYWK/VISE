@@ -599,15 +599,27 @@
   /* ---------- Lightbox ---------- */
 
   function initLightbox() {
+    let lastTrigger = null;
+
+    function openLightbox(el) {
+      const src = el.getAttribute("data-lightbox");
+      const caption = el.getAttribute("data-caption") || "";
+      if (!src || !els.lightbox) return;
+      lastTrigger = el;
+      els.lightboxImg.src = src;
+      els.lightboxImg.alt = caption;
+      els.lightboxCaption.textContent = caption;
+      els.lightbox.classList.remove("hidden");
+      if (els.lightboxClose) els.lightboxClose.focus();
+    }
+
     document.querySelectorAll("[data-lightbox]").forEach(function (el) {
-      el.addEventListener("click", function () {
-        const src = el.getAttribute("data-lightbox");
-        const caption = el.getAttribute("data-caption") || "";
-        if (!src || !els.lightbox) return;
-        els.lightboxImg.src = src;
-        els.lightboxImg.alt = caption;
-        els.lightboxCaption.textContent = caption;
-        els.lightbox.classList.remove("hidden");
+      el.addEventListener("click", function () { openLightbox(el); });
+      el.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openLightbox(el);
+        }
       });
     });
 
@@ -615,6 +627,10 @@
       if (!els.lightbox) return;
       els.lightbox.classList.add("hidden");
       els.lightboxImg.src = "";
+      if (lastTrigger && typeof lastTrigger.focus === "function") {
+        lastTrigger.focus();
+        lastTrigger = null;
+      }
     }
 
     if (els.lightboxClose) {
@@ -2954,12 +2970,14 @@
         updatePillCounts();
         applyFiltersAndRender(true);
         if (els.nsSidebar) els.nsSidebar.classList.remove("open");
+        if (els.toggleNsDrawer) els.toggleNsDrawer.setAttribute("aria-expanded", "false");
       });
     }
 
     if (els.toggleNsDrawer && els.nsSidebar) {
       els.toggleNsDrawer.addEventListener("click", function () {
-        els.nsSidebar.classList.toggle("open");
+        const isOpen = els.nsSidebar.classList.toggle("open");
+        els.toggleNsDrawer.setAttribute("aria-expanded", isOpen ? "true" : "false");
       });
     }
 
@@ -4526,6 +4544,799 @@
     }).join("");
   }
 
+  function renderWsTrapCards(traps) {
+    return (traps || []).map(function (t) {
+      return (
+        '<div class="ws-trap-card trap-' + escapeHtml(t.sev || "abi_note") + '">' +
+          '<div class="ws-trap-head">' +
+            '<span class="ws-trap-title">' + escapeHtml(t.title || "") + "</span>" +
+            renderWsWarnBadge(t.sev, t.sev) +
+          "</div>" +
+          '<p class="ws-trap-detail">' + escapeHtml(t.detail || "") + "</p>" +
+          (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
+            (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWsNativeSection(headEl, summaryEl, hintEl, listEl, src, rawQ, label, hintHtml, colsHeader) {
+    const q = rawQ.toLowerCase();
+    const filtered = (src || []).filter(function (n) {
+      if (!q) return true;
+      return ((n.n || "") + " " + (n.h || "") + " " + (n.st || "") + " " + (n.g || "") + " " + (n.ag || "") + " " + (n.nt || "") + " " + (n.rt || "")).toLowerCase().includes(q);
+    });
+    if (headEl) {
+      headEl.className = "asset-table-head ws-native-cols";
+      headEl.innerHTML = colsHeader || "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Notes</span><span>1-Click Copy</span>";
+    }
+    if (summaryEl) {
+      summaryEl.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber((src || []).length) + "</strong> " + label;
+    }
+    if (hintEl && hintHtml) {
+      hintEl.innerHTML = hintHtml;
+    }
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="empty-state"><h3>No matching natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    listEl.innerHTML = filtered.map(function (n) { return renderWsNativeRow(n, rawQ); }).join("");
+  }
+
+  function renderWorldVehiclesPowertrainStatic() {
+    if (!wsState.data || !wsState.data.vehicle_physics) return;
+    const vp = wsState.data.vehicle_physics;
+    const s = vp.summary || {};
+    if (els.wsVpCallouts) {
+      els.wsVpCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Normalized [0.0..1.0] Health &amp; Dirt Scale</span><span class="status-chip chip-high">' + formatNumber(s.audited || 90) + " AUDITED &middot; " + formatNumber(s.classes || 30) + " CLASSES</span></div>" +
+          "<p>Engine health, body health, and dirt level use normalized <code>[0.0..1.0]</code> (not GTA V's <code>0..1000</code> / <code>0..15</code>). Headlight modes are <code>1/2</code> only; <code>" + formatNumber(s.stubbed_total || 5) + "</code> legacy tow/deform natives are NOOP stubs.</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CVehicleECS_C12 Powertrain, Nitrous &amp; Fuel</span><span class="status-chip chip-veh">' + formatNumber(s.profile_total || 699) + " VEHICLE:: NATIVES</span></div>" +
+          "<p><code>CVehicleECS_C12</code> backs nitrous level, fuel capacity, engine RPM, and powertrain telemetry across <strong>" + formatNumber((vp.layouts || []).length) + "</strong> verified vehicle struct layouts.</p>" +
+        "</div>";
+    }
+    if (els.wsVpTraps) els.wsVpTraps.innerHTML = renderWsTrapCards(vp.traps);
+  }
+
+  function renderWorldVehiclesPowertrain() {
+    if (!wsState.data || !wsState.data.vehicle_physics || !els.wsVpList) return;
+    const vp = wsState.data.vehicle_physics;
+    const view = wsState.vpView;
+    const rawQ = wsState.vpQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "natives") {
+      renderWsNativeSection(
+        els.wsVpHead, els.wsVpSummary, els.wsVpHint, els.wsVpList,
+        vp.natives || [], rawQ,
+        "<code>VEHICLE::</code> deep-disassembled natives",
+        "Health &amp; dirt normalized <code>[0.0..1.0]</code> &middot; Lights modes <code>1/2</code> only &middot; <code>CVehicleECS_C12</code> nitrous/fuel",
+        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>ABI Notes &amp; GTA V Diff</span><span>1-Click Copy</span>"
+      );
+      return;
+    }
+
+    if (view === "enums") {
+      const flat = [];
+      (vp.enums || []).forEach(function (en) {
+        (en.vals || []).forEach(function (v) {
+          flat.push({ enumName: en.k, enumRva: en.rva || "", val: v.v, sym: v.n || "", hash: v.h || "" });
+        });
+      });
+      const filtered = flat.filter(function (r) {
+        if (!q) return true;
+        return (r.enumName + " " + String(r.val) + " " + r.sym + " " + r.hash).toLowerCase().includes(q);
+      });
+      if (els.wsVpHead) {
+        els.wsVpHead.className = "asset-table-head ws-ea-cols";
+        els.wsVpHead.innerHTML = "<span>ID / Value</span><span>Enum Entry</span><span>parEnum Table</span><span>JOAAT32 Hash</span><span>1-Click Copy</span>";
+      }
+      if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> vehicle <code>parEnum</code> entries across <strong>" + formatNumber((vp.enums || []).length) + "</strong> enums";
+      if (els.wsVpHint) els.wsVpHint.innerHTML = "Includes <code>eVehicleClass</code> (30 classes), <code>eDoorId</code>, light/window/seat enums directly from <code>.rdata</code>";
+      if (!filtered.length) {
+        els.wsVpList.innerHTML = '<div class="empty-state"><h3>No matching vehicle enums</h3><p>Try clearing your search query.</p></div>';
+        return;
+      }
+      els.wsVpList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-ea-cols">' +
+            '<div class="mono-cell"><strong>' + escapeHtml(String(r.val)) + "</strong></div>" +
+            '<div class="ws-cell-stack">' + (r.sym ? '<span class="native-sym">' + highlightMatch(r.sym, rawQ) + "</span>" : '<span class="ws-uncracked">(hash-only ' + escapeHtml(String(r.val)) + ")</span>") + (r.enumRva ? '<span class="ws-cell-sub"><code>.rdata ' + escapeHtml(r.enumRva) + "</code></span>" : "") + "</div>" +
+            '<div><span class="status-chip chip-veh">' + escapeHtml(r.enumName) + "</span></div>" +
+            '<div class="mono-cell">' + escapeHtml(r.hash) + "</div>" +
+            '<div class="copy-actions-group">' +
+              (r.hash ? '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.hash) + '" data-copy-label="enum hash">Hash</button>' : "") +
+              (r.sym ? '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.sym) + '" data-copy-label="enum symbol">Name</button>' : "") +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    if (view === "layouts") {
+      const flat = [];
+      (vp.layouts || []).forEach(function (ly) {
+        const fields = ly.f || [];
+        if (!fields.length) {
+          flat.push({ owner: ly.tag || ly.nm || "CVehicle", off: ly.cid || "-", name: ly.nm || ly.tag || "", kind: "struct", proof: (ly.g || []).join(", ") });
+        } else {
+          fields.forEach(function (f) {
+            flat.push({ owner: ly.tag || ly.nm || "CVehicle", off: f.o || "", name: f.n || "", kind: f.t || "", proof: f.pf || "" });
+          });
+        }
+      });
+      const filtered = flat.filter(function (r) {
+        if (!q) return true;
+        return (r.owner + " " + r.off + " " + r.name + " " + r.kind + " " + r.proof).toLowerCase().includes(q);
+      });
+      if (els.wsVpHead) {
+        els.wsVpHead.className = "asset-table-head ws-struct-cols";
+        els.wsVpHead.innerHTML = "<span>Offset</span><span>Field Name</span><span>Struct / ECS</span><span>Type &amp; Proof</span><span>1-Click Copy</span>";
+      }
+      if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> verified fields across <strong>" + formatNumber((vp.layouts || []).length) + "</strong> vehicle layouts";
+      if (els.wsVpHint) els.wsVpHint.innerHTML = "<code>CVehicle</code>, <code>CVehicleECS_C12</code> powertrain/nitrous/fuel, and handling component offsets";
+      if (!filtered.length) {
+        els.wsVpList.innerHTML = '<div class="empty-state"><h3>No matching layout fields</h3><p>Try searching CVehicleECS_C12, nitrous, fuel, or +0x.</p></div>';
+        return;
+      }
+      els.wsVpList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-struct-cols">' +
+            '<div class="mono-cell"><strong>' + highlightMatch(r.off, rawQ) + "</strong></div>" +
+            '<div class="ws-cell-stack"><span class="native-sym">' + highlightMatch(r.name, rawQ) + '</span><span class="ws-cell-sub">' + escapeHtml(r.kind) + "</span></div>" +
+            '<div><span class="status-chip chip-veh">' + escapeHtml(r.owner) + "</span></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(r.proof) + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.off) + '" data-copy-label="offset">Offset</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    if (view === "lookups") {
+      const lk = vp.lookups || {};
+      const rows = []
+        .concat((lk.wheels || []).map(function (w) { return { kind: "WHEEL", idx: String(w[0]), bone: String(w[1]), sym: String(w[2]) }; }))
+        .concat((lk.windows || []).map(function (w) { return { kind: "WINDOW", idx: String(w[0]), bone: String(w[1]), sym: String(w[2]) }; }));
+      const filtered = rows.filter(function (r) {
+        if (!q) return true;
+        return (r.kind + " " + r.idx + " " + r.bone + " " + r.sym).toLowerCase().includes(q);
+      });
+      if (els.wsVpHead) {
+        els.wsVpHead.className = "asset-table-head ws-removed-cols";
+        els.wsVpHead.innerHTML = "<span>Table</span><span>Script Index &rarr; Bone ID</span><span>Bone / Part Symbol</span><span>1-Click Copy</span>";
+      }
+      if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Wheel &amp; Window lookup entries";
+      if (els.wsVpHint) els.wsVpHint.innerHTML = (lk.seat_formula ? "Seats: <code>" + escapeHtml(lk.seat_formula) + "</code>" : "Wheel &amp; window script index &rarr; skeleton bone mapping");
+      if (!filtered.length) {
+        els.wsVpList.innerHTML = '<div class="empty-state"><h3>No matching lookup entries</h3><p>Try searching WHEEL or WINDOW.</p></div>';
+        return;
+      }
+      els.wsVpList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-removed-cols">' +
+            '<div><span class="status-chip ' + (r.kind === "WHEEL" ? "chip-veh" : "chip-ped") + '">' + r.kind + "</span></div>" +
+            '<div class="mono-cell">idx <strong>' + escapeHtml(r.idx) + "</strong> &rarr; bone <strong>" + escapeHtml(r.bone) + "</strong></div>" +
+            '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.sym) + '" data-copy-label="bone symbol">Copy</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    // 5 No-Ops & Removed GTA V
+    const rows = []
+      .concat((vp.stubbed_noops || []).map(function (n) { return { kind: "NOOP STUB", sym: n.n, detail: "Hash " + n.h + " · RVA " + (n.sr || ""), copy: n.h, badge: "chip-noop" }; }))
+      .concat((vp.removed_gtav || []).map(function (r) { return { kind: "REMOVED GTAV", sym: r.n, detail: r.rep || "Removed in 1.0.2.1", copy: r.n, badge: "chip-contradict" }; }));
+    const filtered = rows.filter(function (r) {
+      if (!q) return true;
+      return (r.kind + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+    });
+    if (els.wsVpHead) {
+      els.wsVpHead.className = "asset-table-head ws-removed-cols";
+      els.wsVpHead.innerHTML = "<span>Status</span><span>Native Symbol</span><span>1.0.2.1 Notes / Replacement</span><span>1-Click Copy</span>";
+    }
+    if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> stubbed NOOPs &amp; removed GTA V vehicle natives";
+    if (!filtered.length) {
+      els.wsVpList.innerHTML = '<div class="empty-state"><h3>No matching entries</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsVpList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+          '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="symbol/hash">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWorldInventoryCombatStatic() {
+    if (!wsState.data || !wsState.data.inventory_combat) return;
+    const ic = wsState.data.inventory_combat;
+    const s = ic.summary || {};
+    if (els.wsIcCallouts) {
+      els.wsIcCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Carry Limits (2L / 2S / 1C, Max 50) &amp; Wallet Buckets</span><span class="status-chip chip-high">' + escapeHtml(s.currency_name || "CURRENCY_CASH") + " &middot; " + escapeHtml(s.currency_hash || "0x7C407083") + "</span></div>" +
+          "<p><strong>" + formatNumber(s.inv_total || 97) + "</strong> <code>INVENTORY::</code> &amp; <strong>" + formatNumber(s.weapon_total || 169) + "</strong> <code>WEAPON::</code> natives. " + escapeHtml(s.anti_tamper || "") + "</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Persistent Cheat Bits &amp; Damage Modifiers</span><span class="status-chip chip-ped">' + formatNumber((ic.cheat_bits || []).length) + " CHEAT BITS</span></div>" +
+          "<p>Explosive Ammo (bit 0) and Fire Ammo (bit 1) persist in <code>CPlayerInfo+0x10A</code>; watch <code>WEAPON::SET_AMMO_IN_CLIP</code> (takes <code>Guid*</code>, not <code>weaponHash</code>).</p>" +
+        "</div>";
+    }
+    if (els.wsIcTraps) els.wsIcTraps.innerHTML = renderWsTrapCards(ic.traps);
+  }
+
+  function renderWorldInventoryCombat() {
+    if (!wsState.data || !wsState.data.inventory_combat || !els.wsIcList) return;
+    const ic = wsState.data.inventory_combat;
+    const view = wsState.icView;
+    const rawQ = wsState.icQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "inventory" || view === "weapons" || view === "combat") {
+      const src = view === "inventory" ? (ic.inventory_natives || []) : (view === "weapons" ? (ic.weapon_natives || []) : (ic.combat_natives || []));
+      const label = view === "inventory" ? "<code>INVENTORY::</code> &amp; Money natives" : (view === "weapons" ? "<code>WEAPON::</code> &amp; Clip ABI natives" : "Damage Modifier &amp; Cheat natives");
+      renderWsNativeSection(
+        els.wsIcHead, els.wsIcSummary, els.wsIcHint, els.wsIcList,
+        src, rawQ, label,
+        "Carry cap <code>2L / 2S / 1C</code> (max 50) &middot; <code>CURRENCY_CASH</code> <code>0x7C407083</code> &middot; Persistent cheat bits @ <code>CPlayerInfo+0x10A</code>",
+        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>ABI Signature &amp; Notes</span><span>1-Click Copy</span>"
+      );
+      return;
+    }
+
+    if (view === "architecture") {
+      const rows = []
+        .concat((ic.carry_limits || []).map(function (c) { return { kind: "CARRY LIMIT", key: c.o || "", sym: c.n || "", detail: "default " + c.def + " / max " + c.max + (c.sn ? " · " + c.sn : ""), copy: c.o || c.n, badge: "chip-veh" }; }))
+        .concat((ic.currency_buckets || []).map(function (b) { return { kind: "WALLET BUCKET", key: b.h || "", sym: b.n || "", detail: b.rl || "", copy: b.h || b.n, badge: "chip-disc-high" }; }))
+        .concat((ic.slot_hashes || []).map(function (sl) { return { kind: "SLOT HASH", key: sl.h || "", sym: sl.n || "", detail: sl.rl || "", copy: sl.h || sl.n, badge: "chip-ped" }; }))
+        .concat((ic.cheat_bits || []).map(function (cb) { return { kind: "CHEAT BIT " + cb.b, key: cb.m || "", sym: cb.n || "", detail: (cb.sn || "") + " — " + (cb.nt || ""), copy: cb.h || cb.m, badge: "chip-hazard" }; }))
+        .concat((ic.damage_fields || []).map(function (df) { return { kind: df.dir || "DAMAGE", key: df.o || "", sym: (df.t || "float") + " (def " + df.def + ")", detail: df.nt || "", copy: df.o || "", badge: "chip-high" }; }));
+      const filtered = rows.filter(function (r) {
+        if (!q) return true;
+        return (r.kind + " " + r.key + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+      });
+      if (els.wsIcHead) {
+        els.wsIcHead.className = "asset-table-head ws-struct-cols";
+        els.wsIcHead.innerHTML = "<span>Hash / Offset</span><span>Symbol / Field</span><span>Subsystem</span><span>Role &amp; Proof</span><span>1-Click Copy</span>";
+      }
+      if (els.wsIcSummary) els.wsIcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Inventory, Wallet, Slot, Cheat-Bit &amp; Damage definitions";
+      if (!filtered.length) {
+        els.wsIcList.innerHTML = '<div class="empty-state"><h3>No matching definitions</h3><p>Try searching CURRENCY, CHEAT, CARRY, or SLOTID.</p></div>';
+        return;
+      }
+      els.wsIcList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-struct-cols">' +
+            '<div class="mono-cell"><strong>' + highlightMatch(r.key, rawQ) + "</strong></div>" +
+            '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+            '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="value">Copy</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    const src = ic.removed_gtav || [];
+    const filtered = src.filter(function (r) {
+      if (!q) return true;
+      return ((r.n || "") + " " + (r.h || "") + " " + (r.rep || "")).toLowerCase().includes(q);
+    });
+    if (els.wsIcHead) {
+      els.wsIcHead.className = "asset-table-head ws-removed-cols";
+      els.wsIcHead.innerHTML = "<span>Status</span><span>Removed Native</span><span>1.0.2.1 Replacement</span><span>1-Click Copy</span>";
+    }
+    if (els.wsIcSummary) els.wsIcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed GTA V / RDR2 weapon &amp; inventory natives";
+    if (!filtered.length) {
+      els.wsIcList.innerHTML = '<div class="empty-state"><h3>No matching removed natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsIcList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip chip-contradict">REMOVED</span></div>' +
+          '<div class="native-sym">' + highlightMatch(r.n || "", rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(r.rep || "Removed in 1.0.2.1") + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.n || "") + '" data-copy-label="native name">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWorldWeatherTimeWaterStatic() {
+    if (!wsState.data || !wsState.data.weather_time_water) return;
+    const wtw = wsState.data.weather_time_water;
+    const s = wtw.summary || {};
+    if (els.wsWtwCallouts) {
+      els.wsWtwCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">100% JOAAT32 Weather ABI &amp; Beaufort [-1..12] Ocean</span><span class="status-chip chip-high">CWeather ' + escapeHtml(s.cweather_va || "0x14AB45E80") + "</span></div>" +
+          "<p>" + escapeHtml(s.weather_abi || "") + " Global water height offset @ <code>" + escapeHtml(s.water_offset_rva || "0x02E799E0") + "</code>.</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CClock (' + escapeHtml(String(s.ms_per_min || 5000)) + "ms / game-min &middot; " + escapeHtml(String(s.day_real_min || 120)) + 'm Day)</span><span class="status-chip chip-ped">' + escapeHtml(s.cclock_va || "0x14AB5CDC0") + "</span></div>" +
+          "<p>Date range: <code>" + escapeHtml(s.date_range || "") + "</code> &middot; Night rule: <code>" + escapeHtml(s.night_rule || "") + "</code>.</p>" +
+        "</div>";
+    }
+    if (els.wsWtwTraps) els.wsWtwTraps.innerHTML = renderWsTrapCards(wtw.traps);
+  }
+
+  function renderWorldWeatherTimeWater() {
+    if (!wsState.data || !wsState.data.weather_time_water || !els.wsWtwList) return;
+    const wtw = wsState.data.weather_time_water;
+    const view = wsState.wtwView;
+    const rawQ = wsState.wtwQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "weather" || view === "clock" || view === "water") {
+      const src = view === "weather" ? (wtw.weather_natives || []) : (view === "clock" ? (wtw.clock_natives || []) : (wtw.water_natives || []));
+      const label = view === "weather" ? "<code>MISC::</code> Weather &amp; Wind natives" : (view === "clock" ? "<code>CLOCK::</code> Time &amp; Calendar natives" : "<code>WATER::</code> Ocean &amp; Beaufort natives");
+      renderWsNativeSection(
+        els.wsWtwHead, els.wsWtwSummary, els.wsWtwHint, els.wsWtwList,
+        src, rawQ, label,
+        "100% <code>JOAAT32</code> weather hashes &middot; <code>5000ms</code>/game-min (120m day) &middot; Beaufort <code>-1..12</code> &amp; global flood Z"
+      );
+      return;
+    }
+
+    if (view === "hashes") {
+      const src = wtw.weather_hashes || [];
+      const filtered = src.filter(function (h) {
+        if (!q) return true;
+        return ((h.n || "") + " " + (h.h || "") + " " + (h.pt || "") + " " + (h.pf || "")).toLowerCase().includes(q);
+      });
+      if (els.wsWtwHead) {
+        els.wsWtwHead.className = "asset-table-head ws-pm-cols";
+        els.wsWtwHead.innerHTML = "<span>Weather Symbol</span><span>Type</span><span>JOAAT32 Hash</span><span>Binary Proof</span><span>1-Click Copy</span>";
+      }
+      if (els.wsWtwSummary) els.wsWtwSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> binary-verified <code>1.0.2.1</code> weather hashes";
+      if (!filtered.length) {
+        els.wsWtwList.innerHTML = '<div class="empty-state"><h3>No matching weather hashes</h3><p>Try searching THUNDER, HAIL, or 0x.</p></div>';
+        return;
+      }
+      els.wsWtwList.innerHTML = filtered.map(function (h) {
+        return (
+          '<div class="asset-row ws-pm-cols">' +
+            '<div class="native-sym">' + highlightMatch(h.n || "", rawQ) + "</div>" +
+            '<div><span class="status-chip chip-disc-high">' + escapeHtml(h.pt || "JOAAT32") + "</span></div>" +
+            '<div class="mono-cell">' + escapeHtml(h.h || "") + "</div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(h.pf || "") + "</div>" +
+            '<div class="copy-actions-group">' +
+              '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(h.h || "") + '" data-copy-label="weather hash">Hash</button>' +
+              '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(h.n || "") + '" data-copy-label="weather name">Name</button>' +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    const src = wtw.removed_gtav || [];
+    const filtered = src.filter(function (r) {
+      if (!q) return true;
+      return ((r.g || "") + " " + (r.n || "")).toLowerCase().includes(q);
+    });
+    if (els.wsWtwHead) {
+      els.wsWtwHead.className = "asset-table-head ws-removed-cols";
+      els.wsWtwHead.innerHTML = "<span>Subsystem</span><span>Removed Classic GTA V Native</span><span>Status in 1.0.2.1</span><span>1-Click Copy</span>";
+    }
+    if (els.wsWtwSummary) els.wsWtwSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed classic GTA V Weather / Clock / Water natives";
+    if (!filtered.length) {
+      els.wsWtwList.innerHTML = '<div class="empty-state"><h3>No matching removed natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsWtwList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip chip-contradict">' + escapeHtml(r.g || "REMOVED") + "</span></div>" +
+          '<div class="native-sym">' + highlightMatch(r.n || "", rawQ) + "</div>" +
+          '<div class="ws-cell-sub">Absent in GTA VI 1.0.2.1; use JOAAT32 hash-based MISC/CLOCK/WATER natives.</div>' +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.n || "") + '" data-copy-label="native name">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWorldPedFlagsAnimsStatic() {
+    if (!wsState.data || !wsState.data.ped_flags_anims) return;
+    const pf = wsState.data.ped_flags_anims;
+    const s = pf.summary || {};
+    if (els.wsPfCallouts) {
+      els.wsPfCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">1,116 ePedScriptConfigFlags &amp; 163 eCombatAttributes</span><span class="status-chip chip-ped">' + formatNumber(s.script_flags || 1116) + " FLAGS &middot; " + formatNumber(s.ragdoll_bits || 21) + " RAGDOLL BITS</span></div>" +
+          "<p>Complete <code>parEnum</code> bitsets extracted from <code>game_scarlett_master.exe</code> (default wander driving mask: <code>" + escapeHtml(String(s.default_wander_mask || "0xC00AB")) + "</code>).</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">100% JOAAT32 Anim Dicts &amp; Clip Sets</span><span class="status-chip chip-high">NO STRING OVERLOADS</span></div>' +
+          "<p><code>REQUEST_ANIM_DICT</code>, <code>REQUEST_CLIP_SET</code>, and <code>TASK::</code> anim helpers take 32-bit <code>JOAAT32</code> hashes; watch 80B packed struct &amp; skipped-cell task ABIs.</p>" +
+        "</div>";
+    }
+    if (els.wsPfTraps) els.wsPfTraps.innerHTML = renderWsTrapCards(pf.traps);
+  }
+
+  function renderWorldPedFlagsAnims() {
+    if (!wsState.data || !wsState.data.ped_flags_anims || !els.wsPfList) return;
+    const pf = wsState.data.ped_flags_anims;
+    const view = wsState.pfView;
+    const rawQ = wsState.pfQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "script_flags" || view === "combat_ragdoll") {
+      const flat = [];
+      (pf.enums || []).forEach(function (en) {
+        const isScript = en.k === "ePedScriptConfigFlags";
+        if ((view === "script_flags" && !isScript) || (view === "combat_ragdoll" && isScript)) return;
+        (en.vals || []).forEach(function (v) {
+          flat.push({ enumName: en.k, enumRva: en.rva || "", idx: v.v, sym: v.n || "", hash: v.h || "", bm: v.bm || "" });
+        });
+      });
+      const filtered = flat.filter(function (r) {
+        if (!q) return true;
+        return (r.enumName + " " + String(r.idx) + " " + r.sym + " " + r.hash + " " + r.bm).toLowerCase().includes(q);
+      });
+      if (els.wsPfHead) {
+        els.wsPfHead.className = "asset-table-head ws-ea-cols";
+        els.wsPfHead.innerHTML = "<span>ID / Index</span><span>Flag / Enum Symbol</span><span>parEnum Table</span><span>atLiteralHashValue (JOAAT32)</span><span>1-Click Copy</span>";
+      }
+      if (els.wsPfSummary) {
+        els.wsPfSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> verified " + (view === "script_flags" ? "<code>ePedScriptConfigFlags</code>" : "Combat, Ragdoll, Anim &amp; Driving") + " enum entries";
+      }
+      if (!filtered.length) {
+        els.wsPfList.innerHTML = '<div class="empty-state"><h3>No matching ped flags</h3><p>Try searching Seatbelt, InfiniteStamina, Ragdoll, or a flag index.</p></div>';
+        return;
+      }
+      els.wsPfList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-ea-cols">' +
+            '<div class="mono-cell"><strong>' + escapeHtml(String(r.idx)) + "</strong>" + (r.bm ? ' <span class="ws-cell-sub">(' + escapeHtml(r.bm) + ")</span>" : "") + "</div>" +
+            '<div class="ws-cell-stack">' + (r.sym ? '<span class="native-sym">' + highlightMatch(r.sym, rawQ) + "</span>" : '<span class="ws-uncracked">(hash-only ' + escapeHtml(String(r.idx)) + ")</span>") + (r.enumRva ? '<span class="ws-cell-sub"><code>.rdata ' + escapeHtml(r.enumRva) + "</code></span>" : "") + "</div>" +
+            '<div><span class="status-chip chip-ped">' + escapeHtml(r.enumName) + "</span></div>" +
+            '<div class="mono-cell">' + escapeHtml(r.hash) + "</div>" +
+            '<div class="copy-actions-group">' +
+              '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(String(r.idx)) + '" data-copy-label="flag index">ID</button>' +
+              (r.sym ? '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.sym) + '" data-copy-label="flag symbol">Name</button>' : "") +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    if (view === "ped_natives" || view === "anim_natives") {
+      const src = view === "ped_natives" ? (pf.ped_natives || []) : (pf.anim_natives || []);
+      renderWsNativeSection(
+        els.wsPfHead, els.wsPfSummary, els.wsPfHint, els.wsPfList,
+        src, rawQ,
+        view === "ped_natives" ? "Ped Flags &amp; Ragdoll natives" : "JOAAT32 Anim &amp; Task natives"
+      );
+      return;
+    }
+
+    const rows = []
+      .concat((pf.ecs || []).map(function (c) { return { kind: c.tag || "CPedECS", sym: c.rl || "", detail: "ID " + (c.cid || "") + " · getters: " + (c.g || []).join(", "), copy: c.tag || "", badge: "chip-ped" }; }))
+      .concat((pf.removed_gtav || []).map(function (r) { return { kind: "REMOVED GTAV", sym: r.n || "", detail: r.rep || "Removed in 1.0.2.1", copy: r.n || "", badge: "chip-contradict" }; }));
+    const filtered = rows.filter(function (r) {
+      if (!q) return true;
+      return (r.kind + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+    });
+    if (els.wsPfHead) {
+      els.wsPfHead.className = "asset-table-head ws-removed-cols";
+      els.wsPfHead.innerHTML = "<span>ECS / Status</span><span>Component / Native</span><span>Details &amp; Replacement</span><span>1-Click Copy</span>";
+    }
+    if (els.wsPfSummary) els.wsPfSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Ped ECS components &amp; removed legacy natives";
+    if (!filtered.length) {
+      els.wsPfList.innerHTML = '<div class="empty-state"><h3>No matching entries</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsPfList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+          '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="symbol">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWorldPaintsCosmeticsStatic() {
+    if (!wsState.data || !wsState.data.paints_cosmetics) return;
+    const pc = wsState.data.paints_cosmetics;
+    const s = pc.summary || {};
+    if (els.wsPcCallouts) {
+      els.wsPcCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">g_PaintCatalog &amp; CPlateData (8-Char Plates)</span><span class="status-chip chip-veh">' + formatNumber(s.audited || 86) + " AUDITED &middot; " + formatNumber(s.light_groups || 21) + " LIGHT GROUPS</span></div>" +
+          "<p><code>g_PaintCatalog</code> @ <code>" + escapeHtml(s.paint_catalog_rva || "0x0A922F70") + "</code> &middot; <code>CPlateData::SetPlateText</code> @ <code>" + escapeHtml(s.plate_set_rva || "0x038A34C0") + "</code> (max <code>" + escapeHtml(String(s.plate_max_chars || 8)) + "</code> chars) &middot; <strong>" + formatNumber(s.anomalies || 7) + "</strong> cosmetic ABI anomalies.</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Classic GTA V Paint/Neon Natives Replaced by Mod Items</span><span class="status-chip chip-high">' + formatNumber(s.removed_count || 58) + " CLASSIC REMOVED</span></div>" +
+          "<p><code>SET_VEHICLE_COLOURS</code> is removed; GTA VI <code>1.0.2.1</code> resolves paint/livery/plate/tint state via catalog mod item hashes and <code>" + formatNumber(s.mod_traits || 126) + "</code> mod traits.</p>" +
+        "</div>";
+    }
+    if (els.wsPcTraps) els.wsPcTraps.innerHTML = renderWsTrapCards(pc.traps);
+  }
+
+  function renderWorldPaintsCosmetics() {
+    if (!wsState.data || !wsState.data.paints_cosmetics || !els.wsPcList) return;
+    const pc = wsState.data.paints_cosmetics;
+    const view = wsState.pcView;
+    const rawQ = wsState.pcQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "natives") {
+      renderWsNativeSection(
+        els.wsPcHead, els.wsPcSummary, els.wsPcHint, els.wsPcList,
+        pc.natives || [], rawQ,
+        "cosmetic <code>VEHICLE::</code> natives",
+        "<code>g_PaintCatalog</code> <code>0x0A922F70</code> &middot; <code>CPlateData::SetPlateText</code> <code>0x038A34C0</code> (8 chars) &middot; 21 light-group hashes",
+        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Proof</span><span>1-Click Copy</span>"
+      );
+      return;
+    }
+
+    if (view === "lights") {
+      const src = pc.light_groups || [];
+      const filtered = src.filter(function (l) {
+        if (!q) return true;
+        return ((l.h || "") + " " + (l.rva || "") + " " + (l.rl || "") + " " + (l.pf || "")).toLowerCase().includes(q);
+      });
+      if (els.wsPcHead) {
+        els.wsPcHead.className = "asset-table-head ws-pm-cols";
+        els.wsPcHead.innerHTML = "<span>Light Group Role</span><span>RVA</span><span>JOAAT32 Hash</span><span>Binary Proof / Xrefs</span><span>1-Click Copy</span>";
+      }
+      if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> vehicle light-group hashes";
+      if (!filtered.length) {
+        els.wsPcList.innerHTML = '<div class="empty-state"><h3>No matching light groups</h3><p>Try searching headlight, siren, brake, or 0x.</p></div>';
+        return;
+      }
+      els.wsPcList.innerHTML = filtered.map(function (l) {
+        return (
+          '<div class="asset-row ws-pm-cols">' +
+            '<div class="native-sym">' + highlightMatch(l.rl || "", rawQ) + "</div>" +
+            '<div class="mono-cell">' + escapeHtml(l.rva || "") + "</div>" +
+            '<div class="mono-cell"><strong>' + highlightMatch(l.h || "", rawQ) + "</strong></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(l.pf || "") + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(l.h || "") + '" data-copy-label="light group hash">Hash</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    if (view === "catalogs") {
+      const rows = []
+        .concat((pc.paint_slots || []).map(function (p) { return { kind: "PAINT SLOT", key: p.h || "", sym: p.n || "", detail: (p.rl || "") + (p.pf ? " · " + p.pf : ""), copy: p.h || p.n, badge: "chip-veh" }; }))
+        .concat((pc.mod_traits || []).map(function (m) { return { kind: "MOD TRAIT " + m.hx, key: m.th || "", sym: "Trait #" + m.id + " (" + (m.cr || "") + ")", detail: m.rl || "", copy: m.th || m.hx, badge: "chip-ped" }; }))
+        .concat((pc.catalogs || []).map(function (c) { return { kind: "CATALOG", key: c.rva || "", sym: c.n || "", detail: (c.t ? c.t + " · " : "") + (c.rl || ""), copy: c.rva || c.n, badge: "chip-high" }; }))
+        .concat((pc.structs || []).map(function (st) { return { kind: "STRUCT", key: st.m || String((st.f || []).length) + " fields", sym: st.n || "", detail: (st.f || []).map(function (f) { return f.o + " " + f.d; }).join(" | "), copy: st.n || "", badge: "chip-info" }; }));
+      const filtered = rows.filter(function (r) {
+        if (!q) return true;
+        return (r.kind + " " + r.key + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+      });
+      if (els.wsPcHead) {
+        els.wsPcHead.className = "asset-table-head ws-struct-cols";
+        els.wsPcHead.innerHTML = "<span>Hash / RVA</span><span>Symbol / Struct</span><span>Kind</span><span>Role &amp; Fields</span><span>1-Click Copy</span>";
+      }
+      if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> paint slots, mod traits, catalogs &amp; structs";
+      if (!filtered.length) {
+        els.wsPcList.innerHTML = '<div class="empty-state"><h3>No matching catalog entries</h3><p>Try searching Paint, Plate, Trait, or 0x.</p></div>';
+        return;
+      }
+      els.wsPcList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-struct-cols">' +
+            '<div class="mono-cell"><strong>' + highlightMatch(r.key, rawQ) + "</strong></div>" +
+            '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+            '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="value">Copy</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    if (view === "enums") {
+      const flat = [];
+      (pc.enums || []).forEach(function (en) {
+        (en.vals || []).forEach(function (v) {
+          flat.push({ enumName: en.k, enumRva: en.rva || "", val: v.v, sym: v.n || "", hash: v.h || "" });
+        });
+      });
+      const filtered = flat.filter(function (r) {
+        if (!q) return true;
+        return (r.enumName + " " + String(r.val) + " " + r.sym + " " + r.hash).toLowerCase().includes(q);
+      });
+      if (els.wsPcHead) {
+        els.wsPcHead.className = "asset-table-head ws-ea-cols";
+        els.wsPcHead.innerHTML = "<span>Value</span><span>Enum Entry</span><span>parEnum Table</span><span>JOAAT32 Hash</span><span>1-Click Copy</span>";
+      }
+      if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> cosmetic <code>parEnum</code> entries";
+      if (!filtered.length) {
+        els.wsPcList.innerHTML = '<div class="empty-state"><h3>No matching enum entries</h3><p>Try clearing your search query.</p></div>';
+        return;
+      }
+      els.wsPcList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-ea-cols">' +
+            '<div class="mono-cell"><strong>' + escapeHtml(String(r.val)) + "</strong></div>" +
+            '<div class="ws-cell-stack">' + (r.sym ? '<span class="native-sym">' + highlightMatch(r.sym, rawQ) + "</span>" : '<span class="ws-uncracked">(hash-only ' + escapeHtml(String(r.val)) + ")</span>") + (r.enumRva ? '<span class="ws-cell-sub"><code>.rdata ' + escapeHtml(r.enumRva) + "</code></span>" : "") + "</div>" +
+            '<div><span class="status-chip chip-veh">' + escapeHtml(r.enumName) + "</span></div>" +
+            '<div class="mono-cell">' + escapeHtml(r.hash) + "</div>" +
+            '<div class="copy-actions-group">' +
+              (r.hash ? '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.hash) + '" data-copy-label="enum hash">Hash</button>' : "") +
+              (r.sym ? '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.sym) + '" data-copy-label="enum symbol">Name</button>' : "") +
+            "</div>" +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    const src = pc.removed_gtav || [];
+    const filtered = src.filter(function (name) {
+      return !q || String(name).toLowerCase().includes(q);
+    });
+    if (els.wsPcHead) {
+      els.wsPcHead.className = "asset-table-head ws-removed-cols";
+      els.wsPcHead.innerHTML = "<span>Status</span><span>Removed Classic GTA V Native</span><span>1.0.2.1 Migration</span><span>1-Click Copy</span>";
+    }
+    if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed classic GTA V cosmetic natives";
+    if (!filtered.length) {
+      els.wsPcList.innerHTML = '<div class="empty-state"><h3>No matching removed natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsPcList.innerHTML = filtered.map(function (name) {
+      const nm = String(name);
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip chip-contradict">REMOVED GTAV</span></div>' +
+          '<div class="native-sym">' + highlightMatch(nm, rawQ) + "</div>" +
+          '<div class="ws-cell-sub">Replaced by catalog mod items &amp; 1.0.2.1 cosmetic VEHICLE:: handlers.</div>' +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(nm) + '" data-copy-label="native name">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function renderWorldPedSpawningStatic() {
+    if (!wsState.data || !wsState.data.ped_spawning) return;
+    const ps = wsState.data.ped_spawning;
+    const s = ps.summary || {};
+    if (els.wsPsCallouts) {
+      els.wsPsCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Async Ped Spawning &amp; 3x Traffic Multiplier Cap</span><span class="status-chip chip-high">ASYNC MGR ' + escapeHtml(s.async_mgr_rva || "0x0AAD3CD0") + "</span></div>" +
+          "<p><code>PED::CREATE_PED</code> is removed; use async <code>_CREATE_PED_OUTFIT</code> (heading in <code>" + escapeHtml(s.heading_units || "RADIANS") + "</code>). Vehicle cap RVA: <code>" + escapeHtml(s.veh_cap_rva || "0x0A4A7D1C") + "</code> (unlocks up to 3x traffic).</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">16B CPedGroup (Max ' + escapeHtml(String(s.max_group_members || 19)) + ' Members) &amp; Relationships</span><span class="status-chip chip-ped">PCF_NeverLeavesGroup = ' + escapeHtml(String(s.never_leaves_flag || 222)) + "</span></div>" +
+          "<p><strong>" + formatNumber(s.rel_groups || 11) + "</strong> relationship groups, <strong>" + formatNumber(s.pop_globals || 14) + "</strong> population globals, and 4-cell <code>CLEAR_AREA</code> ABI.</p>" +
+        "</div>";
+    }
+    if (els.wsPsTraps) els.wsPsTraps.innerHTML = renderWsTrapCards(ps.traps);
+  }
+
+  function renderWorldPedSpawning() {
+    if (!wsState.data || !wsState.data.ped_spawning || !els.wsPsList) return;
+    const ps = wsState.data.ped_spawning;
+    const view = wsState.psView;
+    const rawQ = wsState.psQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "spawn" || view === "groups" || view === "population") {
+      const src = view === "spawn" ? (ps.spawn_natives || []) : (view === "groups" ? (ps.group_natives || []) : (ps.pop_natives || []));
+      const label = view === "spawn" ? "Async Ped Spawning &amp; Deletion natives" : (view === "groups" ? "16B <code>CPedGroup</code> &amp; Relationship natives" : "Traffic &amp; Ped Population natives");
+      renderWsNativeSection(
+        els.wsPsHead, els.wsPsSummary, els.wsPsHint, els.wsPsList,
+        src, rawQ, label,
+        "<code>_SET_VEHICLE_DENSITY_MULTIPLIER_CAP</code> 3x chaos &middot; 16B <code>CPedGroup</code> (19 max) &middot; <code>PCF_NeverLeavesGroup=222</code> &middot; 4-cell <code>CLEAR_AREA</code>",
+        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Proof</span><span>1-Click Copy</span>"
+      );
+      return;
+    }
+
+    if (view === "rel_enums") {
+      const rows = []
+        .concat((ps.rel_groups || []).map(function (rg) { return { kind: "REL GROUP", key: rg.h || "", sym: rg.n || "", detail: rg.pf || "", copy: rg.h || rg.n, badge: "chip-disc-high" }; }))
+        .concat((ps.globals || []).map(function (g) { return { kind: "POP GLOBAL", key: g.rva || "", sym: g.n || "", detail: (g.t || "") + (g.rst ? " · reset " + g.rst : "") + (g.cc ? " · " + g.cc : ""), copy: g.rva || g.n, badge: "chip-high" }; }));
+      (ps.enums || []).forEach(function (en) {
+        (en.vals || []).forEach(function (v) {
+          rows.push({ kind: en.k, key: v.h || String(v.v), sym: "[" + v.v + "] " + (v.n || ""), detail: v.nt || (en.rva ? ".rdata " + en.rva : ""), copy: v.h || String(v.v), badge: "chip-ped" });
+        });
+      });
+      const filtered = rows.filter(function (r) {
+        if (!q) return true;
+        return (r.kind + " " + r.key + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+      });
+      if (els.wsPsHead) {
+        els.wsPsHead.className = "asset-table-head ws-struct-cols";
+        els.wsPsHead.innerHTML = "<span>Hash / RVA</span><span>Symbol / Value</span><span>Category</span><span>Binary Proof &amp; Notes</span><span>1-Click Copy</span>";
+      }
+      if (els.wsPsSummary) els.wsPsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Relationship Groups, Population Globals &amp; Enums";
+      if (!filtered.length) {
+        els.wsPsList.innerHTML = '<div class="empty-state"><h3>No matching entries</h3><p>Try searching COP, RESPECT, Density, or FORMATION.</p></div>';
+        return;
+      }
+      els.wsPsList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-struct-cols">' +
+            '<div class="mono-cell"><strong>' + highlightMatch(r.key, rawQ) + "</strong></div>" +
+            '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+            '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="value">Copy</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    const src = ps.removed_gtav || [];
+    const filtered = src.filter(function (r) {
+      if (!q) return true;
+      return ((r.n || "") + " " + (r.rep || "")).toLowerCase().includes(q);
+    });
+    if (els.wsPsHead) {
+      els.wsPsHead.className = "asset-table-head ws-removed-cols";
+      els.wsPsHead.innerHTML = "<span>Status</span><span>Removed Legacy Native</span><span>1.0.2.1 Replacement</span><span>1-Click Copy</span>";
+    }
+    if (els.wsPsSummary) els.wsPsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed legacy ped-spawning natives";
+    if (!filtered.length) {
+      els.wsPsList.innerHTML = '<div class="empty-state"><h3>No matching removed natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsPsList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip chip-contradict">REMOVED</span></div>' +
+          '<div class="native-sym">' + highlightMatch(r.n || "", rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(r.rep || "Removed in 1.0.2.1") + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.n || "") + '" data-copy-label="native name">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
+  function bindWsSubTabEvents(searchEl, pillsEl, attrName, stateQueryKey, stateViewKey, defaultView, renderFn) {
+    let timer = null;
+    if (searchEl) {
+      searchEl.addEventListener("input", function () {
+        clearTimeout(timer);
+        timer = setTimeout(function () {
+          wsState[stateQueryKey] = searchEl.value;
+          renderFn();
+        }, 40);
+      });
+    }
+    if (pillsEl) {
+      pillsEl.addEventListener("click", function (ev) {
+        const pill = ev.target.closest(".filter-pill[" + attrName + "]");
+        if (!pill) return;
+        wsState[stateViewKey] = pill.getAttribute(attrName) || defaultView;
+        pillsEl.querySelectorAll(".filter-pill").forEach(function (p) {
+          p.classList.toggle("active", p === pill);
+        });
+        renderFn();
+      });
+    }
+  }
+
   function initWorldSystemsEvents() {
     let eaTimer = null;
     if (els.wsEaSearch) {
@@ -4651,6 +5462,13 @@
       });
     }
 
+    bindWsSubTabEvents(els.wsVpSearch, els.wsVpPills, "data-vp-view", "vpQuery", "vpView", "natives", renderWorldVehiclesPowertrain);
+    bindWsSubTabEvents(els.wsIcSearch, els.wsIcPills, "data-ic-view", "icQuery", "icView", "inventory", renderWorldInventoryCombat);
+    bindWsSubTabEvents(els.wsWtwSearch, els.wsWtwPills, "data-wtw-view", "wtwQuery", "wtwView", "weather", renderWorldWeatherTimeWater);
+    bindWsSubTabEvents(els.wsPfSearch, els.wsPfPills, "data-pf-view", "pfQuery", "pfView", "script_flags", renderWorldPedFlagsAnims);
+    bindWsSubTabEvents(els.wsPcSearch, els.wsPcPills, "data-pc-view", "pcQuery", "pcView", "natives", renderWorldPaintsCosmetics);
+    bindWsSubTabEvents(els.wsPsSearch, els.wsPsPills, "data-ps-view", "psQuery", "psView", "spawn", renderWorldPedSpawning);
+
     if (els.worldSection) {
       els.worldSection.addEventListener("click", function (ev) {
         const copyBtn = ev.target.closest("[data-copy-raw]");
@@ -4686,8 +5504,10 @@
       const totalEnums = (st.explosion_tags || 0) + (st.radio_genres || 0) + (st.weapon_enum_entries || 0);
       const totalTcFx = (st.timecycle_hashes || 0) + (st.animpostfx_stack_hashes || 0);
 
-      if (els.statWsDeep) els.statWsDeep.textContent = formatNumber(st.total_world_natives || 365);
+      if (els.statWsDeep) els.statWsDeep.textContent = formatNumber(st.total_world_natives || 873);
+      if (els.statWsDatasets) els.statWsDatasets.textContent = formatNumber(st.deep_re_datasets || 12);
       if (els.statWsStars) els.statWsStars.textContent = formatNumber(st.max_wanted_stars || 6);
+      if (els.statWsPedFlags) els.statWsPedFlags.textContent = formatNumber(st.ped_script_config_flags || 1116);
       if (els.statWsEnums) els.statWsEnums.textContent = formatNumber(totalEnums);
       if (els.statWsMods) els.statWsMods.textContent = formatNumber(st.vehicle_mods_total || 0);
       if (els.statWsTcFx) els.statWsTcFx.textContent = formatNumber(totalTcFx);
@@ -4697,6 +5517,12 @@
       if (els.badgeWsTp) els.badgeWsTp.textContent = formatNumber(totalTcFx);
       if (els.badgeWsLs) els.badgeWsLs.textContent = (st.max_wanted_stars || 6) + "\u2605 \u00b7 " + formatNumber(st.law_sandbox_natives || 63);
       if (els.badgeWsChs) els.badgeWsChs.textContent = formatNumber(st.cam_hud_streaming_natives || 100);
+      if (els.badgeWsVp) els.badgeWsVp.textContent = formatNumber(st.vehicle_physics_natives || 93);
+      if (els.badgeWsIc) els.badgeWsIc.textContent = formatNumber(st.inventory_combat_natives || 74);
+      if (els.badgeWsWtw) els.badgeWsWtw.textContent = formatNumber(st.weather_time_water_natives || 123);
+      if (els.badgeWsPf) els.badgeWsPf.textContent = formatNumber(st.ped_script_config_flags || 1116);
+      if (els.badgeWsPc) els.badgeWsPc.textContent = formatNumber(st.paints_cosmetics_natives || 86);
+      if (els.badgeWsPs) els.badgeWsPs.textContent = formatNumber(st.ped_spawning_natives || 81);
 
       if (els.wsCntExp) els.wsCntExp.textContent = formatNumber(st.explosion_tags || 0);
       if (els.wsCntRadio) els.wsCntRadio.textContent = formatNumber(st.radio_genres || 0);
@@ -4748,6 +5574,59 @@
         if (els.wsCntChsRemoved) els.wsCntChsRemoved.textContent = formatNumber((chs.removed_gtav || []).length);
       }
 
+      if (data.vehicle_physics) {
+        const vp = data.vehicle_physics;
+        const lk = vp.lookups || {};
+        if (els.wsCntVpNat) els.wsCntVpNat.textContent = formatNumber((vp.natives || []).length);
+        if (els.wsCntVpEnums) els.wsCntVpEnums.textContent = formatNumber((vp.enums || []).reduce(function (a, e) { return a + (e.vals || []).length; }, 0));
+        if (els.wsCntVpLayouts) els.wsCntVpLayouts.textContent = formatNumber((vp.layouts || []).length);
+        if (els.wsCntVpLookups) els.wsCntVpLookups.textContent = formatNumber((lk.wheels || []).length + (lk.windows || []).length);
+        if (els.wsCntVpRem) els.wsCntVpRem.textContent = formatNumber((vp.stubbed_noops || []).length + (vp.removed_gtav || []).length);
+      }
+      if (data.inventory_combat) {
+        const ic = data.inventory_combat;
+        if (els.wsCntIcInv) els.wsCntIcInv.textContent = formatNumber((ic.inventory_natives || []).length);
+        if (els.wsCntIcWeap) els.wsCntIcWeap.textContent = formatNumber((ic.weapon_natives || []).length);
+        if (els.wsCntIcCombat) els.wsCntIcCombat.textContent = formatNumber((ic.combat_natives || []).length);
+        if (els.wsCntIcArch) els.wsCntIcArch.textContent = formatNumber((ic.carry_limits || []).length + (ic.currency_buckets || []).length + (ic.slot_hashes || []).length + (ic.cheat_bits || []).length + (ic.damage_fields || []).length);
+        if (els.wsCntIcRem) els.wsCntIcRem.textContent = formatNumber((ic.removed_gtav || []).length);
+      }
+      if (data.weather_time_water) {
+        const wtw = data.weather_time_water;
+        if (els.wsCntWtwWeather) els.wsCntWtwWeather.textContent = formatNumber((wtw.weather_natives || []).length);
+        if (els.wsCntWtwClock) els.wsCntWtwClock.textContent = formatNumber((wtw.clock_natives || []).length);
+        if (els.wsCntWtwWater) els.wsCntWtwWater.textContent = formatNumber((wtw.water_natives || []).length);
+        if (els.wsCntWtwHashes) els.wsCntWtwHashes.textContent = formatNumber((wtw.weather_hashes || []).length);
+        if (els.wsCntWtwRem) els.wsCntWtwRem.textContent = formatNumber((wtw.removed_gtav || []).length);
+      }
+      if (data.ped_flags_anims) {
+        const pf = data.ped_flags_anims;
+        const sfCount = (pf.enums || []).filter(function (e) { return e.k === "ePedScriptConfigFlags"; }).reduce(function (a, e) { return a + (e.vals || []).length; }, 0);
+        const otCount = (pf.enums || []).filter(function (e) { return e.k !== "ePedScriptConfigFlags"; }).reduce(function (a, e) { return a + (e.vals || []).length; }, 0);
+        if (els.wsCntPfFlags) els.wsCntPfFlags.textContent = formatNumber(sfCount);
+        if (els.wsCntPfEnums) els.wsCntPfEnums.textContent = formatNumber(otCount);
+        if (els.wsCntPfPnat) els.wsCntPfPnat.textContent = formatNumber((pf.ped_natives || []).length);
+        if (els.wsCntPfAnat) els.wsCntPfAnat.textContent = formatNumber((pf.anim_natives || []).length);
+        if (els.wsCntPfEcs) els.wsCntPfEcs.textContent = formatNumber((pf.ecs || []).length + (pf.removed_gtav || []).length);
+      }
+      if (data.paints_cosmetics) {
+        const pc = data.paints_cosmetics;
+        if (els.wsCntPcNat) els.wsCntPcNat.textContent = formatNumber((pc.natives || []).length);
+        if (els.wsCntPcLights) els.wsCntPcLights.textContent = formatNumber((pc.light_groups || []).length);
+        if (els.wsCntPcCat) els.wsCntPcCat.textContent = formatNumber((pc.paint_slots || []).length + (pc.mod_traits || []).length + (pc.catalogs || []).length + (pc.structs || []).length);
+        if (els.wsCntPcEnums) els.wsCntPcEnums.textContent = formatNumber((pc.enums || []).reduce(function (a, e) { return a + (e.vals || []).length; }, 0));
+        if (els.wsCntPcRem) els.wsCntPcRem.textContent = formatNumber((pc.removed_gtav || []).length);
+      }
+      if (data.ped_spawning) {
+        const ps = data.ped_spawning;
+        const psEnumCnt = (ps.enums || []).reduce(function (a, e) { return a + (e.vals || []).length; }, 0);
+        if (els.wsCntPsSpawn) els.wsCntPsSpawn.textContent = formatNumber((ps.spawn_natives || []).length);
+        if (els.wsCntPsGrp) els.wsCntPsGrp.textContent = formatNumber((ps.group_natives || []).length);
+        if (els.wsCntPsPop) els.wsCntPsPop.textContent = formatNumber((ps.pop_natives || []).length);
+        if (els.wsCntPsMeta) els.wsCntPsMeta.textContent = formatNumber((ps.rel_groups || []).length + (ps.globals || []).length + psEnumCnt);
+        if (els.wsCntPsRem) els.wsCntPsRem.textContent = formatNumber((ps.removed_gtav || []).length);
+      }
+
       renderWorldExplosionsAudio();
       renderWorldPlayerModsStatic();
       renderWorldPlayerMods();
@@ -4757,6 +5636,18 @@
       renderWorldLawSandbox();
       renderWorldCamHudStreamingStatic();
       renderWorldCamHudStreaming();
+      renderWorldVehiclesPowertrainStatic();
+      renderWorldVehiclesPowertrain();
+      renderWorldInventoryCombatStatic();
+      renderWorldInventoryCombat();
+      renderWorldWeatherTimeWaterStatic();
+      renderWorldWeatherTimeWater();
+      renderWorldPedFlagsAnimsStatic();
+      renderWorldPedFlagsAnims();
+      renderWorldPaintsCosmeticsStatic();
+      renderWorldPaintsCosmetics();
+      renderWorldPedSpawningStatic();
+      renderWorldPedSpawning();
     } catch (err) {
       const errHtml = '<div class="empty-state"><h3>Failed to load World &amp; Systems index</h3><p>' + escapeHtml(err.message) + "</p></div>";
       if (els.wsEaList) els.wsEaList.innerHTML = errHtml;
@@ -4764,6 +5655,12 @@
       if (els.wsTpList) els.wsTpList.innerHTML = errHtml;
       if (els.wsLsList) els.wsLsList.innerHTML = errHtml;
       if (els.wsChsList) els.wsChsList.innerHTML = errHtml;
+      if (els.wsVpList) els.wsVpList.innerHTML = errHtml;
+      if (els.wsIcList) els.wsIcList.innerHTML = errHtml;
+      if (els.wsWtwList) els.wsWtwList.innerHTML = errHtml;
+      if (els.wsPfList) els.wsPfList.innerHTML = errHtml;
+      if (els.wsPcList) els.wsPcList.innerHTML = errHtml;
+      if (els.wsPsList) els.wsPsList.innerHTML = errHtml;
     }
   }
 

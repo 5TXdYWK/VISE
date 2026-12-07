@@ -317,6 +317,7 @@ struct QuickHotkeyBindings {
     int freecam_vk = 0;     // 0 = Off (opt-in)
     int waypoint_tp_vk = 0; // 0 = Off (opt-in)
     int heal_vk = 0;        // 0 = Off (opt-in)
+    int firstperson_vk = 0; // 0 = Off (opt-in)
 };
 
 struct LiveDiagnosticsSnapshot {
@@ -380,9 +381,14 @@ public:
     void trigger_quick_noclip_toggle();
     void trigger_quick_freecam_toggle();
     void trigger_quick_heal_and_repair();
+    void trigger_quick_first_person_toggle();
     void set_noclip_enabled(bool enabled);
     void set_freecam_enabled(bool enabled, bool photo_mode_label = false);
     void set_first_person_enabled(bool enabled);
+    void set_show_bookmark_blips(bool enabled);
+    void set_tag_spawned_vehicles_blip(bool enabled);
+    [[nodiscard]] bool show_bookmark_blips_enabled() const noexcept;
+    [[nodiscard]] bool tag_spawned_vehicles_blip_enabled() const noexcept;
     [[nodiscard]] QuickHotkeyBindings quick_hotkeys() const;
     void set_quick_hotkeys(const QuickHotkeyBindings& bindings);
 
@@ -463,6 +469,11 @@ public:
     void become_nearest_npc(bool copy_outfit = true);
     void refresh_nearby_npcs();
     void become_nearby_npc(std::size_t idx, bool copy_outfit = true);
+    void teleport_to_nearby_npc(std::size_t idx);
+    void bring_nearby_npc(std::size_t idx);
+    void heal_nearby_npc(std::size_t idx);
+    void spawn_nearby_npc_as_bodyguard(std::size_t idx);
+    void delete_nearby_npc(std::size_t idx);
     void refresh_live_ped_models();
     void validate_ped_category(std::size_t category_idx);
     void set_ped_show_all_models(bool show_all);
@@ -550,6 +561,7 @@ private:
         bool delete_previous_spawn = true;
         bool spawn_upgraded = false;
         bool spawn_godmode = false;
+        bool tag_spawned_vehicles_blip = false;
 
         bool god_mode = false;
         bool auto_repair = false;
@@ -628,6 +640,7 @@ private:
         int beaufort_scale = -1; // -1 = Auto, 0 = Glassy Calm .. 12 = Hurricane
         float water_height_offset = 0.0f;
         float wave_height_scaler = 1.0f;
+        bool show_bookmark_blips = false;
     };
 
     struct BodyguardState {
@@ -638,6 +651,41 @@ private:
     struct TrackedBodyguard {
         vise::NativeHandle handle{};
         bool is_partner = false;
+    };
+
+    struct NearbyNpcInspectInfo {
+        int32_t health = 0;
+        int32_t max_health = 0;
+    };
+
+    struct TrackedBookmarkBlip {
+        float x = 0.0f;
+        float y = 0.0f;
+        float z = 0.0f;
+        int32_t blip = 0;
+    };
+
+    struct TrackedVehicleBlip {
+        vise::NativeHandle vehicle{};
+        int32_t blip = 0;
+    };
+
+    enum class BodyguardSpawnPhase {
+        Idle,
+        WaitingModel,
+        WaitingSpawnTask,
+    };
+
+    struct AsyncBodyguardSpawn {
+        BodyguardSpawnPhase phase = BodyguardSpawnPhase::Idle;
+        uint64_t model_hash = 0u;
+        std::string label;
+        vise::Vec3 spawn_pos{};
+        float spawn_heading = 0.0f;
+        vise::NativeHandle source_outfit_ped{};
+        scarlett::AsyncEntityTask spawn_task{};
+        double elapsed_sec = 0.0;
+        double poll_timer_sec = 0.0;
     };
 
     struct CameraState {
@@ -869,7 +917,8 @@ private:
                                        bool noclip_down,
                                        bool freecam_down,
                                        bool waypoint_down,
-                                       bool heal_down);
+                                       bool heal_down,
+                                       bool firstperson_down = false);
     void apply_noclip_tick(vise::NativeHandle ped, double dt);
     void stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped);
     void apply_camera_tick(vise::NativeHandle ped, double dt);
@@ -883,8 +932,15 @@ private:
     void apply_vehicle_tick(vise::NativeHandle ped, double dt);
     void apply_weapon_tick(vise::NativeHandle ped, double dt);
     void apply_bodyguards_tick(vise::NativeHandle ped);
+    void apply_blips_tick();
+    void sync_bookmark_blips();
+    void clear_all_bookmark_blips();
+    void attach_spawned_vehicle_blip(vise::NativeHandle veh);
+    void remove_spawned_vehicle_blip(vise::NativeHandle veh);
+    void clear_all_spawned_vehicle_blips();
     void prune_invalid_bodyguards();
     void configure_bodyguard(vise::NativeHandle player_ped, vise::NativeHandle guard_ped);
+    void advance_bodyguard_spawn(vise::NativeHandle ped, double dt);
     void advance_vehicle_spawn(vise::NativeHandle ped, double dt);
     void advance_weapon_acquire(vise::NativeHandle ped, double dt);
     void advance_teleport(vise::NativeHandle ped, double dt);
@@ -1059,6 +1115,7 @@ private:
     std::vector<LiveModelEntry> live_object_models_cache_;
     std::vector<LiveModelEntry> live_ped_models_cache_;
     std::vector<NearbyPedEntry> nearby_npcs_cache_;
+    std::vector<NearbyNpcInspectInfo> nearby_npcs_inspect_cache_;
     std::vector<LiveOutfitPresetEntry> live_outfit_presets_cache_;
     std::vector<LiveWardrobeItemEntry> live_wardrobe_items_cache_;
     bool live_objects_auto_loaded_ = false;
@@ -1128,6 +1185,7 @@ private:
     bool prev_hk_freecam_down_ = false;
     bool prev_hk_waypoint_down_ = false;
     bool prev_hk_heal_down_ = false;
+    bool prev_hk_firstperson_down_ = false;
     uint32_t last_proofs_mask_ = 0u;
     float last_fast_run_mult_ = 1.0f;
     float last_veh_density_cap_ = 1.0f;
@@ -1190,8 +1248,11 @@ private:
     NitrousRuntime nitrous_{};
     AsyncObjectSpawn pending_obj_spawn_{};
     AsyncPedMorph pending_ped_morph_{};
+    AsyncBodyguardSpawn pending_bg_spawn_{};
     AsyncWardrobeOp pending_wardrobe_op_{};
     AsyncCannonVehicle pending_cannon_veh_{};
+    std::vector<TrackedBookmarkBlip> bookmark_blips_;
+    std::vector<TrackedVehicleBlip> spawned_vehicle_blips_;
     std::vector<SpawnedObjectEntry> spawned_objects_;
     vise::NativeHandle original_protagonist_ped_{};
     uint64_t original_protagonist_model_hash_ = 0u;

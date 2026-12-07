@@ -131,6 +131,7 @@ struct TrainerPreferences {
     int freecam_hotkey_vk = 0;     // 0 = Off (opt-in)
     int waypoint_tp_hotkey_vk = 0; // 0 = Off (opt-in)
     int heal_hotkey_vk = 0;        // 0 = Off (opt-in)
+    int firstperson_hotkey_vk = 0; // 0 = Off (opt-in)
 
     [[nodiscard]] int speedometer_mode() const noexcept {
         if (!speedometer_enabled) {
@@ -194,6 +195,7 @@ struct MenuProfileData {
     p.freecam_hotkey_vk = sanitize_quick_hotkey_vk(p.freecam_hotkey_vk);
     p.waypoint_tp_hotkey_vk = sanitize_quick_hotkey_vk(p.waypoint_tp_hotkey_vk);
     p.heal_hotkey_vk = sanitize_quick_hotkey_vk(p.heal_hotkey_vk);
+    p.firstperson_hotkey_vk = sanitize_quick_hotkey_vk(p.firstperson_hotkey_vk);
     return p;
 }
 
@@ -799,7 +801,8 @@ public:
                       "    \"noclip_hotkey_vk\": %d,\n"
                       "    \"freecam_hotkey_vk\": %d,\n"
                       "    \"waypoint_tp_hotkey_vk\": %d,\n"
-                      "    \"heal_hotkey_vk\": %d\n"
+                      "    \"heal_hotkey_vk\": %d,\n"
+                      "    \"firstperson_hotkey_vk\": %d\n"
                       "  },\n",
                       pr.speedometer_enabled ? "true" : "false",
                       pr.speed_use_mph ? "true" : "false",
@@ -818,7 +821,8 @@ public:
                       pr.noclip_hotkey_vk,
                       pr.freecam_hotkey_vk,
                       pr.waypoint_tp_hotkey_vk,
-                      pr.heal_hotkey_vk);
+                      pr.heal_hotkey_vk,
+                      pr.firstperson_hotkey_vk);
 
         std::ostringstream os;
         os << "{\n"
@@ -987,6 +991,9 @@ public:
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "heal_hotkey_vk", num)) {
                 parsed.prefs.heal_hotkey_vk = static_cast<int>(num);
+            }
+            if (menu_settings_detail::find_json_number(tuning_obj, "firstperson_hotkey_vk", num)) {
+                parsed.prefs.firstperson_hotkey_vk = static_cast<int>(num);
             }
         }
 

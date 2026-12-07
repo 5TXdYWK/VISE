@@ -7547,9 +7547,48 @@ struct TrainerTestAccess {
                                    bool noclip_down,
                                    bool freecam_down,
                                    bool waypoint_down,
-                                   bool heal_down) {
+                                   bool heal_down,
+                                   bool firstperson_down = false) {
         trainer.poll_quick_hotkeys_with_state(
-            foreground, suppressed, noclip_down, freecam_down, waypoint_down, heal_down);
+            foreground, suppressed, noclip_down, freecam_down, waypoint_down, heal_down, firstperson_down);
+    }
+
+    static void seed_nearby_npcs(Trainer& trainer,
+                                 std::vector<NearbyPedEntry> entries,
+                                 std::vector<std::pair<int32_t, int32_t>> health_pairs) {
+        std::lock_guard<std::mutex> lk(trainer.state_mutex_);
+        trainer.nearby_npcs_cache_ = std::move(entries);
+        trainer.nearby_npcs_inspect_cache_.clear();
+        for (const auto& hp : health_pairs) {
+            trainer.nearby_npcs_inspect_cache_.push_back({hp.first, hp.second});
+        }
+    }
+
+    static void seed_bookmark(Trainer& trainer, float x, float y, float z, std::string name) {
+        std::lock_guard<std::mutex> lk(trainer.state_mutex_);
+        (void)trainer.settings_store_.add_bookmark(x, y, z, 0.0f, std::move(name));
+    }
+
+    static bool remove_bookmark_at(Trainer& trainer, std::size_t idx) {
+        std::lock_guard<std::mutex> lk(trainer.state_mutex_);
+        return trainer.settings_store_.delete_bookmark(idx);
+    }
+
+    static void attach_vehicle_blip(Trainer& trainer, vise::NativeHandle veh) {
+        trainer.last_spawned_veh_ = veh;
+        trainer.attach_spawned_vehicle_blip(veh);
+    }
+
+    static void remove_vehicle_blip(Trainer& trainer, vise::NativeHandle veh) {
+        trainer.remove_spawned_vehicle_blip(veh);
+    }
+
+    static std::size_t tracked_bookmark_blip_count(const Trainer& trainer) noexcept {
+        return trainer.bookmark_blips_.size();
+    }
+
+    static std::size_t tracked_vehicle_blip_count(const Trainer& trainer) noexcept {
+        return trainer.spawned_vehicle_blips_.size();
     }
 };
 
@@ -9095,6 +9134,474 @@ void test_wave9_firstperson_clear_area_and_weapon_loadouts() {
     }
 }
 
+void test_wave10_blips_firstperson_hotkey_and_npc_inspector() {
+    using namespace vise_menu;
+
+    auto find_row = [](const MenuPage& page, const char* label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+
+    // 1. Verify binary-verified 1.0.2.1 blip hashes & firstperson_hotkey_vk JSON backward compat + persistence.
+    CHECK(natives::hash::BLIP_ADD_FOR_COORDS  == 0x09692FFDAAB262ACULL);
+    CHECK(natives::hash::BLIP_ADD_FOR_ENTITY  == 0x2591839EDC08B3D0ULL);
+    CHECK(natives::hash::DOES_BLIP_EXIST      == 0xBF7F4C4E327D05E8ULL);
+    CHECK(natives::hash::REMOVE_BLIP          == 0xB8555AB50D3C3625ULL);
+    CHECK(natives::hash::SET_BLIP_SPRITE      == 0xF812ADA38B08B2CDULL);
+    CHECK(natives::hash::BLIP_OVERRIDE_COLOUR == 0xB8122E322D15FD34ULL);
+    CHECK(natives::hash::SET_BLIP_SCALE       == 0x84D05DA82C78BBE9ULL);
+
+    {
+        // Legacy JSON missing firstperson_hotkey_vk loads cleanly as 0 (Off).
+        const char* kLegacyJson = R"({
+  "version": 1,
+  "ui": { "theme": 1 },
+  "tuning": {
+    "noclip_hotkey_vk": 120,
+    "freecam_hotkey_vk": 121,
+    "waypoint_tp_hotkey_vk": 122,
+    "heal_hotkey_vk": 123
+  },
+  "bookmarks": []
+})";
+        MenuProfileData legacy{};
+        CHECK(MenuSettingsStore::parse_json(kLegacyJson, legacy));
+        CHECK(legacy.prefs.noclip_hotkey_vk == 120);
+        CHECK(legacy.prefs.firstperson_hotkey_vk == 0);
+
+        // Sanitization rejects invalid VKs for firstperson_hotkey_vk.
+        TrainerPreferences bad{};
+        bad.firstperson_hotkey_vk = 0x41; // 'A' is not allowed
+        const TrainerPreferences cleaned = sanitize_trainer_prefs(bad);
+        CHECK(cleaned.firstperson_hotkey_vk == 0);
+
+        // Round-trip serialization + Trainer settings UI + Reset to Defaults.
+        std::error_code ec;
+        const auto temp_root = std::filesystem::temp_directory_path(ec) / L"vise_menu_wave10_test";
+        std::filesystem::remove_all(temp_root, ec);
+        std::filesystem::create_directories(temp_root, ec);
+        const auto settings_file = temp_root / L"vise-menu-settings.json";
+
+        Trainer t1;
+        t1.set_settings_file_path(settings_file);
+        (void)t1.load_settings();
+        CHECK(t1.quick_hotkeys().firstperson_vk == 0);
+
+        const MenuPage sp = t1.build_page("settings");
+        const MenuRow* fp_hk_row = find_row(sp, "First-Person Quick Hotkey");
+        CHECK(fp_hk_row != nullptr && fp_hk_row->kind == RowKind::Choice && fp_hk_row->choice_index == 0);
+        fp_hk_row->on_choice(quick_hotkey_vk_to_index(0x7A)); // F11
+        CHECK(t1.quick_hotkeys().firstperson_vk == 0x7A);
+
+        Trainer t2;
+        t2.set_settings_file_path(settings_file);
+        (void)t2.load_settings();
+        CHECK(t2.quick_hotkeys().firstperson_vk == 0x7A);
+
+        t2.reset_settings_to_defaults();
+        CHECK(t2.quick_hotkeys().firstperson_vk == 0);
+
+        std::filesystem::remove_all(temp_root, ec);
+    }
+
+    // 2. Minimap Blips (bookmarks + spawned vehicles), First-Person Hotkey + Freecam mutual exclusion,
+    //    and Nearby NPC Inspector / Quick Actions under a live mock host.
+    {
+        struct Wave10Mock {
+            vise::NativeHandle player_ped{0xA101ULL, 0xB101ULL};
+            vise::NativeHandle orig_protag_ped{0xA102ULL, 0xB102ULL};
+            vise::NativeHandle partner_ped{0xA103ULL, 0xB103ULL};
+            vise::NativeHandle npc_ped{0xA104ULL, 0xB104ULL};
+            vise::NativeHandle veh_a{0xC101ULL, 0xD101ULL};
+            vise::NativeHandle veh_b{0xC102ULL, 0xD102ULL};
+            vise::NativeHandle active_veh{};
+
+            bool npc_exists = true;
+            bool veh_a_exists = true;
+            bool veh_b_exists = true;
+
+            vise::Vec3 player_pos{100.0f, 200.0f, 10.0f};
+            vise::Vec3 player_fwd{0.0f, 1.0f, 0.0f};
+            vise::Vec3 npc_pos{130.0f, 240.0f, 10.0f};
+            vise::Vec3 npc_fwd{1.0f, 0.0f, 0.0f};
+
+            int32_t next_blip_id = 500;
+            std::unordered_set<int32_t> live_blips;
+            int add_coord_blip_calls = 0;
+            int add_entity_blip_calls = 0;
+            int remove_blip_calls = 0;
+            int color_override_calls = 0;
+
+            int32_t next_cam_id = 90;
+            int32_t active_cam_id = -1;
+
+            int npc_heal_calls = 0;
+            int npc_blood_clear_calls = 0;
+            int npc_wet_clear_calls = 0;
+            int npc_bring_calls = 0;
+            vise::Vec3 last_npc_moved_pos{};
+            int player_tp_calls = 0;
+            vise::Vec3 last_player_tp_pos{};
+            int delete_ped_calls = 0;
+            std::vector<vise::NativeHandle> deleted_peds;
+
+            static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+            static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+                if (out) *out = 1;
+                return VISE_OK;
+            }
+            static bool same_h(const vise_native_ctx_v1* nc, vise::NativeHandle h, uint32_t off = 0u) noexcept {
+                return nc->arg_count >= off + 2u && nc->args[off] == h.lo && nc->args[off + 1u] == h.hi;
+            }
+            static vise::Vec3 unpack_vec3(const vise_native_ctx_v1* nc, uint32_t off) noexcept {
+                vise::Vec3 out{};
+                if (nc->arg_count < off + 2u) return out;
+                const uint32_t bx = static_cast<uint32_t>(nc->args[off] & 0xFFFFFFFFu);
+                const uint32_t by = static_cast<uint32_t>(nc->args[off] >> 32u);
+                const uint32_t bz = static_cast<uint32_t>(nc->args[off + 1u] & 0xFFFFFFFFu);
+                std::memcpy(&out.x, &bx, sizeof(out.x));
+                std::memcpy(&out.y, &by, sizeof(out.y));
+                std::memcpy(&out.z, &bz, sizeof(out.z));
+                return out;
+            }
+            static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+                auto* st = static_cast<Wave10Mock*>(ctx);
+                nc->return_count = 0u;
+                auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+                auto ret_handle = [&](vise::NativeHandle h) {
+                    nc->returns[0] = h.lo;
+                    nc->returns[1] = h.hi;
+                    nc->return_count = 2u;
+                };
+                auto ret_vec3 = [&](vise::Vec3 v) {
+                    uint32_t bx = 0u, by = 0u, bz = 0u;
+                    std::memcpy(&bx, &v.x, sizeof(bx));
+                    std::memcpy(&by, &v.y, sizeof(by));
+                    std::memcpy(&bz, &v.z, sizeof(bz));
+                    nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                    nc->returns[1] = static_cast<uint64_t>(bz);
+                    nc->return_count = 2u;
+                };
+
+                if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                    ret_handle(st->player_ped);
+                } else if (hash == natives::hash::PLAYER_ID) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::GET_PARTNER_PED) {
+                    ret_handle(st->partner_ped);
+                } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                    ret_handle(st->active_veh);
+                } else if (hash == natives::hash::IS_PED_A_PLAYER) {
+                    ret_u64(same_h(nc, st->player_ped) ? 1u : 0u);
+                } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                    bool ok = false;
+                    if (same_h(nc, st->player_ped)) ok = true;
+                    else if (same_h(nc, st->orig_protag_ped)) ok = true;
+                    else if (same_h(nc, st->partner_ped)) ok = true;
+                    else if (same_h(nc, st->npc_ped)) ok = st->npc_exists;
+                    else if (same_h(nc, st->veh_a)) ok = st->veh_a_exists;
+                    else if (same_h(nc, st->veh_b)) ok = st->veh_b_exists;
+                    ret_u64(ok ? 1u : 0u);
+                } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                    if (same_h(nc, st->npc_ped)) ret_vec3(st->npc_pos);
+                    else ret_vec3(st->player_pos);
+                } else if (hash == natives::hash::GET_ENTITY_FORWARD_VECTOR) {
+                    if (same_h(nc, st->npc_ped)) ret_vec3(st->npc_fwd);
+                    else ret_vec3(st->player_fwd);
+                } else if (hash == natives::hash::GET_ENTITY_HEADING) {
+                    ret_u64(0u);
+                } else if (hash == natives::hash::GET_PED_MAX_HEALTH) {
+                    ret_u64(250u);
+                } else if (hash == natives::hash::SET_ENTITY_HEALTH) {
+                    if (same_h(nc, st->npc_ped) && nc->arg_count == 7u) {
+                        ++st->npc_heal_calls;
+                    }
+                } else if (hash == natives::hash::CLEAR_PED_BLOOD_DAMAGE) {
+                    if (same_h(nc, st->npc_ped)) ++st->npc_blood_clear_calls;
+                } else if (hash == natives::hash::CLEAR_PED_WETNESS) {
+                    if (same_h(nc, st->npc_ped)) ++st->npc_wet_clear_calls;
+                } else if (hash == natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF) {
+                    if (same_h(nc, st->npc_ped)) {
+                        ++st->npc_bring_calls;
+                        st->last_npc_moved_pos = unpack_vec3(nc, 2u);
+                    } else if (same_h(nc, st->player_ped)) {
+                        ++st->player_tp_calls;
+                        st->last_player_tp_pos = unpack_vec3(nc, 2u);
+                    }
+                } else if (hash == natives::hash::DELETE_PED) {
+                    ++st->delete_ped_calls;
+                    if (nc->arg_count >= 1u && nc->args[0] != 0u) {
+                        auto* ptr = reinterpret_cast<natives::AlignedHandle*>(static_cast<uintptr_t>(nc->args[0]));
+                        const vise::NativeHandle h = ptr->to_handle();
+                        st->deleted_peds.push_back(h);
+                        if (h.lo == st->npc_ped.lo && h.hi == st->npc_ped.hi) {
+                            st->npc_exists = false;
+                        }
+                        ptr->lo = 0u;
+                        ptr->hi = 0u;
+                    }
+                } else if (hash == natives::hash::DELETE_ENTITY_DEFERRED) {
+                    if (same_h(nc, st->veh_a)) st->veh_a_exists = false;
+                    else if (same_h(nc, st->veh_b)) st->veh_b_exists = false;
+                } else if (hash == natives::hash::BLIP_ADD_FOR_COORDS) {
+                    CHECK(nc->arg_count == 3u);
+                    ++st->add_coord_blip_calls;
+                    const int32_t id = st->next_blip_id++;
+                    st->live_blips.insert(id);
+                    ret_u64(static_cast<uint64_t>(id));
+                } else if (hash == natives::hash::BLIP_ADD_FOR_ENTITY) {
+                    CHECK(nc->arg_count == 8u);
+                    ++st->add_entity_blip_calls;
+                    const int32_t id = st->next_blip_id++;
+                    st->live_blips.insert(id);
+                    ret_u64(static_cast<uint64_t>(id));
+                } else if (hash == natives::hash::DOES_BLIP_EXIST) {
+                    const int32_t id = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : 0;
+                    ret_u64(st->live_blips.count(id) > 0u ? 1u : 0u);
+                } else if (hash == natives::hash::REMOVE_BLIP) {
+                    ++st->remove_blip_calls;
+                    if (nc->arg_count >= 1u && nc->args[0] != 0u) {
+                        auto* ptr = reinterpret_cast<int32_t*>(static_cast<uintptr_t>(nc->args[0]));
+                        st->live_blips.erase(*ptr);
+                        *ptr = 0; // Mirrors 1.0.2.1 dword [rsi] = 0
+                    }
+                } else if (hash == natives::hash::BLIP_OVERRIDE_COLOUR) {
+                    CHECK(nc->arg_count == 3u);
+                    ++st->color_override_calls;
+                    ret_u64(1u);
+                } else if (hash == natives::hash::SET_BLIP_SCALE) {
+                    ret_u64(1u);
+                } else if (hash == natives::hash::CREATE_CAMERA_WITH_PARAMS || hash == natives::hash::CREATE_CAMERA) {
+                    st->active_cam_id = st->next_cam_id++;
+                    ret_u64(static_cast<uint64_t>(st->active_cam_id));
+                } else if (hash == natives::hash::DOES_CAM_EXIST) {
+                    const int32_t cid = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : -1;
+                    ret_u64((st->active_cam_id >= 0 && cid == st->active_cam_id) ? 1u : 0u);
+                } else if (hash == natives::hash::DESTROY_CAM) {
+                    st->active_cam_id = -1;
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_COORD ||
+                           hash == natives::hash::GET_GAMEPLAY_CAM_ROT) {
+                    ret_vec3({10.0f, 20.0f, 30.0f});
+                } else if (hash == natives::hash::GET_GAMEPLAY_CAM_FOV) {
+                    uint32_t bits = 0u;
+                    const float fov = 60.0f;
+                    std::memcpy(&bits, &fov, sizeof(bits));
+                    ret_u64(bits);
+                }
+                return VISE_OK;
+            }
+        };
+
+        Wave10Mock mock{};
+        vise_host_api_v1 host{};
+        host.size = sizeof(host);
+        host.abi_major = VISE_ABI_MAJOR;
+        host.abi_minor = VISE_ABI_MINOR;
+        host.ctx = &mock;
+        host.log = &Wave10Mock::log_fn;
+        host.query_capability = &Wave10Mock::query_cap_fn;
+        host.invoke_native = &Wave10Mock::invoke_fn;
+
+        Trainer trainer;
+        std::vector<std::string> toasts;
+        trainer.set_toast_sink([&](std::string msg) { toasts.push_back(std::move(msg)); });
+        trainer.attach_host(&host);
+        trainer.on_script_tick(0.016);
+
+        // 2a. Bookmark Blips: creation, add/delete sync, toggle-OFF removal, and shutdown zero-leak.
+        CHECK(!trainer.show_bookmark_blips_enabled());
+        CHECK(mock.live_blips.empty());
+
+        TrainerTestAccess::seed_bookmark(trainer, 10.0f, 20.0f, 30.0f, "Vice Pier");
+        TrainerTestAccess::seed_bookmark(trainer, 40.0f, 50.0f, 60.0f, "Ocean Beach");
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_blips.empty()); // Still OFF
+
+        const MenuPage world_page = trainer.build_page("world");
+        const MenuRow* bm_blip_world = find_row(world_page, "Show Bookmark Blips on Minimap");
+        const MenuPage saved_page = trainer.build_page("tp_saved");
+        const MenuRow* bm_blip_saved = find_row(saved_page, "Show Bookmark Blips on Minimap");
+        CHECK(bm_blip_world != nullptr && bm_blip_world->kind == RowKind::Toggle && !bm_blip_world->bool_val);
+        CHECK(bm_blip_saved != nullptr && bm_blip_saved->kind == RowKind::Toggle && !bm_blip_saved->bool_val);
+
+        bm_blip_saved->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.show_bookmark_blips_enabled());
+        CHECK(mock.live_blips.size() == 2u);
+        CHECK(TrainerTestAccess::tracked_bookmark_blip_count(trainer) == 2u);
+        CHECK(mock.add_coord_blip_calls == 2);
+
+        // Adding a 3rd bookmark syncs cleanly without recreating the first 2.
+        TrainerTestAccess::seed_bookmark(trainer, 70.0f, 80.0f, 90.0f, "Starfish Island");
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_blips.size() == 3u);
+        CHECK(mock.add_coord_blip_calls == 3);
+
+        // Deleting 1 bookmark removes only that 1 blip cleanly.
+        CHECK(TrainerTestAccess::remove_bookmark_at(trainer, 1u));
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_blips.size() == 2u);
+        CHECK(TrainerTestAccess::tracked_bookmark_blip_count(trainer) == 2u);
+
+        // Toggle OFF -> removes ALL bookmark blips cleanly.
+        bm_blip_world->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.show_bookmark_blips_enabled());
+        CHECK(mock.live_blips.empty());
+        CHECK(TrainerTestAccess::tracked_bookmark_blip_count(trainer) == 0u);
+
+        // 2b. Spawned Vehicle Blips: attach, delete cleanup, toggle-OFF removal.
+        const MenuPage vopts = trainer.build_page("veh_spawn_opts");
+        const MenuRow* tag_veh_row = find_row(vopts, "Tag Spawned Vehicles on Minimap");
+        CHECK(tag_veh_row != nullptr && tag_veh_row->kind == RowKind::Toggle && !tag_veh_row->bool_val);
+
+        tag_veh_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.tag_spawned_vehicles_blip_enabled());
+
+        TrainerTestAccess::attach_vehicle_blip(trainer, mock.veh_a);
+        TrainerTestAccess::attach_vehicle_blip(trainer, mock.veh_b);
+        CHECK(mock.live_blips.size() == 2u);
+        CHECK(TrainerTestAccess::tracked_vehicle_blip_count(trainer) == 2u);
+        CHECK(mock.add_entity_blip_calls == 2);
+
+        // Delete veh_a (simulated world deletion) -> tick prunes veh_a's blip cleanly.
+        mock.veh_a_exists = false;
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_blips.size() == 1u);
+        CHECK(TrainerTestAccess::tracked_vehicle_blip_count(trainer) == 1u);
+
+        // Toggle OFF -> removes remaining vehicle blip cleanly.
+        tag_veh_row->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        CHECK(mock.live_blips.empty());
+        CHECK(TrainerTestAccess::tracked_vehicle_blip_count(trainer) == 0u);
+
+        // Re-enable both blips and verify shutdown_restore() leaks ZERO blips.
+        bm_blip_saved->on_toggle(true);
+        tag_veh_row->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        TrainerTestAccess::attach_vehicle_blip(trainer, mock.veh_b);
+        CHECK(mock.live_blips.size() == 3u); // 2 bookmarks + 1 vehicle
+
+        // 2c. Edge-triggered First-Person quick hotkey + Freecam mutual exclusion.
+        toasts.clear();
+        // Suppressed when unfocused or menu search active (holding across boundary must NOT fire).
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/false, false, false, false, false, false, true);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, /*fg=*/true,  false, false, false, false, false, true);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_first_person_active());
+        CHECK(toasts.empty());
+
+        // Release, then press First-Person hotkey & hold across 2 polls -> fires ONCE (no double-toggle).
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, true);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_first_person_active());
+        CHECK(toasts.size() == 1u && toasts.back() == "First-Person View ON");
+
+        // Mutual exclusion: pressing Freecam hotkey disables First-Person & enables Freecam.
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, true,  false, false, false);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_freecam_active());
+        CHECK(!trainer.is_first_person_active());
+
+        // Mutual exclusion reverse: pressing First-Person hotkey disables Freecam & enables First-Person.
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_first_person_active());
+        CHECK(!trainer.is_freecam_active());
+        CHECK(!toasts.empty() && toasts.back().find("Freecam disabled") != std::string::npos);
+
+        // Toggle First-Person OFF via hotkey.
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, false);
+        TrainerTestAccess::poll_quick_hotkeys(trainer, true, false, false, false, false, false, true);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_first_person_active());
+
+        // 2d. Nearby NPC Inspector & Quick Actions (Bring, Teleport To, Heal, Delete protection).
+        TrainerTestAccess::seed_morphed_state(
+            trainer, mock.orig_protag_ped, 0xB7431D4F0C0A634FULL, scarlett::kPersCharJason, {});
+
+        std::vector<NearbyPedEntry> seeded_npcs = {
+            {mock.npc_ped,         0x905A787467808668ULL, "Vice City Police Officer", 14.5f},
+            {mock.player_ped,      0xB7431D4F0C0A634FULL, "Player Ped",               0.0f},
+            {mock.orig_protag_ped, 0xB7431D4F0C0A634FULL, "Jason (Preserved)",        5.0f},
+            {mock.partner_ped,     0xA6B910D64A400959ULL, "Lucia (Partner)",          8.0f},
+        };
+        TrainerTestAccess::seed_nearby_npcs(trainer, seeded_npcs, {{120, 250}, {250, 250}, {250, 250}, {250, 250}});
+
+        const MenuPage npc_page = trainer.build_page("model_nearby_act_0");
+        CHECK(find_row(npc_page, "Model Name") != nullptr);
+        CHECK(find_row(npc_page, "MM3-64 Hash") != nullptr);
+        const MenuRow* dist_hp_row = find_row(npc_page, "Distance & Health");
+        CHECK(dist_hp_row != nullptr && dist_hp_row->right_text.find("HP 120 / 250") != std::string::npos);
+        CHECK(find_row(npc_page, "Become This NPC") != nullptr);
+        CHECK(find_row(npc_page, "Copy Outfit from This NPC") != nullptr);
+        const MenuRow* tp_npc_row    = find_row(npc_page, "Teleport To NPC");
+        const MenuRow* bring_npc_row = find_row(npc_page, "Bring NPC Here");
+        const MenuRow* heal_npc_row  = find_row(npc_page, "Heal NPC");
+        const MenuRow* guard_npc_row = find_row(npc_page, "Spawn Copy as Bodyguard");
+        const MenuRow* del_npc_row   = find_row(npc_page, "Delete NPC");
+        CHECK(tp_npc_row != nullptr && tp_npc_row->on_activate);
+        CHECK(bring_npc_row != nullptr && bring_npc_row->on_activate);
+        CHECK(heal_npc_row != nullptr && heal_npc_row->on_activate);
+        CHECK(guard_npc_row != nullptr && guard_npc_row->on_activate);
+        CHECK(del_npc_row != nullptr && del_npc_row->on_activate);
+
+        // Bring NPC Here -> moves NPC ~2m in front of player_pos (100, 200, 10) along player_fwd (0, 1, 0) -> (100, 202, 10.1).
+        bring_npc_row->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.npc_bring_calls == 1);
+        CHECK(std::fabs(mock.last_npc_moved_pos.x - 100.0f) < 0.05f);
+        CHECK(std::fabs(mock.last_npc_moved_pos.y - 202.0f) < 0.05f);
+
+        // Teleport To NPC -> moves player ped ~2m behind npc_pos (130, 240, 10) along npc_fwd (1, 0, 0) -> (128, 240, 10.1).
+        tp_npc_row->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.player_tp_calls == 1);
+        CHECK(std::fabs(mock.last_player_tp_pos.x - 128.0f) < 0.05f);
+        CHECK(std::fabs(mock.last_player_tp_pos.y - 240.0f) < 0.05f);
+
+        // Heal NPC -> calls 7-cell SET_ENTITY_HEALTH + clears blood/wetness & updates inspected HP to 250/250.
+        heal_npc_row->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.npc_heal_calls == 1);
+        CHECK(mock.npc_blood_clear_calls == 1);
+        CHECK(mock.npc_wet_clear_calls == 1);
+        const MenuPage npc_page_healed = trainer.build_page("model_nearby_act_0");
+        const MenuRow* dist_hp_after = find_row(npc_page_healed, "Distance & Health");
+        CHECK(dist_hp_after != nullptr && dist_hp_after->right_text.find("HP 250 / 250") != std::string::npos);
+
+        // Delete protection: MUST refuse player ped (idx 1), preserved original protagonist (idx 2), and partner (idx 3)!
+        trainer.delete_nearby_npc(1u);
+        trainer.delete_nearby_npc(2u);
+        trainer.delete_nearby_npc(3u);
+        trainer.on_script_tick(0.016);
+        CHECK(mock.delete_ped_calls == 0);
+        CHECK(trainer.nearby_npcs_snapshot().size() == 4u);
+
+        // Delete allowed for normal NPC (idx 0) -> calls DELETE_PED and prunes from cache.
+        del_npc_row->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(mock.delete_ped_calls == 1);
+        CHECK(!mock.npc_exists);
+        CHECK(trainer.nearby_npcs_snapshot().size() == 3u);
+
+        // Final shutdown_restore() MUST remove ALL active blips (0 leaked blips!).
+        trainer.shutdown_restore();
+        CHECK(mock.live_blips.empty());
+        CHECK(TrainerTestAccess::tracked_bookmark_blip_count(trainer) == 0u);
+        CHECK(TrainerTestAccess::tracked_vehicle_blip_count(trainer) == 0u);
+        trainer.detach_host();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -9131,6 +9638,7 @@ int main() {
     test_noclip_safety_and_protagonist_reselect();
     test_wave8_opt_in_hotkeys_and_ped_quick_picks();
     test_wave9_firstperson_clear_area_and_weapon_loadouts();
+    test_wave10_blips_firstperson_hotkey_and_npc_inspector();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

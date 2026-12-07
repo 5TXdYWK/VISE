@@ -142,6 +142,35 @@ p code, li code, .section-desc code, .stat-meta code, .banner-caption code, .eye
   border: 0;
 }
 
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 16px;
+  z-index: 200;
+  padding: 10px 16px;
+  border-radius: var(--radius-sm);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--bg-2);
+  border: 1px solid var(--accent-cyan);
+  box-shadow: var(--shadow-md);
+  transition: top 0.14s ease;
+}
+
+.skip-link:focus {
+  top: 12px;
+}
+
+a:focus-visible,
+button:focus-visible,
+[tabindex="0"]:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
 .hidden {
   display: none !important;
 }
@@ -3253,6 +3282,9 @@ mark.hl {
 }
 
 @media (max-width: 860px) {
+  .topbar-hide-sm {
+    display: none;
+  }
   .nav-links {
     display: none;
   }
@@ -3295,6 +3327,12 @@ mark.hl {
 }
 
 @media (max-width: 560px) {
+  .topbar-hide-xs {
+    display: none;
+  }
+  .topbar-actions {
+    gap: 6px;
+  }
   .stats-grid,
   .stats-grid.stats-grid-5,
   .highlights-grid,

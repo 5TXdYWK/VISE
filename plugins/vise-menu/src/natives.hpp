@@ -348,6 +348,20 @@ inline constexpr uint64_t CLEAR_FOCUS                        = 0x1B6C10417933508
 // Map, Camera, Clock, Weather, World, HUD, Audio
 inline constexpr uint64_t IS_WAYPOINT_ACTIVE                 = 0x3954A11BDFD4E440ULL; // () -> b (0 -> 1)
 inline constexpr uint64_t GET_WAYPOINT_COORDS                = 0x3C0878C4D64CF2F8ULL; // () -> Vec3 (0 -> 2)
+// Binary-verified GTA VI 1.0.2.1 MAP:: / HUD:: Blips (RDR2-descended JOAAT32 hash architecture).
+// NOTE: Blip handles are 4-byte i32 (script resource 0x10), NOT 16-byte entity handles!
+//       MAP::REMOVE_BLIP takes i32* and zeroes 4 bytes (dword [rsi] = 0).
+//       MAP::SET_BLIP_SPRITE takes a 3rd BOOL argument (+0x10 bUpdateLabelFromSprite).
+//       MAP::_BLIP_OVERRIDE_COLOUR replaces GTA V SET_BLIP_COLOUR with (i32, BOOL, u32 colorHash).
+inline constexpr uint64_t BLIP_ADD_FOR_COORDS                = 0x09692FFDAAB262ACULL; // (u32 styleHash, Vec3) -> i32 (3 -> 1)
+inline constexpr uint64_t BLIP_ADD_FOR_ENTITY                = 0x2591839EDC08B3D0ULL; // (u32 styleHash, Entity, i32 p2, i32 p3, Vec3 offset, b p5) -> i32 (8 -> 1)
+inline constexpr uint64_t DOES_BLIP_EXIST                    = 0xBF7F4C4E327D05E8ULL; // (i32 blip) -> b (1 -> 1)
+inline constexpr uint64_t REMOVE_BLIP                        = 0xB8555AB50D3C3625ULL; // (i32* blipPtr) -> void (1 -> 0, zeroes 4B!)
+inline constexpr uint64_t SET_BLIP_SPRITE                    = 0xF812ADA38B08B2CDULL; // (i32 blip, u32 spriteHash, b updateLabel) -> void (3 -> 0)
+inline constexpr uint64_t SET_BLIP_COORDS                    = 0x1DC2B631B0098B0AULL; // (i32 blip, Vec3) -> b (3 -> 1)
+inline constexpr uint64_t BLIP_OVERRIDE_COLOUR               = 0xB8122E322D15FD34ULL; // (i32 blip, b enable, u32 colorHash) -> b (3 -> 1)
+inline constexpr uint64_t SET_BLIP_SCALE                     = 0x84D05DA82C78BBE9ULL; // (i32 blip, f32 scale) -> b (2 -> 1)
+inline constexpr uint64_t GET_BLIP_FROM_ENTITY               = 0x4292902F92D3BE57ULL; // (Entity, i32 indexOrFilter) -> i32 (3 -> 1)
 inline constexpr uint64_t GET_GROUND_Z_AND_NORMAL            = 0x9CE61954D5D63565ULL; // (Vec3, f32*, AlignedVec3*) -> b (4 -> 1)
 inline constexpr uint64_t GET_GAMEPLAY_CAM_COORD             = 0xF467A691A6ACDFDFULL; // () -> Vec3 (0 -> 2)
 inline constexpr uint64_t GET_GAMEPLAY_CAM_ROT               = 0xA7D6A859FDAD2D4AULL; // (i32) -> Vec3 (1 -> 2, RADIANS!)
@@ -481,6 +495,14 @@ inline constexpr int32_t DROWNS_IN_WATER                       = 211; // PCF_Dro
 inline constexpr int32_t NEVER_LEAVES_GROUP                    = 222; // PCF_NeverLeavesGroup (0xB0EEFEF6, replaces removed SET_PED_NEVER_LEAVES_GROUP)
 inline constexpr int32_t INFINITE_STAMINA                      = 540; // PCF_InfiniteStamina (0xB8BC3E42, single-flag infinite stamina)
 } // namespace ped_config_flag
+
+// Binary-verified GTA VI Xbox Series 1.0.2.1 JOAAT32 blip style & HUD color hashes.
+namespace blip_const {
+inline constexpr uint32_t STYLE_DEBUG_PINK = 0x9A7FB0BFu; // BLIP_STYLE_DEBUG_PINK (BlipMgr::CreateBlip @ 0x03B44BDF)
+inline constexpr uint32_t COLOR_WHITE      = 0x41DD2EAFu; // COLOR_WHITE (HudColorMgr::GetColorByHash)
+inline constexpr uint32_t COLOR_YELLOW     = 0x96085F9Cu; // COLOR_YELLOW (HudColorMgr::GetColorByHash)
+inline constexpr uint32_t COLOR_RED        = 0x333FC632u; // COLOR_RED (.rdata:0x0678800E)
+} // namespace blip_const
 
 // Case-insensitive 32-bit Jenkins One-At-A-Time hash (weather, outfit & weaponspec_* keys).
 [[nodiscard]] constexpr uint32_t joaat32(std::string_view text) noexcept {
@@ -843,6 +865,44 @@ inline void knock_off_ped_prop_safe(const Invoker& inv,
     uint32_t local_ctx = 0u;
     uint32_t* ctx_ptr = (out_ctx != nullptr) ? out_ctx : &local_ctx;
     return inv.call<uint32_t>(hash::GET_DEFAULT_OUTFIT_COLL_PERSCHAR, perschar_hash, sub_key, ctx_ptr);
+}
+
+// MAP::BLIP_ADD_FOR_COORDS (3 cells: u32 styleHash, packed 16B Vec3 -> 4B i32 blipHandle).
+[[nodiscard]] inline int32_t add_blip_for_coords(const Invoker& inv,
+                                                 vise::Vec3 pos,
+                                                 uint32_t style_hash = blip_const::STYLE_DEBUG_PINK) noexcept {
+    if (!inv.ready()) {
+        return 0;
+    }
+    return inv.call<int32_t>(hash::BLIP_ADD_FOR_COORDS, style_hash, pos);
+}
+
+// MAP::BLIP_ADD_FOR_ENTITY (8 cells: u32 styleHash, 16B Entity, i32 p2, i32 p3, 16B Vec3 offset, BOOL p5 -> 4B i32).
+[[nodiscard]] inline int32_t add_blip_for_entity(const Invoker& inv,
+                                                 vise::NativeHandle entity,
+                                                 uint32_t style_hash = blip_const::STYLE_DEBUG_PINK) noexcept {
+    if (!inv.ready() || !entity.valid()) {
+        return 0;
+    }
+    return inv.call<int32_t>(
+        hash::BLIP_ADD_FOR_ENTITY,
+        style_hash,
+        entity,
+        static_cast<int32_t>(0),
+        static_cast<int32_t>(0),
+        vise::Vec3{0.0f, 0.0f, 0.0f},
+        false);
+}
+
+// MAP::REMOVE_BLIP (1 cell: i32* blipHandlePtr; reads 4B dword, unregisters resType 0x10, zeroes 4B dword).
+inline void remove_blip_safe(const Invoker& inv, int32_t& blip_handle) noexcept {
+    if (blip_handle == 0) {
+        return;
+    }
+    if (inv.ready() && inv.call<bool>(hash::DOES_BLIP_EXIST, blip_handle)) {
+        inv.call<void>(hash::REMOVE_BLIP, &blip_handle);
+    }
+    blip_handle = 0;
 }
 
 } // namespace vise_menu::natives

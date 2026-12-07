@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#natives">Skip to Native Database</a>
   <div class="bg-orb bg-orb-pink" aria-hidden="true"></div>
   <div class="bg-orb bg-orb-cyan" aria-hidden="true"></div>
 
@@ -43,6 +44,12 @@
           <span class="theme-dot" aria-hidden="true"></span>
           <span id="theme-label">Vice Dusk</span>
         </button>
+        <a class="btn btn-ghost btn-sm topbar-hide-xs" href="https://fluxer.gg/qVj9nZUv" target="_blank" rel="noopener noreferrer">
+          Fluxer
+        </a>
+        <a class="btn btn-ghost btn-sm topbar-hide-sm" href="https://github.com/letilav0/VISE/releases/latest" target="_blank" rel="noopener noreferrer">
+          Releases
+        </a>
         <a class="btn btn-ghost btn-sm" href="https://github.com/letilav0/VISE" target="_blank" rel="noopener noreferrer">
           GitHub
         </a>
@@ -71,10 +78,11 @@
               Browse 6,829 Natives
               <kbd class="kbd-inline">/</kbd>
             </a>
+            <a class="btn btn-secondary" href="https://github.com/letilav0/VISE/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release</a>
             <a class="btn btn-secondary" href="#world-systems">1.0.2.1 World &amp; Systems</a>
             <a class="btn btn-secondary" href="#assets">Vehicles, Weapons &amp; Map</a>
             <a class="btn btn-secondary" href="#ecs">ECS Explorer</a>
-            <a class="btn btn-ghost" href="#quickstart">Quick Start</a>
+            <a class="btn btn-ghost" href="https://fluxer.gg/qVj9nZUv" target="_blank" rel="noopener noreferrer">Fluxer Community</a>
           </div>
 
           <div class="hero-badges">
@@ -89,7 +97,7 @@
         </div>
 
         <div class="hero-visual">
-          <figure class="banner-card" data-lightbox="assets/banner.jpg" data-caption="VISE — VI Script Extender (Open-Source C11, C++20 &amp; Luau Modding Runtime)">
+          <figure class="banner-card" tabindex="0" role="button" aria-label="Open VISE banner full size" data-lightbox="assets/banner.jpg" data-caption="VISE — VI Script Extender (Open-Source C11, C++20 &amp; Luau Modding Runtime)">
             <img src="assets/banner.jpg" alt="VISE — VI Script Extender banner" loading="eager">
             <figcaption class="banner-caption">
               <span><code>game_scarlett_master.exe</code> &middot; Script Thread <code>0x03DE2550</code></span>
@@ -172,7 +180,7 @@
             <button id="copy-filter-link" class="btn btn-ghost btn-sm" type="button" title="Copy direct URL to current search and filter">
               Copy Permalink
             </button>
-            <button id="toggle-ns-drawer" class="btn btn-secondary btn-sm mobile-only" type="button">
+            <button id="toggle-ns-drawer" class="btn btn-secondary btn-sm mobile-only" type="button" aria-expanded="false" aria-controls="ns-sidebar">
               Namespaces (<span id="mobile-ns-active">ALL</span>)
             </button>
           </div>
@@ -526,7 +534,7 @@
                   Named Only <span class="pill-count" id="ecs-named-count">7</span>
                 </button>
                 <button class="filter-pill" id="ecs-fields-toggle" type="button" aria-pressed="false" title="Show only components with observed struct field offsets">
-                  With Struct Fields <span class="pill-count" id="ecs-fields-count">0</span>
+                  With Struct Fields <span class="pill-count" id="ecs-fields-count">154</span>
                 </button>
               </div>
 
@@ -1218,13 +1226,13 @@
             <span class="section-kicker">Clean-Room First-Party Trainer</span>
             <h2>VISE Menu &amp; Visual Showcase</h2>
             <p class="section-desc">
-              Built strictly on public VISE <code>C ABI 1.1</code> and binary-verified <code>1.0.2.1</code> hashes with a click-through D3D11 overlay, 5 palettes, all <strong>329</strong> verified vehicles, <strong>106</strong> weapons, <strong>27</strong> Leonida teleports, 6-DoF Cinematic Freecam, and 60s crash-guard persistence. Click any image to inspect full size.
+              Built strictly on public VISE <code>C ABI 1.1</code> and binary-verified <code>1.0.2.1</code> hashes with a click-through D3D11 overlay, 5 palettes, all <strong>329</strong> verified vehicles, <strong>106</strong> weapons &amp; loadouts, <strong>2,319</strong> categorized peds, <strong>6,311</strong> Wardrobe items, <strong>27</strong> Leonida teleports, First-Person View, 6-DoF Cinematic Freecam, Clear Area, <code>vise-mnk.asi</code> PC M&amp;K controls, and <code>vise-vfs.asi</code> loose-file/stream modding. Click any image to inspect full size.
             </p>
           </div>
         </div>
 
         <div class="gallery-grid">
-          <figure class="gallery-card" data-lightbox="assets/vise-menu-preview.png" data-caption="VISE Menu — Classic Blue Theme (Click-through D3D11 overlay, verified 1.0.2.1 hashes)">
+          <figure class="gallery-card" tabindex="0" role="button" aria-label="Open Classic Blue Theme preview full size" data-lightbox="assets/vise-menu-preview.png" data-caption="VISE Menu — Classic Blue Theme (Click-through D3D11 overlay, verified 1.0.2.1 hashes)">
             <div class="gallery-img-wrap">
               <img src="assets/vise-menu-preview.png" alt="VISE Menu Classic Blue Theme preview" loading="lazy">
             </div>
@@ -1234,7 +1242,7 @@
             </figcaption>
           </figure>
 
-          <figure class="gallery-card" data-lightbox="assets/vise-menu-vicedusk.png" data-caption="VISE Menu — Vice Dusk Theme (Neon sunset palette, 329 vehicles, 106 weapons, 27 Leonida landmarks)">
+          <figure class="gallery-card" tabindex="0" role="button" aria-label="Open Vice Dusk Theme preview full size" data-lightbox="assets/vise-menu-vicedusk.png" data-caption="VISE Menu — Vice Dusk Theme (Neon sunset palette, 329 vehicles, 106 weapons, 27 Leonida landmarks)">
             <div class="gallery-img-wrap">
               <img src="assets/vise-menu-vicedusk.png" alt="VISE Menu Vice Dusk Theme preview" loading="lazy">
             </div>
@@ -1244,7 +1252,7 @@
             </figcaption>
           </figure>
 
-          <figure class="gallery-card" data-lightbox="assets/banner.jpg" data-caption="VISE — Open-Source C11, C++20 &amp; Luau Script Extender for GTA VI 1.0.2.1">
+          <figure class="gallery-card" tabindex="0" role="button" aria-label="Open VISE Architecture banner full size" data-lightbox="assets/banner.jpg" data-caption="VISE — Open-Source C11, C++20 &amp; Luau Script Extender for GTA VI 1.0.2.1">
             <div class="gallery-img-wrap">
               <img src="assets/banner.jpg" alt="VISE official project banner" loading="lazy">
             </div>
@@ -1320,12 +1328,13 @@ python scripts/vise-manage.py doctor --target "/path/to/xmem" --platform linux -
                     <span>PowerShell / Bash</span>
                     <button class="copy-code-btn" type="button" data-copy-target="code-cli-manage">Copy</button>
                   </div>
-                  <pre><code id="code-cli-manage"># List, enable, or disable native plugins (.asi / .so) and Luau scripts
-python scripts/vise-manage.py plugins list   --target "F:\path\to\runner"
-python scripts/vise-manage.py scripts enable --target "F:\path\to\runner" --name freecam.luau
+                  <pre><code id="code-cli-manage"># Inspect installed mods, toggle plugins/scripts, and tune vise-mnk.ini
+python scripts/vise-manage.py mods   --target "F:\path\to\runner"
+python scripts/vise-manage.py toggle --target "F:\path\to\runner" --name vise-mnk.asi --off
+python scripts/vise-manage.py mnk    --target "F:\path\to\runner" --sensitivity 1.4 --aim-mult 0.6
 
 # Scaffold a ready-to-build C++20, C11, or Luau mod in one command
-python scripts/vise-manage.py new-mod --name ViceCruise --lang cpp --out .\vice-cruise
+python scripts/vise-manage.py new-mod --name ViceCruise --lang cpp  --out .\vice-cruise
 python scripts/vise-manage.py new-mod --name NeonHud    --lang luau --out .\neon-hud</code></pre>
                 </div>
               </div>
@@ -1570,6 +1579,30 @@ VISE_ROOT_DIR="$PWD/vise-runtime" \
             <p>Classic GTA interaction menu layout proportions and keyboard navigation inspiration for VISE's clean-room <code>vise-menu.asi</code> renderer.</p>
           </a>
 
+          <a class="credit-card" href="https://github.com/ACDevkit/Kerosene" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>ACDevkit</strong>
+              <span class="credit-tag">Kerosene &amp; ViceHook &middot; MIT</span>
+            </div>
+            <p>Open-source GTA VI <code>1.0.2.1</code> native patterns, object/entity pool research, and runtime hook references.</p>
+          </a>
+
+          <a class="credit-card" href="https://github.com/joeplenty/menyoo-dx12" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>joeplenty</strong>
+              <span class="credit-tag">menyoo-dx12 &middot; MIT</span>
+            </div>
+            <p>Trainer workflow inspiration and DX12/D3D11 overlay UX ideas for <code>vise-menu.asi</code>.</p>
+          </a>
+
+          <a class="credit-card" href="https://github.com/ChuangHoward902/first-person-native" target="_blank" rel="noopener noreferrer">
+            <div class="credit-head">
+              <strong>ChuangHoward902</strong>
+              <span class="credit-tag">first-person-native &middot; MIT</span>
+            </div>
+            <p>Engine-native GTA VI <code>1.0.2.1</code> first-person camera mode findings integrated into VISE Menu.</p>
+          </a>
+
           <a class="credit-card" href="https://github.com/ocornut/imgui" target="_blank" rel="noopener noreferrer">
             <div class="credit-head">
               <strong>Dear ImGui</strong>
@@ -1600,7 +1633,13 @@ VISE_ROOT_DIR="$PWD/vise-runtime" \
       </div>
       <div class="footer-links">
         <a href="https://github.com/letilav0/VISE" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/letilav0/VISE/releases/latest" target="_blank" rel="noopener noreferrer">Latest Release</a>
+        <a href="https://fluxer.gg/qVj9nZUv" target="_blank" rel="noopener noreferrer">Fluxer Community</a>
         <a href="https://github.com/letilav0/VISE/blob/main/docs/modding-guide.md" target="_blank" rel="noopener noreferrer">Modding Guide</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/luau-cookbook.md" target="_blank" rel="noopener noreferrer">Luau Cookbook</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/mnk-controls.md" target="_blank" rel="noopener noreferrer">MnK Controls</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/vfs-modding-guide.md" target="_blank" rel="noopener noreferrer">VFS Guide</a>
+        <a href="https://github.com/letilav0/VISE/blob/main/docs/launcher-integration.md" target="_blank" rel="noopener noreferrer">Launcher API</a>
         <a href="https://github.com/letilav0/VISE/blob/main/docs/ragetools-diff-report.md" target="_blank" rel="noopener noreferrer">ABI Diff Report</a>
         <a href="https://github.com/letilav0/VISE/blob/main/docs/linux-runner-guide.md" target="_blank" rel="noopener noreferrer">Linux Guide</a>
       </div>

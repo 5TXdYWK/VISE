@@ -1,0 +1,417 @@
+# VISE Luau Modding Cookbook (GTA VI `1.0.2.1`)
+
+Practical, copy-paste recipes for building hot-reloadable `.luau` mods on **VISE** (Vice Script Engine, C ABI `1.1`, Luau `0.748`) against the **6,829** binary-verified GTA VI `1.0.2.1` natives.
+
+- Full API & C++20 reference: [docs/modding-guide.md](modding-guide.md)
+- 5-minute scaffold & `vise.ini` overview: [docs/modder-quickstart.md](modder-quickstart.md)
+- VS Code IntelliSense types: [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau)
+- Ready-to-run showcase mods: [`scripts/examples/`](../scripts/examples/)
+
+---
+
+## 1. 30-Second Hot-Reload Setup
+
+VISE's `vise-luau.asi` watches your `scripts/` folder and hot-reloads any `.luau` file live while GTA VI is running — no restart or compiler required.
+
+### Step 1: Confirm `vise.ini`
+
+Ensure `enable_luau_watch = true` in your runner folder's `vise.ini`:
+
+```ini
+[vise]
+tick_hz = 60
+log_level = info
+enable_luau_watch = true
+
+# Optional: raise defaults if you run many or larger scripts
+max_scripts = 16
+max_source_bytes = 65536
+max_storage_bytes = 65536
+```
+
+### Step 2: Drop a `.luau` file into `scripts/`
+
+Create `<runner-bin-dir>/scripts/my_first_mod.luau`:
+
+```luau
+if not vise.native.available() then
+    vise.log("my_first_mod: offline mode")
+end
+
+vise.on_tick(function(_dt: number)
+    if vise.input.just_pressed("F6") and vise.native.available() then
+        local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+        if ok and vise.native.handle_valid(ped) then
+            local ok_pos, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+            if ok_pos then
+                vise.log(string.format("my_first_mod: pos=(%.1f, %.1f, %.1f)", x, y, z))
+            end
+        end
+    end
+end)
+```
+
+Save the file. After a **250 ms** debounce (two matching snapshots), `vise-luau.asi` compiles and activates your script automatically.
+
+### Automatic Last-Good Rollback
+
+Every edit compiles and initializes inside a fresh, isolated candidate VM **before** replacing your running script:
+
+- **Syntax or init error**: The broken edit is rejected and logged to `vise.log`. Your previously running VM, tick handlers, and timers keep running uninterrupted.
+- **Undo preservation**: Reverting the file back to the exact last-good source keeps the active VM and in-flight timers alive without resetting state.
+- **Per-handler isolation**: A runtime error inside one `vise.on_tick` handler retires only that handler; sibling handlers and other scripts continue normally.
+
+### Enable VS Code IntelliSense & Static Validation
+
+Point [Luau Language Server](https://marketplace.visualstudio.com/items?itemName=JohnnyMorganz.luau-lsp) at `sdk/luau/vise.d.luau` in `.vscode/settings.json`:
+
+```json
+{
+  "luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"]
+}
+```
+
+Validate scripts statically before launching GTA VI (catches unknown 64-bit hashes, ABI hazards, radian-vs-degree mistakes, UI-thread native calls, invalid key names, and files exceeding the 64 KiB cap):
+
+```bash
+python scripts/validate-luau-scripts.py scripts/ --strict --check
+```
+
+You can also test scripts offline with zero game launch using `vise-offline-demo.exe --watch ./scripts` (press **Enter** to step 500 ms of host time; type `quit` to stop).
+
+---
+
+## 2. Calling Verified `1.0.2.1` Natives Safely
+
+### Threading & `pcall` Rules
+
+1. **Script-tick thread only**: Call `vise.native.call` **exclusively** inside `vise.on_tick` (never at top-level script init and never inside `vise.ui.on_menu` or `vise.ui.on_hud` render callbacks).
+2. **Offline-safe guard**: Gate native paths on `vise.native.available()` so your script loads cleanly in offline hosts and test runners.
+3. **Always wrap in `pcall`**: Any non-`VISE_OK` status (unresolved native, signature mismatch, fault containment) raises a catchable Luau error.
+
+```luau
+local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+if not ok or not vise.native.handle_valid(ped) then
+    return
+end
+```
+
+### ABI `1.1` Signature Tokens (`"<args>-><rets>"`)
+
+| Token | Native Stack Cells | Luau Values | Notes |
+| :--- | :--- | :--- | :--- |
+| `i32` / `u32` | `1` (8 B) | `1` number | Signed / unsigned 32-bit integer (also `JOAAT32` hashes) |
+| `b` / `bool` | `1` (8 B) | `1` boolean | Game `BOOL` slot |
+| `f32` | `1` (8 B) | `1` number | 32-bit float |
+| `i64` / `u64` | `1` (8 B) | `1` number or `"0x%016llX"` string | `u64` returns an exact 16-hex-digit string to avoid double truncation |
+| `h` / `handle` | `2` (16 B: `lo`, `hi`) | `1` opaque 16-byte string | GTA VI `1.0.2.1` 128-bit `(lo, hi)` entity handle; validate with `vise.native.handle_valid(h)` |
+| `v3` / `vec3` | `2` (16 B packed) | `3` numbers (`x, y, z`) | Packed `Vector3` (`x, y` in cell 0, `z` in cell 1) |
+
+### 16-Byte `(lo, hi)` Entity Handles
+
+Unlike GTA V's 32-bit integer handles, GTA VI `1.0.2.1` entity handles (`Ped`, `Vehicle`, `Object`, `Entity`, `PersChar`) occupy **two 64-bit cells (`lo`, `hi`) = 16 bytes**. VISE marshals `"h"` as an opaque 16-byte Luau string:
+
+- **Never** convert a handle to a Lua number or compare it to `0`.
+- **Always** validate with `vise.native.handle_valid(handle)` (checks 16-byte length and at least one non-zero byte) and `ENTITY::DOES_ENTITY_EXIST` before mutating an entity.
+- Note: Scripted camera handles (`CAMERA::CREATE_CAMERA`, `CAMERA::SET_CAM_COORD`) and blip handles are **4-byte `i32`**, not 16-byte `"h"`.
+
+### Packed `Vec3` (`v3`) vs Unpacked `f32`
+
+Most vector natives use packed `v3` (2 native cells, 3 Luau numbers):
+
+```luau
+-- Reading a packed Vec3 return (returns ok, x, y, z)
+local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+
+-- Passing a packed Vec3 argument (x, y, z are passed as 3 separate numbers)
+pcall(vise.native.call, "STREAMING::REQUEST_COLLISION_AT_COORD", "v3->", x, y, z)
+pcall(
+    vise.native.call,
+    "ENTITY::SET_ENTITY_COORDS_NO_OFFSET",
+    "h,v3,b,b,b,f32->",
+    ped, x, y, z + 1.0, false, false, false, 0.0
+)
+```
+
+> **Critical `1.0.2.1` exception:** `HUD::_SET_NEW_WAYPOINT_AT_COORD` takes **3 unpacked `f32` cells** (`"f32,f32,f32,i32->"`), NOT `"v3,i32->"`.
+
+### Hashing: `vise.mm3_64` vs `vise.joaat` vs `vise.joaat_lit`
+
+| Hash Family | Function | Return | Used For |
+| :--- | :--- | :--- | :--- |
+| 64-bit MurmurHash3 (`seed = 0`, low64) | `vise.mm3_64("banshee")` | `"0x4892BE1F9E76DE37"` (`u64`) | Vehicle, ped, and object model names (`STREAMING::REQUEST_MODEL`), IPLs |
+| 32-bit case-insensitive JOAAT | `vise.joaat("EXTRASUNNY")` | `u32` number | Weather names, camera names, weapon/audio/mod keys |
+| 32-bit case-sensitive JOAAT | `vise.joaat_lit("CPlateData")` | `u32` number | Literal `parEnumData` / plate style keys |
+
+### Critical GTA VI `1.0.2.1` Pitfalls
+
+| Pitfall | Safe `1.0.2.1` Pattern |
+| :--- | :--- |
+| `ENTITY::GET_ENTITY_HEADING` & `CAMERA::GET_GAMEPLAY_CAM_ROT` return **radians** | Convert with `math.deg(rad)` for display; never call `math.rad()` on their output |
+| `MISC::SET_TIME_SCALE(0.0)` triggers `g_TimeScaleLocked` | Clamp time scale to **`[0.05, 1.0]`** (never pass `0.0`) |
+| Extra trailing `BOOL` cell on `1.0.2.1` setters | `CLOCK::SET_CLOCK_TIME` -> `"i32,i32,i32,b->"`; `CAMERA::SET_CAM_COORD` -> `"i32,v3,b->"`; `CAMERA::SET_CAM_ROT` -> `"i32,v3,i32,b->"`; `VEHICLE::SET_VEHICLE_FORWARD_SPEED` -> `"h,f32,b->"` |
+| Wanted natives take a **16-byte Ped handle**, not player index `0` | `PLAYER::SET_PLAYER_WANTED_LEVEL` -> `"h,i32->"` with `PLAYER::PLAYER_PED_ID()` |
+| Vehicle health & dirt are normalized **`[0.0, 1.0]`** | Pass `1.0` for full engine health, `0.0` for clean body (never `1000.0` or `15.0`) |
+| `1 MiB` per-script VM memory quota | Keep each script focused; avoid `require()`-ing multiple large libraries in one VM |
+
+---
+
+## 3. Registering a Submenu in `vise-menu` (`Extensions & Custom Menus`)
+
+You can mount native-looking submenus, toggles, and 1-click actions directly inside `vise-menu`'s **Extensions & Custom Menus** page using [`scripts/lib/menu_bridge.luau`](../scripts/lib/menu_bridge.luau).
+
+Under the hood, `vise.menu.sync(json)` atomically writes up to **32 KiB** of validated JSON to `%LOCALAPPDATA%\VISE\custom_menu.json`, and `vise-menu` dispatches user clicks back through `%LOCALAPPDATA%\VISE\custom_menu_cmd.json` (`{ "seq", "menu_id", "item_id", "type", "value" }`), which `MenuBridge:poll()` reads and deduplicates by `seq`.
+
+```luau
+local MenuBridge = require("menu_bridge")
+
+local bridge = MenuBridge.new()
+local page = bridge:add_menu(
+    "my_photo_tools",
+    "My Photo Tools",
+    "Custom time-of-day and slow-motion controls."
+)
+
+local freeze_clock = false
+local pending_freeze = false
+local pending_sunset = false
+local sync_accum_s = 0.0
+
+page:add_toggle("freeze_clock", "Freeze Clock", "Pause the sun and world clock.", false, function(on: boolean)
+    freeze_clock = on
+    pending_freeze = true
+end)
+
+page:add_action("golden_hour", "Preset: Golden Hour (18:45)", "Jump to sunset lighting.", function()
+    pending_sunset = true
+end)
+
+-- Initial sync on script load
+bridge:sync(true)
+
+vise.on_tick(function(dt: number)
+    -- 1. Poll incoming clicks/toggles from vise-menu
+    bridge:poll()
+
+    -- 2. Re-sync dirty state at most 4 Hz to avoid unnecessary disk writes
+    sync_accum_s += if dt > 0.0 and dt < 0.25 then dt else (1.0 / 60.0)
+    if bridge:is_dirty() and sync_accum_s >= 0.25 then
+        sync_accum_s = 0.0
+        bridge:sync(false)
+    end
+
+    if not vise.native.available() then
+        return
+    end
+
+    -- 3. Execute queued native mutations safely on the tick thread
+    if pending_freeze then
+        pending_freeze = false
+        pcall(vise.native.call, "CLOCK::PAUSE_CLOCK", "b->", freeze_clock)
+    end
+    if pending_sunset then
+        pending_sunset = false
+        pcall(vise.native.call, "CLOCK::SET_CLOCK_TIME", "i32,i32,i32,b->", 18, 45, 0, true)
+    end
+end)
+```
+
+Open **F4 (VISE Menu) -> Extensions & Custom Menus** to see your submenu immediately. You can also update toggle states or dynamic labels at runtime via `page:set_toggle(id, bool)` and `page:set_label(id, new_label)` — both mark the bridge dirty for the next throttled `bridge:sync(false)`.
+
+See [`scripts/examples/photo_mode_director.luau`](../scripts/examples/photo_mode_director.luau) for a full end-to-end Photo Mode submenu with Time-of-Day presets, Slow-Motion steps, Clean Hide HUD, and Camera Reset.
+
+---
+
+## 4. Timers, Persistent Storage, Input Polling & Clean Restoration
+
+### Timers (`vise.timer.*` and `WAIT`)
+
+Use `vise.timer.after` for one-shot callbacks (like HUD toast dismissal) and `vise.timer.every` for periodic work (like 2 Hz telemetry polling) so you do not call natives every single frame:
+
+```luau
+local toast_text: string? = nil
+local toast_timer: number? = nil
+
+local function show_toast(msg: string, duration_ms: number)
+    toast_text = msg
+    if toast_timer ~= nil then
+        vise.timer.cancel(toast_timer)
+    end
+    toast_timer = vise.timer.after(duration_ms, function()
+        toast_text = nil
+        toast_timer = nil
+    end)
+end
+
+-- Run a lightweight 2 Hz flag instead of polling clock natives at 60 FPS
+local clock_poll_due = true
+local poll_timer = vise.timer.every(500, function()
+    clock_poll_due = true
+end)
+```
+
+All timers created by a script are **automatically cancelled** by `vise-luau` when the script hot-reloads or unloads. For sequential multi-step coroutines inside a `vise.on_tick` handler, you can also yield with `WAIT(ms)` / `vise.wait(ms)` (`0..60000` ms).
+
+### Persistent JSON Config & Storage (`vise.storage`)
+
+Each script receives an isolated, atomic JSON key-value store at `<scripts_dir>/.data/<script_stem>.json` (default `64 KiB` cap, strict path-traversal protection):
+
+```luau
+-- Read with type-safe defaults
+local function load_bool(key: string, fallback: boolean): boolean
+    local v = vise.storage.get(key)
+    return if type(v) == "boolean" then v else fallback
+end
+
+local show_hud = load_bool("show_hud", true)
+
+-- Persist scalars or JSON-serializable tables
+vise.storage.set("show_hud", show_hud)
+vise.storage.set("last_spot", { x = 120.5, y = -440.0, z = 14.2 })
+
+-- Housekeeping
+local all_keys = vise.storage.keys() -- sorted { string }
+vise.storage.remove("last_spot")
+```
+
+### Input Polling & Modifier Hotkeys (`vise.input` & `MenuBridge.bind_key`)
+
+Use friendly key names (`"F6"`, `"SPACE"`, `"NUMPAD5"`, `"SEMICOLON"`, etc. — all 89 named keys and 11 punctuation symbols are typed in `ViseKeyCode`) or `MenuBridge.bind_key(key, { ctrl, shift, alt })` for conflict-free modifier chords:
+
+```luau
+local MenuBridge = require("menu_bridge")
+
+-- Fires once per press only when exact modifiers match
+local key_golden_hour = MenuBridge.bind_key("G", { alt = true })
+local key_reset_world = MenuBridge.bind_key("R", { alt = true })
+
+vise.on_tick(function(_dt: number)
+    if key_reset_world() then
+        -- queue clean restore
+    elseif key_golden_hour() then
+        -- queue preset
+    end
+end)
+```
+
+### Clean Cleanup & World Restoration
+
+Always leave the player's game in a clean, playable state. Whenever your mod alters **time scale**, **clock pause**, **HUD/minimap visibility**, **scripted cameras**, **streaming focus**, or **entity freeze/visibility**, build a single `restore_all()` function and wire it to:
+
+1. **The cross-script restore bus** (`vise.events.on("vise.mods.restore_all", ...)`), which sets a flag executed safely on the next `vise.on_tick` (remember: native calls are only permitted during `vise.on_tick`, and `vise.events` listeners + `vise.timer.*` timers are automatically unregistered when a script reloads or unloads).
+2. **A 1-click menu action** (`Reset Camera & Restore All`) and a dedicated hotkey (`Alt+R`).
+
+```luau
+local HASH_SET_HUD_ENABLED = "0xE51744387071BD00"
+local cam_handle: number? = nil
+local pending_restore = false
+
+local function restore_world_state()
+    if not vise.native.available() then
+        return
+    end
+
+    -- 1. Release scripted cameras & reset gameplay camera
+    pcall(vise.native.call, "CAMERA::RENDER_SCRIPT_CAMS", "b,b,i32,b,b,i32->", false, true, 250, true, false, 0)
+    if cam_handle ~= nil then
+        local ok_ex, exists = pcall(vise.native.call, "CAMERA::DOES_CAM_EXIST", "i32->b", cam_handle)
+        if ok_ex and exists then
+            pcall(vise.native.call, "CAMERA::SET_CAM_ACTIVE", "i32,b->", cam_handle, false)
+            pcall(vise.native.call, "CAMERA::DESTROY_CAM", "i32,b->", cam_handle, false)
+        end
+        cam_handle = nil
+    end
+    pcall(vise.native.call, "CAMERA::_RESET_GAMEPLAY_CAM_HEADING_AND_PITCH", "->")
+    pcall(vise.native.call, "STREAMING::CLEAR_FOCUS", "->")
+
+    -- 2. Restore HUD & minimap visibility
+    pcall(vise.native.call, HASH_SET_HUD_ENABLED, "b->", true)
+    pcall(vise.native.call, "MAP::_SET_SHOW_MINIMAP_OVERRIDE", "b->", true)
+
+    -- 3. Restore real-time simulation, clock, and dynamic weather
+    pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", 1.0)
+    pcall(vise.native.call, "CLOCK::PAUSE_CLOCK", "b->", false)
+    pcall(vise.native.call, "MISC::CLEAR_OVERRIDE_WEATHER", "->")
+    pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+    pcall(vise.native.call, "MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
+
+    -- 4. Unfreeze & show player ped if your mod touched it
+    local ok_ped, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+    if ok_ped and vise.native.handle_valid(ped) then
+        pcall(vise.native.call, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", ped, false)
+        pcall(vise.native.call, "ENTITY::SET_ENTITY_VISIBLE", "h,b->", ped, true)
+    end
+end
+
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
+end)
+
+vise.on_tick(function(_dt: number)
+    if pending_restore then
+        pending_restore = false
+        restore_world_state()
+    end
+end)
+```
+
+---
+
+## 5. Packaging a Luau Mod ZIP for Ignition / VISE
+
+Package your mod so users or launchers (Ignition, CNF-Larp, `vise-manage.py`) can extract it directly into `<runner-bin-dir>/` without overwriting VISE core files or user configs.
+
+### Recommended ZIP Layout
+
+```text
+PhotoModeDirector-1.0.0.zip
+├── mods.json                             # Mod metadata manifest for launchers
+├── README.md                             # Controls, install notes, and changelog
+└── scripts/
+    ├── photo_mode_director.luau          # Watched script (<= 65,536 bytes!)
+    └── lib/                              # Optional: only custom helper modules you own
+        └── my_photo_math.luau            # Do NOT overwrite VISE's bundled scripts/lib/*
+```
+
+### `mods.json` Metadata Manifest
+
+Include a clean UTF-8 `mods.json` at the ZIP root so launchers can display author/version info, detect hotkeys, and uninstall cleanly:
+
+```json
+{
+  "schema": "vise.mod_package.v1",
+  "id": "photo-mode-director",
+  "name": "Photo Mode Director",
+  "version": "1.0.0",
+  "author": "YourName",
+  "description": "Time-of-day presets, freeze time, slow-motion, clean HUD toggle, and camera reset inside vise-menu.",
+  "type": "luau",
+  "target_build": "1.0.2.1",
+  "vise_abi": "1.1",
+  "files": [
+    "scripts/photo_mode_director.luau"
+  ],
+  "requires_libs": [
+    "menu_bridge"
+  ],
+  "hotkeys": {
+    "Alt+G": "Cycle Time-of-Day preset",
+    "Alt+T": "Toggle Freeze Time",
+    "Alt+M": "Cycle Slow-Motion (1.00x / 0.50x / 0.25x / 0.10x)",
+    "Alt+H": "Toggle Clean Hide HUD",
+    "Alt+R": "Reset Camera & Restore All"
+  }
+}
+```
+
+### Pre-Release Checklist
+
+Before shipping your mod ZIP:
+
+1. **Static validation (0 errors, 0 warnings):**
+   ```bash
+   python scripts/validate-luau-scripts.py scripts/photo_mode_director.luau --strict --check
+   ```
+2. **Watcher size cap:** Confirm every `.luau` file is strictly `<= 65,536` bytes (`64 KiB`, default `VISE_LUAU_MAX_SOURCE_BYTES`).
+3. **Offline runtime & 1 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
+4. **Never bundle VISE binaries or user configs:** Do not ship `xinput1_4.dll`, `vise_core.dll`, `vise.ini`, or `plugins/vise-menu-settings.json` inside a mod ZIP.

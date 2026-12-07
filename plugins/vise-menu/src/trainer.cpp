@@ -1122,6 +1122,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     advance_weapon_acquire(ped, dt);
     advance_object_spawn(ped, dt);
     advance_ped_morph(ped, dt);
+    advance_bodyguard_spawn(ped, dt);
     advance_wardrobe_op(ped, dt);
     advance_cannon_vehicle(ped, dt);
     apply_self_tick(ped, dt);
@@ -1132,6 +1133,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     apply_vehicle_tick(ped, dt);
     apply_weapon_tick(ped, dt);
     apply_bodyguards_tick(ped);
+    apply_blips_tick();
     update_hud_snapshot(ped);
 }
 
@@ -1412,10 +1414,15 @@ void Trainer::stop_freecam_unconditionally(vise::NativeHandle ped) {
         freecam_frozen_ent_ = {};
         stop_first_person_unconditionally(true);
         keep_area_clear_timer_ = 0.0;
+        bookmark_blips_.clear();
+        spawned_vehicle_blips_.clear();
+        pending_bg_spawn_ = {};
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             camera_.first_person = false;
             pop_.keep_area_clear = false;
+            world_.show_bookmark_blips = false;
+            vehicle_.tag_spawned_vehicles_blip = false;
         }
         return;
     }
@@ -2028,6 +2035,7 @@ ClearAreaResult Trainer::clear_area_entities(ClearAreaMode mode, float radius, b
         if (is_ped) {
             natives::delete_ped_safe(inv_, h);
         } else if (is_veh) {
+            remove_spawned_vehicle_blip(h);
             natives::delete_vehicle_safe(inv_, h);
         } else {
             natives::delete_entity_safe(inv_, h);
@@ -3145,6 +3153,7 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         !handles_equal(hit_ent, ped) &&
         (!player_veh.valid() || !handles_equal(hit_ent, player_veh)) &&
         inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, hit_ent)) {
+        remove_spawned_vehicle_blip(hit_ent);
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, hit_ent, true, true);
         inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, hit_ent);
         notify("Delete Gun: removed entity");
@@ -3356,6 +3365,7 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
         bool delete_prev = true;
         bool spawn_upgraded = false;
         bool spawn_god = false;
+        bool tag_blip = false;
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             spawn_inside = vehicle_.spawn_inside;
@@ -3363,6 +3373,7 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
             delete_prev = vehicle_.delete_previous_spawn;
             spawn_upgraded = vehicle_.spawn_upgraded;
             spawn_god = vehicle_.spawn_godmode;
+            tag_blip = vehicle_.tag_spawned_vehicles_blip;
         }
 
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
@@ -3443,12 +3454,16 @@ void Trainer::advance_vehicle_spawn(vise::NativeHandle ped, double dt) {
             !handles_equal(last_spawned_veh_, found) &&
             !handles_equal(last_spawned_veh_, active_veh_after) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, last_spawned_veh_)) {
+            remove_spawned_vehicle_blip(last_spawned_veh_);
             ext.clear_vehicle_refs(last_spawned_veh_);
             inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, last_spawned_veh_, true, true);
             inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, last_spawned_veh_);
         }
 
         last_spawned_veh_ = found;
+        if (tag_blip) {
+            attach_spawned_vehicle_blip(found);
+        }
         pending_spawn_.result_vehicle = found;
         pending_spawn_.post_elapsed_sec = 0.0;
 
@@ -4907,6 +4922,232 @@ void Trainer::trigger_quick_heal_and_repair() {
     });
 }
 
+void Trainer::trigger_quick_first_person_toggle() {
+    bool next_val = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        next_val = !camera_.first_person;
+    }
+    set_first_person_enabled(next_val);
+}
+
+void Trainer::set_show_bookmark_blips(bool enabled) {
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        world_.show_bookmark_blips = enabled;
+    }
+    enqueue([this, enabled]() {
+        if (enabled) {
+            sync_bookmark_blips();
+        } else {
+            clear_all_bookmark_blips();
+        }
+    });
+    notify(enabled ? "Bookmark Minimap Blips ON" : "Bookmark Minimap Blips OFF");
+}
+
+void Trainer::set_tag_spawned_vehicles_blip(bool enabled) {
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        vehicle_.tag_spawned_vehicles_blip = enabled;
+    }
+    enqueue([this, enabled]() {
+        if (!enabled) {
+            clear_all_spawned_vehicle_blips();
+            return;
+        }
+        if (last_spawned_veh_.valid() && inv_.ready() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, last_spawned_veh_)) {
+            attach_spawned_vehicle_blip(last_spawned_veh_);
+        }
+    });
+    notify(enabled ? "Spawned Vehicle Minimap Blips ON" : "Spawned Vehicle Minimap Blips OFF");
+}
+
+bool Trainer::show_bookmark_blips_enabled() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return world_.show_bookmark_blips;
+}
+
+bool Trainer::tag_spawned_vehicles_blip_enabled() const noexcept {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    return vehicle_.tag_spawned_vehicles_blip;
+}
+
+void Trainer::clear_all_bookmark_blips() {
+    for (auto& entry : bookmark_blips_) {
+        natives::remove_blip_safe(inv_, entry.blip);
+    }
+    bookmark_blips_.clear();
+}
+
+void Trainer::sync_bookmark_blips() {
+    bool show = false;
+    std::vector<vise::Vec3> desired;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        show = world_.show_bookmark_blips;
+        if (show) {
+            const auto& bms = settings_store_.bookmarks();
+            const auto& locs = saved_locations_.locations();
+            desired.reserve(bms.size() + locs.size());
+            for (const auto& bm : bms) {
+                desired.push_back({bm.x, bm.y, bm.z});
+            }
+            for (const auto& loc : locs) {
+                desired.push_back({loc.x, loc.y, loc.z});
+            }
+        }
+    }
+
+    if (!show || !inv_.ready()) {
+        clear_all_bookmark_blips();
+        return;
+    }
+
+    auto near_pos = [](const TrackedBookmarkBlip& a, const vise::Vec3& b) noexcept -> bool {
+        const float dx = a.x - b.x;
+        const float dy = a.y - b.y;
+        const float dz = a.z - b.z;
+        return (dx * dx + dy * dy + dz * dz) <= 0.01f;
+    };
+
+    std::vector<bool> matched(desired.size(), false);
+    std::vector<TrackedBookmarkBlip> kept;
+    kept.reserve(desired.size());
+
+    for (auto& existing : bookmark_blips_) {
+        const bool alive = (existing.blip != 0) &&
+                           inv_.call<bool>(natives::hash::DOES_BLIP_EXIST, existing.blip);
+        std::size_t match_idx = desired.size();
+        if (alive) {
+            for (std::size_t i = 0u; i < desired.size(); ++i) {
+                if (!matched[i] && near_pos(existing, desired[i])) {
+                    match_idx = i;
+                    break;
+                }
+            }
+        }
+        if (match_idx < desired.size()) {
+            matched[match_idx] = true;
+            kept.push_back(existing);
+        } else {
+            natives::remove_blip_safe(inv_, existing.blip);
+        }
+    }
+
+    for (std::size_t i = 0u; i < desired.size(); ++i) {
+        if (matched[i]) {
+            continue;
+        }
+        const int32_t blip = natives::add_blip_for_coords(
+            inv_, desired[i], natives::blip_const::STYLE_DEBUG_PINK);
+        if (blip != 0) {
+            (void)inv_.call<bool>(natives::hash::BLIP_OVERRIDE_COLOUR,
+                                  blip, true, natives::blip_const::COLOR_YELLOW);
+            (void)inv_.call<bool>(natives::hash::SET_BLIP_SCALE, blip, 0.85f);
+            kept.push_back(TrackedBookmarkBlip{desired[i].x, desired[i].y, desired[i].z, blip});
+        }
+    }
+
+    bookmark_blips_ = std::move(kept);
+}
+
+void Trainer::attach_spawned_vehicle_blip(vise::NativeHandle veh) {
+    if (!inv_.ready() || !veh.valid()) {
+        return;
+    }
+    bool enabled = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        enabled = vehicle_.tag_spawned_vehicles_blip;
+    }
+    if (!enabled) {
+        return;
+    }
+
+    for (auto& entry : spawned_vehicle_blips_) {
+        if (handles_equal(entry.vehicle, veh)) {
+            if (entry.blip != 0 && inv_.call<bool>(natives::hash::DOES_BLIP_EXIST, entry.blip)) {
+                return;
+            }
+            natives::remove_blip_safe(inv_, entry.blip);
+            entry.blip = natives::add_blip_for_entity(
+                inv_, veh, natives::blip_const::STYLE_DEBUG_PINK);
+            if (entry.blip != 0) {
+                (void)inv_.call<bool>(natives::hash::BLIP_OVERRIDE_COLOUR,
+                                      entry.blip, true, natives::blip_const::COLOR_WHITE);
+                (void)inv_.call<bool>(natives::hash::SET_BLIP_SCALE, entry.blip, 0.90f);
+            }
+            return;
+        }
+    }
+
+    const int32_t blip = natives::add_blip_for_entity(
+        inv_, veh, natives::blip_const::STYLE_DEBUG_PINK);
+    if (blip != 0) {
+        (void)inv_.call<bool>(natives::hash::BLIP_OVERRIDE_COLOUR,
+                              blip, true, natives::blip_const::COLOR_WHITE);
+        (void)inv_.call<bool>(natives::hash::SET_BLIP_SCALE, blip, 0.90f);
+        spawned_vehicle_blips_.push_back(TrackedVehicleBlip{veh, blip});
+    }
+}
+
+void Trainer::remove_spawned_vehicle_blip(vise::NativeHandle veh) {
+    if (!veh.valid() || spawned_vehicle_blips_.empty()) {
+        return;
+    }
+    for (auto it = spawned_vehicle_blips_.begin(); it != spawned_vehicle_blips_.end(); ) {
+        if (handles_equal(it->vehicle, veh)) {
+            natives::remove_blip_safe(inv_, it->blip);
+            it = spawned_vehicle_blips_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void Trainer::clear_all_spawned_vehicle_blips() {
+    for (auto& entry : spawned_vehicle_blips_) {
+        natives::remove_blip_safe(inv_, entry.blip);
+    }
+    spawned_vehicle_blips_.clear();
+}
+
+void Trainer::apply_blips_tick() {
+    bool show_bm = false;
+    bool tag_veh = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        show_bm = world_.show_bookmark_blips;
+        tag_veh = vehicle_.tag_spawned_vehicles_blip;
+    }
+
+    if (show_bm) {
+        sync_bookmark_blips();
+    } else if (!bookmark_blips_.empty()) {
+        clear_all_bookmark_blips();
+    }
+
+    if (!tag_veh) {
+        if (!spawned_vehicle_blips_.empty()) {
+            clear_all_spawned_vehicle_blips();
+        }
+        return;
+    }
+
+    for (auto it = spawned_vehicle_blips_.begin(); it != spawned_vehicle_blips_.end(); ) {
+        const bool veh_alive = it->vehicle.valid() &&
+                               inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, it->vehicle);
+        if (!veh_alive) {
+            natives::remove_blip_safe(inv_, it->blip);
+            it = spawned_vehicle_blips_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 QuickHotkeyBindings Trainer::quick_hotkeys() const {
     std::lock_guard<std::mutex> lk(state_mutex_);
     return quick_hotkeys_;
@@ -4918,6 +5159,7 @@ void Trainer::set_quick_hotkeys(const QuickHotkeyBindings& bindings) {
     clean.freecam_vk = sanitize_quick_hotkey_vk(bindings.freecam_vk);
     clean.waypoint_tp_vk = sanitize_quick_hotkey_vk(bindings.waypoint_tp_vk);
     clean.heal_vk = sanitize_quick_hotkey_vk(bindings.heal_vk);
+    clean.firstperson_vk = sanitize_quick_hotkey_vk(bindings.firstperson_vk);
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         quick_hotkeys_ = clean;
@@ -4930,7 +5172,8 @@ void Trainer::poll_quick_hotkeys_with_state(bool foreground,
                                             bool noclip_down,
                                             bool freecam_down,
                                             bool waypoint_down,
-                                            bool heal_down) {
+                                            bool heal_down,
+                                            bool firstperson_down) {
     if (!foreground || suppressed) {
         // Latch current physical key state so keys held while unfocused or typing
         // never fire spuriously on the first active tick.
@@ -4938,18 +5181,21 @@ void Trainer::poll_quick_hotkeys_with_state(bool foreground,
         prev_hk_freecam_down_ = freecam_down;
         prev_hk_waypoint_down_ = waypoint_down;
         prev_hk_heal_down_ = heal_down;
+        prev_hk_firstperson_down_ = firstperson_down;
         return;
     }
 
-    const bool fire_noclip   = noclip_down   && !prev_hk_noclip_down_;
-    const bool fire_freecam  = freecam_down  && !prev_hk_freecam_down_;
-    const bool fire_waypoint = waypoint_down && !prev_hk_waypoint_down_;
-    const bool fire_heal     = heal_down     && !prev_hk_heal_down_;
+    const bool fire_noclip      = noclip_down      && !prev_hk_noclip_down_;
+    const bool fire_freecam     = freecam_down     && !prev_hk_freecam_down_;
+    const bool fire_waypoint    = waypoint_down    && !prev_hk_waypoint_down_;
+    const bool fire_heal        = heal_down        && !prev_hk_heal_down_;
+    const bool fire_firstperson = firstperson_down && !prev_hk_firstperson_down_;
 
     prev_hk_noclip_down_ = noclip_down;
     prev_hk_freecam_down_ = freecam_down;
     prev_hk_waypoint_down_ = waypoint_down;
     prev_hk_heal_down_ = heal_down;
+    prev_hk_firstperson_down_ = firstperson_down;
 
     if (fire_noclip) {
         trigger_quick_noclip_toggle();
@@ -4963,6 +5209,9 @@ void Trainer::poll_quick_hotkeys_with_state(bool foreground,
     if (fire_heal) {
         trigger_quick_heal_and_repair();
     }
+    if (fire_firstperson) {
+        trigger_quick_first_person_toggle();
+    }
 }
 
 void Trainer::poll_quick_hotkeys() {
@@ -4972,11 +5221,13 @@ void Trainer::poll_quick_hotkeys() {
         hk = quick_hotkeys_;
     }
     if (hk.noclip_vk == 0 && hk.freecam_vk == 0 &&
-        hk.waypoint_tp_vk == 0 && hk.heal_vk == 0) {
+        hk.waypoint_tp_vk == 0 && hk.heal_vk == 0 &&
+        hk.firstperson_vk == 0) {
         prev_hk_noclip_down_ = false;
         prev_hk_freecam_down_ = false;
         prev_hk_waypoint_down_ = false;
         prev_hk_heal_down_ = false;
+        prev_hk_firstperson_down_ = false;
         return;
     }
 
@@ -4999,16 +5250,19 @@ void Trainer::poll_quick_hotkeys() {
     const bool raw_fc = is_raw_down(hk.freecam_vk);
     const bool raw_wp = is_raw_down(hk.waypoint_tp_vk);
     const bool raw_hl = is_raw_down(hk.heal_vk);
+    const bool raw_fp = is_raw_down(hk.firstperson_vk);
 
     const bool block_nc = menu_open && is_menu_nav_numpad(hk.noclip_vk);
     const bool block_fc = menu_open && is_menu_nav_numpad(hk.freecam_vk);
     const bool block_wp = menu_open && is_menu_nav_numpad(hk.waypoint_tp_vk);
     const bool block_hl = menu_open && is_menu_nav_numpad(hk.heal_vk);
+    const bool block_fp = menu_open && is_menu_nav_numpad(hk.firstperson_vk);
 
     if (block_nc) prev_hk_noclip_down_ = raw_nc;
     if (block_fc) prev_hk_freecam_down_ = raw_fc;
     if (block_wp) prev_hk_waypoint_down_ = raw_wp;
     if (block_hl) prev_hk_heal_down_ = raw_hl;
+    if (block_fp) prev_hk_firstperson_down_ = raw_fp;
 
     poll_quick_hotkeys_with_state(
         fg,
@@ -5016,7 +5270,8 @@ void Trainer::poll_quick_hotkeys() {
         block_nc ? prev_hk_noclip_down_ : raw_nc,
         block_fc ? prev_hk_freecam_down_ : raw_fc,
         block_wp ? prev_hk_waypoint_down_ : raw_wp,
-        block_hl ? prev_hk_heal_down_ : raw_hl);
+        block_hl ? prev_hk_heal_down_ : raw_hl,
+        block_fp ? prev_hk_firstperson_down_ : raw_fp);
 }
 
 void Trainer::set_menu_input_state(bool menu_open, bool search_active) noexcept {
@@ -5083,10 +5338,15 @@ void Trainer::shutdown_restore() {
         freecam_frozen_ent_ = {};
         stop_first_person_unconditionally(true);
         keep_area_clear_timer_ = 0.0;
+        bookmark_blips_.clear();
+        spawned_vehicle_blips_.clear();
+        pending_bg_spawn_ = {};
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             camera_.first_person = false;
             pop_.keep_area_clear = false;
+            world_.show_bookmark_blips = false;
+            vehicle_.tag_spawned_vehicles_blip = false;
         }
         return;
     }
@@ -5149,11 +5409,15 @@ void Trainer::shutdown_restore() {
 
     stop_freecam_unconditionally(ped);
     stop_first_person_unconditionally(true);
+    clear_all_bookmark_blips();
+    clear_all_spawned_vehicle_blips();
     keep_area_clear_timer_ = 0.0;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         camera_.first_person = false;
         pop_.keep_area_clear = false;
+        world_.show_bookmark_blips = false;
+        vehicle_.tag_spawned_vehicles_blip = false;
     }
     inv_.call<void>(natives::hash::SET_GAMEPLAY_CAM_SHAKE_AMPLITUDE, 1.0f);
 
@@ -5223,6 +5487,11 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_ped_morph_.model_hash);
     }
     pending_ped_morph_ = {};
+
+    if (pending_bg_spawn_.phase != BodyguardSpawnPhase::Idle && pending_bg_spawn_.model_hash != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_bg_spawn_.model_hash);
+    }
+    pending_bg_spawn_ = {};
 
     if (pending_cannon_veh_.phase != CannonVehiclePhase::Idle && pending_cannon_veh_.model_hash != 0u) {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_cannon_veh_.model_hash);
@@ -5582,6 +5851,7 @@ MenuProfileData Trainer::capture_profile_locked() const {
     prof.prefs.freecam_hotkey_vk = quick_hotkeys_.freecam_vk;
     prof.prefs.waypoint_tp_hotkey_vk = quick_hotkeys_.waypoint_tp_vk;
     prof.prefs.heal_hotkey_vk = quick_hotkeys_.heal_vk;
+    prof.prefs.firstperson_hotkey_vk = quick_hotkeys_.firstperson_vk;
     prof.prefs = sanitize_trainer_prefs(prof.prefs);
     prof.bookmarks = settings_store_.bookmarks();
     return prof;
@@ -5644,6 +5914,7 @@ MenuSettings Trainer::load_settings() {
         quick_hotkeys_.freecam_vk = clean_prefs.freecam_hotkey_vk;
         quick_hotkeys_.waypoint_tp_vk = clean_prefs.waypoint_tp_hotkey_vk;
         quick_hotkeys_.heal_vk = clean_prefs.heal_hotkey_vk;
+        quick_hotkeys_.firstperson_vk = clean_prefs.firstperson_hotkey_vk;
         auto_save_enabled_ = true;
     }
 
@@ -5702,6 +5973,7 @@ void Trainer::reset_settings_to_defaults() {
         quick_hotkeys_.freecam_vk = default_prefs.freecam_hotkey_vk;
         quick_hotkeys_.waypoint_tp_vk = default_prefs.waypoint_tp_hotkey_vk;
         quick_hotkeys_.heal_vk = default_prefs.heal_hotkey_vk;
+        quick_hotkeys_.firstperson_vk = default_prefs.firstperson_hotkey_vk;
         settings_store_.reset_settings_to_defaults(true);
     }
 
@@ -7334,6 +7606,11 @@ MenuPage Trainer::build_vehicle_page() {
             maybe_auto_save_profile();
         }));
 
+    p.rows.push_back(make_toggle("Tag Spawned Vehicles on Minimap",
+        "Attaches a minimap blip to newly spawned vehicles and removes all blips cleanly when vehicles are deleted, toggled OFF, or unloaded.",
+        vst.tag_spawned_vehicles_blip,
+        [this](bool v) { set_tag_spawned_vehicles_blip(v); }));
+
     p.rows.push_back(make_action("Delete Current Vehicle", "Removes your current vehicle from the world.",
         [this]() {
             enqueue([this]() {
@@ -7341,6 +7618,7 @@ MenuPage Trainer::build_vehicle_page() {
                 const auto ped = get_player_ped();
                 const auto veh = get_player_vehicle(ped);
                 if (!veh.valid()) { notify("Not in a vehicle"); return; }
+                remove_spawned_vehicle_blip(veh);
                 if (handles_equal(ext.noclip_entity, veh) || handles_equal(noclip_target_, veh)) {
                     restore_entity_noclip_state(inv_, veh);
                     noclip_target_ = {};
@@ -8503,6 +8781,11 @@ MenuPage Trainer::build_vehicle_spawn_opts_page() {
     p.rows.push_back(make_toggle("Spawn Godmode", "Makes newly spawned vehicles invincible with bulletproof tyres.",
         vst.spawn_godmode, [this](bool v) { std::lock_guard<std::mutex> lk(state_mutex_); vehicle_.spawn_godmode = v; }));
 
+    p.rows.push_back(make_toggle("Tag Spawned Vehicles on Minimap",
+        "Attaches a minimap blip to newly spawned vehicles (MAP::BLIP_ADD_FOR_ENTITY). Auto-cleans on delete, toggle OFF, or unload.",
+        vst.tag_spawned_vehicles_blip,
+        [this](bool v) { set_tag_spawned_vehicles_blip(v); }));
+
     return p;
 }
 
@@ -9127,9 +9410,11 @@ MenuPage Trainer::build_teleport_presets_page() {
 
 MenuPage Trainer::build_saved_locations_page() {
     std::vector<SavedLocation> locs;
+    bool show_bm_blips = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         locs = saved_locations_.locations();
+        show_bm_blips = world_.show_bookmark_blips;
     }
 
     MenuPage p{};
@@ -9151,6 +9436,12 @@ MenuPage Trainer::build_saved_locations_page() {
             });
         },
         std::to_string(locs.size()) + "/" + std::to_string(SavedLocationStore::kMaxLocations)));
+
+    p.rows.push_back(make_toggle(
+        "Show Bookmark Blips on Minimap",
+        "Places minimap blips for all saved bookmarks & locations (MAP::BLIP_ADD_FOR_COORDS). Removes all blips cleanly when OFF or unloaded.",
+        show_bm_blips,
+        [this](bool v) { set_show_bookmark_blips(v); }));
 
     if (!locs.empty()) {
         p.rows.push_back(make_section("SAVED SPOTS (" + std::to_string(locs.size()) + ")"));
@@ -9241,9 +9532,11 @@ MenuPage Trainer::build_saved_locations_page() {
 
 MenuPage Trainer::build_saved_positions_page() {
     std::vector<CustomBookmark> bookmarks;
+    bool show_bm_blips = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         bookmarks = settings_store_.bookmarks();
+        show_bm_blips = world_.show_bookmark_blips;
     }
 
     MenuPage p{};
@@ -9265,6 +9558,12 @@ MenuPage Trainer::build_saved_positions_page() {
             });
         },
         std::to_string(bookmarks.size()) + "/" + std::to_string(MenuSettingsStore::kMaxBookmarks)));
+
+    p.rows.push_back(make_toggle(
+        "Show Bookmark Blips on Minimap",
+        "Places minimap blips for all saved bookmarks (MAP::BLIP_ADD_FOR_COORDS). Syncs automatically on add/delete and removes all blips when OFF or unloaded.",
+        show_bm_blips,
+        [this](bool v) { set_show_bookmark_blips(v); }));
 
     if (!bookmarks.empty()) {
         p.rows.push_back(make_section("BOOKMARKS (" + std::to_string(bookmarks.size()) + ")"));
@@ -9400,11 +9699,18 @@ MenuPage Trainer::build_camera_page() {
 
     p.rows.push_back(make_section("FIRST-PERSON VIEW"));
 
-    p.rows.push_back(make_toggle(
-        "First-Person View",
-        "GTA VI 1.0.2.1 First-Person View (engine-native camera mode with clean scripted eye-cam fallback; mutually exclusive with Freecam).",
-        cst.first_person,
-        [this](bool v) { set_first_person_enabled(v); }));
+    {
+        const QuickHotkeyBindings hk = quick_hotkeys();
+        const std::string fp_desc = (hk.firstperson_vk != 0)
+            ? ("GTA VI 1.0.2.1 First-Person View (Quick Hotkey: " +
+               std::string(quick_hotkey_vk_label(hk.firstperson_vk)) + "; mutually exclusive with Freecam).")
+            : "GTA VI 1.0.2.1 First-Person View (engine-native camera mode with clean scripted eye-cam fallback; mutually exclusive with Freecam).";
+        p.rows.push_back(make_toggle(
+            "First-Person View",
+            std::move(fp_desc),
+            cst.first_person,
+            [this](bool v) { set_first_person_enabled(v); }));
+    }
 
     p.rows.push_back(make_choice(
         "First-Person Mode",
@@ -9864,6 +10170,11 @@ MenuPage Trainer::build_world_page() {
             { std::lock_guard<std::mutex> lk(state_mutex_); misc_.hide_minimap = v; }
             enqueue([this, v]() { inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, !v); });
         }));
+
+    p.rows.push_back(make_toggle("Show Bookmark Blips on Minimap",
+        "Displays minimap blips for all saved bookmarks & locations (MAP::BLIP_ADD_FOR_COORDS). Zero leaked blips on toggle OFF or unload.",
+        wst.show_bookmark_blips,
+        [this](bool v) { set_show_bookmark_blips(v); }));
 
     auto make_clear_area = [&](const char* label, float radius) {
         p.rows.push_back(make_action(label, "Clears non-protected peds, vehicles, fires, and decals around your position (spares player, current vehicle, and story missions).",
@@ -12043,6 +12354,16 @@ MenuPage Trainer::build_settings_page() {
                 set_quick_hotkeys(cur);
                 notify(std::string("Heal & Repair Hotkey: ") + quick_hotkey_vk_label(cur.heal_vk));
             }));
+
+        p.rows.push_back(make_choice("First-Person Quick Hotkey",
+            "Optional 1-key First-Person View toggle (default Off; mutually exclusive with Freecam). Auto-saved.",
+            hk_labels, quick_hotkey_vk_to_index(hk.firstperson_vk),
+            [this, choice_vk_at](int idx) {
+                QuickHotkeyBindings cur = quick_hotkeys();
+                cur.firstperson_vk = choice_vk_at(idx);
+                set_quick_hotkeys(cur);
+                notify(std::string("First-Person Hotkey: ") + quick_hotkey_vk_label(cur.firstperson_vk));
+            }));
     }
 
     p.rows.push_back(make_section("HUD, GAMEPAD & FEEDBACK"));
@@ -13170,10 +13491,21 @@ void Trainer::refresh_nearby_npcs() {
         }
         const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
         auto nearby = scarlett::find_nearby_peds(inv_, ped, pos, 120.0f, 32u);
+        std::vector<NearbyNpcInspectInfo> inspect;
+        inspect.reserve(nearby.size());
+        for (const auto& entry : nearby) {
+            NearbyNpcInspectInfo info{};
+            if (entry.handle.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, entry.handle)) {
+                info.health = inv_.call<int32_t>(natives::hash::GET_ENTITY_HEALTH, entry.handle);
+                info.max_health = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, entry.handle);
+            }
+            inspect.push_back(info);
+        }
         const std::size_t n = nearby.size();
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             nearby_npcs_cache_ = std::move(nearby);
+            nearby_npcs_inspect_cache_ = std::move(inspect);
         }
         notify("Found " + std::to_string(n) + " nearby NPC(s)");
     });
@@ -13188,9 +13520,20 @@ void Trainer::become_nearest_npc(bool copy_outfit) {
         }
         const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
         auto nearby = scarlett::find_nearby_peds(inv_, ped, pos, 120.0f, 16u);
+        std::vector<NearbyNpcInspectInfo> inspect;
+        inspect.reserve(nearby.size());
+        for (const auto& entry : nearby) {
+            NearbyNpcInspectInfo info{};
+            if (entry.handle.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, entry.handle)) {
+                info.health = inv_.call<int32_t>(natives::hash::GET_ENTITY_HEALTH, entry.handle);
+                info.max_health = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, entry.handle);
+            }
+            inspect.push_back(info);
+        }
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             nearby_npcs_cache_ = nearby;
+            nearby_npcs_inspect_cache_ = std::move(inspect);
         }
         if (nearby.empty()) {
             notify("No nearby NPC found within 120m");
@@ -13213,6 +13556,373 @@ void Trainer::become_nearby_npc(std::size_t idx, bool copy_outfit) {
             target = nearby_npcs_cache_[idx];
         }
         begin_ped_morph_internal(target.model_hash64, target.label, target.handle, copy_outfit);
+    });
+}
+
+// Nearby NPC Quick Actions (NPC inspector patterns inspired by ACDevkit/Kerosene src/npc.cpp, MIT).
+void Trainer::teleport_to_nearby_npc(std::size_t idx) {
+    enqueue([this, idx]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+        NearbyPedEntry target{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx >= nearby_npcs_cache_.size()) {
+                notify("Nearby NPC index out of range - refresh first");
+                return;
+            }
+            target = nearby_npcs_cache_[idx];
+        }
+        if (!target.handle.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target.handle)) {
+            notify("Target NPC no longer exists");
+            return;
+        }
+        const auto npc_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target.handle, true);
+        if (!finite_vec3(npc_pos)) {
+            notify("Target NPC coordinates unavailable");
+            return;
+        }
+        const float npc_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, target.handle);
+        const float safe_hdg = std::isfinite(npc_hdg) ? npc_hdg : 0.0f;
+        const auto npc_fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, target.handle);
+        const float fwd_len_sq = npc_fwd.x * npc_fwd.x + npc_fwd.y * npc_fwd.y;
+        vise::Vec3 dst{};
+        if (finite_vec3(npc_fwd) && fwd_len_sq > 0.01f) {
+            dst = {npc_pos.x - npc_fwd.x * 2.0f, npc_pos.y - npc_fwd.y * 2.0f, npc_pos.z + 0.1f};
+        } else {
+            dst = {npc_pos.x + std::sin(safe_hdg) * 2.0f,
+                   npc_pos.y - std::cos(safe_hdg) * 2.0f,
+                   npc_pos.z + 0.1f};
+        }
+        teleport_entity_safe(ped, dst, safe_hdg, true);
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx < nearby_npcs_cache_.size() &&
+                handles_equal(nearby_npcs_cache_[idx].handle, target.handle)) {
+                nearby_npcs_cache_[idx].distance_m = 2.0f;
+            }
+        }
+        notify("Teleported to " + target.label);
+    });
+}
+
+void Trainer::bring_nearby_npc(std::size_t idx) {
+    enqueue([this, idx]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+        NearbyPedEntry target{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx >= nearby_npcs_cache_.size()) {
+                notify("Nearby NPC index out of range - refresh first");
+                return;
+            }
+            target = nearby_npcs_cache_[idx];
+        }
+        if (!target.handle.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target.handle)) {
+            notify("Target NPC no longer exists");
+            return;
+        }
+        if (handles_equal(target.handle, ped)) {
+            notify("Cannot bring your own player ped");
+            return;
+        }
+        const auto player_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+        if (!finite_vec3(player_pos)) {
+            notify("Player coordinates unavailable");
+            return;
+        }
+        const float player_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+        const float safe_hdg = std::isfinite(player_hdg) ? player_hdg : 0.0f;
+        const auto player_fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
+        const float fwd_len_sq = player_fwd.x * player_fwd.x + player_fwd.y * player_fwd.y;
+        vise::Vec3 dst{};
+        if (finite_vec3(player_fwd) && fwd_len_sq > 0.01f) {
+            dst = {player_pos.x + player_fwd.x * 2.0f,
+                   player_pos.y + player_fwd.y * 2.0f,
+                   player_pos.z + 0.1f};
+        } else {
+            dst = {player_pos.x - std::sin(safe_hdg) * 2.0f,
+                   player_pos.y + std::cos(safe_hdg) * 2.0f,
+                   player_pos.z + 0.1f};
+        }
+        float face_hdg = safe_hdg + kPi;
+        if (face_hdg > kPi) {
+            face_hdg -= 2.0f * kPi;
+        }
+        inv_.call<void>(natives::hash::SET_ENTITY_COORDS_HEADING_NO_OFF,
+                        target.handle, dst, face_hdg, false, false, 0.0f);
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx < nearby_npcs_cache_.size() &&
+                handles_equal(nearby_npcs_cache_[idx].handle, target.handle)) {
+                nearby_npcs_cache_[idx].distance_m = 2.0f;
+            }
+        }
+        notify("Brought " + target.label + " to you");
+    });
+}
+
+void Trainer::heal_nearby_npc(std::size_t idx) {
+    enqueue([this, idx]() {
+        NearbyPedEntry target{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx >= nearby_npcs_cache_.size()) {
+                notify("Nearby NPC index out of range - refresh first");
+                return;
+            }
+            target = nearby_npcs_cache_[idx];
+        }
+        if (!target.handle.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target.handle)) {
+            notify("Target NPC no longer exists");
+            return;
+        }
+        int32_t max_hp = inv_.call<int32_t>(natives::hash::GET_PED_MAX_HEALTH, target.handle);
+        if (max_hp < 200) {
+            max_hp = 200;
+        }
+        inv_.call<void>(natives::hash::SET_ENTITY_HEALTH,
+                        target.handle, max_hp, vise::NativeHandle{}, false, false);
+        inv_.call<void>(natives::hash::CLEAR_PED_BLOOD_DAMAGE, target.handle);
+        inv_.call<void>(natives::hash::CLEAR_PED_WETNESS, target.handle);
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx < nearby_npcs_cache_.size() &&
+                handles_equal(nearby_npcs_cache_[idx].handle, target.handle)) {
+                if (nearby_npcs_inspect_cache_.size() < nearby_npcs_cache_.size()) {
+                    nearby_npcs_inspect_cache_.resize(nearby_npcs_cache_.size());
+                }
+                nearby_npcs_inspect_cache_[idx].health = max_hp;
+                nearby_npcs_inspect_cache_[idx].max_health = max_hp;
+            }
+        }
+        notify("Healed " + target.label + " (HP " + std::to_string(max_hp) + ")");
+    });
+}
+
+void Trainer::spawn_nearby_npc_as_bodyguard(std::size_t idx) {
+    enqueue([this, idx]() {
+        const auto ped = get_player_ped();
+        if (!ped.valid()) {
+            notify("Local player not ready");
+            return;
+        }
+        NearbyPedEntry target{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx >= nearby_npcs_cache_.size()) {
+                notify("Nearby NPC index out of range - refresh first");
+                return;
+            }
+            target = nearby_npcs_cache_[idx];
+        }
+        if (target.model_hash64 == 0u) {
+            notify("Target NPC model hash unavailable");
+            return;
+        }
+        if (pending_bg_spawn_.phase != BodyguardSpawnPhase::Idle) {
+            notify("Bodyguard spawn already in progress");
+            return;
+        }
+        if (!inv_.call<bool>(natives::hash::IS_MODEL_VALID, target.model_hash64) ||
+            !inv_.call<bool>(natives::hash::IS_MODEL_A_PED, target.model_hash64)) {
+            notify("Model is not a valid ped: " + target.label);
+            return;
+        }
+
+        const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+        const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+        const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
+
+        pending_bg_spawn_ = {};
+        pending_bg_spawn_.phase = BodyguardSpawnPhase::WaitingModel;
+        pending_bg_spawn_.model_hash = target.model_hash64;
+        pending_bg_spawn_.label = target.label.empty() ? format_hash64(target.model_hash64) : target.label;
+        pending_bg_spawn_.spawn_heading = safe_hdg;
+        pending_bg_spawn_.spawn_pos = {
+            pos.x - std::sin(safe_hdg) * 2.5f,
+            pos.y + std::cos(safe_hdg) * 2.5f,
+            pos.z,
+        };
+        pending_bg_spawn_.source_outfit_ped = target.handle;
+
+        inv_.call<void>(natives::hash::REQUEST_MODEL, target.model_hash64);
+        notify("Spawning bodyguard copy: " + pending_bg_spawn_.label + "...");
+    });
+}
+
+void Trainer::advance_bodyguard_spawn(vise::NativeHandle ped, double dt) {
+    if (pending_bg_spawn_.phase == BodyguardSpawnPhase::Idle) {
+        return;
+    }
+    pending_bg_spawn_.elapsed_sec += dt;
+    pending_bg_spawn_.poll_timer_sec += dt;
+
+    auto abort_spawn = [&](const std::string& msg) {
+        if (pending_bg_spawn_.model_hash != 0u) {
+            inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_bg_spawn_.model_hash);
+        }
+        pending_bg_spawn_ = {};
+        if (!msg.empty()) {
+            notify(msg);
+        }
+    };
+
+    if (pending_bg_spawn_.elapsed_sec > 12.0) {
+        abort_spawn("Bodyguard spawn timed out: " + pending_bg_spawn_.label);
+        return;
+    }
+
+    if (pending_bg_spawn_.phase == BodyguardSpawnPhase::WaitingModel) {
+        if (pending_bg_spawn_.spawn_task.submit_retries == 0 && pending_bg_spawn_.poll_timer_sec < 0.05) {
+            return;
+        }
+        pending_bg_spawn_.poll_timer_sec = 0.0;
+        if (!inv_.call<bool>(natives::hash::HAS_MODEL_LOADED, pending_bg_spawn_.model_hash)) {
+            return;
+        }
+
+        const auto cur_ped = ped.valid() ? ped : get_player_ped();
+        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, cur_ped, true);
+        const float cur_hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, cur_ped);
+        if (finite_vec3(cur_pos)) {
+            const float safe_hdg = std::isfinite(cur_hdg) ? cur_hdg : pending_bg_spawn_.spawn_heading;
+            pending_bg_spawn_.spawn_heading = safe_hdg;
+            pending_bg_spawn_.spawn_pos = {
+                cur_pos.x - std::sin(safe_hdg) * 2.5f,
+                cur_pos.y + std::cos(safe_hdg) * 2.5f,
+                cur_pos.z,
+            };
+        }
+
+        constexpr int32_t kMaxTaskSubmitRetries = 30;
+        const int32_t retries = pending_bg_spawn_.spawn_task.submit_retries;
+        std::string reason;
+        if (!scarlett::submit_ped_create_task(
+                inv_,
+                pending_bg_spawn_.model_hash,
+                pending_bg_spawn_.spawn_pos,
+                pending_bg_spawn_.spawn_heading,
+                pending_bg_spawn_.spawn_task,
+                &reason)) {
+            if (scarlett::game_image_base() != 0u &&
+                scarlett::is_transient_task_token_reason(reason) &&
+                retries < kMaxTaskSubmitRetries) {
+                pending_bg_spawn_.spawn_task.submit_retries = retries + 1;
+                return;
+            }
+            const std::string detail = reason.empty() ? "unknown" : reason;
+            abort_spawn("Bodyguard spawner unavailable (" + detail + ")");
+            return;
+        }
+        pending_bg_spawn_.phase = BodyguardSpawnPhase::WaitingSpawnTask;
+        pending_bg_spawn_.elapsed_sec = 0.0;
+        return;
+    }
+
+    if (pending_bg_spawn_.phase == BodyguardSpawnPhase::WaitingSpawnTask) {
+        vise::NativeHandle guard_ped{};
+        bool refused = false;
+        const int poll = scarlett::poll_async_entity_task(pending_bg_spawn_.spawn_task, guard_ped, refused);
+        if (poll == 0) {
+            return;
+        }
+        if (poll < 0 || !guard_ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, guard_ped)) {
+            abort_spawn(refused ? ("Engine refused bodyguard spawn: " + pending_bg_spawn_.label)
+                                : ("Bodyguard spawn failed: " + pending_bg_spawn_.label));
+            return;
+        }
+
+        inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE_REAL, guard_ped, true, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, guard_ped, true, true);
+        if (pending_bg_spawn_.source_outfit_ped.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_bg_spawn_.source_outfit_ped)) {
+            (void)copy_outfit_between_peds(pending_bg_spawn_.source_outfit_ped, guard_ped);
+        }
+
+        const auto cur_ped = ped.valid() ? ped : get_player_ped();
+        if (cur_ped.valid()) {
+            prune_invalid_bodyguards();
+            configure_bodyguard(cur_ped, guard_ped);
+        }
+        bodyguards_.push_back(TrackedBodyguard{guard_ped, false});
+        bodyguard_count_cached_.store(bodyguards_.size(), std::memory_order_release);
+
+        abort_spawn("Spawned bodyguard copy: " + pending_bg_spawn_.label);
+    }
+}
+
+void Trainer::delete_nearby_npc(std::size_t idx) {
+    enqueue([this, idx]() {
+        const auto player_ped = get_player_ped();
+        NearbyPedEntry target{};
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx >= nearby_npcs_cache_.size()) {
+                notify("Nearby NPC index out of range - refresh first");
+                return;
+            }
+            target = nearby_npcs_cache_[idx];
+        }
+        if (!target.handle.valid()) {
+            notify("Target NPC handle invalid");
+            return;
+        }
+        // Strict safety guard: NEVER allow deleting player ped, preserved original protagonist, or story partner!
+        if ((player_ped.valid() && handles_equal(target.handle, player_ped)) ||
+            inv_.call<bool>(natives::hash::IS_PED_A_PLAYER, target.handle)) {
+            notify("Refused: cannot delete player ped");
+            return;
+        }
+        if (original_protagonist_ped_.valid() && handles_equal(target.handle, original_protagonist_ped_)) {
+            notify("Refused: cannot delete preserved original protagonist ped");
+            return;
+        }
+        const auto partner_ped = inv_.call<vise::NativeHandle>(natives::hash::GET_PARTNER_PED);
+        if (partner_ped.valid() && handles_equal(target.handle, partner_ped)) {
+            notify("Refused: cannot delete story partner ped");
+            return;
+        }
+        if (!inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target.handle)) {
+            notify("Target NPC no longer exists");
+            return;
+        }
+
+        // Remove from tracked bodyguards if present.
+        const auto bg_before = bodyguards_.size();
+        bodyguards_.erase(
+            std::remove_if(bodyguards_.begin(), bodyguards_.end(),
+                           [&](const TrackedBodyguard& bg) { return handles_equal(bg.handle, target.handle); }),
+            bodyguards_.end());
+        if (bodyguards_.size() != bg_before) {
+            bodyguard_count_cached_.store(bodyguards_.size(), std::memory_order_release);
+        }
+
+        inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, target.handle, true, true);
+        natives::delete_ped_safe(inv_, target.handle);
+        if (inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target.handle)) {
+            inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, target.handle);
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (idx < nearby_npcs_cache_.size() &&
+                handles_equal(nearby_npcs_cache_[idx].handle, target.handle)) {
+                nearby_npcs_cache_.erase(nearby_npcs_cache_.begin() + static_cast<std::ptrdiff_t>(idx));
+                if (idx < nearby_npcs_inspect_cache_.size()) {
+                    nearby_npcs_inspect_cache_.erase(
+                        nearby_npcs_inspect_cache_.begin() + static_cast<std::ptrdiff_t>(idx));
+                }
+            }
+        }
+        notify("Deleted NPC: " + target.label);
     });
 }
 
@@ -14844,7 +15554,13 @@ MenuPage Trainer::build_model_category_page(std::size_t category_idx) {
 }
 
 MenuPage Trainer::build_model_nearby_page() {
-    const auto nearby = nearby_npcs_snapshot();
+    std::vector<NearbyPedEntry> nearby;
+    std::vector<NearbyNpcInspectInfo> inspect;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        nearby = nearby_npcs_cache_;
+        inspect = nearby_npcs_inspect_cache_;
+    }
 
     MenuPage p{};
     p.id = "model_nearby";
@@ -14853,7 +15569,7 @@ MenuPage Trainer::build_model_nearby_page() {
 
     p.rows.push_back(make_action(
         "Refresh Nearby NPCs",
-        "Rescans g_RawPedPool around the player and sorts NPCs by distance.",
+        "Rescans g_RawPedPool around the player, capturing distance, model hash, and health.",
         [this]() { refresh_nearby_npcs(); },
         "REFRESH"));
 
@@ -14867,10 +15583,17 @@ MenuPage Trainer::build_model_nearby_page() {
             const auto& npc = nearby[i];
             char dist_buf[24]{};
             std::snprintf(dist_buf, sizeof(dist_buf), "%.1fm", static_cast<double>(npc.distance_m));
+            std::string hp_part;
+            if (i < inspect.size() && (inspect[i].health > 0 || inspect[i].max_health > 0)) {
+                hp_part = " | HP: " + std::to_string(inspect[i].health);
+                if (inspect[i].max_health > 0) {
+                    hp_part += "/" + std::to_string(inspect[i].max_health);
+                }
+            }
             MenuRow row = make_submenu(
                 npc.label,
-                "Distance: " + std::string(dist_buf) + " | Model: " + format_hash64(npc.model_hash64) +
-                    " - Select to Become NPC or Copy Outfit.",
+                "Distance: " + std::string(dist_buf) + hp_part + " | Model: " + format_hash64(npc.model_hash64) +
+                    " - Select to Inspect / Quick Actions.",
                 "model_nearby_act_" + std::to_string(i));
             row.right_text = dist_buf;
             p.rows.push_back(std::move(row));
@@ -14881,11 +15604,17 @@ MenuPage Trainer::build_model_nearby_page() {
 }
 
 MenuPage Trainer::build_model_nearby_action_page(std::size_t idx) {
-    const auto nearby = nearby_npcs_snapshot();
+    std::vector<NearbyPedEntry> nearby;
+    std::vector<NearbyNpcInspectInfo> inspect;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        nearby = nearby_npcs_cache_;
+        inspect = nearby_npcs_inspect_cache_;
+    }
 
     MenuPage p{};
     p.id = "model_nearby_act_" + std::to_string(idx);
-    p.subtitle = "NEARBY NPC";
+    p.subtitle = "NEARBY NPC INSPECTOR";
 
     if (idx >= nearby.size()) {
         p.rows.push_back(make_action(
@@ -14896,25 +15625,74 @@ MenuPage Trainer::build_model_nearby_action_page(std::size_t idx) {
     }
 
     const auto& npc = nearby[idx];
+    const NearbyNpcInspectInfo info = (idx < inspect.size()) ? inspect[idx] : NearbyNpcInspectInfo{};
     char dist_buf[24]{};
     std::snprintf(dist_buf, sizeof(dist_buf), "%.1fm", static_cast<double>(npc.distance_m));
+    const std::string hash_str = format_hash64(npc.model_hash64);
+    const std::string hp_str = (info.max_health > 0)
+        ? (std::to_string(info.health) + " / " + std::to_string(info.max_health))
+        : std::to_string(info.health);
+
     p.subtitle = npc.label + " (" + dist_buf + ")";
 
+    p.rows.push_back(make_section("NPC INSPECTOR"));
     p.rows.push_back(make_action(
-        "Become NPC (Model + Outfit)",
-        "Morph into " + npc.label + " (" + format_hash64(npc.model_hash64) + ") and copy their exact outfit.",
+        "Model Name",
+        "Ped archetype name: " + npc.label + " (MM3-64 " + hash_str + ").",
+        []() {},
+        npc.label));
+    p.rows.push_back(make_action(
+        "MM3-64 Hash",
+        "64-bit GTA VI 1.0.2.1 model hash for " + npc.label + ".",
+        []() {},
+        hash_str));
+    p.rows.push_back(make_action(
+        "Distance & Health",
+        "Last scanned distance (" + std::string(dist_buf) + ") and health (HP " + hp_str + ").",
+        [this]() { refresh_nearby_npcs(); },
+        std::string(dist_buf) + " | HP " + hp_str));
+
+    p.rows.push_back(make_section("QUICK ACTIONS"));
+    p.rows.push_back(make_action(
+        "Become This NPC",
+        "Morph into " + npc.label + " (" + hash_str + ") and copy their exact outfit.",
         [this, idx]() { become_nearby_npc(idx, true); },
         "MORPH"));
     p.rows.push_back(make_action(
-        "Become NPC (Model Only)",
+        "Become This NPC (Model Only)",
         "Morph into " + npc.label + " using its default ped appearance.",
         [this, idx]() { become_nearby_npc(idx, false); },
         "MODEL"));
     p.rows.push_back(make_action(
-        "Copy NPC Outfit",
+        "Copy Outfit from This NPC",
         "Copies this NPC's outfit collection onto your current character.",
         [this, idx]() { copy_outfit_from_nearby_npc(idx); },
         "OUTFIT"));
+    p.rows.push_back(make_action(
+        "Teleport To NPC",
+        "Safely warps you right behind " + npc.label + " (saves Undo Last Teleport).",
+        [this, idx]() { teleport_to_nearby_npc(idx); },
+        "TP"));
+    p.rows.push_back(make_action(
+        "Bring NPC Here",
+        "Moves " + npc.label + " directly in front of you facing your character.",
+        [this, idx]() { bring_nearby_npc(idx); },
+        "BRING"));
+    p.rows.push_back(make_action(
+        "Heal NPC",
+        "Restores " + npc.label + " to max health and cleans blood & wetness.",
+        [this, idx]() { heal_nearby_npc(idx); },
+        "HEAL"));
+    p.rows.push_back(make_action(
+        "Spawn Copy as Bodyguard",
+        "Spawns a copy of " + npc.label + " via the 1.0.2.1 TLS task spawner and recruits them into your bodyguard squad.",
+        [this, idx]() { spawn_nearby_npc_as_bodyguard(idx); },
+        "GUARD"));
+    p.rows.push_back(make_action(
+        "Delete NPC",
+        "Deletes " + npc.label + " from the world (refuses to delete player ped, preserved protagonist, or partner).",
+        [this, idx]() { delete_nearby_npc(idx); },
+        "DEL"));
 
     return p;
 }
