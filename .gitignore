@@ -54,6 +54,10 @@ ipch/
 *.swp
 *~
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Logs and junk
 logs/
 *.log

@@ -44,8 +44,12 @@ $edited = $source.Replace('local label = "Desk check"', 'local label = "Stretch 
 $start = [System.Diagnostics.ProcessStartInfo]::new()
 $start.FileName = Join-Path $package 'bin/vise-offline-demo.exe'
 $start.WorkingDirectory = $extraction
-$start.ArgumentList.Add('--watch')
-$start.ArgumentList.Add('Editable Luau scripts')
+if ($null -ne $start.ArgumentList) {
+    $start.ArgumentList.Add('--watch')
+    $start.ArgumentList.Add('Editable Luau scripts')
+} else {
+    $start.Arguments = '--watch "Editable Luau scripts"'
+}
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
