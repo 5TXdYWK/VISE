@@ -23,8 +23,9 @@ namespace vise::core {
 //
 // The 5 patched bytes are written with one atomic 8-byte compare-exchange, so
 // they must lie within one aligned 8-byte word. The process's other threads are
-// suspended while it is written, and install waits (up to about 50 ms, then
-// fails) while one of them is stopped inside those 5 bytes, where it would
+// suspended while it is written, and install retries (50 times, each after a
+// Sleep(1), so up to about 0.8 s at the default timer resolution; then fails)
+// while one of them is stopped inside those 5 bytes, where it would
 // resume in the middle of the jump. A thread started during the install is not
 // covered. Uninstall restores only those 5 bytes, and only while they still
 // hold this hook's jump. The stub memory is never freed: a thread may still be

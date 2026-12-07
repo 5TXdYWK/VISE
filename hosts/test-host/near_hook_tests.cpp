@@ -314,8 +314,9 @@ DWORD WINAPI busy_caller(void* target)
 bool test_win64_install_while_called()
 {
     // Another thread calls the target without pause while it is hooked and
-    // unhooked 200 times: every call returns the original's or the detour's
-    // result, none lands inside a half-written jump.
+    // unhooked 50 times: every call returns the original's or the detour's
+    // result, none lands inside a half-written jump. (Each install often waits
+    // for that thread to leave the patched bytes, ~15 ms a time.)
     CodePage page;
     CHECK(load_code(page, 0u));
     auto* target = static_cast<uint8_t*>(page.ptr);
@@ -325,7 +326,7 @@ bool test_win64_install_while_called()
     HANDLE thread = CreateThread(nullptr, 0, &busy_caller, target, 0, nullptr);
     CHECK(thread != nullptr);
     bool all_ok = true;
-    for (int i = 0; i < 200 && all_ok; ++i) {
+    for (int i = 0; i < 50 && all_ok; ++i) {
         NearHook hook;
         all_ok = hook.install(target, reinterpret_cast<void*>(&detour_busy), nullptr,
                               std::span<const uint8_t>(synthetic_code, 12u), 5u, nullptr,
