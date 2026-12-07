@@ -107,6 +107,11 @@ bool test_load_sample_profile()
         0x55u, 0x53u, 0x48u, 0x81u, 0xECu, 0xD8u, 0x04u, 0x00u, 0x00u,
     };
     CHECK(p.script_tick->prologue == expected_prologue);
+    CHECK(p.script_context.has_value());
+    CHECK(p.script_context->rva == 0x00A54D90u);
+    CHECK(p.script_context->prologue.size() == 37u);
+    CHECK(p.script_context->prologue.front() == 0x56u);
+    CHECK(p.script_context->prologue.back() == 0x00u);
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -173,6 +178,50 @@ bool test_parse_full_optional_fields()
     const auto empty_hooks = parse_profile_json(empty_hooks_json);
     CHECK(empty_hooks.error == ProfileError::none);
     CHECK(!empty_hooks.profile.script_tick.has_value());
+    CHECK(!empty_hooks.profile.script_context.has_value());
+
+    // hooks.script_context: rva plus 8 to 64 bytes of code to check.
+    const auto with_context = [](std::string_view context_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.2",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"script_context": )json";
+        json += context_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    const auto context = with_context(R"({"rva": "0x00A54D90", "prologue": "56 48 83 EC 30 48 8D 74"})");
+    CHECK(context.error == ProfileError::none);
+    CHECK(context.profile.script_context.has_value());
+    CHECK(context.profile.script_context->rva == 0x00A54D90u);
+    CHECK(context.profile.script_context->prologue.size() == 8u);
+    CHECK(context.profile.script_context->prologue[0] == 0x56u);
+    CHECK(context.profile.script_context->prologue[7] == 0x74u);
+    CHECK(!context.profile.script_tick.has_value());
+    CHECK(with_context(R"({"rva": "0x10", "prologue": "56 48 83"})").error ==
+          ProfileError::invalid_field);
+    std::string max_prologue = "90";
+    for (int i = 1; i < 64; ++i)
+        max_prologue += " 90";
+    CHECK(with_context(R"({"rva": "0x10", "prologue": ")" + max_prologue + R"("})").error ==
+          ProfileError::none);
+    CHECK(with_context(R"({"rva": "0x10", "prologue": ")" + max_prologue + R"( 90"})").error ==
+          ProfileError::invalid_field);
+    CHECK(with_context(R"({"rva": 0, "prologue": "56 48 83 EC 30 48 8D 74"})").error ==
+          ProfileError::invalid_field);
+    CHECK(with_context(R"({"prologue": "56 48 83 EC 30 48 8D 74"})").error ==
+          ProfileError::missing_field);
+    CHECK(with_context(R"({"rva": "0x10"})").error == ProfileError::missing_field);
+    CHECK(with_context(R"({"rva": "0x10", "prologue": "56 48 83 EC 30 48 8D 74", "x": 1})").error ==
+          ProfileError::unknown_field);
+    CHECK(with_context(R"("0x10")").error == ProfileError::invalid_field);
     return true;
 }
 

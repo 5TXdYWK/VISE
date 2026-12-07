@@ -24,6 +24,16 @@ struct ScriptTickHook {
     uint32_t patch_len = 0;
 };
 
+// A game function, called on the script thread, that returns the running
+// script's resource container, or null when that script has none. Natives
+// such as ITEMSETS::CREATE_ITEMSET dereference that container, so when the
+// profile names this function the live tick waits for a script that has one.
+// The prologue bytes are checked before the function is ever called.
+struct ScriptContextProbe {
+    uint32_t rva = 0;
+    std::vector<uint8_t> prologue;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -38,6 +48,7 @@ struct Profile {
     std::vector<std::string> capabilities;
     std::string notes;
     std::optional<ScriptTickHook> script_tick;
+    std::optional<ScriptContextProbe> script_context;
 };
 
 enum class ProfileError {

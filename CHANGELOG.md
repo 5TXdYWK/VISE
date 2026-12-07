@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Startup Profile Schema Warnings:** Skipped `schema.json` / `*.schema.json` / `$schema` documents cleanly on both Windows and Linux.
 - **Instant Protagonist Restore:** Fixed story protagonist catalog re-select timeout by restoring the preserved protagonist immediately, and completed a full `shutdown_restore()` cleanup audit.
 - **Developer Portal & Tooling:** Repaired all 6 Wave-4..6 World & Systems explorer tabs in `site/app.js`, fixed PowerShell 5.1 compatibility in `scripts/smoke-offline-luau-starter.ps1`, and fixed `Install-VISE.cmd` under `pwsh` 7 (`PSModulePath` isolation + pure `.NET` SHA256 + CRLF).
+- **Script-Context Guard for Live Ticks:** Added the optional `hooks.script_context` profile entry (`rva` + 8–64 prologue bytes, checked before first use). With it, a due tick waits for a game script that has a resource container, so natives that dereference it (e.g. `ITEMSETS::CREATE_ITEMSET`) no longer fault on null and freeze the game. `profiles/1.0.2.1.json` names `0x00A54D90`.
 
 ---
 

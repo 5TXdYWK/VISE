@@ -861,7 +861,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             return make_error(ProfileError::invalid_field, "field 'hooks' must be an object");
 
         for (const auto& entry : hooks_val->object_val) {
-            if (entry.first != "script_tick") {
+            if (entry.first != "script_tick" && entry.first != "script_context") {
                 return make_error(ProfileError::unknown_field,
                                   "unknown field 'hooks." + entry.first + "'");
             }
@@ -921,6 +921,49 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             }
 
             profile.script_tick = std::move(hook);
+        }
+
+        if (const auto* sc_val = find_member(*hooks_val, "script_context")) {
+            if (sc_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.script_context' must be an object");
+            }
+
+            for (const auto& entry : sc_val->object_val) {
+                if (entry.first != "rva" && entry.first != "prologue") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.script_context." + entry.first + "'");
+                }
+            }
+
+            const auto* rva_val = find_member(*sc_val, "rva");
+            if (!rva_val) {
+                return make_error(ProfileError::missing_field,
+                                  "missing required field 'hooks.script_context.rva'");
+            }
+            const auto* prologue_val = find_member(*sc_val, "prologue");
+            if (!prologue_val) {
+                return make_error(ProfileError::missing_field,
+                                  "missing required field 'hooks.script_context.prologue'");
+            }
+
+            ScriptContextProbe probe{};
+            if (!parse_nonzero_rva_u32(*rva_val, probe.rva)) {
+                return make_error(
+                    ProfileError::invalid_field,
+                    "field 'hooks.script_context.rva' must be a non-zero 32-bit unsigned integer or 0x hex string");
+            }
+
+            // At least 8 bytes, so a stray match is unlikely; at most 64.
+            if (prologue_val->kind != JsonValue::Kind::string ||
+                !parse_hex_byte_sequence(prologue_val->str_val, probe.prologue) ||
+                probe.prologue.size() < 8u || probe.prologue.size() > 64u) {
+                return make_error(
+                    ProfileError::invalid_field,
+                    "field 'hooks.script_context.prologue' must be 8 to 64 space-separated hex bytes");
+            }
+
+            profile.script_context = std::move(probe);
         }
     }
 

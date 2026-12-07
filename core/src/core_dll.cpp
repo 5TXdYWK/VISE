@@ -96,9 +96,62 @@ struct LiveScriptBridge {
     std::atomic<bool> logged_rich_program{false};
     std::array<ScriptProgramTaskCacheEntry, 256> program_cache{};
     std::size_t program_cache_cursor = 0u;
+
+    // The game's "resource container of the running script" function, set when
+    // the profile names one and its bytes matched. A due tick then waits for a
+    // script context where it returns non-null, so natives that need the
+    // container (itemsets) find one instead of faulting on null.
+    std::atomic<void*> context_probe{nullptr};
+    // The check itself faulted: no more ticks, rather than ticks that may fault.
+    std::atomic<bool> context_probe_faulted{false};
+
+    // Diagnostics for the check; touched only while dispatch_lock is held.
+    uint64_t window_ticks = 0u;
+    uint64_t window_passed = 0u; // script contexts passed over while a tick was due
+    std::chrono::steady_clock::time_point window_start{};
+    uint32_t reports = 0u;
+    bool waiting = false;
+    bool warned_waiting = false;
+    std::chrono::steady_clock::time_point waiting_since{};
 };
 
 LiveScriptBridge g_script_bridge{};
+
+using Gta6ScriptContainerFn = void* (*)();
+
+struct ScriptContextProbeCall {
+    Gta6ScriptContainerFn fn = nullptr;
+    void* container = nullptr;
+};
+
+void script_context_probe_thunk(void* user)
+{
+    auto& call = *static_cast<ScriptContextProbeCall*>(user);
+    call.container = call.fn();
+}
+
+struct GuardedCompare {
+    const void* address = nullptr;
+    const uint8_t* expected = nullptr;
+    std::size_t length = 0u;
+    bool equal = false;
+};
+
+void guarded_compare_thunk(void* user)
+{
+    auto& cmp = *static_cast<GuardedCompare*>(user);
+    cmp.equal = std::memcmp(cmp.address, cmp.expected, cmp.length) == 0;
+}
+
+// True when the code at `address` holds exactly `expected`; a fault reads as no match.
+bool code_bytes_match(const void* address, const std::vector<uint8_t>& expected) noexcept
+{
+    if (!address || expected.empty())
+        return false;
+    GuardedCompare cmp{address, expected.data(), expected.size(), false};
+    const auto report = vise::core::invoke_guarded(guarded_compare_thunk, &cmp);
+    return !report.faulted && cmp.equal;
+}
 
 struct ReadTitleTlsContext {
     uint32_t thread_id = 0xFFFFFFFFu;
@@ -426,6 +479,7 @@ void log_runtime_fault(std::string_view prefix,
                        const void* target,
                        const vise::core::FaultReport& report) noexcept;
 void log_runtime_info(std::string_view message) noexcept;
+void log_runtime_message(vise_log_level_t level, std::string_view message) noexcept;
 std::string format_hex_u32(uint32_t value);
 std::string format_hex_u64(uint64_t value);
 
@@ -675,6 +729,81 @@ uint8_t lookup_program_task_flags_locked(uintptr_t prog, uint32_t range_count) n
     return flags;
 }
 
+// Called on the script thread while a tick is due. True when the game script
+// running now has a resource container (or when the profile names no check).
+bool script_context_ready(std::chrono::steady_clock::time_point now) noexcept
+{
+    if (g_script_bridge.context_probe_faulted.load(std::memory_order_acquire))
+        return false;
+    void* const probe = g_script_bridge.context_probe.load(std::memory_order_acquire);
+    if (!probe)
+        return true;
+
+    ScriptContextProbeCall call{reinterpret_cast<Gta6ScriptContainerFn>(probe), nullptr};
+    const auto report = vise::core::invoke_guarded(script_context_probe_thunk, &call);
+    if (report.faulted) {
+        g_script_bridge.context_probe_faulted.store(true, std::memory_order_release);
+        log_runtime_fault("script-context check faulted; script ticks stopped", probe, report);
+        return false;
+    }
+
+    if (call.container != nullptr) {
+        if (g_script_bridge.warned_waiting) {
+            const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(
+                now - g_script_bridge.waiting_since);
+            try {
+                log_runtime_message(VISE_LOG_INFO,
+                                    "script ticks resumed: a game script with a resource container ran after " +
+                                        std::to_string(waited.count()) + " ms");
+            } catch (...) {
+            }
+        }
+        g_script_bridge.waiting = false;
+        g_script_bridge.warned_waiting = false;
+        return true;
+    }
+
+    ++g_script_bridge.window_passed;
+    if (!g_script_bridge.waiting) {
+        g_script_bridge.waiting = true;
+        g_script_bridge.waiting_since = now;
+    } else if (!g_script_bridge.warned_waiting &&
+               now - g_script_bridge.waiting_since >= std::chrono::seconds(5)) {
+        g_script_bridge.warned_waiting = true;
+        log_runtime_message(VISE_LOG_WARN,
+                            "script ticks paused: no game script with a resource container has run for 5 s");
+    }
+    return false;
+}
+
+// For the first minute with the check on: how many ticks ran and how many
+// script contexts were passed over, every 10 s.
+void report_script_context_window(std::chrono::steady_clock::time_point now) noexcept
+{
+    if (!g_script_bridge.context_probe.load(std::memory_order_acquire))
+        return;
+    ++g_script_bridge.window_ticks;
+    if (g_script_bridge.window_start == std::chrono::steady_clock::time_point{}) {
+        g_script_bridge.window_start = now;
+        return;
+    }
+    if (now - g_script_bridge.window_start < std::chrono::seconds(10))
+        return;
+    if (g_script_bridge.reports < 6u) {
+        ++g_script_bridge.reports;
+        try {
+            log_runtime_message(VISE_LOG_INFO,
+                                "script ticks: " + std::to_string(g_script_bridge.window_ticks) +
+                                    " in the last 10 s; " + std::to_string(g_script_bridge.window_passed) +
+                                    " game script contexts passed over (no resource container)");
+        } catch (...) {
+        }
+    }
+    g_script_bridge.window_start = now;
+    g_script_bridge.window_ticks = 0u;
+    g_script_bridge.window_passed = 0u;
+}
+
 void script_tick_detour(void* script_thread)
 {
     auto* orig = reinterpret_cast<Gta6ScriptInterpFn>(g_script_bridge.original_interp.load(std::memory_order_acquire));
@@ -703,7 +832,12 @@ void script_tick_detour(void* script_thread)
                 const bool due =
                     !g_script_bridge.scheduler.initialized_clock ||
                     now >= g_script_bridge.scheduler.next_tick;
-                if (due && has_valid_title_thread_tls()) {
+                // A due tick also waits for a game script that has a resource container
+                // (see script_context_ready). The interpreter's caller (0x03DE1F10) has
+                // already made this script the current one, so the check holds before
+                // orig() runs. Only such scripts reach the scheduler, which still prefers
+                // the rich gameplay script among them.
+                if (due && has_valid_title_thread_tls() && script_context_ready(now)) {
                     ScriptThreadProbeContext probe{};
                     probe.script_thread = script_thread;
                     probe.img_base = g_script_bridge.image_base;
@@ -753,6 +887,7 @@ void script_tick_detour(void* script_thread)
                         const uint64_t ticks =
                             g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
                         g_tick_count.store(ticks, std::memory_order_relaxed);
+                        report_script_context_window(now);
                     }
                 }
             }
@@ -1037,6 +1172,14 @@ public:
     {
         try {
             log(VISE_LOG_INFO, message);
+        } catch (...) {
+        }
+    }
+
+    void log_message(vise_log_level_t level, std::string_view message) noexcept
+    {
+        try {
+            log(level, message);
         } catch (...) {
         }
     }
@@ -1455,6 +1598,37 @@ private:
                 g_script_bridge.program_cache_cursor = 0u;
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
 
+                g_script_bridge.context_probe.store(nullptr, std::memory_order_relaxed);
+                g_script_bridge.context_probe_faulted.store(false, std::memory_order_relaxed);
+                g_script_bridge.window_ticks = 0u;
+                g_script_bridge.window_passed = 0u;
+                g_script_bridge.window_start = {};
+                g_script_bridge.reports = 0u;
+                g_script_bridge.waiting = false;
+                g_script_bridge.warned_waiting = false;
+                if (matched_profile->script_context.has_value()) {
+                    const auto& probe_cfg = *matched_profile->script_context;
+                    void* probe_addr = nullptr;
+                    if (probe_cfg.rva < match->identity.image_size &&
+                        probe_cfg.prologue.size() <=
+                            static_cast<std::size_t>(match->identity.image_size - probe_cfg.rva)) {
+                        probe_addr = reinterpret_cast<void*>(
+                            static_cast<uintptr_t>(matched_base + probe_cfg.rva));
+                    }
+                    if (probe_addr && code_bytes_match(probe_addr, probe_cfg.prologue)) {
+                        g_script_bridge.context_probe.store(probe_addr, std::memory_order_relaxed);
+                        log(VISE_LOG_INFO,
+                            "script ticks wait for a game script with a resource container (check at " +
+                                format_hex_u64(matched_base + probe_cfg.rva) +
+                                ", rva=" + format_hex_u32(probe_cfg.rva) + ")");
+                    } else {
+                        log(VISE_LOG_WARN,
+                            "script-context check skipped: the code at rva=" +
+                                format_hex_u32(probe_cfg.rva) +
+                                " does not match the profile; ticks run in any script context");
+                    }
+                }
+
                 if (script_hook.install(target_addr,
                                         reinterpret_cast<void*>(&script_tick_detour),
                                         hook_cfg.prologue,
@@ -1608,6 +1782,11 @@ void log_runtime_fault(std::string_view prefix,
         runtime().log_error(message);
     } catch (...) {
     }
+}
+
+void log_runtime_message(vise_log_level_t level, std::string_view message) noexcept
+{
+    runtime().log_message(level, message);
 }
 
 } // namespace
