@@ -2705,6 +2705,64 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "Move the runner folder closer to drive root or shorten mod filenames below 250 UTF-8 bytes.",
             )
 
+    # 5d. Plugin user configs (plugins/vise-mnk.ini & plugins/vise-menu-settings.json, when present)
+    plugin_configs = _inspect_plugin_user_configs(plugins_dir)
+    mnk_cfg_info = plugin_configs["vise_mnk_ini"]
+    if mnk_cfg_info["exists"]:
+        if mnk_cfg_info["errors"]:
+            for err in mnk_cfg_info["errors"]:
+                add_check(
+                    "config.vise_mnk_ini",
+                    "error",
+                    f"plugins/vise-mnk.ini error: {err}",
+                    "Fix plugins/vise-mnk.ini or reset it with 'vise-manage mnk --target <runner_dir> --enable'.",
+                )
+        else:
+            vals = mnk_cfg_info["values"]
+            add_check(
+                "config.vise_mnk_ini",
+                "ok",
+                (
+                    f"plugins/vise-mnk.ini valid (enabled={str(vals['enabled']).lower()}, "
+                    f"sens={vals['sensitivity']:.2f}, aim={vals['aim_sens_mult']:.2f}, "
+                    f"deadzone={vals['deadzone_comp']:.2f})"
+                ),
+            )
+        for clamped in mnk_cfg_info["clamped"]:
+            add_check(
+                f"config.vise_mnk_ini.clamped.{clamped['key']}",
+                "warn",
+                (
+                    f"plugins/vise-mnk.ini {clamped['key']}={clamped['configured']} is outside "
+                    f"[{clamped['min']:.2f}, {clamped['max']:.2f}] and will be clamped to "
+                    f"{clamped['clamped']:.2f}"
+                ),
+                f"Set {clamped['key']} in plugins/vise-mnk.ini within [{clamped['min']:.2f}, {clamped['max']:.2f}] or via 'vise-manage mnk'.",
+            )
+        for warn_msg in mnk_cfg_info["warnings"]:
+            add_check(
+                "config.vise_mnk_ini.warn",
+                "warn",
+                f"plugins/vise-mnk.ini: {warn_msg}",
+                "Remove unknown or malformed lines from plugins/vise-mnk.ini or rewrite it via 'vise-manage mnk'.",
+            )
+
+    menu_cfg_info = plugin_configs["vise_menu_settings_json"]
+    if menu_cfg_info["exists"]:
+        if menu_cfg_info["ok"]:
+            add_check(
+                "config.vise_menu_settings",
+                "ok",
+                "plugins/vise-menu-settings.json valid (JSON object)",
+            )
+        else:
+            add_check(
+                "config.vise_menu_settings",
+                "warn",
+                f"plugins/vise-menu-settings.json invalid: {menu_cfg_info['error']}",
+                "Back up and remove plugins/vise-menu-settings.json so vise-menu.asi regenerates clean defaults.",
+            )
+
     # 6. vise.log analysis
     log_info = parse_vise_log(target_dir / "vise.log")
     if not log_info["exists"]:
@@ -2807,6 +2865,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "lib_dir": lib_dir_info,
         "lib_modules": lib_modules,
         "mods": mods_info,
+        "plugin_configs": plugin_configs,
         "manifest": manifest_info,
         "log": log_info,
         "checks": checks,
@@ -4401,6 +4460,126 @@ def cmd_toggle(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # mnk Subcommand (plugins/vise-mnk.ini reader & writer)
 # ---------------------------------------------------------------------------
+
+
+def _inspect_plugin_user_configs(plugins_dir: Path) -> Dict[str, Any]:
+    """Validate optional plugins/vise-mnk.ini and plugins/vise-menu-settings.json if present."""
+    mnk_path = plugins_dir / "vise-mnk.ini"
+    mnk_info: Dict[str, Any] = {
+        "path": str(mnk_path),
+        "exists": mnk_path.is_file(),
+        "ok": True,
+        "values": dict(MNK_DEFAULTS),
+        "errors": [],
+        "warnings": [],
+        "clamped": [],
+    }
+    if mnk_path.is_file():
+        try:
+            raw_text = mnk_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            mnk_info["ok"] = False
+            mnk_info["errors"].append(f"could not read UTF-8 text: {exc}")
+        else:
+            if raw_text.startswith("\ufeff"):
+                raw_text = raw_text[1:]
+            cfg = dict(MNK_DEFAULTS)
+            bool_keys = {
+                "enabled": "enabled",
+                "mouse_look_on_start": "mouse_look_on_start",
+                "invert_y": "invert_y",
+                "mouse_wheel_enabled": "mouse_wheel_enabled",
+                "wheel_dpad": "mouse_wheel_enabled",
+            }
+            float_keys = {
+                "sensitivity": "sensitivity",
+                "aim_sens_mult": "aim_sens_mult",
+                "aim_sensitivity": "aim_sens_mult",
+                "deadzone_comp": "deadzone_comp",
+                "mouse_smoothing": "mouse_smoothing",
+                "walk_scale": "walk_scale",
+            }
+            for lineno, raw_line in enumerate(raw_text.splitlines(), start=1):
+                line = _strip_inline_comment(raw_line)
+                if not line:
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    continue
+                if "=" not in line:
+                    mnk_info["warnings"].append(f"line {lineno}: missing '=' separator")
+                    continue
+                raw_k, raw_v = line.split("=", 1)
+                key = raw_k.strip().lower()
+                val = raw_v.strip()
+                if not key:
+                    mnk_info["warnings"].append(f"line {lineno}: empty key")
+                    continue
+                if key in bool_keys:
+                    low_v = val.lower()
+                    if low_v in ("1", "true", "yes", "on"):
+                        cfg[bool_keys[key]] = True
+                    elif low_v in ("0", "false", "no", "off"):
+                        cfg[bool_keys[key]] = False
+                    else:
+                        mnk_info["ok"] = False
+                        mnk_info["errors"].append(
+                            f"line {lineno}: invalid boolean '{val}' for '{key}'"
+                        )
+                elif key in float_keys:
+                    norm_key = float_keys[key]
+                    try:
+                        parsed_f = float(val)
+                    except ValueError:
+                        mnk_info["ok"] = False
+                        mnk_info["errors"].append(
+                            f"line {lineno}: invalid number '{val}' for '{key}'"
+                        )
+                        continue
+                    if not math.isfinite(parsed_f):
+                        mnk_info["ok"] = False
+                        mnk_info["errors"].append(
+                            f"line {lineno}: non-finite number '{val}' for '{key}'"
+                        )
+                        continue
+                    min_v, max_v = MNK_FLOAT_BOUNDS[norm_key]
+                    clamped_f = round(max(min_v, min(max_v, parsed_f)), 2)
+                    cfg[norm_key] = clamped_f
+                    if parsed_f < min_v or parsed_f > max_v:
+                        mnk_info["clamped"].append(
+                            {
+                                "key": norm_key,
+                                "configured": parsed_f,
+                                "clamped": clamped_f,
+                                "min": min_v,
+                                "max": max_v,
+                            }
+                        )
+                else:
+                    mnk_info["warnings"].append(f"line {lineno}: unknown key '{key}'")
+            mnk_info["values"] = cfg
+
+    menu_path = plugins_dir / "vise-menu-settings.json"
+    menu_info: Dict[str, Any] = {
+        "path": str(menu_path),
+        "exists": menu_path.is_file(),
+        "ok": True,
+        "error": None,
+    }
+    if menu_path.is_file():
+        try:
+            data = json.loads(menu_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            menu_info["ok"] = False
+            menu_info["error"] = str(exc)
+        else:
+            if not isinstance(data, dict):
+                menu_info["ok"] = False
+                menu_info["error"] = "expected top-level JSON object"
+
+    return {
+        "vise_mnk_ini": mnk_info,
+        "vise_menu_settings_json": menu_info,
+    }
 
 
 def _parse_mnk_bool(raw: str, *, flag_name: Optional[str] = None, fallback: Optional[bool] = None) -> bool:

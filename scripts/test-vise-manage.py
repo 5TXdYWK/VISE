@@ -1791,5 +1791,61 @@ class ViseManageTests(unittest.TestCase):
             self.assertIn("aim_sens_mult       : 0.15", res_lo.stdout)
             self.assertIn("deadzone_comp       : 0.00", res_lo.stdout)
 
+    def test_doctor_validates_mnk_ini_and_menu_settings_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # 1. Valid vise-mnk.ini + valid vise-menu-settings.json -> HEALTHY
+            (target / "plugins" / "vise-mnk.ini").write_text(
+                "[vise-mnk]\nenabled = 1\nsensitivity = 1.50\naim_sens_mult = 0.70\ndeadzone_comp = 0.15\n",
+                encoding="utf-8",
+            )
+            (target / "plugins" / "vise-menu-settings.json").write_text(
+                json.dumps({"schema": "vise.menu.settings.v1", "ui_scale": 1.0}) + "\n",
+                encoding="utf-8",
+            )
+            res_ok = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            rep_ok = json.loads(res_ok.stdout)
+            self.assertEqual(rep_ok["status"], "healthy")
+            self.assertTrue(rep_ok["plugin_configs"]["vise_mnk_ini"]["ok"])
+            self.assertTrue(rep_ok["plugin_configs"]["vise_menu_settings_json"]["ok"])
+
+            # 2. Clamped MnK value + unknown key + corrupt menu settings JSON -> WARNINGS
+            (target / "plugins" / "vise-mnk.ini").write_text(
+                "[vise-mnk]\nsensitivity = 9.99\nbogus_opt = 1\n",
+                encoding="utf-8",
+            )
+            (target / "plugins" / "vise-menu-settings.json").write_text(
+                "{broken json",
+                encoding="utf-8",
+            )
+            res_warn = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            rep_warn = json.loads(res_warn.stdout)
+            self.assertEqual(rep_warn["status"], "warnings")
+            self.assertEqual(len(rep_warn["plugin_configs"]["vise_mnk_ini"]["clamped"]), 1)
+            self.assertEqual(len(rep_warn["plugin_configs"]["vise_mnk_ini"]["warnings"]), 1)
+            self.assertFalse(rep_warn["plugin_configs"]["vise_menu_settings_json"]["ok"])
+
+            # 3. Invalid non-numeric MnK value -> UNHEALTHY
+            (target / "plugins" / "vise-mnk.ini").write_text(
+                "[vise-mnk]\nsensitivity = notanumber\n",
+                encoding="utf-8",
+            )
+            res_err = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_err.returncode, 1)
+            rep_err = json.loads(res_err.stdout)
+            self.assertEqual(rep_err["status"], "unhealthy")
+            self.assertFalse(rep_err["plugin_configs"]["vise_mnk_ini"]["ok"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
