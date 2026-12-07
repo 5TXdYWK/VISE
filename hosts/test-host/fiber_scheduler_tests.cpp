@@ -19,7 +19,7 @@ using vise::core::FiberScheduler;
         }                                                                         \
     } while (false)
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 
 struct TraceContext {
     std::vector<int>* trace = nullptr;
@@ -447,7 +447,7 @@ void stub_fiber(void*)
 {
 }
 
-bool test_non_windows_stub()
+bool test_unsupported_platform_stub()
 {
     FiberScheduler scheduler;
     CHECK(scheduler.active_count() == 0u);
@@ -477,7 +477,7 @@ bool test_non_windows_stub()
 
 int main()
 {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (!test_multi_step_fibers_and_timed_wakeups())
         return 1;
     if (!test_completion_slot_reuse_and_generation())
@@ -489,7 +489,7 @@ int main()
     if (!test_preexisting_host_fiber_preserved())
         return 1;
 #else
-    if (!test_non_windows_stub())
+    if (!test_unsupported_platform_stub())
         return 1;
 #endif
 
