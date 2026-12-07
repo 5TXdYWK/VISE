@@ -282,6 +282,41 @@ bool limits()
     return true;
 }
 
+bool memory_quota()
+{
+    Host host;
+    CHECK(host.start());
+    auto& logs = host.logs;
+
+    // A small live heap spread over every Luau size class, in both its GC page
+    // set (strings) and its plain page set (table arrays). Luau keeps at least
+    // one page per class in use, so this holds over 1 MiB of pages.
+    CHECK(host.queue(R"(
+        local keep = {}
+        for n = 1, 1000, 8 do keep[#keep + 1] = string.rep("x", n) end
+        for n = 1, 64 do keep[#keep + 1] = table.create(n, n) end
+        assert(gcinfo() < 512, "live heap should stay small")
+        vise.on_tick(function() vise.log("mixed heap " .. #keep) end)
+    )") == VISE_OK);
+    CHECK(host.core.dispatch(0.5) == VISE_OK);
+    CHECK(logs.memory_limits == 0 && logs.reload_failures == 0);
+    CHECK(logs.last() == "mixed heap 189");
+
+    // Small objects allocated without end still hit the quota, before the
+    // execution budget, and the previous script keeps running.
+    CHECK(host.queue(R"(
+        local keep, i = {}, 0
+        while true do
+            i += 1
+            keep[i] = {{i, i, i, i, i, i, i, i}, {x = i, y = i, z = i, w = i}, {i, i, i}}
+        end
+    )") == VISE_OK);
+    CHECK(host.core.dispatch(0.5) == VISE_OK);
+    CHECK(logs.memory_limits == 1 && logs.execution_limits == 0 && logs.reload_failures == 1);
+    CHECK(logs.last() == "mixed heap 189" && logs.info_count == 2);
+    return true;
+}
+
 class FixtureDirectory {
 public:
     FixtureDirectory()
@@ -1340,6 +1375,8 @@ int main(int argc, char** argv)
         return scheduling() ? 0 : 1;
     if (scenario == "limits")
         return limits() ? 0 : 1;
+    if (scenario == "memory")
+        return memory_quota() ? 0 : 1;
     if (scenario == "watch")
         return watch() ? 0 : 1;
 
@@ -1353,6 +1390,6 @@ int main(int argc, char** argv)
         return (natives() && ui()) ? 0 : 1;
     if (scenario == "ui")
         return ui() ? 0 : 1;
-    std::fputs("Expected reload, scheduling, limits, watch, lifecycle, watch_undo, wait_errors, natives, or ui\n", stderr);
+    std::fputs("Expected reload, scheduling, limits, memory, watch, lifecycle, watch_undo, wait_errors, natives, or ui\n", stderr);
     return 2;
 }

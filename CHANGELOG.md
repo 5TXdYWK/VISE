@@ -40,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Instant Protagonist Restore:** Fixed story protagonist catalog re-select timeout by restoring the preserved protagonist immediately, and completed a full `shutdown_restore()` cleanup audit.
 - **Developer Portal & Tooling:** Repaired all 6 Wave-4..6 World & Systems explorer tabs in `site/app.js`, fixed PowerShell 5.1 compatibility in `scripts/smoke-offline-luau-starter.ps1`, and fixed `Install-VISE.cmd` under `pwsh` 7 (`PSModulePath` isolation + pure `.NET` SHA256 + CRLF).
 - **Script-Context Guard for Live Ticks (PR #13 — `@keiranross`):** Added the optional `hooks.script_context` profile entry (`rva` + 8–64 prologue bytes, checked before first use). With it, a due tick waits for a game script that has a resource container, so natives that dereference it (e.g. `ITEMSETS::CREATE_ITEMSET`) no longer fault on null and freeze the game. `profiles/1.0.2.1.json` names `0x00A54D90`.
+- **Luau memory quota counted pages, not script data:** Luau serves objects up to 1 KiB from its own 16 or 32 KiB pages, one per size class for GC objects and another for plain blocks, and the per-script quota counted those pages. One page in every class is about 1.4 MiB, so a small script with ~130 KiB of live data could fail with "Luau VM memory budget exceeded" under the 1 MiB quota. The quota is now 8 MiB of pages, which still stops a runaway script. New `vise.offline.luau_memory` CTest.
 
 ---
 

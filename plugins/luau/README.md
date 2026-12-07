@@ -173,8 +173,9 @@ Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers
 continue. A successful replacement starts a fresh interpreter.
 
-Each script can register up to eight handlers. Each interpreter has a
-1 MiB allocator quota and a budget of 20,000 VM safepoints per init or resume.
+Each script can register up to eight handlers. Each interpreter has an
+8 MiB allocator quota (it counts Luau's 16 or 32 KiB object pages, not live
+data) and a budget of 20,000 VM safepoints per init or resume.
 The input source is capped at 64 KiB. Each script can emit up to 16 log
 messages of 256 bytes per tick and buffer up to 16 messages at init. The
 sandbox exposes safe Luau base helpers (`pcall`, `tostring`, `tonumber`,
