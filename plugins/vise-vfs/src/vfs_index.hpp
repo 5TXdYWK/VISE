@@ -24,6 +24,56 @@ namespace vise_vfs {
 // so modders get an immediate diagnostic instead of silent truncation.
 inline constexpr std::size_t kRageLocalMaxPathBytes = 250u;
 
+namespace vfs_detail {
+
+inline constexpr char to_lower_ascii_char(char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
+}
+
+inline bool has_control_chars(std::string_view sv) noexcept {
+    for (const char ch : sv) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool has_parent_traversal_segment(std::string_view sv) noexcept {
+    std::size_t pos = 0u;
+    while (pos < sv.size()) {
+        std::size_t sep = sv.find_first_of("/\\", pos);
+        if (sep == std::string_view::npos) {
+            sep = sv.size();
+        }
+        if (sv.substr(pos, sep - pos) == "..") {
+            return true;
+        }
+        pos = (sep < sv.size()) ? (sep + 1u) : sv.size();
+    }
+    return false;
+}
+
+inline bool is_path_within_root(const std::filesystem::path& candidate,
+                                const std::filesystem::path& canonical_root) {
+    std::error_code ec;
+    const std::filesystem::path canon_cand = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        return false;
+    }
+    auto root_it = canonical_root.begin();
+    auto cand_it = canon_cand.begin();
+    for (; root_it != canonical_root.end(); ++root_it, ++cand_it) {
+        if (cand_it == canon_cand.end() || *cand_it != *root_it) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace vfs_detail
+
 struct ScanStats {
     std::size_t file_count = 0u;
     std::size_t mount_count = 0u;
@@ -86,9 +136,13 @@ inline bool normalize_vfs_path(std::string_view raw, std::string& out_key) {
         return false;
     }
 
-    // Validate mount name: alphanumeric, '_', '-', '.' only (no slashes or spaces)
-    for (std::size_t i = 0u; i < colon; ++i) {
-        const unsigned char c = static_cast<unsigned char>(raw[i]);
+    // Validate mount name: alphanumeric, '_', '-', '.' only (no slashes, spaces, '.' or '..')
+    const std::string_view mount_sv = raw.substr(0u, colon);
+    if (mount_sv == "." || mount_sv == "..") {
+        return false;
+    }
+    for (const char ch : mount_sv) {
+        const unsigned char c = static_cast<unsigned char>(ch);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
                         (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
         if (!ok) {
@@ -97,8 +151,8 @@ inline bool normalize_vfs_path(std::string_view raw, std::string& out_key) {
     }
 
     out_key.reserve(raw.size() + 2u);
-    for (std::size_t i = 0u; i < colon; ++i) {
-        out_key.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    for (const char ch : mount_sv) {
+        out_key.push_back(vfs_detail::to_lower_ascii_char(ch));
     }
     out_key.push_back(':');
     out_key.push_back('/');
@@ -145,7 +199,7 @@ inline bool normalize_vfs_path(std::string_view raw, std::string& out_key) {
         }
         first_seg = false;
         for (const char ch : seg) {
-            out_key.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            out_key.push_back(vfs_detail::to_lower_ascii_char(ch));
         }
     }
 
@@ -296,7 +350,7 @@ public:
                 std::string dir_name(
                     reinterpret_cast<const char*>(u8_name.data()), u8_name.size());
                 for (char& ch : dir_name) {
-                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    ch = vfs_detail::to_lower_ascii_char(ch);
                 }
                 if (dir_name == "stream") {
                     // Reserved exclusively for Layer 2 StreamIndex (mods/stream/*).
@@ -313,6 +367,11 @@ public:
                 }
 
                 const std::filesystem::path full_path = entry.path();
+                if (!vfs_detail::is_path_within_root(full_path, scan_root)) {
+                    ++stats.skipped_symlinks;
+                    it.increment(ec);
+                    continue;
+                }
                 std::error_code rel_ec;
                 const std::filesystem::path rel = std::filesystem::relative(full_path, scan_root, rel_ec);
                 if (rel_ec || rel.empty()) {
@@ -390,7 +449,10 @@ public:
         if (!normalize_vfs_path(vfs_path, key)) {
             return false;
         }
-        if (local_utf8_path.empty() || local_utf8_path.size() > kRageLocalMaxPathBytes) {
+        if (local_utf8_path.empty() ||
+            local_utf8_path.size() > kRageLocalMaxPathBytes ||
+            vfs_detail::has_control_chars(local_utf8_path) ||
+            vfs_detail::has_parent_traversal_segment(local_utf8_path)) {
             return false;
         }
         std::unique_lock lock(mutex_);

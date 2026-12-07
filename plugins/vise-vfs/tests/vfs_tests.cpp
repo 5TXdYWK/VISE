@@ -159,6 +159,7 @@ struct MockLocalRecorder {
     std::string last_log_vfs;
     std::string last_log_local;
     uint64_t handle_read_calls = 0u;
+    uint64_t fix_rel_calls = 0u;
     int redirect_log_calls = 0;
 };
 
@@ -198,6 +199,14 @@ uint32_t mock_get_attributes(vise_vfs::FiDeviceObject*, const char* path) {
     return 0x20u; // FILE_ATTRIBUTE_ARCHIVE
 }
 
+const char* mock_fix_relative_name(vise_vfs::FiDeviceObject*, char* dest, int32_t dest_size, const char* src) {
+    ++g_mock.fix_rel_calls;
+    if (dest != nullptr && dest_size > 0 && src != nullptr) {
+        std::snprintf(dest, static_cast<std::size_t>(dest_size), "NATIVE:%s", src);
+    }
+    return dest;
+}
+
 const char* mock_debug_name(vise_vfs::FiDeviceObject*) {
     return "Local";
 }
@@ -222,8 +231,9 @@ void test_loose_device_vtable_routing() {
     local_vt[vise_vfs::fi_slot::kRead]          = reinterpret_cast<void*>(&mock_read);
     local_vt[vise_vfs::fi_slot::kRename]        = reinterpret_cast<void*>(&mock_rename);
     local_vt[vise_vfs::fi_slot::kGetFileSize]   = reinterpret_cast<void*>(&mock_get_file_size);
-    local_vt[vise_vfs::fi_slot::kGetAttributes] = reinterpret_cast<void*>(&mock_get_attributes);
-    local_vt[vise_vfs::fi_slot::kGetDebugName]  = reinterpret_cast<void*>(&mock_debug_name);
+    local_vt[vise_vfs::fi_slot::kFixRelativeName] = reinterpret_cast<void*>(&mock_fix_relative_name);
+    local_vt[vise_vfs::fi_slot::kGetAttributes]   = reinterpret_cast<void*>(&mock_get_attributes);
+    local_vt[vise_vfs::fi_slot::kGetDebugName]    = reinterpret_cast<void*>(&mock_debug_name);
 
     vise_vfs::FiDeviceObject mock_local{local_vt.data()};
 
@@ -292,8 +302,13 @@ void test_loose_device_vtable_routing() {
     auto fix_rel = reinterpret_cast<FixRelFn>(dev->vtable[vise_vfs::fi_slot::kFixRelativeName]);
     char dest[128]{};
     const char* fixed = fix_rel(dev, dest, static_cast<int32_t>(sizeof(dest)), "common:/data/handling.meta");
-    check(fixed == dest && std::strcmp(dest, "F:/mods/common/data/handling.meta") == 0,
-          "FixRelativeName wrote resolved local path");
+    check(fixed == dest && std::strcmp(dest, "F:/mods/common/data/handling.meta") == 0 &&
+              g_mock.fix_rel_calls == 0u,
+          "FixRelativeName wrote resolved local path directly for overridden file");
+    const char* passthrough = fix_rel(dev, dest, static_cast<int32_t>(sizeof(dest)), "common:/data/unmodded.meta");
+    check(passthrough == dest && std::strcmp(dest, "NATIVE:common:/data/unmodded.meta") == 0 &&
+              g_mock.fix_rel_calls == 1u,
+          "FixRelativeName delegates non-overridden path to native fiDeviceLocal");
 
     // GetFileSize rewrites path and passes through non-overridden path unchanged
     using GetSizeFn = uint64_t (*)(vise_vfs::FiDeviceObject*, const char*);
@@ -464,6 +479,7 @@ public:
     std::vector<uint32_t> registered_handles{};
     std::vector<ReplaceCall> replace_calls{};
     uint32_t next_str_index = 5000u;
+    bool fail_next_register = false;
 
     static uint64_t slot_key(uint32_t type_id, uint32_t hash32) noexcept {
         return (static_cast<uint64_t>(type_id) << 32u) | static_cast<uint64_t>(hash32);
@@ -494,6 +510,11 @@ public:
     bool call_register_streaming_file(uint32_t handle,
                                       uint32_t& out_str_index) override {
         registered_handles.push_back(handle);
+        if (fail_next_register) {
+            fail_next_register = false;
+            out_str_index = vise_vfs::kInvalidStrIndex;
+            return false;
+        }
         out_str_index = next_str_index++;
         return true;
     }
@@ -842,6 +863,70 @@ void test_layer1_excludes_stream_and_layer2_rsc8_safety() {
     std::filesystem::remove_all(tmp, ec);
 }
 
+
+void test_security_and_reliability_hardening() {
+    // 1. Mount traversal rejection ('.' and '..') & UTF-8 multibyte preservation
+    std::string key;
+    check(!vise_vfs::normalize_vfs_path("..:/secret.xml", key), "reject '..' mount name");
+    check(!vise_vfs::normalize_vfs_path(".:/file.xml", key), "reject '.' mount name");
+    check(vise_vfs::normalize_vfs_path("COMMON:/Data/caf\xC3\xA9/MOD.xml", key) &&
+              key == "common:/data/caf\xC3\xA9/mod.xml",
+          "preserve UTF-8 multibyte sequences while ASCII-lowercasing");
+
+    // 2. VfsIndex::insert_override validates local_utf8_path
+    vise_vfs::VfsIndex vfs_idx;
+    check(!vfs_idx.insert_override("common:/data/a.meta", "F:/mods/../escape.meta"),
+          "insert_override rejects '..' traversal in local path");
+    check(!vfs_idx.insert_override("common:/data/a.meta", std::string("F:/mods/bad\npath.meta")),
+          "insert_override rejects control chars in local path");
+
+    // 3. Config parser: UTF-8 BOM, [vfs] section scoping, quoted #/; preservation, whitespace rejection
+    const std::string bom_cfg =
+        std::string("\xEF\xBB\xBF") +
+        "[other]\n"
+        "enabled = false\n"
+        "max_files = 16\n"
+        "[VFS]\n"
+        "enabled = true\n"
+        "mods_dir = \"mods #1;v2\" # inline comment\n"
+        "stream_dir = '   '\n"
+        "max_files = 2048\n";
+    const auto cfg = vise_vfs::parse_config_text(bom_cfg);
+    check(cfg.enabled, "config respects [VFS] section and ignores [other]");
+    check(cfg.mods_dir == "mods #1;v2", "config preserves # and ; inside quoted value");
+    check(cfg.stream_dir == "mods/stream", "config rejects whitespace-only quoted stream_dir");
+    check(cfg.max_files == 2048u, "config parses max_files inside [VFS] after BOM");
+
+    // 4. StreamIndex: reject zero-hash bind, erase stale keys on rebind, and failed mount intercept
+    vise_vfs::StreamIndex sidx;
+    std::size_t e0 = 0u;
+    check(sidx.add_entry("F:/mods/stream/car.zft", "car", "zft", 512u, &e0), "add car.zft");
+    check(!sidx.bind_entry(e0, 1u, 7u, 0u, 0ULL, true), "bind_entry rejects all-zero hashes");
+    check(!sidx.has_bound_entries(), "bound_count stays 0 after rejected bind");
+
+    check(sidx.bind_entry(e0, 1u, 7u, 0x1111u, 0xAAAAULL, true), "bind_entry initial hashes");
+    check(sidx.bind_entry(e0, 2u, 7u, 0x2222u, 0xBBBBULL, true), "rebind entry to new hashes");
+    check(!sidx.lookup_by_hash32(7u, 0x1111u), "rebind erased stale hash32 key");
+    check(!sidx.lookup_by_hash64(7u, 0xAAAAULL), "rebind erased stale hash64 key");
+    uint16_t raw_out = vise_vfs::kInvalidRawEntryIndex;
+    check(sidx.lookup_by_hash32(7u, 0x2222u, &raw_out) && raw_out == 2u, "rebind indexed new hash32");
+
+    MockStreamBackend fail_backend;
+    constexpr uint32_t kRpfHandle = (4u << 16u) | 7u;
+    fail_backend.rpf_assets[kRpfHandle] = {7u, 0x2222u, 0xBBBBULL, true};
+    fail_backend.fail_next_register = true;
+    vise_vfs::StreamRouter fail_router(&sidx, &fail_backend);
+    uint32_t failed_str_idx = 0u;
+    check(!fail_router.on_register_streaming_file(kRpfHandle, failed_str_idx),
+          "on_register_streaming_file propagates backend failure");
+    vise_vfs::StreamEntry se{};
+    check(sidx.get_entry(e0, se) && se.state == vise_vfs::StreamEntryState::Failed,
+          "failed mount intercept marks entry Failed instead of InterceptedAtMount");
+    check(sidx.counters().mount_intercepts == 0u,
+          "failed mount intercept does not increment mount_intercepts");
+
+}
+
 } // namespace
 
 int main() {
@@ -852,6 +937,7 @@ int main() {
     test_stream_index_scan_and_lookup();
     test_stream_router_scenarios();
     test_layer1_excludes_stream_and_layer2_rsc8_safety();
+    test_security_and_reliability_hardening();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_vfs_tests FAILED (%d failure(s))\n", g_failures);
