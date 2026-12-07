@@ -548,36 +548,36 @@
 
   /* ---------- Quick Start & Asset Sub-Tabs ---------- */
 
+  function syncTabGroup(tabs, activeTab) {
+    tabs.forEach(function (tab) {
+      const active = tab === activeTab;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.setAttribute("tabindex", active ? "0" : "-1");
+      const panelId = tab.getAttribute("aria-controls");
+      const panel = panelId ? document.getElementById(panelId) : null;
+      if (panel) {
+        panel.classList.toggle("active", active);
+        panel.hidden = !active;
+      }
+    });
+  }
+
   function initTabs() {
-    const qsBtns = document.querySelectorAll(".tab-btn[data-tab]");
+    const qsBtns = Array.from(document.querySelectorAll(".tab-btn[data-tab]"));
     qsBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        const target = btn.getAttribute("data-tab");
-        qsBtns.forEach(function (b) {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll("#quickstart .tab-panel").forEach(function (panel) {
-          panel.classList.toggle("active", panel.id === "panel-" + target);
-        });
+        syncTabGroup(qsBtns, btn);
       });
     });
 
-    const assetBtns = document.querySelectorAll(".tab-btn[data-asset-tab]");
+    const assetBtns = Array.from(document.querySelectorAll(".tab-btn[data-asset-tab]"));
     assetBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
         const target = btn.getAttribute("data-asset-tab");
         if (!target) return;
         assetState.activeTab = target;
-        assetBtns.forEach(function (b) {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll("#assets .tab-panel").forEach(function (panel) {
-          panel.classList.toggle("active", panel.id === "asset-panel-" + target);
-        });
+        syncTabGroup(assetBtns, btn);
         if (target === "map" && assetState.data) {
           requestAnimationFrame(function () {
             resizeLeonidaCanvas();
@@ -587,20 +587,36 @@
       });
     });
 
-    const wsBtns = document.querySelectorAll(".tab-btn[data-ws-tab]");
+    const wsBtns = Array.from(document.querySelectorAll(".tab-btn[data-ws-tab]"));
     wsBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
         const target = btn.getAttribute("data-ws-tab");
         if (!target) return;
         wsState.activeTab = target;
-        wsBtns.forEach(function (b) {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll("#world-systems .tab-panel").forEach(function (panel) {
-          panel.classList.toggle("active", panel.id === "ws-panel-" + target);
-        });
+        syncTabGroup(wsBtns, btn);
+      });
+    });
+
+    document.querySelectorAll('[role="tablist"]').forEach(function (tablist) {
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      if (!tabs.length) return;
+      const initial = tabs.find(function (t) {
+        return t.getAttribute("aria-selected") === "true" || t.classList.contains("active");
+      }) || tabs[0];
+      syncTabGroup(tabs, initial);
+
+      tablist.addEventListener("keydown", function (ev) {
+        const idx = tabs.indexOf(ev.target);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = tabs.length - 1;
+        else return;
+        ev.preventDefault();
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
       });
     });
 
@@ -662,8 +678,32 @@
     }
 
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && els.lightbox && !els.lightbox.classList.contains("hidden")) {
+      if (!els.lightbox || els.lightbox.classList.contains("hidden")) return;
+      if (ev.key === "Escape") {
         closeLightbox();
+        return;
+      }
+      if (ev.key === "Tab") {
+        const focusable = Array.from(
+          els.lightbox.querySelectorAll(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (!focusable.length) {
+          ev.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (ev.shiftKey) {
+          if (document.activeElement === first || !els.lightbox.contains(document.activeElement)) {
+            ev.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !els.lightbox.contains(document.activeElement)) {
+          ev.preventDefault();
+          first.focus();
+        }
       }
     });
   }
@@ -1683,7 +1723,9 @@
     if (els.nativeSearch) els.nativeSearch.value = "";
     if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-      p.classList.toggle("active", p.getAttribute("data-filter") === "all");
+      const active = p.getAttribute("data-filter") === "all";
+      p.classList.toggle("active", active);
+      p.setAttribute("aria-pressed", active ? "true" : "false");
     });
     renderNamespaceSidebar();
     updatePillCounts();
@@ -1701,7 +1743,9 @@
     if (els.nativeSearch) els.nativeSearch.value = item.sym;
     if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-      p.classList.toggle("active", p.getAttribute("data-filter") === "all");
+      const active = p.getAttribute("data-filter") === "all";
+      p.classList.toggle("active", active);
+      p.setAttribute("aria-pressed", active ? "true" : "false");
     });
     renderNamespaceSidebar();
     updatePillCounts();
@@ -1718,15 +1762,11 @@
   function jumpToWorldSystemsTab(tabName) {
     if (!tabName) return;
     wsState.activeTab = tabName;
-    const wsBtns = document.querySelectorAll(".tab-btn[data-ws-tab]");
-    wsBtns.forEach(function (b) {
-      const active = b.getAttribute("data-ws-tab") === tabName;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-selected", active ? "true" : "false");
+    const wsBtns = Array.from(document.querySelectorAll(".tab-btn[data-ws-tab]"));
+    const targetBtn = wsBtns.find(function (b) {
+      return b.getAttribute("data-ws-tab") === tabName;
     });
-    document.querySelectorAll("#world-systems .tab-panel").forEach(function (panel) {
-      panel.classList.toggle("active", panel.id === "ws-panel-" + tabName);
-    });
+    if (targetBtn) syncTabGroup(wsBtns, targetBtn);
     if (els.worldSection) {
       els.worldSection.scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -1809,7 +1849,9 @@
         : "relevance";
 
       document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-        p.classList.toggle("active", p.getAttribute("data-filter") === state.filter);
+        const active = p.getAttribute("data-filter") === state.filter;
+        p.classList.toggle("active", active);
+        p.setAttribute("aria-pressed", active ? "true" : "false");
       });
       if (els.nativeSearch) els.nativeSearch.value = state.query;
       if (els.sortSelect) els.sortSelect.value = state.sort;
@@ -3008,7 +3050,9 @@
         if (!nextFilter) return;
         state.filter = nextFilter;
         els.filterPills.querySelectorAll(".filter-pill").forEach(function (p) {
-          p.classList.toggle("active", p === pill);
+          const active = p === pill;
+          p.classList.toggle("active", active);
+          p.setAttribute("aria-pressed", active ? "true" : "false");
         });
         applyFiltersAndRender(true);
       });

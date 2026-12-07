@@ -220,49 +220,49 @@
 
               <div class="filter-bar">
                 <div class="filter-pills" id="filter-pills" role="group" aria-label="Filter natives">
-                  <button class="filter-pill active" data-filter="all" type="button">
+                  <button class="filter-pill active" data-filter="all" type="button" aria-pressed="true">
                     All <span class="pill-count" data-count="all">6,829</span>
                   </button>
-                  <button class="filter-pill pill-emerald" data-filter="discovered" type="button" title="648 binary-proven unnamed native discoveries across Pass 1–3 (427 HIGH + 221 MEDIUM confidence)">
+                  <button class="filter-pill pill-emerald" data-filter="discovered" type="button" title="648 binary-proven unnamed native discoveries across Pass 1–3 (427 HIGH + 221 MEDIUM confidence)" aria-pressed="false">
                     Newly Discovered <span class="pill-count" data-count="discovered">648</span>
                   </button>
-                  <button class="filter-pill pill-emerald" data-filter="pass2" type="button" title="110 Pass 2 binary-proven unnamed native discoveries across secondary namespaces (INVENTORY, LAW, MAP, PERSCHAR, SCRIPT, PATH, etc.)">
+                  <button class="filter-pill pill-emerald" data-filter="pass2" type="button" title="110 Pass 2 binary-proven unnamed native discoveries across secondary namespaces (INVENTORY, LAW, MAP, PERSCHAR, SCRIPT, PATH, etc.)" aria-pressed="false">
                     Pass 2 <span class="pill-count" data-count="pass2">110</span>
                   </button>
-                  <button class="filter-pill pill-teal" data-filter="pass3" type="button" title="189 Pass 3 binary-proven unnamed native discoveries via 2-hop exclusive callees, ECS chains, and ABI/string proofs">
+                  <button class="filter-pill pill-teal" data-filter="pass3" type="button" title="189 Pass 3 binary-proven unnamed native discoveries via 2-hop exclusive callees, ECS chains, and ABI/string proofs" aria-pressed="false">
                     Pass 3 <span class="pill-count" data-count="pass3">189</span>
                   </button>
-                  <button class="filter-pill" data-filter="named" type="button" title="Official non-underscore native names">
+                  <button class="filter-pill" data-filter="named" type="button" title="Official non-underscore native names" aria-pressed="false">
                     Named <span class="pill-count" data-count="named">1,775</span>
                   </button>
-                  <button class="filter-pill" data-filter="community" type="button" title="Community-prefixed (_) native names">
+                  <button class="filter-pill" data-filter="community" type="button" title="Community-prefixed (_) native names" aria-pressed="false">
                     Community <code>_</code> <span class="pill-count" data-count="community">5,054</span>
                   </button>
-                  <button class="filter-pill" data-filter="unnamed" type="button" title="Raw unnamed _0x hex symbols (0 remaining in 1.0.2.1)">
+                  <button class="filter-pill" data-filter="unnamed" type="button" title="Raw unnamed _0x hex symbols (0 remaining in 1.0.2.1)" aria-pressed="false">
                     Unnamed <code>_0x</code> <span class="pill-count" data-count="unnamed">0</span>
                   </button>
-                  <button class="filter-pill pill-crimson" data-filter="critical" type="button" title="CRITICAL severity: multi-cell struct return overflows, out-pointer mismatches, and alignment crash hazards from ragetools-pr-patches.json">
+                  <button class="filter-pill pill-crimson" data-filter="critical" type="button" title="CRITICAL severity: multi-cell struct return overflows, out-pointer mismatches, and alignment crash hazards from ragetools-pr-patches.json" aria-pressed="false">
                     Critical Crash <span class="pill-count" data-count="critical">45</span>
                   </button>
-                  <button class="filter-pill pill-amber" data-filter="high_abi" type="button" title="HIGH severity: u64 handle/hash, AVX2 struct, or arg-count ABI mismatches from ragetools-pr-patches.json">
+                  <button class="filter-pill pill-amber" data-filter="high_abi" type="button" title="HIGH severity: u64 handle/hash, AVX2 struct, or arg-count ABI mismatches from ragetools-pr-patches.json" aria-pressed="false">
                     High ABI <span class="pill-count" data-count="high_abi">192</span>
                   </button>
-                  <button class="filter-pill pill-amber" data-filter="abi" type="button" title="All 1,051 verified x64 disassembly ABI discrepancies from ragetools-pr-patches.json">
+                  <button class="filter-pill pill-amber" data-filter="abi" type="button" title="All 1,051 verified x64 disassembly ABI discrepancies from ragetools-pr-patches.json" aria-pressed="false">
                     ABI Discrepancies <span class="pill-count" data-count="abi">1,051</span>
                   </button>
-                  <button class="filter-pill pill-violet" data-filter="noop" type="button" title="Pure NOOP, NOOP+const, orphaned, or stripped stub handlers in 1.0.2.1">
+                  <button class="filter-pill pill-violet" data-filter="noop" type="button" title="Pure NOOP, NOOP+const, orphaned, or stripped stub handlers in 1.0.2.1" aria-pressed="false">
                     NOOPs <span class="pill-count" data-count="noop">110</span>
                   </button>
-                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="All 81 crash hazards: multi-cell return overflows, out-pointer mismatches, alignment traps, GC-object traps, and unzeroed partial returns">
+                  <button class="filter-pill pill-crimson" data-filter="hazard" type="button" title="All 81 crash hazards: multi-cell return overflows, out-pointer mismatches, alignment traps, GC-object traps, and unzeroed partial returns" aria-pressed="false">
                     Crash Hazards <span class="pill-count" data-count="hazard">81</span>
                   </button>
-                  <button class="filter-pill pill-pink" data-filter="ecs" type="button" title="2,261 natives touching fixed-domain (CVehicleECS, CPedECS, CObjectECS) or global polymorphic ECS components">
+                  <button class="filter-pill pill-pink" data-filter="ecs" type="button" title="2,261 natives touching fixed-domain (CVehicleECS, CPedECS, CObjectECS) or global polymorphic ECS components" aria-pressed="false">
                     ECS Linked <span class="pill-count" data-count="ecs">2,261</span>
                   </button>
-                  <button class="filter-pill pill-pink" data-filter="deep_re" type="button" title="645 Wave-3..6 deep-disassembled Law, Sandbox, Camera, HUD, Streaming, Vehicle, Paints/Lights, Ped Spawning, Inventory, Weather/Water &amp; Ped-Flag natives with verified ABI badges">
+                  <button class="filter-pill pill-pink" data-filter="deep_re" type="button" title="645 Wave-3..6 deep-disassembled Law, Sandbox, Camera, HUD, Streaming, Vehicle, Paints/Lights, Ped Spawning, Inventory, Weather/Water &amp; Ped-Flag natives with verified ABI badges" aria-pressed="false">
                     Deep-RE Audit <span class="pill-count" data-count="deep_re">645</span>
                   </button>
-                  <button class="filter-pill pill-cyan" data-filter="alias" type="button" title="Natives sharing an identical underlying implementation VA">
+                  <button class="filter-pill pill-cyan" data-filter="alias" type="button" title="Natives sharing an identical underlying implementation VA" aria-pressed="false">
                     Impl Aliases <span class="pill-count" data-count="alias">23</span>
                   </button>
                 </div>
