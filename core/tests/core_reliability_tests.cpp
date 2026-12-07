@@ -1,0 +1,422 @@
+#include <vise/profile.hpp>
+#include <vise/script_tick_scheduler.hpp>
+
+#include "core_test_paths.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+extern "C" int vise_core_runtime_c11_header_check(void);
+
+namespace {
+
+using vise::core::ProfileDirectoryLoadResult;
+using vise::core::ScriptTickDecision;
+using vise::core::ScriptTickScheduler;
+using vise::core::is_dispatch_decision;
+using vise::core::is_json_schema_document;
+using vise::core::is_native_map_filename;
+using vise::core::is_profile_schema_filename;
+using vise::core::load_profiles_from_directory;
+
+using Clock = ScriptTickScheduler::Clock;
+using TimePoint = ScriptTickScheduler::TimePoint;
+using ms = std::chrono::milliseconds;
+using us = std::chrono::microseconds;
+
+#define CHECK(...)                                                                \
+    do {                                                                          \
+        if (!(__VA_ARGS__)) {                                                     \
+            std::fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #__VA_ARGS__); \
+            return false;                                                         \
+        }                                                                         \
+    } while (false)
+
+constexpr std::string_view kValidProfileJson = R"json({
+  "schema": "vise.profile.v1",
+  "build": "1.0.2.1",
+  "executable": "game_scarlett_master.exe",
+  "sha256": "e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993",
+  "pe_image_size": 184995840,
+  "coff_timestamp": "0x6AF783D4",
+  "validation": {
+    "identity": "local_file_verified",
+    "integration": "not_verified"
+  },
+  "host": {
+    "adapter": null,
+    "approved_runner_builds": []
+  },
+  "capabilities": []
+}
+)json";
+
+constexpr std::string_view kJsonSchemaDoc = R"json({
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VISE build profile",
+  "type": "object"
+}
+)json";
+
+constexpr std::string_view kNativeMapDoc = R"json({
+  "schema": "vise.natives.v1",
+  "build": "1.0.2.1",
+  "natives": []
+}
+)json";
+
+class ScopedTempDir {
+public:
+    ScopedTempDir() = default;
+
+    ~ScopedTempDir()
+    {
+        if (!path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+    }
+
+    ScopedTempDir(const ScopedTempDir&) = delete;
+    ScopedTempDir& operator=(const ScopedTempDir&) = delete;
+
+    bool create(std::string_view prefix)
+    {
+        std::error_code ec;
+        const auto base = std::filesystem::temp_directory_path(ec);
+        if (ec)
+            return false;
+
+        const auto stamp = static_cast<unsigned long long>(
+            Clock::now().time_since_epoch().count());
+        for (unsigned attempt = 0; attempt < 128u; ++attempt) {
+            const auto candidate = base / (std::string(prefix) + "-" +
+                                           std::to_string(stamp) + "-" +
+                                           std::to_string(attempt));
+            if (std::filesystem::create_directory(candidate, ec) && !ec) {
+                path_ = candidate;
+                return true;
+            }
+            ec.clear();
+        }
+        return false;
+    }
+
+    const std::filesystem::path& path() const noexcept
+    {
+        return path_;
+    }
+
+private:
+    std::filesystem::path path_;
+};
+
+bool write_text_file(const std::filesystem::path& path, std::string_view content)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    return out.good();
+}
+
+ScriptTickScheduler make_60hz_scheduler()
+{
+    ScriptTickScheduler sched{};
+    const auto interval = std::chrono::duration_cast<ScriptTickScheduler::Duration>(
+        std::chrono::duration<double>(1.0 / 60.0));
+    sched.reset(interval);
+    return sched;
+}
+
+bool test_scheduler_60fps()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(1000);
+
+    // Frame 0: ambient script arrives first -> defers; rich script 1ms later -> dispatches immediately.
+    CHECK(sched.evaluate(t0, true, false, false) == ScriptTickDecision::defer);
+    CHECK(sched.deferring);
+    CHECK(sched.deferred_calls == 1u);
+
+    CHECK(sched.evaluate(t0 + ms(1), true, true, true) == ScriptTickDecision::dispatch_rich);
+    CHECK(!sched.deferring);
+    CHECK(sched.deferred_calls == 0u);
+    const double dt0 = sched.commit_dispatch(t0 + ms(1));
+    CHECK(dt0 >= 0.001 && dt0 <= 0.25);
+
+    // Within the 16.6ms tick interval: not due even for a rich script.
+    CHECK(sched.evaluate(t0 + ms(10), true, true, true) == ScriptTickDecision::not_due);
+    CHECK(!sched.deferring);
+
+    // Frame 1 at +17ms: rich script arrives first -> dispatches immediately without deferring.
+    const TimePoint f1 = t0 + ms(18);
+    CHECK(sched.evaluate(f1, true, true, true) == ScriptTickDecision::dispatch_rich);
+    const double dt1 = sched.commit_dispatch(f1);
+    CHECK(dt1 > 0.015 && dt1 < 0.020);
+
+    return true;
+}
+
+bool test_scheduler_20fps()
+{
+    auto sched = make_60hz_scheduler();
+    TimePoint now = TimePoint{} + ms(1000);
+
+    // Initial rich tick to establish clock cadence.
+    CHECK(sched.evaluate(now, true, true, true) == ScriptTickDecision::dispatch_rich);
+    (void)sched.commit_dispatch(now);
+
+    // Simulate 10 consecutive 20 FPS (50ms frame time) frames.
+    // On every frame, `now - next_tick` is ~33ms..50ms (would have triggered old 3*tick fallback!).
+    for (int frame = 0; frame < 10; ++frame) {
+        now += ms(50);
+
+        // Multiple ambient scripts tick at the start of the frame burst.
+        CHECK(sched.evaluate(now, true, false, false) == ScriptTickDecision::defer);
+        CHECK(sched.deferring);
+        CHECK(sched.deferred_calls == 1u);
+
+        CHECK(sched.evaluate(now + us(500), true, false, false) == ScriptTickDecision::defer);
+        CHECK(sched.evaluate(now + ms(1), true, false, false) == ScriptTickDecision::defer);
+
+        // Rich gameplay script arrives 2ms into the burst and must STILL be chosen.
+        const TimePoint rich_at = now + ms(2);
+        CHECK(sched.evaluate(rich_at, true, true, true) == ScriptTickDecision::dispatch_rich);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+
+        const double dt = sched.commit_dispatch(rich_at);
+        CHECK(dt >= 0.049 && dt <= 0.055);
+    }
+
+    return true;
+}
+
+bool test_scheduler_5fps()
+{
+    auto sched = make_60hz_scheduler();
+    TimePoint now = TimePoint{} + ms(1000);
+
+    CHECK(sched.evaluate(now, true, true, true) == ScriptTickDecision::dispatch_rich);
+    (void)sched.commit_dispatch(now);
+
+    // Simulate 5 FPS (200ms frame gap): `now - next_tick` is ~183ms!
+    for (int frame = 0; frame < 5; ++frame) {
+        now += ms(200);
+
+        // Ambient scripts arrive at +0ms, +1ms after the 200ms gap -> MUST defer, NOT fallback!
+        CHECK(sched.evaluate(now, true, false, false) == ScriptTickDecision::defer);
+        CHECK(sched.evaluate(now + ms(1), true, false, false) == ScriptTickDecision::defer);
+        CHECK(sched.deferring);
+        CHECK(sched.deferred_calls == 2u);
+
+        // Rich script arriving 2ms after the 200ms gap MUST still win over ambient scripts!
+        const TimePoint rich_at = now + ms(2);
+        CHECK(sched.evaluate(rich_at, true, true, true) == ScriptTickDecision::dispatch_rich);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+
+        const double dt = sched.commit_dispatch(rich_at);
+        CHECK(dt >= 0.199 && dt <= 0.205);
+    }
+
+    return true;
+}
+
+bool test_scheduler_ped_only_deferral()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(5000);
+
+    // First call is ped-only -> starts deferring to give a full ped+obj script a chance.
+    CHECK(sched.evaluate(t0, true, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(9), true, true, false) == ScriptTickDecision::defer);
+
+    // At >= 10ms since first_deferred_at, ped-only script dispatches cleanly.
+    CHECK(sched.evaluate(t0 + ms(10), true, true, false) == ScriptTickDecision::dispatch_ped_only);
+    CHECK(!sched.deferring);
+    CHECK(sched.deferred_calls == 0u);
+    (void)sched.commit_dispatch(t0 + ms(10));
+
+    return true;
+}
+
+bool test_scheduler_main_menu_time_fallback()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(2000);
+
+    // Even after an arbitrarily large gap, the first non-rich call anchors `first_deferred_at`.
+    CHECK(sched.evaluate(t0, true, false, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(10), true, false, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(34), true, false, false) == ScriptTickDecision::defer);
+
+    // At >= 35ms real wall-clock wait within deferral window, fallback fires.
+    const auto decision = sched.evaluate(t0 + ms(35), true, false, false);
+    CHECK(decision == ScriptTickDecision::dispatch_fallback);
+    CHECK(is_dispatch_decision(decision));
+    CHECK(!sched.deferring);
+    CHECK(sched.deferred_calls == 0u);
+    (void)sched.commit_dispatch(t0 + ms(35));
+
+    return true;
+}
+
+bool test_scheduler_main_menu_call_count_fallback()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(3000);
+
+    // 63 non-rich calls within < 1ms must all defer.
+    for (uint32_t i = 1u; i <= 63u; ++i) {
+        const auto decision = sched.evaluate(t0 + us(i * 10u), true, false, false);
+        CHECK(decision == ScriptTickDecision::defer);
+        CHECK(sched.deferring);
+        CHECK(sched.deferred_calls == i);
+    }
+
+    // 64th non-rich call triggers fallback even if < 35ms elapsed.
+    const auto decision = sched.evaluate(t0 + us(640u), true, false, false);
+    CHECK(decision == ScriptTickDecision::dispatch_fallback);
+    CHECK(!sched.deferring);
+    CHECK(sched.deferred_calls == 0u);
+    (void)sched.commit_dispatch(t0 + us(640u));
+
+    return true;
+}
+
+bool test_scheduler_non_running_vm_never_rich()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(4000);
+
+    // A non-running VM (vm_state != 1) must not be treated as rich even if task flags are set.
+    CHECK(sched.evaluate(t0, false, true, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(12), false, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(35), false, false, false) == ScriptTickDecision::dispatch_fallback);
+    return true;
+}
+
+bool test_profile_schema_filename_helpers()
+{
+    CHECK(is_profile_schema_filename("schema.json"));
+    CHECK(is_profile_schema_filename("SCHEMA.JSON"));
+    CHECK(is_profile_schema_filename("profiles/Schema.Json"));
+    CHECK(is_profile_schema_filename("profile.schema.json"));
+    CHECK(is_profile_schema_filename("vise.profile.SCHEMA.JSON"));
+    CHECK(is_profile_schema_filename("natives.schema.json"));
+
+    CHECK(!is_profile_schema_filename("1.0.2.1.json"));
+    CHECK(!is_profile_schema_filename("myschema.json"));
+    CHECK(!is_profile_schema_filename("natives.1.0.2.1.json"));
+    CHECK(!is_profile_schema_filename("schema.txt"));
+
+    CHECK(is_native_map_filename("natives.1.0.2.1.json"));
+    CHECK(is_native_map_filename("NATIVES.example.JSON"));
+    CHECK(!is_native_map_filename("1.0.2.1.json"));
+
+    CHECK(is_json_schema_document(kJsonSchemaDoc));
+    CHECK(!is_json_schema_document(kValidProfileJson));
+    CHECK(!is_json_schema_document("not valid json"));
+    return true;
+}
+
+bool test_profile_directory_skips_schemas_without_warnings()
+{
+    ScopedTempDir temp_dir;
+    CHECK(temp_dir.create("vise-profile-dir-test"));
+
+    CHECK(write_text_file(temp_dir.path() / "schema.json", kJsonSchemaDoc));
+    CHECK(write_text_file(temp_dir.path() / "Profile.Schema.JSON", kJsonSchemaDoc));
+    CHECK(write_text_file(temp_dir.path() / "custom_meta_def.json", kJsonSchemaDoc));
+    CHECK(write_text_file(temp_dir.path() / "1.0.2.1.json", kValidProfileJson));
+    CHECK(write_text_file(temp_dir.path() / "natives.1.0.2.1.json", kNativeMapDoc));
+    CHECK(write_text_file(temp_dir.path() / "README.txt", "ignored"));
+
+    const ProfileDirectoryLoadResult loaded = load_profiles_from_directory(temp_dir.path());
+    CHECK(loaded.directory_available);
+    CHECK(loaded.profiles.size() == 1u);
+    CHECK(loaded.profiles[0].profile.build == "1.0.2.1");
+    CHECK(loaded.native_map_paths.size() == 1u);
+    CHECK(loaded.skipped_schema_paths.size() == 3u);
+    CHECK(loaded.failures.empty());
+
+    // Genuine malformed profiles still report failures so real bugs are never hidden.
+    CHECK(write_text_file(temp_dir.path() / "broken.json", "{\"schema\": \"vise.profile.v1\", \"bad\": 1}"));
+    const ProfileDirectoryLoadResult with_broken = load_profiles_from_directory(temp_dir.path());
+    CHECK(with_broken.directory_available);
+    CHECK(with_broken.profiles.size() == 1u);
+    CHECK(with_broken.skipped_schema_paths.size() == 3u);
+    CHECK(with_broken.failures.size() == 1u);
+    CHECK(with_broken.failures[0].path.filename() == "broken.json");
+
+    // Non-existent directory reports unavailable cleanly.
+    const ProfileDirectoryLoadResult missing =
+        load_profiles_from_directory(temp_dir.path() / "does-not-exist");
+    CHECK(!missing.directory_available);
+    CHECK(missing.profiles.empty());
+    CHECK(missing.failures.empty());
+
+    return true;
+}
+
+bool test_repo_profiles_directory_clean()
+{
+    const auto profiles_path = std::filesystem::path(repo_profiles_dir);
+    const ProfileDirectoryLoadResult loaded = load_profiles_from_directory(profiles_path);
+    CHECK(loaded.directory_available);
+    CHECK(!loaded.profiles.empty());
+    CHECK(!loaded.native_map_paths.empty());
+    CHECK(!loaded.skipped_schema_paths.empty());
+    CHECK(loaded.failures.empty());
+    return true;
+}
+
+} // namespace
+
+int main()
+{
+    struct TestCase {
+        const char* name;
+        bool (*fn)();
+    };
+
+    const TestCase cases[] = {
+        {"core_runtime_c11_header", []() { return vise_core_runtime_c11_header_check() == 1; }},
+        {"scheduler_60fps", test_scheduler_60fps},
+        {"scheduler_20fps", test_scheduler_20fps},
+        {"scheduler_5fps", test_scheduler_5fps},
+        {"scheduler_ped_only_deferral", test_scheduler_ped_only_deferral},
+        {"scheduler_main_menu_time_fallback", test_scheduler_main_menu_time_fallback},
+        {"scheduler_main_menu_call_count_fallback", test_scheduler_main_menu_call_count_fallback},
+        {"scheduler_non_running_vm_never_rich", test_scheduler_non_running_vm_never_rich},
+        {"profile_schema_filename_helpers", test_profile_schema_filename_helpers},
+        {"profile_directory_skips_schemas_without_warnings",
+         test_profile_directory_skips_schemas_without_warnings},
+        {"repo_profiles_directory_clean", test_repo_profiles_directory_clean},
+    };
+
+    int failed = 0;
+    for (const auto& tc : cases) {
+        if (!tc.fn()) {
+            std::fprintf(stderr, "[FAIL] %s\n", tc.name);
+            ++failed;
+        }
+    }
+
+    if (failed != 0) {
+        std::fprintf(stderr, "vise_core_reliability_tests: %d test(s) failed\n", failed);
+        return 1;
+    }
+
+    std::printf("vise_core_reliability_tests: all %zu tests passed\n",
+                sizeof(cases) / sizeof(cases[0]));
+    return 0;
+}

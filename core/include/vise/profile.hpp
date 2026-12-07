@@ -59,6 +59,31 @@ struct ProfileParseResult {
 ProfileParseResult parse_profile_json(std::string_view json_text);
 ProfileParseResult load_profile_file(const std::filesystem::path& path);
 
+bool is_profile_schema_filename(const std::filesystem::path& path);
+bool is_native_map_filename(const std::filesystem::path& path);
+bool is_json_schema_document(std::string_view json_text) noexcept;
+
+struct LoadedProfileEntry {
+    std::filesystem::path path;
+    Profile profile{};
+};
+
+struct ProfileLoadFailure {
+    std::filesystem::path path;
+    ProfileError error = ProfileError::none;
+    std::string message;
+};
+
+struct ProfileDirectoryLoadResult {
+    bool directory_available = false;
+    std::vector<LoadedProfileEntry> profiles;
+    std::vector<std::filesystem::path> native_map_paths;
+    std::vector<std::filesystem::path> skipped_schema_paths;
+    std::vector<ProfileLoadFailure> failures;
+};
+
+ProfileDirectoryLoadResult load_profiles_from_directory(const std::filesystem::path& profiles_dir);
+
 std::optional<PeIdentity> inspect_pe_header(std::span<const std::byte> image_bytes) noexcept;
 
 enum class ProfileMatchStatus {

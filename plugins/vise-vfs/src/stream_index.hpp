@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <shared_mutex>
@@ -125,7 +126,34 @@ struct StreamStateCounts {
     std::size_t replaced_late = 0u;
     std::size_t skipped_loaded = 0u;
     std::size_t failed = 0u;
+
+    [[nodiscard]] std::size_t active_bound() const noexcept {
+        return bound_to_raw + intercepted_at_mount + registered_addon +
+               replaced_late + skipped_loaded;
+    }
 };
+
+// Formats a concise Layer 2 live status label (<= 80 chars) for the vise-menu Extensions submenu.
+[[nodiscard]] inline std::string format_layer2_menu_status(const StreamScanStats& st,
+                                                           const StreamStateCounts& sc,
+                                                           bool hook_active,
+                                                           bool hook_failed,
+                                                           bool enabled) {
+    const char* hook_str = hook_active ? "active" : (hook_failed ? "failed" : "deferred");
+    const std::size_t bound = sc.active_bound();
+    const std::size_t total = (sc.total > 0u) ? sc.total : st.file_count;
+    char buf[128]{};
+    if (!enabled) {
+        std::snprintf(buf, sizeof(buf),
+                      "L2 Stream: OFF (%s) | %zu bound, %zu failed",
+                      hook_str, bound, sc.failed);
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "L2 Stream: %s | %zu bound, %zu failed (%zu files)",
+                      hook_str, bound, sc.failed, total);
+    }
+    return std::string(buf);
+}
 
 struct StreamHash32Key {
     uint32_t file_type_id = kInvalidFileTypeId;
@@ -437,7 +465,10 @@ public:
         if (!ext.empty() && ext.front() == '.') {
             ext.remove_prefix(1u);
         }
-        if (stem.empty() || ext.empty() || is_ignored_stream_file(stem, ext)) {
+        if (stem.empty() || ext.empty() ||
+            stream_detail::has_control_chars(stem) ||
+            stream_detail::has_control_chars(ext) ||
+            is_ignored_stream_file(stem, ext)) {
             return false;
         }
 

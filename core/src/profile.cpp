@@ -571,6 +571,82 @@ uint32_t read_le32(std::span<const std::byte> bytes, std::size_t offset) noexcep
            (static_cast<uint32_t>(std::to_integer<uint8_t>(bytes[offset + 3u])) << 24u);
 }
 
+char8_t ascii_lower_u8(char8_t ch) noexcept
+{
+    if (ch >= u8'A' && ch <= u8'Z')
+        return static_cast<char8_t>(ch - u8'A' + u8'a');
+    return ch;
+}
+
+bool equals_ignore_ascii_case_u8(std::u8string_view lhs, std::u8string_view rhs) noexcept
+{
+    if (lhs.size() != rhs.size())
+        return false;
+    for (std::size_t i = 0; i < lhs.size(); ++i) {
+        if (ascii_lower_u8(lhs[i]) != ascii_lower_u8(rhs[i]))
+            return false;
+    }
+    return true;
+}
+
+bool starts_with_ignore_ascii_case_u8(std::u8string_view text, std::u8string_view prefix) noexcept
+{
+    if (text.size() < prefix.size())
+        return false;
+    return equals_ignore_ascii_case_u8(text.substr(0u, prefix.size()), prefix);
+}
+
+bool ends_with_ignore_ascii_case_u8(std::u8string_view text, std::u8string_view suffix) noexcept
+{
+    if (text.size() < suffix.size())
+        return false;
+    return equals_ignore_ascii_case_u8(text.substr(text.size() - suffix.size()), suffix);
+}
+
+bool has_json_extension_u8(const std::filesystem::path& path)
+{
+    return equals_ignore_ascii_case_u8(path.extension().u8string(), u8".json");
+}
+
+bool read_profile_file_bytes(const std::filesystem::path& path,
+                             std::string& out_contents,
+                             std::string& out_error)
+{
+    std::error_code ec;
+    if (std::filesystem::is_directory(path, ec)) {
+        out_error = "profile path is a directory";
+        return false;
+    }
+
+    std::ifstream stream(path, std::ios::in | std::ios::binary);
+    if (!stream.is_open()) {
+        out_error = "failed to open profile file";
+        return false;
+    }
+
+    out_contents.clear();
+    std::array<char, 4096> buffer{};
+    while (stream) {
+        stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = stream.gcount();
+        if (count > 0) {
+            const auto chunk_size = static_cast<std::size_t>(count);
+            if (out_contents.size() > max_profile_json_bytes - chunk_size) {
+                out_error = "profile file exceeds maximum supported size";
+                return false;
+            }
+            out_contents.append(buffer.data(), chunk_size);
+        }
+    }
+
+    if (stream.bad()) {
+        out_error = "failed to read profile file";
+        return false;
+    }
+
+    return true;
+}
+
 } // namespace
 
 ProfileParseResult parse_profile_json(std::string_view json_text)
@@ -853,33 +929,129 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
 
 ProfileParseResult load_profile_file(const std::filesystem::path& path)
 {
-    std::error_code ec;
-    if (std::filesystem::is_directory(path, ec))
-        return make_error(ProfileError::io_error, "profile path is a directory");
-
-    std::ifstream stream(path, std::ios::in | std::ios::binary);
-    if (!stream.is_open())
-        return make_error(ProfileError::io_error, "failed to open profile file");
-
     std::string contents;
-    std::array<char, 4096> buffer{};
-    while (stream) {
-        stream.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const std::streamsize count = stream.gcount();
-        if (count > 0) {
-            const auto chunk_size = static_cast<std::size_t>(count);
-            if (contents.size() > max_profile_json_bytes - chunk_size) {
-                return make_error(ProfileError::io_error,
-                                  "profile file exceeds maximum supported size");
-            }
-            contents.append(buffer.data(), chunk_size);
+    std::string io_error;
+    if (!read_profile_file_bytes(path, contents, io_error))
+        return make_error(ProfileError::io_error, std::move(io_error));
+
+    return parse_profile_json(contents);
+}
+
+bool is_profile_schema_filename(const std::filesystem::path& path)
+{
+    const auto filename = path.filename().u8string();
+    return equals_ignore_ascii_case_u8(filename, u8"schema.json") ||
+           ends_with_ignore_ascii_case_u8(filename, u8".schema.json");
+}
+
+bool is_native_map_filename(const std::filesystem::path& path)
+{
+    const auto filename = path.filename().u8string();
+    return starts_with_ignore_ascii_case_u8(filename, u8"natives");
+}
+
+bool is_json_schema_document(std::string_view json_text) noexcept
+{
+    try {
+        JsonValue root;
+        std::string parse_error;
+        JsonParser parser(json_text);
+        if (!parser.parse(root, parse_error) || root.kind != JsonValue::Kind::object)
+            return false;
+
+        const auto* dollar_schema = find_member(root, "$schema");
+        if (!dollar_schema || dollar_schema->kind != JsonValue::Kind::string)
+            return false;
+
+        return find_member(root, "schema") == nullptr;
+    } catch (...) {
+        return false;
+    }
+}
+
+ProfileDirectoryLoadResult load_profiles_from_directory(const std::filesystem::path& profiles_dir)
+{
+    ProfileDirectoryLoadResult result{};
+
+    std::error_code ec;
+    std::filesystem::directory_iterator it(profiles_dir, ec);
+    if (ec)
+        return result;
+
+    result.directory_available = true;
+
+    struct Candidate {
+        std::u8string sort_key;
+        std::filesystem::path path;
+    };
+
+    std::vector<Candidate> candidates;
+    const std::filesystem::directory_iterator end;
+    while (it != end) {
+        const auto& entry = *it;
+        std::error_code entry_ec;
+        const bool regular = entry.is_regular_file(entry_ec);
+        if (!entry_ec && regular && has_json_extension_u8(entry.path())) {
+            candidates.push_back(Candidate{
+                entry.path().filename().u8string(),
+                entry.path(),
+            });
+        }
+        it.increment(ec);
+        if (ec)
+            break;
+    }
+
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& lhs, const Candidate& rhs) {
+                  if (lhs.sort_key != rhs.sort_key)
+                      return lhs.sort_key < rhs.sort_key;
+                  return lhs.path.u8string() < rhs.path.u8string();
+              });
+
+    for (const auto& candidate : candidates) {
+        if (is_profile_schema_filename(candidate.path)) {
+            result.skipped_schema_paths.push_back(candidate.path);
+            continue;
+        }
+
+        if (is_native_map_filename(candidate.path)) {
+            result.native_map_paths.push_back(candidate.path);
+            continue;
+        }
+
+        std::string contents;
+        std::string io_error;
+        if (!read_profile_file_bytes(candidate.path, contents, io_error)) {
+            result.failures.push_back(ProfileLoadFailure{
+                candidate.path,
+                ProfileError::io_error,
+                std::move(io_error),
+            });
+            continue;
+        }
+
+        if (is_json_schema_document(contents)) {
+            result.skipped_schema_paths.push_back(candidate.path);
+            continue;
+        }
+
+        auto parsed = parse_profile_json(contents);
+        if (parsed.error == ProfileError::none) {
+            result.profiles.push_back(LoadedProfileEntry{
+                candidate.path,
+                std::move(parsed.profile),
+            });
+        } else {
+            result.failures.push_back(ProfileLoadFailure{
+                candidate.path,
+                parsed.error,
+                std::move(parsed.message),
+            });
         }
     }
 
-    if (stream.bad())
-        return make_error(ProfileError::io_error, "failed to read profile file");
-
-    return parse_profile_json(contents);
+    return result;
 }
 
 std::optional<PeIdentity> inspect_pe_header(std::span<const std::byte> image_bytes) noexcept

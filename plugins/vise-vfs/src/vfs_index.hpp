@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
 #include <set>
@@ -41,6 +42,31 @@ struct VfsCounters {
     uint64_t redirect_hits = 0u;
     uint64_t device_calls_rewritten = 0u;
 };
+
+// Formats a concise Layer 1 live status label (<= 80 chars) for the vise-menu Extensions submenu.
+[[nodiscard]] inline std::string format_layer1_menu_status(const ScanStats& st,
+                                                           const VfsCounters& cnt,
+                                                           bool hook_active,
+                                                           bool hook_failed,
+                                                           bool enabled) {
+    const char* hook_str = hook_active ? "active" : (hook_failed ? "failed" : "deferred");
+    char buf[128]{};
+    if (!enabled) {
+        std::snprintf(buf, sizeof(buf),
+                      "L1 Loose: OFF (%s) | %zu files, %zu mounts",
+                      hook_str, st.file_count, st.mount_count);
+    } else if (cnt.redirect_hits > 0u) {
+        std::snprintf(buf, sizeof(buf),
+                      "L1 Loose: %s | %zu files, %zu mounts (%llu hits)",
+                      hook_str, st.file_count, st.mount_count,
+                      static_cast<unsigned long long>(cnt.redirect_hits));
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "L1 Loose: %s | %zu files, %zu mounts",
+                      hook_str, st.file_count, st.mount_count);
+    }
+    return std::string(buf);
+}
 
 // Normalizes a RAGE virtual path (e.g. "COMMON:\\data\\handling.meta",
 // "common:/data//handling.meta", "g:\\common.rpf") into a canonical lowercase

@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -115,11 +116,7 @@ LRESULT CALLBACK raw_input_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     }
                     if ((raw->data.mouse.usButtonFlags & RI_MOUSE_WHEEL) != 0u) {
                         const auto delta = static_cast<SHORT>(raw->data.mouse.usButtonData);
-                        if (delta > 0) {
-                            acc->wheel = 1;
-                        } else if (delta < 0) {
-                            acc->wheel = -1;
-                        }
+                        acc->wheel += static_cast<int>(delta);
                     }
                 }
             }
@@ -190,14 +187,17 @@ struct MnkRuntime {
     std::filesystem::path config_path;
 
     std::mutex config_mutex{};
+    std::mutex config_io_mutex{};
     vise_mnk::MnkConfig config{};
 
     vise_mnk::XInputVirtualBridge bridge{};
     vise_mnk::Sdl3VirtualBridge sdl_bridge{};
+    std::atomic<bool> shutting_down{false};
     std::atomic<bool> sdl_bridge_logged{false};
     std::atomic<bool> sdl_physical_pad_detected{false};
+    std::atomic<bool> xinput_physical_pad_detected{false};
     std::atomic<bool> mouse_look_desired{false};
-    std::atomic<bool> menu_mouse_look_sync_needed{false};
+    std::atomic<bool> menu_refresh_needed{false};
     std::atomic<bool> status_dump_requested{false};
     std::atomic<uint64_t> tick_counter{0u};
 
@@ -207,16 +207,11 @@ struct MnkRuntime {
     std::atomic<bool> poll_running{false};
 #endif
 
-    // Optional vise-menu extension handles
+    // Optional vise-menu extension handles (mutated strictly on the VISE host thread)
     const vise_menu_ext_v1* menu_ext = nullptr;
     vise_menu_ext_handle_t submenu_handle = 0u;
-    vise_menu_ext_handle_t enable_toggle_handle = 0u;
-    vise_menu_ext_handle_t mouse_look_toggle_handle = 0u;
-    vise_menu_ext_handle_t sens_up_action_handle = 0u;
-    vise_menu_ext_handle_t sens_down_action_handle = 0u;
-    vise_menu_ext_handle_t sens_reset_action_handle = 0u;
-    vise_menu_ext_handle_t invert_y_toggle_handle = 0u;
-    vise_menu_ext_handle_t status_action_handle = 0u;
+    std::vector<vise_menu_ext_handle_t> menu_item_handles{};
+    std::string last_menu_status_label{};
 };
 
 std::unique_ptr<MnkRuntime> g_rt;
@@ -236,10 +231,13 @@ vise_mnk::MnkConfig snapshot_config(MnkRuntime& rt) {
     return rt.config;
 }
 
-void persist_config(MnkRuntime& rt, const vise_mnk::MnkConfig& cfg) {
-    if (!rt.config_path.empty()) {
-        (void)vise_mnk::save_config_file(rt.config_path, cfg);
+void persist_config(MnkRuntime& rt) {
+    if (rt.config_path.empty()) {
+        return;
     }
+    std::lock_guard io_lock(rt.config_io_mutex);
+    const auto cfg = snapshot_config(rt);
+    (void)vise_mnk::save_mnk_config(rt.config_path, cfg);
 }
 
 void log_sdl3_attached_once(MnkRuntime& rt) {
@@ -254,6 +252,43 @@ void log_sdl3_attached_once(MnkRuntime& rt) {
     char buf[160]{};
     std::snprintf(buf, sizeof(buf), "[vise-mnk] SDL3 bridge attached (SDL %s)", ver);
     log_msg(rt.host, VISE_LOG_INFO, buf);
+    rt.menu_refresh_needed.store(true, std::memory_order_release);
+}
+
+std::string format_menu_status_label(MnkRuntime& rt, const vise_mnk::MnkConfig& cfg) {
+    const bool physical_pad =
+        rt.xinput_physical_pad_detected.load(std::memory_order_acquire) ||
+        rt.sdl_physical_pad_detected.load(std::memory_order_acquire) ||
+        rt.bridge.has_physical_pad(0u);
+    const bool look = rt.mouse_look_desired.load(std::memory_order_acquire);
+
+    std::string backend;
+    if (physical_pad) {
+        backend = "Physical Controller Active";
+    } else {
+        const bool has_sdl = rt.sdl_bridge.available();
+        const bool has_xi = rt.bridge.available();
+        if (has_sdl) {
+            char ver[32]{};
+            vise_mnk::format_sdl_version(rt.sdl_bridge.sdl_version(), ver, sizeof(ver));
+            backend = std::string("SDL3 ") + ver;
+            if (has_xi) {
+                backend += " + XInput";
+            }
+        } else if (has_xi) {
+            backend = "XInput";
+        } else {
+            backend = "Standby";
+        }
+    }
+
+    std::string suffix;
+    if (!cfg.enabled) {
+        suffix = " | Disabled";
+    } else {
+        suffix = look ? " | Look: ON" : " | Look: OFF";
+    }
+    return "Status: " + backend + suffix;
 }
 
 void log_status_snapshot(MnkRuntime& rt) {
@@ -267,20 +302,26 @@ void log_status_snapshot(MnkRuntime& rt) {
         std::snprintf(sdl_desc, sizeof(sdl_desc), "standby");
     }
     const bool physical_pad =
-        rt.bridge.has_physical_pad(0u) || rt.sdl_physical_pad_detected.load(std::memory_order_acquire);
+        rt.bridge.has_physical_pad(0u) ||
+        rt.xinput_physical_pad_detected.load(std::memory_order_acquire) ||
+        rt.sdl_physical_pad_detected.load(std::memory_order_acquire);
     char buf[512]{};
     std::snprintf(
         buf,
         sizeof(buf),
-        "[vise-mnk] status: xinput=%s sdl3=%s enabled=%s physical_pad=%s mouse_look=%s sens=%.2f aim_sens=%.2f invert_y=%s",
+        "[vise-mnk] status: xinput=%s sdl3=%s enabled=%s physical_pad=%s mouse_look=%s "
+        "sens=%.2f aim_mult=%.2f dz=%.2f smooth=%.2f invert_y=%s wheel=%s",
         rt.bridge.available() ? "connected" : "standby",
         sdl_desc,
         cfg.enabled ? "on" : "off",
         physical_pad ? "detected" : "none",
         rt.mouse_look_desired.load(std::memory_order_acquire) ? "locked" : "unlocked",
         static_cast<double>(cfg.sensitivity),
-        static_cast<double>(cfg.aim_sensitivity),
-        cfg.invert_y ? "on" : "off");
+        static_cast<double>(cfg.aim_sens_mult),
+        static_cast<double>(cfg.deadzone_comp),
+        static_cast<double>(cfg.mouse_smoothing),
+        cfg.invert_y ? "on" : "off",
+        cfg.mouse_wheel_enabled ? "on" : "off");
     log_msg(rt.host, VISE_LOG_INFO, buf);
 }
 
@@ -376,7 +417,7 @@ void poll_thread_main(MnkRuntime* rt) {
         // Consume raw mouse deltas collected during this 8 ms window.
         const long sample_dx = raw_acc.dx;
         const long sample_dy = raw_acc.dy;
-        const int sample_wheel = raw_acc.wheel;
+        const int sample_wheel = (raw_acc.wheel > 0) ? 1 : ((raw_acc.wheel < 0) ? -1 : 0);
         raw_acc.dx = 0;
         raw_acc.dy = 0;
         raw_acc.wheel = 0;
@@ -407,7 +448,9 @@ void poll_thread_main(MnkRuntime* rt) {
         }
 
         const vise_mnk::MnkConfig cfg = snapshot_config(*rt);
-        const bool physical_pad = rt->bridge.has_physical_pad(0u) || sdl_physical_pad;
+        const bool xinput_physical_pad = rt->bridge.has_physical_pad(0u);
+        rt->xinput_physical_pad_detected.store(xinput_physical_pad, std::memory_order_release);
+        const bool physical_pad = xinput_physical_pad || sdl_physical_pad;
         const bool menu_open = (rt->bridge.suppress_mask() != 0u);
 
         const HWND fg = GetForegroundWindow();
@@ -417,10 +460,11 @@ void poll_thread_main(MnkRuntime* rt) {
         }
         const bool focused = (fg != nullptr && fg_pid == self_pid);
 
-        // Auto-release mouse lock on Alt-Tab so cursor is never trapped when switching windows.
-        if (!focused && rt->mouse_look_desired.load(std::memory_order_acquire)) {
+        // Auto-release mouse lock on Alt-Tab or physical controller plug-in so the cursor
+        // is never trapped outside active MnK gameplay.
+        if ((!focused || physical_pad) && rt->mouse_look_desired.load(std::memory_order_acquire)) {
             rt->mouse_look_desired.store(false, std::memory_order_release);
-            rt->menu_mouse_look_sync_needed.store(true, std::memory_order_release);
+            rt->menu_refresh_needed.store(true, std::memory_order_release);
         }
 
         // F2 toggles Mouse Look Lock while game window is focused and vise-menu is closed.
@@ -428,7 +472,7 @@ void poll_thread_main(MnkRuntime* rt) {
         if (f2_down && !f2_was_down) {
             const bool next_lock = !rt->mouse_look_desired.load(std::memory_order_acquire);
             rt->mouse_look_desired.store(next_lock, std::memory_order_release);
-            rt->menu_mouse_look_sync_needed.store(true, std::memory_order_release);
+            rt->menu_refresh_needed.store(true, std::memory_order_release);
             log_msg(rt->host, VISE_LOG_INFO,
                     std::string("[vise-mnk] mouse look ") + (next_lock ? "LOCKED (F2)" : "UNLOCKED (F2)"));
         }
@@ -567,6 +611,7 @@ void poll_thread_main(MnkRuntime* rt) {
         rt->sdl_bridge.set_virtual_pad(nullptr, false);
     }
     rt->sdl_physical_pad_detected.store(false, std::memory_order_release);
+    rt->xinput_physical_pad_detected.store(false, std::memory_order_release);
 
     if (raw_mouse_registered) {
         RAWINPUTDEVICE rid{};
@@ -617,94 +662,302 @@ void stop_poll_thread(MnkRuntime& rt) noexcept {
 }
 #endif
 
-void VISE_CALL menu_on_toggle_enabled(void* user, int32_t enabled) {
+// --- vise-menu extension callbacks (thread-safe: mutate config/atomics only; UI refresh happens on host tick) ---
+
+void VISE_CALL menu_on_dump_status(void* user) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt == nullptr) {
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
         return;
     }
-    vise_mnk::MnkConfig updated{};
+    rt->status_dump_requested.store(true, std::memory_order_release);
+    rt->menu_refresh_needed.store(true, std::memory_order_release);
+}
+
+void VISE_CALL menu_on_toggle_enabled(void* user, int32_t enabled) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
+        return;
+    }
+    bool now_enabled = false;
     {
         std::lock_guard lock(rt->config_mutex);
         rt->config.enabled = (enabled != 0);
-        updated = rt->config;
+        now_enabled = rt->config.enabled;
     }
-    persist_config(*rt, updated);
+    persist_config(*rt);
+    rt->menu_refresh_needed.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
-            std::string("[vise-mnk] PC Mouse & Keyboard ") + (updated.enabled ? "ENABLED" : "DISABLED"));
+            std::string("[vise-mnk] PC Mouse & Keyboard ") + (now_enabled ? "ENABLED" : "DISABLED"));
 }
 
 void VISE_CALL menu_on_toggle_mouse_look(void* user, int32_t enabled) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt == nullptr) {
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
         return;
     }
     const bool on = (enabled != 0);
     rt->mouse_look_desired.store(on, std::memory_order_release);
+    rt->menu_refresh_needed.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
             std::string("[vise-mnk] mouse look ") + (on ? "LOCKED (via menu)" : "UNLOCKED (via menu)"));
 }
 
-void adjust_sensitivity(MnkRuntime& rt, float delta, bool reset_default) {
-    vise_mnk::MnkConfig updated{};
+void adjust_sensitivity(MnkRuntime& rt, float delta) {
+    float val = 0.0f;
     {
         std::lock_guard lock(rt.config_mutex);
-        if (reset_default) {
-            rt.config.sensitivity = 1.0f;
-        } else {
-            const float raw = rt.config.sensitivity + delta;
-            rt.config.sensitivity = std::clamp(std::round(raw * 20.0f) / 20.0f, 0.2f, 5.0f);
-        }
-        updated = rt.config;
+        const float raw = rt.config.sensitivity + delta;
+        rt.config.sensitivity = std::clamp(
+            std::round(raw * 100.0f) / 100.0f,
+            vise_mnk::kSensitivityMin,
+            vise_mnk::kSensitivityMax);
+        val = rt.config.sensitivity;
     }
-    persist_config(rt, updated);
+    persist_config(rt);
+    rt.menu_refresh_needed.store(true, std::memory_order_release);
     char buf[160]{};
-    std::snprintf(buf, sizeof(buf), "[vise-mnk] mouse sensitivity set to %.2f",
-                  static_cast<double>(updated.sensitivity));
+    std::snprintf(buf, sizeof(buf), "[vise-mnk] mouse sensitivity set to %.2f", static_cast<double>(val));
+    log_msg(rt.host, VISE_LOG_INFO, buf);
+}
+
+void adjust_aim_sens_mult(MnkRuntime& rt, float delta) {
+    float val = 0.0f;
+    {
+        std::lock_guard lock(rt.config_mutex);
+        const float raw = rt.config.aim_sens_mult + delta;
+        rt.config.aim_sens_mult = std::clamp(
+            std::round(raw * 100.0f) / 100.0f,
+            vise_mnk::kAimSensMultMin,
+            vise_mnk::kAimSensMultMax);
+        val = rt.config.aim_sens_mult;
+    }
+    persist_config(rt);
+    rt.menu_refresh_needed.store(true, std::memory_order_release);
+    char buf[160]{};
+    std::snprintf(buf, sizeof(buf), "[vise-mnk] aim sensitivity (RMB) multiplier set to %.2f",
+                  static_cast<double>(val));
+    log_msg(rt.host, VISE_LOG_INFO, buf);
+}
+
+void adjust_deadzone_comp(MnkRuntime& rt, float delta) {
+    float val = 0.0f;
+    {
+        std::lock_guard lock(rt.config_mutex);
+        const float raw = rt.config.deadzone_comp + delta;
+        rt.config.deadzone_comp = std::clamp(
+            std::round(raw * 100.0f) / 100.0f,
+            vise_mnk::kDeadzoneCompMin,
+            vise_mnk::kDeadzoneCompMax);
+        val = rt.config.deadzone_comp;
+    }
+    persist_config(rt);
+    rt.menu_refresh_needed.store(true, std::memory_order_release);
+    char buf[160]{};
+    std::snprintf(buf, sizeof(buf), "[vise-mnk] deadzone compensation set to %.2f", static_cast<double>(val));
     log_msg(rt.host, VISE_LOG_INFO, buf);
 }
 
 void VISE_CALL menu_on_sens_up(void* user) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt != nullptr) {
-        adjust_sensitivity(*rt, 0.20f, false);
+    if (rt != nullptr && !rt->shutting_down.load(std::memory_order_acquire)) {
+        adjust_sensitivity(*rt, 0.15f);
     }
 }
 
 void VISE_CALL menu_on_sens_down(void* user) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt != nullptr) {
-        adjust_sensitivity(*rt, -0.20f, false);
+    if (rt != nullptr && !rt->shutting_down.load(std::memory_order_acquire)) {
+        adjust_sensitivity(*rt, -0.15f);
     }
 }
 
-void VISE_CALL menu_on_sens_reset(void* user) {
+void VISE_CALL menu_on_aim_sens_up(void* user) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt != nullptr) {
-        adjust_sensitivity(*rt, 0.0f, true);
+    if (rt != nullptr && !rt->shutting_down.load(std::memory_order_acquire)) {
+        adjust_aim_sens_mult(*rt, 0.05f);
+    }
+}
+
+void VISE_CALL menu_on_aim_sens_down(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr && !rt->shutting_down.load(std::memory_order_acquire)) {
+        adjust_aim_sens_mult(*rt, -0.05f);
+    }
+}
+
+void VISE_CALL menu_on_deadzone_up(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr && !rt->shutting_down.load(std::memory_order_acquire)) {
+        adjust_deadzone_comp(*rt, 0.02f);
+    }
+}
+
+void VISE_CALL menu_on_deadzone_down(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt != nullptr && !rt->shutting_down.load(std::memory_order_acquire)) {
+        adjust_deadzone_comp(*rt, -0.02f);
     }
 }
 
 void VISE_CALL menu_on_toggle_invert_y(void* user, int32_t enabled) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt == nullptr) {
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
         return;
     }
-    vise_mnk::MnkConfig updated{};
+    bool inv = false;
     {
         std::lock_guard lock(rt->config_mutex);
         rt->config.invert_y = (enabled != 0);
-        updated = rt->config;
+        inv = rt->config.invert_y;
     }
-    persist_config(*rt, updated);
+    persist_config(*rt);
+    rt->menu_refresh_needed.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
-            std::string("[vise-mnk] invert mouse Y ") + (updated.invert_y ? "ON" : "OFF"));
+            std::string("[vise-mnk] invert mouse Y ") + (inv ? "ON" : "OFF"));
 }
 
-void VISE_CALL menu_on_dump_status(void* user) {
+void VISE_CALL menu_on_toggle_mouse_wheel(void* user, int32_t enabled) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt != nullptr) {
-        rt->status_dump_requested.store(true, std::memory_order_release);
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
+        return;
     }
+    bool wheel_on = false;
+    {
+        std::lock_guard lock(rt->config_mutex);
+        rt->config.mouse_wheel_enabled = (enabled != 0);
+        wheel_on = rt->config.mouse_wheel_enabled;
+    }
+    persist_config(*rt);
+    rt->menu_refresh_needed.store(true, std::memory_order_release);
+    log_msg(rt->host, VISE_LOG_INFO,
+            std::string("[vise-mnk] mouse wheel -> D-Pad Up/Down ") + (wheel_on ? "ON" : "OFF"));
+}
+
+void VISE_CALL menu_on_reset_defaults(void* user) {
+    auto* rt = static_cast<MnkRuntime*>(user);
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
+        return;
+    }
+    {
+        std::lock_guard lock(rt->config_mutex);
+        rt->config = vise_mnk::MnkConfig{};
+    }
+    rt->mouse_look_desired.store(false, std::memory_order_release);
+    persist_config(*rt);
+    rt->menu_refresh_needed.store(true, std::memory_order_release);
+    log_msg(rt->host, VISE_LOG_INFO, "[vise-mnk] reset all MnK settings to defaults and saved vise-mnk.ini");
+}
+
+void rebuild_vise_menu_items(MnkRuntime& rt) {
+    if (rt.menu_ext == nullptr || rt.submenu_handle == 0u) {
+        return;
+    }
+
+    const auto cfg = snapshot_config(rt);
+    const std::string status_label = format_menu_status_label(rt, cfg);
+    const bool mouse_look = rt.mouse_look_desired.load(std::memory_order_acquire);
+
+    const std::string sens_str = vise_mnk::detail::format_fixed_2(cfg.sensitivity);
+    const std::string aim_str = vise_mnk::detail::format_fixed_2(cfg.aim_sens_mult);
+    const std::string dz_str = vise_mnk::detail::format_fixed_2(cfg.deadzone_comp);
+
+    const std::string sens_up_label = "Mouse Sensitivity: " + sens_str + " (+0.15)";
+    const std::string sens_dn_label = "Mouse Sensitivity: " + sens_str + " (-0.15)";
+    const std::string aim_up_label = "Aim Sensitivity (RMB): " + aim_str + " (+0.05)";
+    const std::string aim_dn_label = "Aim Sensitivity (RMB): " + aim_str + " (-0.05)";
+    const std::string dz_up_label = "Deadzone Comp: " + dz_str + " (+0.02)";
+    const std::string dz_dn_label = "Deadzone Comp: " + dz_str + " (-0.02)";
+
+    // Register the refreshed items FIRST, then unregister old handles so the submenu is never
+    // momentarily empty and vise-menu keeps the user's selected row index intact.
+    std::vector<vise_menu_ext_handle_t> next_handles;
+    next_handles.reserve(12u);
+
+    auto add_action = [&](const std::string& label, const char* desc, vise_menu_action_fn fn) {
+        vise_menu_ext_handle_t h = 0u;
+        if (rt.menu_ext->register_action(kMenuPageId, label.c_str(), desc, fn, &rt, &h) == VISE_OK && h != 0u) {
+            next_handles.push_back(h);
+        }
+    };
+    auto add_toggle = [&](const char* label, const char* desc, bool initial, vise_menu_toggle_fn fn) {
+        vise_menu_ext_handle_t h = 0u;
+        if (rt.menu_ext->register_toggle(kMenuPageId, label, desc, initial ? 1 : 0, fn, &rt, &h) == VISE_OK &&
+            h != 0u) {
+            next_handles.push_back(h);
+        }
+    };
+
+    add_action(
+        status_label,
+        "Live backend & Mouse Look status (read-only). Press Enter to dump full MnK diagnostics to vise.log.",
+        &menu_on_dump_status);
+
+    add_toggle(
+        "Enable PC Mouse & Keyboard",
+        "Inject virtual SDL3/XInput gamepad from PC keyboard & mouse when no physical controller is connected.",
+        cfg.enabled,
+        &menu_on_toggle_enabled);
+
+    add_toggle(
+        "Mouse Look Lock [F2]",
+        "Lock cursor to game window and map raw mouse movement to Right Stick look (also toggled with F2).",
+        mouse_look,
+        &menu_on_toggle_mouse_look);
+
+    add_action(
+        sens_up_label,
+        "Increase hip-fire mouse look sensitivity by +0.15 (range 0.10 - 5.00). Auto-saves to vise-mnk.ini.",
+        &menu_on_sens_up);
+
+    add_action(
+        sens_dn_label,
+        "Decrease hip-fire mouse look sensitivity by -0.15 (range 0.10 - 5.00). Auto-saves to vise-mnk.ini.",
+        &menu_on_sens_down);
+
+    add_action(
+        aim_up_label,
+        "Increase Aim-Down-Sights (RMB) sensitivity multiplier by +0.05 (range 0.15 - 1.50). Auto-saves.",
+        &menu_on_aim_sens_up);
+
+    add_action(
+        aim_dn_label,
+        "Decrease Aim-Down-Sights (RMB) sensitivity multiplier by -0.05 (range 0.15 - 1.50). Auto-saves.",
+        &menu_on_aim_sens_down);
+
+    add_action(
+        dz_up_label,
+        "Increase right-stick inner deadzone compensation by +0.02 (range 0.00 - 0.35). Auto-saves.",
+        &menu_on_deadzone_up);
+
+    add_action(
+        dz_dn_label,
+        "Decrease right-stick inner deadzone compensation by -0.02 (range 0.00 - 0.35). Auto-saves.",
+        &menu_on_deadzone_down);
+
+    add_toggle(
+        "Invert Y Axis",
+        "Invert vertical mouse look direction. Auto-saves to vise-mnk.ini.",
+        cfg.invert_y,
+        &menu_on_toggle_invert_y);
+
+    add_toggle(
+        "Mouse Wheel -> D-Pad Up/Down",
+        "Optional scroll wheel pulses to D-Pad Up / D-Pad Down (OFF by default to prevent accidental phone open).",
+        cfg.mouse_wheel_enabled,
+        &menu_on_toggle_mouse_wheel);
+
+    add_action(
+        "Reset Defaults",
+        "Restore all vise-mnk settings to recommended defaults (sens=1.00, aim=0.60, dz=0.14) and save.",
+        &menu_on_reset_defaults);
+
+    for (const auto old_h : rt.menu_item_handles) {
+        if (old_h != 0u) {
+            (void)rt.menu_ext->unregister_item(old_h);
+        }
+    }
+    rt.menu_item_handles = std::move(next_handles);
+    rt.last_menu_status_label = status_label;
 }
 
 void try_attach_vise_menu(MnkRuntime& rt) {
@@ -729,73 +982,13 @@ void try_attach_vise_menu(MnkRuntime& rt) {
     if (ext->register_submenu(
             kMenuPageId,
             "PC Mouse & Keyboard (vise-mnk)",
-            "Universal PC MnK -> virtual XInput gamepad across all runners (X=Xbox X QTE fix, F2=Mouse Look).",
+            "Universal PC MnK -> virtual SDL3/XInput gamepad (X=Xbox X QTE fix, F2=Mouse Look, RMB=ADS mult).",
             &rt.submenu_handle) != VISE_OK) {
         return;
     }
 
-    const auto cfg = snapshot_config(rt);
-
-    (void)ext->register_toggle(
-        kMenuPageId,
-        "Enable PC Mouse & Keyboard",
-        "Inject virtual XInput/SDL3 gamepad from keyboard & mouse when no physical controller is connected.",
-        cfg.enabled ? 1 : 0,
-        &menu_on_toggle_enabled,
-        &rt,
-        &rt.enable_toggle_handle);
-
-    (void)ext->register_toggle(
-        kMenuPageId,
-        "Mouse Look Lock [F2]",
-        "Toggle cursor lock and raw-mouse Right Stick camera look (also toggled with F2).",
-        rt.mouse_look_desired.load(std::memory_order_acquire) ? 1 : 0,
-        &menu_on_toggle_mouse_look,
-        &rt,
-        &rt.mouse_look_toggle_handle);
-
-    (void)ext->register_action(
-        kMenuPageId,
-        "Mouse Sensitivity +0.20",
-        "Increase mouse look sensitivity by 0.20 (range 0.20 - 5.00) and save to vise-mnk.ini.",
-        &menu_on_sens_up,
-        &rt,
-        &rt.sens_up_action_handle);
-
-    (void)ext->register_action(
-        kMenuPageId,
-        "Mouse Sensitivity -0.20",
-        "Decrease mouse look sensitivity by 0.20 (range 0.20 - 5.00) and save to vise-mnk.ini.",
-        &menu_on_sens_down,
-        &rt,
-        &rt.sens_down_action_handle);
-
-    (void)ext->register_action(
-        kMenuPageId,
-        "Reset Mouse Sensitivity (1.00)",
-        "Reset mouse look sensitivity back to 1.00 and save to vise-mnk.ini.",
-        &menu_on_sens_reset,
-        &rt,
-        &rt.sens_reset_action_handle);
-
-    (void)ext->register_toggle(
-        kMenuPageId,
-        "Invert Mouse Y-Axis",
-        "Invert vertical mouse look direction and save to vise-mnk.ini.",
-        cfg.invert_y ? 1 : 0,
-        &menu_on_toggle_invert_y,
-        &rt,
-        &rt.invert_y_toggle_handle);
-
-    (void)ext->register_action(
-        kMenuPageId,
-        "Log MnK Status",
-        "Write active MnK configuration, physical pad detection, and lock state to vise.log.",
-        &menu_on_dump_status,
-        &rt,
-        &rt.status_action_handle);
-
     rt.menu_ext = ext;
+    rebuild_vise_menu_items(rt);
     log_msg(rt.host, VISE_LOG_INFO, "[vise-mnk] registered submenu inside vise-menu Extensions");
 #else
     (void)rt;
@@ -807,60 +1000,41 @@ void detach_vise_menu(MnkRuntime& rt) noexcept {
         return;
     }
     try {
-        if (rt.enable_toggle_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.enable_toggle_handle);
-        }
-        if (rt.mouse_look_toggle_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.mouse_look_toggle_handle);
-        }
-        if (rt.sens_up_action_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.sens_up_action_handle);
-        }
-        if (rt.sens_down_action_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.sens_down_action_handle);
-        }
-        if (rt.sens_reset_action_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.sens_reset_action_handle);
-        }
-        if (rt.invert_y_toggle_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.invert_y_toggle_handle);
-        }
-        if (rt.status_action_handle != 0u) {
-            (void)rt.menu_ext->unregister_item(rt.status_action_handle);
+        for (const auto h : rt.menu_item_handles) {
+            if (h != 0u) {
+                (void)rt.menu_ext->unregister_item(h);
+            }
         }
         if (rt.submenu_handle != 0u) {
             (void)rt.menu_ext->unregister_submenu(rt.submenu_handle);
         }
     } catch (...) {
     }
-    rt.enable_toggle_handle = 0u;
-    rt.mouse_look_toggle_handle = 0u;
-    rt.sens_up_action_handle = 0u;
-    rt.sens_down_action_handle = 0u;
-    rt.sens_reset_action_handle = 0u;
-    rt.invert_y_toggle_handle = 0u;
-    rt.status_action_handle = 0u;
+    rt.menu_item_handles.clear();
+    rt.last_menu_status_label.clear();
     rt.submenu_handle = 0u;
     rt.menu_ext = nullptr;
 }
 
 void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     auto* rt = static_cast<MnkRuntime*>(user);
-    if (rt == nullptr) {
+    if (rt == nullptr || rt->shutting_down.load(std::memory_order_acquire)) {
         return;
     }
     const uint64_t tick = rt->tick_counter.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    const bool probe_slot = (tick <= 300u) ? ((tick % 30u) == 0u) : ((tick % 60u) == 0u);
 
     // Retry xinput1_4 / SDL3 virtual pad bridge attachment if loaded lazily while poll thread is standby.
-    if (!rt->bridge.available() && tick <= 300u && (tick % 30u) == 0u) {
+    if (!rt->bridge.available() && probe_slot) {
         if (rt->bridge.attach()) {
 #ifdef _WIN32
             start_poll_thread(*rt);
 #endif
+            rt->menu_refresh_needed.store(true, std::memory_order_release);
             log_msg(rt->host, VISE_LOG_INFO, "[vise-mnk] attached to xinput1_4 virtual pad bridge");
         }
     }
-    if (!rt->sdl_bridge.available() && tick <= 300u && (tick % 30u) == 0u) {
+    if (!rt->sdl_bridge.available() && probe_slot) {
 #ifdef _WIN32
         const bool poll_active = rt->poll_running.load(std::memory_order_acquire);
 #else
@@ -875,15 +1049,23 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     }
 
     // Retry vise-menu extension registration if vise-mnk loaded before vise-menu.
-    if (rt->menu_ext == nullptr && tick <= 300u && (tick % 30u) == 0u) {
+    if (rt->menu_ext == nullptr && probe_slot) {
         try_attach_vise_menu(*rt);
     }
 
-    if (rt->menu_ext != nullptr &&
-        rt->mouse_look_toggle_handle != 0u &&
-        rt->menu_mouse_look_sync_needed.exchange(false, std::memory_order_acq_rel)) {
-        const bool locked = rt->mouse_look_desired.load(std::memory_order_acquire);
-        (void)rt->menu_ext->set_toggle_state(rt->mouse_look_toggle_handle, locked ? 1 : 0);
+    // Keep live status row and numeric values synchronized in vise-menu without per-frame churn.
+    if (rt->menu_ext != nullptr) {
+        bool should_rebuild = rt->menu_refresh_needed.exchange(false, std::memory_order_acq_rel);
+        if (!should_rebuild && (tick % 15u) == 0u) {
+            const auto cfg = snapshot_config(*rt);
+            const std::string cur_status = format_menu_status_label(*rt, cfg);
+            if (cur_status != rt->last_menu_status_label) {
+                should_rebuild = true;
+            }
+        }
+        if (should_rebuild) {
+            rebuild_vise_menu_items(*rt);
+        }
     }
 
     if (rt->status_dump_requested.exchange(false, std::memory_order_acq_rel)) {
@@ -899,7 +1081,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         if (const auto st = api.check(); st != VISE_OK) {
             return st;
         }
-        if (const auto st = vise::fill_info(info, "vise-mnk", "0.1.0", "VISE"); st != VISE_OK) {
+        if (const auto st = vise::fill_info(info, "vise-mnk", "0.2.0", "VISE"); st != VISE_OK) {
             return st;
         }
 
@@ -931,14 +1113,16 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             start_poll_thread(*rt);
 #endif
             log_sdl3_attached_once(*rt);
-            char buf[320]{};
+            char buf[360]{};
             std::snprintf(
                 buf,
                 sizeof(buf),
                 "[vise-mnk] active: universal PC MnK -> virtual XInput/SDL3 gamepad "
-                "(enabled=%s, sens=%.2f, invert_y=%s, F2=Mouse Look, X=Xbox X QTE fix)",
+                "(enabled=%s, sens=%.2f, aim_mult=%.2f, dz=%.2f, invert_y=%s, F2=Mouse Look, X=Xbox X QTE fix)",
                 rt->config.enabled ? "on" : "off",
                 static_cast<double>(rt->config.sensitivity),
+                static_cast<double>(rt->config.aim_sens_mult),
+                static_cast<double>(rt->config.deadzone_comp),
                 rt->config.invert_y ? "on" : "off");
             log_msg(rt->host, VISE_LOG_INFO, buf);
         } else {
@@ -950,6 +1134,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
 
         const auto tick_status = api.register_tick(&on_tick, rt.get(), &rt->tick_handle);
         if (tick_status != VISE_OK) {
+            rt->shutting_down.store(true, std::memory_order_release);
             detach_vise_menu(*rt);
 #ifdef _WIN32
             stop_poll_thread(*rt);
@@ -972,14 +1157,15 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
             return;
         }
         auto rt = std::move(g_rt);
-
-        detach_vise_menu(*rt);
+        rt->shutting_down.store(true, std::memory_order_release);
 
         const vise_host_api_v1* active_host = (host != nullptr) ? host : rt->host;
         if (active_host != nullptr && vise_handle_valid(rt->tick_handle)) {
             vise::Host(active_host).unregister_tick(rt->tick_handle);
             rt->tick_handle = {};
         }
+
+        detach_vise_menu(*rt);
 
 #ifdef _WIN32
         stop_poll_thread(*rt);

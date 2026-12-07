@@ -1000,6 +1000,7 @@ private:
     std::vector<SpawnedObjectEntry> spawned_objects_;
     vise::NativeHandle original_protagonist_ped_{};
     uint64_t original_protagonist_model_hash_ = 0u;
+    uint32_t original_protagonist_perschar_hash_ = 0u;
     bool original_protagonist_hidden_ = false;
     std::vector<vise::NativeHandle> morphed_temp_peds_;
     std::deque<vise::NativeHandle> cannon_vehicles_;
@@ -1012,6 +1013,8 @@ private:
     std::atomic<bool> menu_open_{false};
     std::atomic<bool> menu_search_active_{false};
     bool menu_control_suppressed_ = false;
+
+    friend struct TrainerTestAccess;
 };
 
 } // namespace vise_menu

@@ -55,9 +55,11 @@ typedef struct vise_core_status_info {
 VISE_CORE_API int VISE_CALL vise_core_bootstrap(const wchar_t* root_dir);
 
 /* UTF-8 variant of vise_core_bootstrap(). Starts the core runtime
- * asynchronously using a UTF-8 root_dir path (or the core module directory
- * when root_dir is NULL or empty). Idempotent; returns 1 when started or
- * already running, 0 on error. */
+ * asynchronously using a non-empty UTF-8 root_dir directly. When root_dir is
+ * NULL or empty, Windows uses the directory of vise_core.dll, whereas the
+ * Linux preload runtime resolves VISE_ROOT_DIR first, then the core module
+ * directory, falling back to the current working directory if unavailable.
+ * Idempotent; returns 1 when started or already running, 0 on error. */
 VISE_CORE_API int VISE_CALL vise_core_bootstrap_utf8(const char* root_dir);
 
 /* Signals shutdown, waits for the worker thread to unload plugins and exit,

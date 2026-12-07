@@ -98,13 +98,15 @@ class MnkMapper {
 public:
     static constexpr float kInvSqrt2 = 0.7071067811865475f;
     static constexpr float kBaseMouseScale = 0.055f;
-    static constexpr float kSmoothDecay = 0.45f;
-    static constexpr float kSmoothEpsilon = 0.01f;
-    static constexpr int kWheelPulseTicks = 2;
+    static constexpr float kActiveEpsilon = 1e-6f;
+    static constexpr float kDecayStopEpsilon = 0.008f;
+    static constexpr int kMaxDecayTicks = 4;   // 4 * 8ms = 32ms max tail (bridges 30 FPS without drift)
+    static constexpr int kWheelPulseTicks = 6; // 6 * 8ms = 48ms pulse (reliably caught at 20-30 FPS)
 
     void reset() noexcept {
         smooth_rx_ = 0.0f;
         smooth_ry_ = 0.0f;
+        idle_ticks_ = 0;
         wheel_pulse_ticks_ = 0;
         wheel_pulse_btn_ = 0u;
     }
@@ -174,13 +176,12 @@ public:
             buttons |= kBtnDpadRight;
         }
 
-        // --- Optional Mouse Wheel pulse (scope zoom while aiming, weapon/radio cycle otherwise) ---
-        if (cfg.mouse_wheel_enabled && allow_mouse_btns && in.mouse_wheel != 0) {
-            if (aiming) {
-                wheel_pulse_btn_ = (in.mouse_wheel > 0) ? kBtnDpadUp : kBtnDpadDown;
-            } else {
-                wheel_pulse_btn_ = (in.mouse_wheel > 0) ? kBtnDpadLeft : kBtnDpadRight;
-            }
+        // --- Optional Mouse Wheel -> D-Pad Up / Down pulse (opt-in, OFF by default) ---
+        if (!cfg.mouse_wheel_enabled) {
+            wheel_pulse_ticks_ = 0;
+            wheel_pulse_btn_ = 0u;
+        } else if (allow_mouse_btns && in.mouse_wheel != 0) {
+            wheel_pulse_btn_ = (in.mouse_wheel > 0) ? kBtnDpadUp : kBtnDpadDown;
             wheel_pulse_ticks_ = kWheelPulseTicks;
         }
         if (wheel_pulse_ticks_ > 0) {
@@ -201,7 +202,8 @@ public:
             ly *= kInvSqrt2;
         }
         if (in.key_left_alt) {
-            const float scale = std::clamp(cfg.walk_scale, 0.2f, 0.8f);
+            const float scale = detail::clamp_finite(
+                cfg.walk_scale, kWalkScaleDefault, kWalkScaleMin, kWalkScaleMax);
             lx *= scale;
             ly *= scale;
         }
@@ -212,28 +214,73 @@ public:
         float mouse_rx = 0.0f;
         float mouse_ry = 0.0f;
         if (in.mouse_look_active) {
-            const float sens = std::clamp(cfg.sensitivity, 0.1f, 5.0f) *
-                               (aiming ? std::clamp(cfg.aim_sensitivity, 0.1f, 2.0f) : 1.0f) *
-                               kBaseMouseScale;
-            const float y_sign = cfg.invert_y ? 1.0f : -1.0f;
-            const float raw_x = std::clamp(in.mouse_dx * sens, -1.0f, 1.0f);
-            const float raw_y = std::clamp(in.mouse_dy * sens * y_sign, -1.0f, 1.0f);
+            const float base_sens = detail::clamp_finite(
+                cfg.sensitivity, kSensitivityDefault, kSensitivityMin, kSensitivityMax);
+            const float aim_mult = detail::clamp_finite(
+                cfg.aim_sens_mult, kAimSensMultDefault, kAimSensMultMin, kAimSensMultMax);
+            const float smoothing = detail::clamp_finite(
+                cfg.mouse_smoothing, kMouseSmoothingDefault, kMouseSmoothingMin, kMouseSmoothingMax);
+            const float dz = detail::clamp_finite(
+                cfg.deadzone_comp, kDeadzoneCompDefault, kDeadzoneCompMin, kDeadzoneCompMax);
 
-            smooth_rx_ = (raw_x != 0.0f) ? raw_x : (smooth_rx_ * kSmoothDecay);
-            smooth_ry_ = (raw_y != 0.0f) ? raw_y : (smooth_ry_ * kSmoothDecay);
-            if (std::fabs(smooth_rx_) < kSmoothEpsilon) {
-                smooth_rx_ = 0.0f;
-            }
-            if (std::fabs(smooth_ry_) < kSmoothEpsilon) {
-                smooth_ry_ = 0.0f;
+            const float dx = std::isfinite(in.mouse_dx) ? in.mouse_dx : 0.0f;
+            const float dy = std::isfinite(in.mouse_dy) ? in.mouse_dy : 0.0f;
+            const bool has_delta = (dx != 0.0f || dy != 0.0f);
+
+            if (has_delta) {
+                const float sens = base_sens * (aiming ? aim_mult : 1.0f) * kBaseMouseScale;
+                const float y_sign = cfg.invert_y ? 1.0f : -1.0f;
+                float raw_x = dx * sens;
+                float raw_y = dy * sens * y_sign;
+
+                // Clamp radially to unit circle so fast diagonal flicks preserve exact 2D angle.
+                const float raw_mag = std::hypot(raw_x, raw_y);
+                if (raw_mag > 1.0f) {
+                    raw_x /= raw_mag;
+                    raw_y /= raw_mag;
+                }
+
+                const float prev_mag = std::hypot(smooth_rx_, smooth_ry_);
+                const float dot = raw_x * smooth_rx_ + raw_y * smooth_ry_;
+                if (smoothing <= 0.0f || prev_mag <= kActiveEpsilon || dot < 0.0f) {
+                    // Instant zero-latency attack from rest and on sharp direction reversals.
+                    smooth_rx_ = raw_x;
+                    smooth_ry_ = raw_y;
+                } else {
+                    // Responsive EMA smooths 125Hz mouse deltas across 20-30 FPS game frames.
+                    const float alpha = 1.0f - smoothing;
+                    smooth_rx_ = raw_x * alpha + smooth_rx_ * smoothing;
+                    smooth_ry_ = raw_y * alpha + smooth_ry_ * smoothing;
+                }
+                idle_ticks_ = 0;
+            } else {
+                // Smooth exponential decay across missed 8ms polls; hard-stop after kMaxDecayTicks
+                // so stopping mouse movement never leaves lingering drift.
+                ++idle_ticks_;
+                if (smoothing <= 0.0f || idle_ticks_ > kMaxDecayTicks) {
+                    smooth_rx_ = 0.0f;
+                    smooth_ry_ = 0.0f;
+                } else {
+                    const float decay = 0.25f + 0.50f * smoothing;
+                    smooth_rx_ *= decay;
+                    smooth_ry_ *= decay;
+                    if (std::hypot(smooth_rx_, smooth_ry_) < kDecayStopEpsilon) {
+                        smooth_rx_ = 0.0f;
+                        smooth_ry_ = 0.0f;
+                    }
+                }
             }
 
-            // Apply optional inner deadzone compensation along the smoothed deflection vector.
+            // Remap non-zero deflection magnitude (0, 1] -> [effective_dz, 1] along exact 2D vector
+            // so micro-aim clears console inner deadzones while exact (0, 0) stays drift-free.
             const float mag = std::hypot(smooth_rx_, smooth_ry_);
-            if (mag > kSmoothEpsilon) {
-                const float dz = std::clamp(cfg.deadzone_comp, 0.0f, 0.35f);
+            if (mag > kActiveEpsilon) {
                 const float clamped_mag = std::min(mag, 1.0f);
-                const float boosted_mag = dz + clamped_mag * (1.0f - dz);
+                float effective_dz = dz;
+                if (!has_delta && idle_ticks_ > 0) {
+                    effective_dz *= std::pow(0.5f, static_cast<float>(idle_ticks_));
+                }
+                const float boosted_mag = effective_dz + clamped_mag * (1.0f - effective_dz);
                 const float ratio = boosted_mag / mag;
                 mouse_rx = std::clamp(smooth_rx_ * ratio, -1.0f, 1.0f);
                 mouse_ry = std::clamp(smooth_ry_ * ratio, -1.0f, 1.0f);
@@ -241,6 +288,7 @@ public:
         } else {
             smooth_rx_ = 0.0f;
             smooth_ry_ = 0.0f;
+            idle_ticks_ = 0;
         }
 
         float key_rx = (in.key_l ? 1.0f : 0.0f) - (in.key_j ? 1.0f : 0.0f);
@@ -267,6 +315,7 @@ private:
 
     float smooth_rx_ = 0.0f;
     float smooth_ry_ = 0.0f;
+    int idle_ticks_ = 0;
     int wheel_pulse_ticks_ = 0;
     std::uint16_t wheel_pulse_btn_ = 0u;
 };

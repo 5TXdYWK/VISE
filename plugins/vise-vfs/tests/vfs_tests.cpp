@@ -693,9 +693,153 @@ void test_stream_router_scenarios() {
               sc.registered_addon == 1u &&
               sc.replaced_late == 1u &&
               sc.skipped_loaded == 1u &&
-              sc.failed == 1u,
+              sc.failed == 1u &&
+              sc.active_bound() == 4u,
           "StreamStateCounts reflects final states of all 5 entries");
     check(events.size() >= 8u, "StreamLogFn received lifecycle events");
+}
+
+void test_layer1_excludes_stream_and_layer2_rsc8_safety() {
+    const auto tmp = std::filesystem::temp_directory_path() / "vise_vfs_layer_isolation_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+
+    // Populate both Layer 1 mounts and nested Layer 2 mods/stream/ subfolders
+    std::filesystem::create_directories(tmp / "common" / "data", ec);
+    std::filesystem::create_directories(tmp / "platform" / "levels", ec);
+    std::filesystem::create_directories(tmp / "stream" / "vehicles" / "super", ec);
+    std::filesystem::create_directories(tmp / "stream" / "weapons" / "rifles" / "hd", ec);
+
+    auto write_rsc8 = [](const std::filesystem::path& p, const char* tag) {
+        std::ofstream out(p, std::ios::binary);
+        const std::array<uint8_t, 16u> hdr = {
+            0x52u, 0x53u, 0x43u, 0x38u, // "RSC8" (kRsc8Magic)
+            0x01u, 0x00u, 0x00u, 0x00u,
+            0x00u, 0x10u, 0x00u, 0x00u,
+            0x00u, 0x00u, 0x00u, 0x00u,
+        };
+        out.write(reinterpret_cast<const char*>(hdr.data()), static_cast<std::streamsize>(hdr.size()));
+        out << tag;
+    };
+
+    {
+        std::ofstream(tmp / "common" / "data" / "handling.meta") << "<CHandlingDataMgr/>";
+        std::ofstream(tmp / "platform" / "levels" / "zone.ymap") << "<CMapData/>";
+        // Valid RSC8 assets inside mods/stream/ (top-level + deeply nested subfolders)
+        write_rsc8(tmp / "stream" / "top_prop.zdr", "TOP_PROP");
+        write_rsc8(tmp / "stream" / "vehicles" / "super" / "tempesta.zft", "TEMPESTA_FRAG");
+        write_rsc8(tmp / "stream" / "weapons" / "rifles" / "hd" / "duke556.ztd", "DUKE_TEX");
+        // Ignored documentation & config files inside mods/stream/
+        std::ofstream(tmp / "stream" / "README.txt") << "docs\n";
+        std::ofstream(tmp / "stream" / "vehicles" / "super" / "install.md") << "# install\n";
+        std::ofstream(tmp / "stream" / "weapons" / "rifles" / "hd" / "pack.ini") << "[pack]\n";
+    }
+
+    // Layer 1 VfsIndex MUST strictly exclude mods/stream/* (including all nested subfolders!)
+    vise_vfs::VfsIndex l1;
+    const auto l1_stats = l1.scan(tmp, 1024u, true);
+    check(l1_stats.root_exists, "Layer 1 scan found mods root");
+    check(l1_stats.file_count == 2u, "Layer 1 indexed only the 2 non-stream loose overrides");
+    check(l1_stats.mount_count == 2u, "Layer 1 discovered only common & platform mounts (never stream)");
+    for (const auto& m : l1_stats.mounts) {
+        check(m != "stream", "Layer 1 mount list never includes stream");
+    }
+    check(l1.has_override("common:/data/handling.meta"), "Layer 1 indexed common:/data/handling.meta");
+    check(l1.has_override("platform:/levels/zone.ymap"), "Layer 1 indexed platform:/levels/zone.ymap");
+    check(!l1.has_override("stream:/top_prop.zdr"), "Layer 1 excluded mods/stream/top_prop.zdr");
+    check(!l1.has_override("stream:/vehicles/super/tempesta.zft"),
+          "Layer 1 excluded nested mods/stream/vehicles/super/tempesta.zft");
+    check(!l1.has_override("stream:/weapons/rifles/hd/duke556.ztd"),
+          "Layer 1 excluded deeply nested mods/stream/weapons/rifles/hd/duke556.ztd");
+
+    // Also verify case-insensitive STREAM directory exclusion in Layer 1
+    const auto tmp_upper = std::filesystem::temp_directory_path() / "vise_vfs_layer1_upper_stream";
+    std::filesystem::remove_all(tmp_upper, ec);
+    std::filesystem::create_directories(tmp_upper / "STREAM" / "nested", ec);
+    write_rsc8(tmp_upper / "STREAM" / "nested" / "upper_car.zft", "UPPER");
+    vise_vfs::VfsIndex l1_upper;
+    const auto upper_stats = l1_upper.scan(tmp_upper, 1024u, true);
+    check(upper_stats.file_count == 0u && upper_stats.mount_count == 0u,
+          "Layer 1 excludes uppercase mods/STREAM/* recursively");
+    std::filesystem::remove_all(tmp_upper, ec);
+
+    // Layer 2 StreamIndex accepts all 3 valid RSC8 assets and ignores .txt/.md/.ini
+    vise_vfs::StreamIndex l2;
+    const auto l2_stats = l2.scan(tmp / "stream", 1024u);
+    check(l2_stats.root_exists, "Layer 2 scan found mods/stream root");
+    check(l2_stats.file_count == 3u, "Layer 2 indexed all 3 valid RSC8 assets");
+    check(l2_stats.skipped_ignored == 3u, "Layer 2 ignored .txt, .md, and .ini files");
+
+    const auto entries = l2.snapshot_entries();
+    check(entries.size() == 3u, "Layer 2 snapshot holds 3 RSC8 assets");
+    for (const auto& e : entries) {
+        std::ifstream in(std::filesystem::path(e.local_utf8_path), std::ios::binary);
+        uint32_t magic = 0u;
+        in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+        check(magic == vise_vfs::kRsc8Magic, "scanned Layer 2 asset has valid RSC8 magic");
+    }
+
+    // Layer 2 rejects .. traversal (forward & backslash) and >250B paths cleanly
+    std::string stem;
+    std::string ext;
+    check(!vise_vfs::parse_stream_relative_path(std::filesystem::path("a") / ".." / "b.zft", stem, ext),
+          "parse_stream_relative_path rejects nested .. traversal");
+    check(!l2.add_entry("F:/mods/stream/sub/../evil.zft", "evil", "zft"),
+          "StreamIndex::add_entry rejects forward-slash .. traversal");
+    check(!l2.add_entry("F:\\mods\\stream\\sub\\..\\evil.zft", "evil", "zft"),
+          "StreamIndex::add_entry rejects backslash .. traversal");
+    check(!l2.add_entry("F:/mods/stream/notes.txt", "notes", "txt"),
+          "StreamIndex::add_entry rejects .txt");
+    check(!l2.add_entry("F:/mods/stream/readme.md", "readme", "md"),
+          "StreamIndex::add_entry rejects .md");
+    check(!l2.add_entry("F:/mods/stream/config.ini", "config", "ini"),
+          "StreamIndex::add_entry rejects .ini");
+
+    const std::string exact_250 = std::string("F:/") + std::string(vise_vfs::kStreamMaxPathBytes - 7u, 'a') + ".zft";
+    const std::string over_251  = std::string("F:/") + std::string(vise_vfs::kStreamMaxPathBytes - 6u, 'a') + ".zft";
+    check(exact_250.size() == vise_vfs::kStreamMaxPathBytes, "exact_250 path length == 250B");
+    check(over_251.size() == vise_vfs::kStreamMaxPathBytes + 1u, "over_251 path length == 251B");
+    check(l2.add_entry(exact_250, "exact250", "zft", 64u),
+          "StreamIndex::add_entry accepts 250-byte path");
+    check(!l2.add_entry(over_251, "over251", "zft", 64u),
+          "StreamIndex::add_entry rejects 251-byte path (>250B cap)");
+
+    // Menu live status formatting checks (Layer 1 & Layer 2 crisp <= 80 char labels)
+    {
+        vise_vfs::VfsCounters cnt{};
+        cnt.redirect_hits = 17u;
+        const std::string s1_active = vise_vfs::format_layer1_menu_status(l1_stats, cnt, true, false, true);
+        check(s1_active.size() <= 80u &&
+                  s1_active.find("active") != std::string::npos &&
+                  s1_active.find("2 files") != std::string::npos &&
+                  s1_active.find("2 mounts") != std::string::npos &&
+                  s1_active.find("17 hits") != std::string::npos,
+              "Layer 1 active menu status formats hook, files, mounts, and hits crisply");
+
+        const std::string s1_off = vise_vfs::format_layer1_menu_status(l1_stats, cnt, false, false, false);
+        check(s1_off.size() <= 80u &&
+                  s1_off.find("OFF") != std::string::npos &&
+                  s1_off.find("deferred") != std::string::npos,
+              "Layer 1 disabled/deferred menu status formats crisply");
+
+        vise_vfs::StreamStateCounts sc{};
+        sc.total = 3u;
+        sc.bound_to_raw = 1u;
+        sc.intercepted_at_mount = 1u;
+        sc.failed = 1u;
+        const std::string s2_active = vise_vfs::format_layer2_menu_status(l2_stats, sc, true, false, true);
+        check(s2_active.size() <= 80u &&
+                  s2_active.find("active") != std::string::npos &&
+                  s2_active.find("2 bound") != std::string::npos &&
+                  s2_active.find("1 failed") != std::string::npos,
+              "Layer 2 active menu status formats hook, bound, and failed counts crisply");
+
+        const std::string s2_fail = vise_vfs::format_layer2_menu_status(l2_stats, sc, false, true, true);
+        check(s2_fail.size() <= 80u && s2_fail.find("failed") != std::string::npos,
+              "Layer 2 failed hook menu status formats crisply");
+    }
+
+    std::filesystem::remove_all(tmp, ec);
 }
 
 } // namespace
@@ -707,6 +851,7 @@ int main() {
     test_loose_device_vtable_routing();
     test_stream_index_scan_and_lookup();
     test_stream_router_scenarios();
+    test_layer1_excludes_stream_and_layer2_rsc8_safety();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_vfs_tests FAILED (%d failure(s))\n", g_failures);

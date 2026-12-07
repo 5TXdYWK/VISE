@@ -560,6 +560,50 @@ void erase_runtime_ext(const Trainer* self) {
     g_trainer_exts.erase(self);
 }
 
+// Binary-verified 1.0.2.1 ENTITY::IS_ENTITY_DEAD (2 -> 1: Entity -> bool).
+constexpr uint64_t kHashIsEntityDead = 0x18AFB44582A4E077ULL;
+
+[[nodiscard]] bool is_ped_dead_safe(const natives::Invoker& inv, vise::NativeHandle ped) noexcept {
+    if (!inv.ready() || !ped.valid()) {
+        return false;
+    }
+    {
+        vise::NativeCall nc{};
+        nc.push_handle(ped);
+        if (inv.call_raw(kHashIsEntityDead, nc) && nc.ctx.return_count >= 1u && nc.return_bool()) {
+            return true;
+        }
+    }
+    {
+        vise::NativeCall nc{};
+        nc.push_handle(ped);
+        if (inv.call_raw(natives::hash::GET_ENTITY_HEALTH, nc) && nc.ctx.return_count >= 1u) {
+            if (nc.return_i32() <= 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Maps GTA VI 1.0.2.1 story protagonist model hashes to their PersChar hash (0 if not a protagonist).
+[[nodiscard]] uint32_t story_protagonist_perschar_for_model(uint64_t model_hash64) noexcept {
+    if (model_hash64 == 0u) {
+        return 0u;
+    }
+    static const uint64_t kStoryJasonModelHash = natives::model_hash64("player_story000_00");
+    static const uint64_t kStoryLuciaModelHash = natives::model_hash64("player_story001_00");
+    constexpr uint64_t kPlayerJasonModelHash   = 0xB7431D4F0C0A634FULL; // player_jason
+    constexpr uint64_t kPlayerLuciaModelHash   = 0xA6B910D64A400959ULL; // player_lucia
+    if (model_hash64 == kStoryJasonModelHash || model_hash64 == kPlayerJasonModelHash) {
+        return scarlett::kPersCharJason;
+    }
+    if (model_hash64 == kStoryLuciaModelHash || model_hash64 == kPlayerLuciaModelHash) {
+        return scarlett::kPersCharLucia;
+    }
+    return 0u;
+}
+
 void restore_entity_noclip_state(const natives::Invoker& inv,
                                  vise::NativeHandle ent,
                                  bool is_ped = false,
@@ -883,6 +927,11 @@ void Trainer::detach_host() {
     last_veh_handle_ = {};
     last_spawned_veh_ = {};
     diag_last_veh_ = {};
+    original_protagonist_ped_ = {};
+    original_protagonist_model_hash_ = 0u;
+    original_protagonist_perschar_hash_ = 0u;
+    original_protagonist_hidden_ = false;
+    morphed_temp_peds_.clear();
     orig_ms_per_game_minute_.reset();
     orig_weather_.reset();
     prev_inf_ammo_ = false;
@@ -1141,21 +1190,72 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
 
     const auto target = get_move_target(ped);
 
+    // Enforce mutual exclusion between Noclip and Freecam so they never fight over FREEZE_ENTITY_POSITION.
+    if (noclip_enabled && freecam_enabled) {
+        if (prev_noclip_) {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                self_.noclip = false;
+            }
+            noclip_enabled = false;
+            force_release = true;
+        } else {
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = false;
+            }
+            freecam_enabled = false;
+            stop_freecam_unconditionally(ped);
+        }
+    }
+
+    // If the player dies while in Noclip, cleanly disable Noclip and restore collision/freeze.
+    if (noclip_enabled && is_ped_dead_safe(inv_, ped)) {
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            self_.noclip = false;
+        }
+        stop_noclip_unconditionally(target, ped);
+        if (noclip_land_ent_.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ent_)) {
+            const bool is_player_ped = ped.valid() && handles_equal(noclip_land_ent_, ped);
+            if ((is_player_ped && !god_mode_on) || (!is_player_ped && !veh_god_on)) {
+                inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ent_, false);
+            }
+        }
+        if (noclip_land_ped_.valid() && !handles_equal(noclip_land_ped_, noclip_land_ent_) &&
+            !god_mode_on &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ped_)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ped_, false);
+        }
+        noclip_land_grace_sec_ = 0.0;
+        noclip_land_ent_ = {};
+        noclip_land_ped_ = {};
+        prev_noclip_ = false;
+        noclip_release_ticks_ = 3;
+        notify("Noclip disabled (player died)");
+        return;
+    }
+
     if (!noclip_enabled) {
         if (prev_noclip_ || noclip_target_.valid() || ext.noclip_entity.valid() || force_release) {
             stop_noclip_unconditionally(target, ped);
             prev_noclip_ = false;
-            noclip_release_ticks_ = 3;
+            noclip_release_ticks_ = freecam_enabled ? 0 : 3;
         } else if (noclip_release_ticks_ > 0) {
-            // Reinforce unfreeze + collision restore across consecutive ticks so physics never sticks.
-            if (target.valid()) {
-                restore_entity_noclip_state(inv_, target, handles_equal(target, ped),
-                                            /*safe_lift_from_geometry=*/false);
+            if (freecam_enabled) {
+                noclip_release_ticks_ = 0;
+            } else {
+                // Reinforce unfreeze + collision restore across consecutive ticks so physics never sticks.
+                if (target.valid()) {
+                    restore_entity_noclip_state(inv_, target, handles_equal(target, ped),
+                                                /*safe_lift_from_geometry=*/false);
+                }
+                if (ped.valid() && !handles_equal(target, ped)) {
+                    restore_entity_noclip_state(inv_, ped, true, /*safe_lift_from_geometry=*/false);
+                }
+                --noclip_release_ticks_;
             }
-            if (ped.valid() && !handles_equal(target, ped)) {
-                restore_entity_noclip_state(inv_, ped, true, /*safe_lift_from_geometry=*/false);
-            }
-            --noclip_release_ticks_;
         }
 
         if (noclip_land_grace_sec_ > 0.0) {
@@ -1192,6 +1292,10 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     if (tracked.valid() && !handles_equal(tracked, target)) {
         const bool tracked_is_ped = ped.valid() && handles_equal(tracked, ped);
         restore_entity_noclip_state(inv_, tracked, tracked_is_ped, /*safe_lift_from_geometry=*/true);
+        if (inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, tracked) &&
+            ((tracked_is_ped && !god_mode_on) || (!tracked_is_ped && !veh_god_on))) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, tracked, false);
+        }
         ext.noclip_entity = {};
         noclip_target_ = {};
         noclip_has_pos_ = false;
@@ -3912,6 +4016,11 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         natives::hash::CHANGE_PLAYER_TO_PED,
         static_cast<int32_t>(0), target_ped, false, false, false);
     if (swapped) {
+        if (!original_protagonist_hidden_) {
+            original_protagonist_ped_ = {};
+            original_protagonist_model_hash_ = 0u;
+            original_protagonist_perschar_hash_ = 0u;
+        }
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             cached_protagonist_hash_ = target_perschar_hash;
@@ -4042,7 +4151,23 @@ void Trainer::shutdown_restore() {
     const auto veh = ped.valid() ? get_player_vehicle(ped) : vise::NativeHandle{};
     const auto target = veh.valid() ? veh : ped;
 
+    const bool had_noclip_invincibility = prev_noclip_ || noclip_land_grace_sec_ > 0.0 ||
+                                          noclip_target_.valid() || ext.noclip_entity.valid();
     stop_noclip_unconditionally(target, ped);
+    if (had_noclip_invincibility) {
+        if (noclip_land_ent_.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ent_)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ent_, false);
+        }
+        if (noclip_land_ped_.valid() && !handles_equal(noclip_land_ped_, noclip_land_ent_) &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, noclip_land_ped_)) {
+            inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, noclip_land_ped_, false);
+        }
+    }
+    noclip_land_ent_ = {};
+    noclip_land_ped_ = {};
+    noclip_land_grace_sec_ = 0.0;
+    noclip_release_ticks_ = 0;
     prev_noclip_ = false;
 
     stop_freecam_unconditionally(ped);
@@ -4101,6 +4226,7 @@ void Trainer::shutdown_restore() {
     morphed_temp_peds_.clear();
     original_protagonist_ped_ = {};
     original_protagonist_model_hash_ = 0u;
+    original_protagonist_perschar_hash_ = 0u;
     original_protagonist_hidden_ = false;
     pending_wardrobe_op_ = {};
 
@@ -5069,14 +5195,22 @@ MenuPage Trainer::build_self_page() {
 
     p.rows.push_back(make_toggle("Noclip", "Fly freely with WASD, Space/Ctrl, Shift turbo, Alt slow.", st.noclip,
         [this](bool v) {
+            bool disabled_freecam = false;
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
                 self_.noclip = v;
                 if (!v) {
                     noclip_force_release_ = true;
+                } else if (camera_.freecam) {
+                    camera_.freecam = false;
+                    disabled_freecam = true;
                 }
             }
-            notify(v ? "Noclip ON (WASD / Space / Ctrl)" : "Noclip OFF");
+            if (disabled_freecam) {
+                enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
+            }
+            notify(v ? (disabled_freecam ? "Noclip ON (Freecam disabled)" : "Noclip ON (WASD / Space / Ctrl)")
+                     : "Noclip OFF");
         }));
 
     p.rows.push_back(make_float_slider("Noclip Speed", "Base flight speed in meters per second.",
@@ -8194,11 +8328,29 @@ MenuPage Trainer::build_camera_page() {
         "6-DoF scripted camera: WASD fly, Space/E up, Ctrl/Q down, Arrows/IJKL look, Shift sprint, Alt slow.",
         cst.freecam,
         [this](bool v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); camera_.freecam = v; }
+            bool disabled_noclip = false;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = v;
+                if (v && self_.noclip) {
+                    self_.noclip = false;
+                    noclip_force_release_ = true;
+                    disabled_noclip = true;
+                }
+            }
             if (!v) {
                 enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
+            } else if (disabled_noclip) {
+                enqueue([this]() {
+                    const auto p = get_player_ped();
+                    const auto t = p.valid() ? get_move_target(p) : vise::NativeHandle{};
+                    stop_noclip_unconditionally(t, p);
+                    prev_noclip_ = false;
+                    noclip_release_ticks_ = 0;
+                });
             }
-            notify(v ? "Freecam ON (WASD / Arrows or IJKL / QE or Space-Ctrl / Shift)" : "Freecam OFF");
+            notify(v ? (disabled_noclip ? "Freecam ON (Noclip disabled)" : "Freecam ON (WASD / Arrows or IJKL / QE or Space-Ctrl / Shift)")
+                     : "Freecam OFF");
         }));
 
     p.rows.push_back(make_float_slider(
@@ -8366,11 +8518,29 @@ MenuPage Trainer::build_camera_freecam_page() {
         "Starts smoothly at gameplay camera pos/rot. WASD fly, Q/E or Space/Ctrl up/down, Arrows/IJKL look, Shift sprint.",
         cst.freecam,
         [this](bool v) {
-            { std::lock_guard<std::mutex> lk(state_mutex_); camera_.freecam = v; }
+            bool disabled_noclip = false;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                camera_.freecam = v;
+                if (v && self_.noclip) {
+                    self_.noclip = false;
+                    noclip_force_release_ = true;
+                    disabled_noclip = true;
+                }
+            }
             if (!v) {
                 enqueue([this]() { stop_freecam_unconditionally(get_player_ped()); });
+            } else if (disabled_noclip) {
+                enqueue([this]() {
+                    const auto p = get_player_ped();
+                    const auto t = p.valid() ? get_move_target(p) : vise::NativeHandle{};
+                    stop_noclip_unconditionally(t, p);
+                    prev_noclip_ = false;
+                    noclip_release_ticks_ = 0;
+                });
             }
-            notify(v ? "Freecam / Photo Mode ON" : "Freecam / Photo Mode OFF");
+            notify(v ? (disabled_noclip ? "Freecam / Photo Mode ON (Noclip disabled)" : "Freecam / Photo Mode ON")
+                     : "Freecam / Photo Mode OFF");
         }));
 
     p.rows.push_back(make_float_slider(
@@ -11408,6 +11578,74 @@ void Trainer::begin_ped_morph_internal(uint64_t hash64, const std::string& label
         notify("Local player not ready");
         return;
     }
+
+    const uint32_t requested_perschar = story_protagonist_perschar_for_model(hash64);
+
+    // If currently morphed into an NPC and the user picks their preserved story protagonist
+    // (or the other story protagonist) from the ped catalog, restore original_protagonist_ped_
+    // instantaneously instead of attempting to spawn a duplicate protagonist copy (which times out).
+    if (original_protagonist_ped_.valid() && original_protagonist_hidden_) {
+        uint64_t saved_model = original_protagonist_model_hash_;
+        if (saved_model == 0u &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, original_protagonist_ped_)) {
+            saved_model = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, original_protagonist_ped_);
+        }
+        uint32_t saved_perschar = original_protagonist_perschar_hash_;
+        if (saved_perschar == 0u) {
+            saved_perschar = story_protagonist_perschar_for_model(saved_model);
+        }
+        if (saved_perschar == 0u &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, original_protagonist_ped_)) {
+            saved_perschar = inv_.call<uint32_t>(
+                natives::hash::PERSCHAR_GET_CHARACTER_HASH, original_protagonist_ped_);
+        }
+        if (saved_perschar == 0u) {
+            saved_perschar = inv_.call<uint32_t>(
+                natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+        }
+
+        const bool matches_saved_model = (saved_model != 0u && hash64 == saved_model);
+        const bool matches_saved_perschar =
+            (requested_perschar != 0u && saved_perschar != 0u && requested_perschar == saved_perschar);
+        if (matches_saved_model || matches_saved_perschar) {
+            if (restore_original_protagonist_internal(true)) {
+                const uint32_t resolved_perschar =
+                    (requested_perschar != 0u) ? requested_perschar : saved_perschar;
+                const char* pname = scarlett::protagonist_name_from_hash(resolved_perschar);
+                if (pname[0] != '\0') {
+                    notify(std::string("Restored ") + pname);
+                } else {
+                    notify("Restored original protagonist ped");
+                }
+                return;
+            }
+        } else if (requested_perschar != 0u) {
+            // Morphed into an NPC and selected the *other* story protagonist: restore first, then Path A swap.
+            (void)restore_original_protagonist_internal(true);
+            try_swap_protagonist_path_a(requested_perschar);
+            return;
+        }
+    } else if (requested_perschar != 0u) {
+        // Not morphed: route story protagonist selections through Path A protagonist switch instead of spawning duplicates.
+        const uint32_t cur_protag = inv_.call<uint32_t>(
+            natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+        if (cur_protag == scarlett::kPersCharJason || cur_protag == scarlett::kPersCharLucia) {
+            if (requested_perschar == cur_protag) {
+                const char* pname = scarlett::protagonist_name_from_hash(cur_protag);
+                notify(std::string("Already playing as ") + (pname[0] != '\0' ? pname : "protagonist"));
+                return;
+            }
+            try_swap_protagonist_path_a(requested_perschar);
+            return;
+        }
+        const uint64_t cur_model = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, ped);
+        if (cur_model != 0u && cur_model == hash64) {
+            const char* pname = scarlett::protagonist_name_from_hash(requested_perschar);
+            notify(std::string("Already playing as ") + (pname[0] != '\0' ? pname : label));
+            return;
+        }
+    }
+
     if (hash64 == 0u ||
         !inv_.call<bool>(natives::hash::IS_MODEL_VALID, hash64) ||
         !inv_.call<bool>(natives::hash::IS_MODEL_A_PED, hash64)) {
@@ -11571,6 +11809,14 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         if (old_ped.valid() && !old_is_temp && !original_protagonist_ped_.valid()) {
             original_protagonist_ped_ = old_ped;
             original_protagonist_model_hash_ = inv_.call<uint64_t>(natives::hash::GET_ENTITY_MODEL, old_ped);
+            uint32_t pc_hash = inv_.call<uint32_t>(natives::hash::PERSCHAR_GET_CHARACTER_HASH, old_ped);
+            if (pc_hash == 0u) {
+                pc_hash = inv_.call<uint32_t>(natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+            }
+            if (pc_hash == 0u) {
+                pc_hash = story_protagonist_perschar_for_model(original_protagonist_model_hash_);
+            }
+            original_protagonist_perschar_hash_ = pc_hash;
         }
 
         // 4. Switch player control cleanly to the new ped.
@@ -11798,6 +12044,8 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
     if (!original_protagonist_ped_.valid() ||
         !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, original_protagonist_ped_)) {
         original_protagonist_ped_ = {};
+        original_protagonist_model_hash_ = 0u;
+        original_protagonist_perschar_hash_ = 0u;
         original_protagonist_hidden_ = false;
         if (!quiet_if_not_morphed) {
             notify("Already on story protagonist ped");
@@ -11872,6 +12120,13 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
         std::lock_guard<std::mutex> lk(state_mutex_);
         cached_player_model_hash_ = original_protagonist_model_hash_;
     }
+
+    // Back on the original story protagonist: clear saved morph state so future
+    // Jason <-> Lucia switches followed by new NPC morphs capture the active protagonist cleanly.
+    original_protagonist_ped_ = {};
+    original_protagonist_model_hash_ = 0u;
+    original_protagonist_perschar_hash_ = 0u;
+    original_protagonist_hidden_ = false;
 
     if (!quiet_if_not_morphed) {
         notify("Restored original protagonist ped");

@@ -6,6 +6,7 @@
 #include <vise/offline_core.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
+#include <vise/script_tick_scheduler.hpp>
 #include <vise.hpp>
 #include <vise_luau.h>
 
@@ -90,14 +91,11 @@ struct LiveScriptBridge {
     vise::offline::Core* core = nullptr;
     uint64_t image_base = 0u;
     uint32_t image_size = 0u;
-    std::chrono::steady_clock::duration tick_interval{};
-    std::chrono::steady_clock::time_point last_tick{};
-    std::chrono::steady_clock::time_point next_tick{};
+    vise::core::ScriptTickScheduler scheduler{};
     std::atomic<uint64_t> total_ticks{0u};
     std::atomic<bool> logged_rich_program{false};
     std::array<ScriptProgramTaskCacheEntry, 64> program_cache{};
     std::size_t program_cache_cursor = 0u;
-    bool initialized_clock = false;
 };
 
 LiveScriptBridge g_script_bridge{};
@@ -702,12 +700,10 @@ void script_tick_detour(void* script_thread)
 
             if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
                 const auto now = std::chrono::steady_clock::now();
-                if (!g_script_bridge.initialized_clock) {
-                    g_script_bridge.last_tick = now;
-                    g_script_bridge.next_tick = now;
-                    g_script_bridge.initialized_clock = true;
-                }
-                if (now >= g_script_bridge.next_tick && has_valid_title_thread_tls()) {
+                const bool due =
+                    !g_script_bridge.scheduler.initialized_clock ||
+                    now >= g_script_bridge.scheduler.next_tick;
+                if (due && has_valid_title_thread_tls()) {
                     ScriptThreadProbeContext probe{};
                     probe.script_thread = script_thread;
                     probe.img_base = g_script_bridge.image_base;
@@ -718,23 +714,16 @@ void script_tick_detour(void* script_thread)
                             ? lookup_program_task_flags_locked(probe.program, probe.range_count)
                             : 0u;
 
+                    const bool vm_running = (!probe_report.faulted && probe.vm_state == 1u);
                     const bool has_ped = (task_flags & kScriptTaskFlagPed) != 0u;
                     const bool has_obj = (task_flags & kScriptTaskFlagObject) != 0u;
                     const bool has_veh = (task_flags & kScriptTaskFlagVehicle) != 0u;
-                    const auto past_due = now - g_script_bridge.next_tick;
 
-                    bool should_dispatch = false;
-                    if (probe.vm_state == 1u && has_ped && has_obj) {
-                        should_dispatch = true;
-                    } else if (probe.vm_state == 1u && has_ped &&
-                               past_due >= g_script_bridge.tick_interval) {
-                        should_dispatch = true;
-                    } else if (past_due >= (g_script_bridge.tick_interval * 3)) {
-                        should_dispatch = true;
-                    }
+                    const auto decision = g_script_bridge.scheduler.evaluate(
+                        now, vm_running, has_ped, has_obj);
 
-                    if (should_dispatch) {
-                        if (probe.vm_state == 1u && has_ped &&
+                    if (vise::core::is_dispatch_decision(decision)) {
+                        if (vm_running && has_ped &&
                             !g_script_bridge.logged_rich_program.exchange(true, std::memory_order_acq_rel)) {
                             try {
                                 log_runtime_info(
@@ -749,10 +738,7 @@ void script_tick_detour(void* script_thread)
                             }
                         }
 
-                        const double raw_dt =
-                            std::chrono::duration<double>(now - g_script_bridge.last_tick).count();
-                        g_script_bridge.last_tick = now;
-                        const double dt_seconds = std::clamp(raw_dt, 0.001, 0.25);
+                        const double dt_seconds = g_script_bridge.scheduler.commit_dispatch(now);
 
                         in_vise_tick = true;
                         try {
@@ -767,7 +753,6 @@ void script_tick_detour(void* script_thread)
                         const uint64_t ticks =
                             g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
                         g_tick_count.store(ticks, std::memory_order_relaxed);
-                        g_script_bridge.next_tick = now + g_script_bridge.tick_interval;
                     }
                 }
             }
@@ -837,40 +822,6 @@ std::string format_config_summary(const vise::core::CoreConfig& config)
            " profiles_dir='" + config.profiles_dir +
            "' plugins_dir='" + config.plugins_dir +
            "' scripts_dir='" + config.scripts_dir + "'";
-}
-
-char8_t to_ascii_lower(char8_t ch) noexcept
-{
-    if (ch >= u8'A' && ch <= u8'Z')
-        return static_cast<char8_t>(ch - u8'A' + u8'a');
-    return ch;
-}
-
-bool has_json_extension(const std::filesystem::path& path)
-{
-    const auto ext = path.extension().u8string();
-    if (ext.size() != 5u)
-        return false;
-
-    return ext[0] == u8'.' &&
-           to_ascii_lower(ext[1]) == u8'j' &&
-           to_ascii_lower(ext[2]) == u8's' &&
-           to_ascii_lower(ext[3]) == u8'o' &&
-           to_ascii_lower(ext[4]) == u8'n';
-}
-
-bool is_native_map_filename(const std::filesystem::path& path)
-{
-    constexpr std::u8string_view prefix = u8"natives";
-    const auto filename = path.filename().u8string();
-    if (filename.size() < prefix.size())
-        return false;
-
-    for (std::size_t i = 0; i < prefix.size(); ++i) {
-        if (to_ascii_lower(filename[i]) != prefix[i])
-            return false;
-    }
-    return true;
 }
 
 bool read_native_map_file(const std::filesystem::path& path,
@@ -1153,88 +1104,65 @@ private:
     {
         ProfileCatalog catalog{};
 
-        std::error_code ec;
-        std::filesystem::directory_iterator it(profiles_dir, ec);
-        if (ec) {
+        auto dir_result = vise::core::load_profiles_from_directory(profiles_dir);
+        if (!dir_result.directory_available) {
             log(VISE_LOG_WARN,
                 "profiles directory unavailable: '" + path_to_utf8(profiles_dir) + "'");
             return catalog;
         }
 
-        struct Candidate {
-            std::u8string sort_key;
-            std::filesystem::path path;
-        };
-
-        std::vector<Candidate> candidates;
-        const std::filesystem::directory_iterator end;
-        while (it != end) {
-            const auto& entry = *it;
-            std::error_code entry_ec;
-            const bool regular = entry.is_regular_file(entry_ec);
-            if (!entry_ec && regular && has_json_extension(entry.path())) {
-                candidates.push_back(Candidate{
-                    entry.path().filename().u8string(),
-                    entry.path(),
-                });
+        if (min_log_level_.load(std::memory_order_relaxed) <= static_cast<int32_t>(VISE_LOG_DEBUG)) {
+            for (const auto& schema_path : dir_result.skipped_schema_paths) {
+                log(VISE_LOG_DEBUG,
+                    "skipped JSON schema file '" + path_to_utf8(schema_path.filename()) + "'");
             }
-            it.increment(ec);
-            if (ec)
-                break;
         }
-
-        std::sort(candidates.begin(), candidates.end(),
-                  [](const Candidate& lhs, const Candidate& rhs) {
-                      if (lhs.sort_key != rhs.sort_key)
-                          return lhs.sort_key < rhs.sort_key;
-                      return lhs.path.u8string() < rhs.path.u8string();
-                  });
 
         std::size_t native_map_files_loaded = 0u;
         std::size_t native_map_entries_loaded = 0u;
 
-        for (const auto& candidate : candidates) {
-            const std::string filename = path_to_utf8(candidate.path.filename());
-            if (is_native_map_filename(candidate.path)) {
-                std::string raw_json;
-                std::string io_error;
-                if (!read_native_map_file(candidate.path, raw_json, io_error)) {
-                    log(VISE_LOG_WARN,
-                        "failed to load native map '" + filename + "': " + io_error);
-                    continue;
-                }
-
-                auto map_result = vise::core::parse_native_map_json(raw_json);
-                if (map_result.error == vise::core::NativeMapError::none) {
-                    ++native_map_files_loaded;
-                    native_map_entries_loaded += map_result.entries.size();
-                    std::string details = "loaded native map";
-                    if (!map_result.build.empty())
-                        details += " build='" + map_result.build + "'";
-                    details += " entries=" + std::to_string(map_result.entries.size()) +
-                               " from '" + filename + "'";
-                    log(VISE_LOG_INFO, details);
-                    catalog.native_maps.push_back(std::move(map_result));
-                } else {
-                    log(VISE_LOG_WARN,
-                        "failed to parse native map '" + filename + "': " + map_result.message);
-                }
+        for (const auto& map_path : dir_result.native_map_paths) {
+            const std::string filename = path_to_utf8(map_path.filename());
+            std::string raw_json;
+            std::string io_error;
+            if (!read_native_map_file(map_path, raw_json, io_error)) {
+                log(VISE_LOG_WARN,
+                    "failed to load native map '" + filename + "': " + io_error);
                 continue;
             }
 
-            auto result = vise::core::load_profile_file(candidate.path);
-            if (result.error == vise::core::ProfileError::none) {
-                log(VISE_LOG_INFO,
-                    "loaded profile build='" + result.profile.build +
-                        "' executable='" + result.profile.executable +
-                        "' image_size=" + std::to_string(result.profile.pe_image_size) +
-                        " coff_timestamp=" + format_hex_u32(result.profile.coff_timestamp) +
-                        " from '" + filename + "'");
-                catalog.profiles.push_back(std::move(result.profile));
+            auto map_result = vise::core::parse_native_map_json(raw_json);
+            if (map_result.error == vise::core::NativeMapError::none) {
+                ++native_map_files_loaded;
+                native_map_entries_loaded += map_result.entries.size();
+                std::string details = "loaded native map";
+                if (!map_result.build.empty())
+                    details += " build='" + map_result.build + "'";
+                details += " entries=" + std::to_string(map_result.entries.size()) +
+                           " from '" + filename + "'";
+                log(VISE_LOG_INFO, details);
+                catalog.native_maps.push_back(std::move(map_result));
             } else {
                 log(VISE_LOG_WARN,
-                    "failed to load profile '" + filename + "': " + result.message);
+                    "failed to parse native map '" + filename + "': " + map_result.message);
             }
+        }
+
+        for (auto& entry : dir_result.profiles) {
+            const std::string filename = path_to_utf8(entry.path.filename());
+            log(VISE_LOG_INFO,
+                "loaded profile build='" + entry.profile.build +
+                    "' executable='" + entry.profile.executable +
+                    "' image_size=" + std::to_string(entry.profile.pe_image_size) +
+                    " coff_timestamp=" + format_hex_u32(entry.profile.coff_timestamp) +
+                    " from '" + filename + "'");
+            catalog.profiles.push_back(std::move(entry.profile));
+        }
+
+        for (const auto& failure : dir_result.failures) {
+            const std::string filename = path_to_utf8(failure.path.filename());
+            log(VISE_LOG_WARN,
+                "failed to load profile '" + filename + "': " + failure.message);
         }
 
         if (native_map_files_loaded > 0u) {
@@ -1520,12 +1448,11 @@ private:
                 g_script_bridge.core = &core;
                 g_script_bridge.image_base = matched_base;
                 g_script_bridge.image_size = match->identity.image_size;
-                g_script_bridge.tick_interval = tick_interval;
+                g_script_bridge.scheduler.reset(tick_interval);
                 g_script_bridge.total_ticks.store(0u, std::memory_order_relaxed);
                 g_script_bridge.logged_rich_program.store(false, std::memory_order_relaxed);
                 g_script_bridge.program_cache.fill(ScriptProgramTaskCacheEntry{});
                 g_script_bridge.program_cache_cursor = 0u;
-                g_script_bridge.initialized_clock = false;
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
 
                 if (script_hook.install(target_addr,

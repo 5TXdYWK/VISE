@@ -11,15 +11,36 @@
 
 namespace vise_mnk {
 
+inline constexpr float kSensitivityMin        = 0.10f;
+inline constexpr float kSensitivityMax        = 5.00f;
+inline constexpr float kSensitivityDefault    = 1.00f;
+
+inline constexpr float kAimSensMultMin        = 0.15f;
+inline constexpr float kAimSensMultMax        = 1.50f;
+inline constexpr float kAimSensMultDefault    = 0.60f;
+
+inline constexpr float kDeadzoneCompMin       = 0.00f;
+inline constexpr float kDeadzoneCompMax       = 0.35f;
+inline constexpr float kDeadzoneCompDefault   = 0.14f;
+
+inline constexpr float kMouseSmoothingMin     = 0.00f;
+inline constexpr float kMouseSmoothingMax     = 0.80f;
+inline constexpr float kMouseSmoothingDefault = 0.35f;
+
+inline constexpr float kWalkScaleMin          = 0.20f;
+inline constexpr float kWalkScaleMax          = 0.80f;
+inline constexpr float kWalkScaleDefault      = 0.45f;
+
 struct MnkConfig {
     bool enabled = true;
     bool mouse_look_on_start = false;
-    float sensitivity = 1.0f;
-    float aim_sensitivity = 0.65f;
+    float sensitivity = kSensitivityDefault;
+    float aim_sens_mult = kAimSensMultDefault;
+    float deadzone_comp = kDeadzoneCompDefault;
+    float mouse_smoothing = kMouseSmoothingDefault;
     bool invert_y = false;
-    float deadzone_comp = 0.12f;
-    float walk_scale = 0.45f;
-    bool mouse_wheel_enabled = true;
+    float walk_scale = kWalkScaleDefault;
+    bool mouse_wheel_enabled = false;
 };
 
 namespace detail {
@@ -52,6 +73,13 @@ inline bool parse_bool(std::string_view raw, bool fallback) noexcept {
         return false;
     }
     return fallback;
+}
+
+inline float clamp_finite(float val, float fallback, float min_val, float max_val) noexcept {
+    if (!std::isfinite(val)) {
+        return fallback;
+    }
+    return std::clamp(val, min_val, max_val);
 }
 
 // Locale-independent decimal float parser (handles optional +/- sign and decimal point).
@@ -96,14 +124,39 @@ inline float parse_float(std::string_view raw, float fallback, float min_val, fl
     if (negative) {
         value = -value;
     }
-    const float result = static_cast<float>(value);
-    if (!std::isfinite(result)) {
-        return fallback;
-    }
-    return std::clamp(result, min_val, max_val);
+    return clamp_finite(static_cast<float>(value), fallback, min_val, max_val);
+}
+
+// Locale-independent fixed 2-decimal formatter (always emits '.' decimal separator).
+inline std::string format_fixed_2(float value) {
+    const double d = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+    const long long scaled = std::llround(d * 100.0);
+    const bool neg = (scaled < 0);
+    const unsigned long long abs_scaled = neg
+        ? static_cast<unsigned long long>(-(scaled + 1)) + 1ull
+        : static_cast<unsigned long long>(scaled);
+    const unsigned long long whole = abs_scaled / 100ull;
+    const unsigned long long frac = abs_scaled % 100ull;
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "%s%llu.%02llu", neg ? "-" : "", whole, frac);
+    return std::string(buf);
 }
 
 } // namespace detail
+
+inline MnkConfig clamp_mnk_config(MnkConfig cfg) noexcept {
+    cfg.sensitivity = detail::clamp_finite(
+        cfg.sensitivity, kSensitivityDefault, kSensitivityMin, kSensitivityMax);
+    cfg.aim_sens_mult = detail::clamp_finite(
+        cfg.aim_sens_mult, kAimSensMultDefault, kAimSensMultMin, kAimSensMultMax);
+    cfg.deadzone_comp = detail::clamp_finite(
+        cfg.deadzone_comp, kDeadzoneCompDefault, kDeadzoneCompMin, kDeadzoneCompMax);
+    cfg.mouse_smoothing = detail::clamp_finite(
+        cfg.mouse_smoothing, kMouseSmoothingDefault, kMouseSmoothingMin, kMouseSmoothingMax);
+    cfg.walk_scale = detail::clamp_finite(
+        cfg.walk_scale, kWalkScaleDefault, kWalkScaleMin, kWalkScaleMax);
+    return cfg;
+}
 
 inline MnkConfig parse_config_text(std::string_view text) {
     MnkConfig cfg{};
@@ -141,46 +194,59 @@ inline MnkConfig parse_config_text(std::string_view text) {
         } else if (key == "mouse_look_on_start") {
             cfg.mouse_look_on_start = detail::parse_bool(val, cfg.mouse_look_on_start);
         } else if (key == "sensitivity") {
-            cfg.sensitivity = detail::parse_float(val, cfg.sensitivity, 0.1f, 5.0f);
-        } else if (key == "aim_sensitivity") {
-            cfg.aim_sensitivity = detail::parse_float(val, cfg.aim_sensitivity, 0.1f, 2.0f);
+            cfg.sensitivity = detail::parse_float(val, cfg.sensitivity, kSensitivityMin, kSensitivityMax);
+        } else if (key == "aim_sens_mult" || key == "aim_sensitivity") {
+            cfg.aim_sens_mult = detail::parse_float(val, cfg.aim_sens_mult, kAimSensMultMin, kAimSensMultMax);
+        } else if (key == "deadzone_comp") {
+            cfg.deadzone_comp = detail::parse_float(val, cfg.deadzone_comp, kDeadzoneCompMin, kDeadzoneCompMax);
+        } else if (key == "mouse_smoothing") {
+            cfg.mouse_smoothing = detail::parse_float(
+                val, cfg.mouse_smoothing, kMouseSmoothingMin, kMouseSmoothingMax);
         } else if (key == "invert_y") {
             cfg.invert_y = detail::parse_bool(val, cfg.invert_y);
-        } else if (key == "deadzone_comp") {
-            cfg.deadzone_comp = detail::parse_float(val, cfg.deadzone_comp, 0.0f, 0.35f);
         } else if (key == "walk_scale") {
-            cfg.walk_scale = detail::parse_float(val, cfg.walk_scale, 0.2f, 0.8f);
-        } else if (key == "mouse_wheel_enabled") {
+            cfg.walk_scale = detail::parse_float(val, cfg.walk_scale, kWalkScaleMin, kWalkScaleMax);
+        } else if (key == "mouse_wheel_enabled" || key == "wheel_dpad") {
             cfg.mouse_wheel_enabled = detail::parse_bool(val, cfg.mouse_wheel_enabled);
         }
     }
     return cfg;
 }
 
+inline std::string serialize_mnk_config(const MnkConfig& raw_cfg) {
+    const MnkConfig cfg = clamp_mnk_config(raw_cfg);
+    std::string out;
+    out.reserve(320u);
+    out += "# VISE Universal PC Mouse & Keyboard Plugin (vise-mnk.asi)\n";
+    out += "[vise-mnk]\n";
+    out += "enabled = ";
+    out += cfg.enabled ? "1\n" : "0\n";
+    out += "mouse_look_on_start = ";
+    out += cfg.mouse_look_on_start ? "1\n" : "0\n";
+    out += "sensitivity = ";
+    out += detail::format_fixed_2(cfg.sensitivity);
+    out += "\n";
+    out += "aim_sens_mult = ";
+    out += detail::format_fixed_2(cfg.aim_sens_mult);
+    out += "\n";
+    out += "deadzone_comp = ";
+    out += detail::format_fixed_2(cfg.deadzone_comp);
+    out += "\n";
+    out += "mouse_smoothing = ";
+    out += detail::format_fixed_2(cfg.mouse_smoothing);
+    out += "\n";
+    out += "invert_y = ";
+    out += cfg.invert_y ? "1\n" : "0\n";
+    out += "walk_scale = ";
+    out += detail::format_fixed_2(cfg.walk_scale);
+    out += "\n";
+    out += "mouse_wheel_enabled = ";
+    out += cfg.mouse_wheel_enabled ? "1\n" : "0\n";
+    return out;
+}
+
 inline std::string serialize_config_text(const MnkConfig& cfg) {
-    char buf[512]{};
-    std::snprintf(
-        buf,
-        sizeof(buf),
-        "# VISE Universal PC Mouse & Keyboard Plugin (vise-mnk.asi)\n"
-        "[vise-mnk]\n"
-        "enabled = %d\n"
-        "mouse_look_on_start = %d\n"
-        "sensitivity = %.2f\n"
-        "aim_sensitivity = %.2f\n"
-        "invert_y = %d\n"
-        "deadzone_comp = %.2f\n"
-        "walk_scale = %.2f\n"
-        "mouse_wheel_enabled = %d\n",
-        cfg.enabled ? 1 : 0,
-        cfg.mouse_look_on_start ? 1 : 0,
-        static_cast<double>(std::clamp(cfg.sensitivity, 0.1f, 5.0f)),
-        static_cast<double>(std::clamp(cfg.aim_sensitivity, 0.1f, 2.0f)),
-        cfg.invert_y ? 1 : 0,
-        static_cast<double>(std::clamp(cfg.deadzone_comp, 0.0f, 0.35f)),
-        static_cast<double>(std::clamp(cfg.walk_scale, 0.2f, 0.8f)),
-        cfg.mouse_wheel_enabled ? 1 : 0);
-    return std::string(buf);
+    return serialize_mnk_config(cfg);
 }
 
 inline MnkConfig load_config_file(const std::filesystem::path& path, bool* out_found = nullptr) {
@@ -204,7 +270,11 @@ inline MnkConfig load_config_file(const std::filesystem::path& path, bool* out_f
     return parse_config_text(content);
 }
 
-inline bool save_config_file(const std::filesystem::path& path, const MnkConfig& cfg) {
+inline MnkConfig load_mnk_config(const std::filesystem::path& path, bool* out_found = nullptr) {
+    return load_config_file(path, out_found);
+}
+
+inline bool save_mnk_config(const std::filesystem::path& path, const MnkConfig& cfg) {
     std::error_code ec;
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path(), ec);
@@ -213,9 +283,14 @@ inline bool save_config_file(const std::filesystem::path& path, const MnkConfig&
     if (!out.is_open()) {
         return false;
     }
-    const std::string text = serialize_config_text(cfg);
+    const std::string text = serialize_mnk_config(cfg);
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.flush();
     return out.good();
+}
+
+inline bool save_config_file(const std::filesystem::path& path, const MnkConfig& cfg) {
+    return save_mnk_config(path, cfg);
 }
 
 } // namespace vise_mnk

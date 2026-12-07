@@ -7515,6 +7515,511 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
 
 } // namespace
 
+namespace vise_menu {
+
+struct TrainerTestAccess {
+    static void seed_morphed_state(Trainer& trainer,
+                                   vise::NativeHandle orig_ped,
+                                   uint64_t orig_model_hash,
+                                   uint32_t orig_perschar_hash,
+                                   vise::NativeHandle temp_morphed_ped) {
+        trainer.original_protagonist_ped_ = orig_ped;
+        trainer.original_protagonist_model_hash_ = orig_model_hash;
+        trainer.original_protagonist_perschar_hash_ = orig_perschar_hash;
+        trainer.original_protagonist_hidden_ = true;
+        trainer.morphed_temp_peds_.clear();
+        if (temp_morphed_ped.valid()) {
+            trainer.morphed_temp_peds_.push_back(temp_morphed_ped);
+        }
+    }
+
+    static bool is_original_hidden(const Trainer& trainer) noexcept {
+        return trainer.original_protagonist_hidden_;
+    }
+
+    static std::size_t temp_ped_count(const Trainer& trainer) noexcept {
+        return trainer.morphed_temp_peds_.size();
+    }
+};
+
+} // namespace vise_menu
+
+namespace {
+
+void test_noclip_safety_and_protagonist_reselect() {
+    using namespace vise_menu;
+
+    struct CallRec {
+        uint64_t hash = 0u;
+        uint32_t argc = 0u;
+        std::array<uint64_t, 16> args{};
+    };
+
+    struct SafetyMock {
+        vise::NativeHandle jason_ped{0x1101ULL, 0x2201ULL};
+        vise::NativeHandle lucia_ped{0x1102ULL, 0x2202ULL};
+        vise::NativeHandle temp_ped{0x1103ULL, 0x2203ULL};
+        vise::NativeHandle active_ped{0x1101ULL, 0x2201ULL};
+        vise::NativeHandle active_veh{};
+        bool jason_exists = true;
+        bool lucia_exists = true;
+        bool temp_exists = false;
+        bool veh_exists = false;
+        int32_t ped_seat = -1;
+
+        vise::Vec3 ped_pos{100.0f, 200.0f, 10.0f};
+        float ped_heading = 1.25f;
+        bool ground_probe_hit = false;
+        float ground_z_offset = 0.0f;
+
+        bool report_dead_flag = false;
+        bool report_health = false;
+        int32_t ped_health = 200;
+
+        uint32_t player_char_hash = scarlett::kPersCharJason;
+        uint32_t partner_char_hash = scarlett::kPersCharLucia;
+        int32_t next_cam_id = 42;
+        int32_t active_cam_id = -1;
+
+        std::vector<CallRec> calls;
+
+        static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static bool same_h(const vise_native_ctx_v1* nc, vise::NativeHandle h) noexcept {
+            return nc->arg_count >= 2u && nc->args[0] == h.lo && nc->args[1] == h.hi;
+        }
+        static float unpack_f32(uint32_t bits) noexcept {
+            float v = 0.0f;
+            std::memcpy(&v, &bits, sizeof(v));
+            return v;
+        }
+
+        static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<SafetyMock*>(ctx);
+            CallRec rec{};
+            rec.hash = hash;
+            rec.argc = nc->arg_count;
+            for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+
+            nc->return_count = 0u;
+            auto ret_u64 = [&](uint64_t v) { nc->returns[0] = v; nc->return_count = 1u; };
+            auto ret_handle = [&](vise::NativeHandle h) {
+                nc->returns[0] = h.lo;
+                nc->returns[1] = h.hi;
+                nc->return_count = 2u;
+            };
+            auto ret_vec3 = [&](vise::Vec3 v) {
+                uint32_t bx = 0u, by = 0u, bz = 0u;
+                std::memcpy(&bx, &v.x, sizeof(bx));
+                std::memcpy(&by, &v.y, sizeof(by));
+                std::memcpy(&bz, &v.z, sizeof(bz));
+                nc->returns[0] = static_cast<uint64_t>(bx) | (static_cast<uint64_t>(by) << 32u);
+                nc->returns[1] = static_cast<uint64_t>(bz);
+                nc->return_count = 2u;
+            };
+
+            constexpr uint64_t kHashIsEntityDead = 0x18AFB44582A4E077ULL;
+
+            if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                ret_handle(st->active_ped);
+            } else if (hash == natives::hash::PLAYER_ID) {
+                ret_u64(0u);
+            } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                bool ok = false;
+                if (same_h(nc, st->jason_ped)) ok = st->jason_exists;
+                else if (same_h(nc, st->lucia_ped)) ok = st->lucia_exists;
+                else if (same_h(nc, st->temp_ped)) ok = st->temp_exists;
+                else if (st->active_veh.valid() && same_h(nc, st->active_veh)) ok = st->veh_exists;
+                ret_u64(ok ? 1u : 0u);
+            } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                ret_handle(st->veh_exists ? st->active_veh : vise::NativeHandle{});
+            } else if (hash == natives::hash::GET_PED_IN_VEHICLE_SEAT) {
+                if (st->veh_exists && nc->arg_count >= 3u &&
+                    static_cast<int32_t>(nc->args[2]) == st->ped_seat) {
+                    ret_handle(st->active_ped);
+                } else {
+                    ret_handle({});
+                }
+            } else if (hash == natives::hash::GET_ENTITY_COORDS) {
+                ret_vec3(st->ped_pos);
+            } else if (hash == natives::hash::GET_ENTITY_HEADING) {
+                uint32_t bits = 0u;
+                std::memcpy(&bits, &st->ped_heading, sizeof(bits));
+                ret_u64(bits);
+            } else if (hash == natives::hash::SET_ENTITY_COORDS_NO_OFFSET && nc->arg_count >= 4u) {
+                st->ped_pos.x = unpack_f32(static_cast<uint32_t>(nc->args[2] & 0xFFFFFFFFu));
+                st->ped_pos.y = unpack_f32(static_cast<uint32_t>(nc->args[2] >> 32u));
+                st->ped_pos.z = unpack_f32(static_cast<uint32_t>(nc->args[3] & 0xFFFFFFFFu));
+            } else if (hash == natives::hash::GET_GROUND_Z_AND_NORMAL) {
+                if (st->ground_probe_hit && nc->arg_count >= 4u && nc->args[2] != 0u) {
+                    auto* out_z = reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2]));
+                    *out_z = st->ped_pos.z + st->ground_z_offset;
+                    ret_u64(1u);
+                } else {
+                    ret_u64(0u);
+                }
+            } else if (hash == natives::hash::GET_GAMEPLAY_CAM_COORD) {
+                ret_vec3({st->ped_pos.x, st->ped_pos.y - 4.0f, st->ped_pos.z + 1.5f});
+            } else if (hash == natives::hash::GET_GAMEPLAY_CAM_ROT) {
+                ret_vec3({0.0f, 0.0f, 0.0f});
+            } else if (hash == natives::hash::CREATE_CAMERA_WITH_PARAMS || hash == natives::hash::CREATE_CAMERA) {
+                st->active_cam_id = st->next_cam_id++;
+                ret_u64(static_cast<uint64_t>(st->active_cam_id));
+            } else if (hash == natives::hash::DOES_CAM_EXIST) {
+                const int32_t cam = (nc->arg_count >= 1u) ? static_cast<int32_t>(nc->args[0]) : -1;
+                ret_u64((cam >= 0 && cam == st->active_cam_id) ? 1u : 0u);
+            } else if (hash == natives::hash::DESTROY_CAM) {
+                st->active_cam_id = -1;
+            } else if (hash == kHashIsEntityDead) {
+                ret_u64(st->report_dead_flag ? 1u : 0u);
+            } else if (hash == natives::hash::GET_ENTITY_HEALTH) {
+                if (st->report_health) {
+                    ret_u64(static_cast<uint64_t>(static_cast<uint32_t>(st->ped_health)));
+                }
+            } else if (hash == natives::hash::GET_PLAYER_CHARACTER_HASH) {
+                ret_u64(st->player_char_hash);
+            } else if (hash == natives::hash::GET_PARTNER_PLAYER_CHARACTER_HASH) {
+                ret_u64(st->partner_char_hash);
+            } else if (hash == natives::hash::GET_PARTNER_PED) {
+                ret_handle(st->partner_char_hash == scarlett::kPersCharLucia ? st->lucia_ped : st->jason_ped);
+            } else if (hash == natives::hash::IS_PROTAGONIST_PED_READY_FOR_SWITCH) {
+                ret_u64(1u);
+            } else if (hash == natives::hash::GET_PLAYER_CHARACTER_SWAP_ACTIVE) {
+                ret_u64(0u);
+            } else if (hash == natives::hash::CHANGE_PLAYER_TO_PED && nc->arg_count >= 3u) {
+                st->active_ped = {nc->args[1], nc->args[2]};
+                if (st->active_ped.lo == st->lucia_ped.lo && st->active_ped.hi == st->lucia_ped.hi) {
+                    st->player_char_hash = scarlett::kPersCharLucia;
+                    st->partner_char_hash = scarlett::kPersCharJason;
+                } else if (st->active_ped.lo == st->jason_ped.lo && st->active_ped.hi == st->jason_ped.hi) {
+                    st->player_char_hash = scarlett::kPersCharJason;
+                    st->partner_char_hash = scarlett::kPersCharLucia;
+                }
+                ret_u64(1u);
+            } else if (hash == natives::hash::DELETE_PED && nc->arg_count >= 1u && nc->args[0] != 0u) {
+                auto* p = reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(nc->args[0]));
+                if (p[0] == st->temp_ped.lo && p[1] == st->temp_ped.hi) {
+                    st->temp_exists = false;
+                }
+                p[0] = 0u;
+                p[1] = 0u;
+            } else if (hash == natives::hash::GET_ENTITY_MODEL) {
+                if (same_h(nc, st->jason_ped)) {
+                    ret_u64(0x6B13B6B43F959856ULL);
+                } else if (same_h(nc, st->lucia_ped)) {
+                    ret_u64(natives::model_hash64("player_story001_00"));
+                } else {
+                    ret_u64(0xE16499EB1B7A6734ULL);
+                }
+            } else if (hash == natives::hash::IS_MODEL_VALID || hash == natives::hash::IS_MODEL_A_PED) {
+                ret_u64(1u);
+            }
+            return VISE_OK;
+        }
+    };
+
+    SafetyMock mock{};
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &SafetyMock::log_fn;
+    host.query_capability = &SafetyMock::query_cap_fn;
+    host.invoke_native = &SafetyMock::invoke_fn;
+
+    auto find_row = [](const MenuPage& p, std::string_view label) -> const MenuRow* {
+        for (const auto& r : p.rows) {
+            if (r.label == label) return &r;
+        }
+        return nullptr;
+    };
+
+    auto count_calls = [&](uint64_t hash) -> std::size_t {
+        std::size_t n = 0u;
+        for (const auto& c : mock.calls) {
+            if (c.hash == hash) ++n;
+        }
+        return n;
+    };
+
+    auto has_collision_enable = [&](vise::NativeHandle h) -> bool {
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_ENTITY_COLLISION &&
+                c.argc >= 5u && c.args[0] == h.lo && c.args[1] == h.hi &&
+                c.args[2] == 1u && c.args[3] == 1u && c.args[4] == 0u) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto has_unfreeze = [&](vise::NativeHandle h) -> bool {
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::FREEZE_ENTITY_POSITION &&
+                c.argc >= 3u && c.args[0] == h.lo && c.args[1] == h.hi &&
+                c.args[2] == 0u) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto has_invincible_set = [&](vise::NativeHandle h, bool enabled) -> bool {
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_ENTITY_INVINCIBLE &&
+                c.argc >= 3u && c.args[0] == h.lo && c.args[1] == h.hi &&
+                c.args[2] == (enabled ? 1u : 0u)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    Trainer trainer;
+    std::vector<std::string> toasts;
+    trainer.set_toast_sink([&](std::string m) { toasts.push_back(std::move(m)); });
+    trainer.attach_host(&host);
+    trainer.on_script_tick(0.016);
+
+    // 1. Repeated Noclip ON -> OFF -> ON -> OFF cycles:
+    //    - NEVER invoke SET_ENTITY_COMPLETELY_DISABLE_COL (0xB7EC78A51FA7F137)
+    //    - ALWAYS invoke SET_ENTITY_COLLISION(ent, true, true, false) + FREEZE_ENTITY_POSITION(ent, false)
+    //      on exit AND across all 3 release reinforcement ticks.
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        const MenuPage self_on = trainer.build_page("self");
+        const MenuRow* r_noclip = find_row(self_on, "Noclip");
+        CHECK(r_noclip != nullptr && r_noclip->bool_val == false);
+        r_noclip->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        trainer.on_script_tick(0.016);
+
+        const MenuPage self_off = trainer.build_page("self");
+        const MenuRow* r_noclip_off = find_row(self_off, "Noclip");
+        CHECK(r_noclip_off != nullptr && r_noclip_off->bool_val == true);
+        mock.calls.clear();
+        r_noclip_off->on_toggle(false);
+
+        // Exit tick + 3 reinforcement ticks = 4 consecutive ticks of collision + unfreeze restore.
+        for (int t = 0; t < 4; ++t) {
+            mock.calls.clear();
+            trainer.on_script_tick(0.016);
+            CHECK(count_calls(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL) == 0u);
+            CHECK(has_collision_enable(mock.jason_ped));
+            CHECK(has_unfreeze(mock.jason_ped));
+        }
+    }
+
+    // 2. Safe lift above an intersecting roof (GET_GROUND_Z_AND_NORMAL returning cur.z + 0.8m)
+    //    BEFORE re-enabling collision!
+    {
+        mock.ped_pos = {100.0f, 200.0f, 10.0f};
+        mock.ground_probe_hit = true;
+        mock.ground_z_offset = 0.8f; // roof surface 0.8m above ped origin
+
+        const MenuPage sp = trainer.build_page("self");
+        find_row(sp, "Noclip")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+
+        mock.calls.clear();
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(false);
+        trainer.on_script_tick(0.016);
+
+        std::size_t lift_idx = mock.calls.size();
+        std::size_t col_idx = mock.calls.size();
+        float lifted_z = 0.0f;
+        for (std::size_t i = 0u; i < mock.calls.size(); ++i) {
+            const auto& c = mock.calls[i];
+            if (lift_idx == mock.calls.size() &&
+                c.hash == natives::hash::SET_ENTITY_COORDS_NO_OFFSET && c.argc >= 4u) {
+                lift_idx = i;
+                lifted_z = SafetyMock::unpack_f32(static_cast<uint32_t>(c.args[3] & 0xFFFFFFFFu));
+            }
+            if (col_idx == mock.calls.size() &&
+                c.hash == natives::hash::SET_ENTITY_COLLISION &&
+                c.argc >= 5u && c.args[2] == 1u && c.args[3] == 1u && c.args[4] == 0u) {
+                col_idx = i;
+            }
+        }
+        CHECK(lift_idx < col_idx);
+        CHECK(approx_eq(lifted_z, 10.0f + 0.8f + 1.05f, 0.01f));
+        CHECK(count_calls(natives::hash::SET_ENTITY_COMPLETELY_DISABLE_COL) == 0u);
+        mock.ground_probe_hit = false;
+    }
+
+    // 3. Landing invincibility grace period (4.0s):
+    //    - Cleared after 4.0s when God Mode is OFF.
+    //    - Preserved when God Mode is ON.
+    {
+        // 3a. God Mode OFF
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(false);
+        trainer.on_script_tick(0.016); // starts 4.0s grace
+
+        mock.calls.clear();
+        for (int i = 0; i < 10; ++i) { // 2.5s elapsed
+            trainer.on_script_tick(0.25);
+        }
+        CHECK(!has_invincible_set(mock.jason_ped, false));
+
+        for (int i = 0; i < 8; ++i) { // 4.5s total -> grace expired
+            trainer.on_script_tick(0.25);
+        }
+        CHECK(has_invincible_set(mock.jason_ped, false));
+
+        // 3b. God Mode ON -> landing grace expiry must NOT strip invincibility
+        find_row(trainer.build_page("self"), "God Mode")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(false);
+        trainer.on_script_tick(0.016);
+
+        mock.calls.clear();
+        for (int i = 0; i < 20; ++i) { // 5.0s elapsed
+            trainer.on_script_tick(0.25);
+        }
+        CHECK(!has_invincible_set(mock.jason_ped, false));
+
+        // Turn God Mode back off cleanly
+        find_row(trainer.build_page("self"), "God Mode")->on_toggle(false);
+        trainer.on_script_tick(0.016);
+    }
+
+    // 4. Mutual exclusion between Noclip and Freecam:
+    //    - Enabling Noclip cleanly turns off Freecam.
+    //    - Enabling Freecam cleanly turns off Noclip without fighting over FREEZE_ENTITY_POSITION.
+    {
+        find_row(trainer.build_page("camera"), "Freecam")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_freecam_active());
+        CHECK(mock.active_cam_id >= 0);
+
+        // Turn Noclip ON while Freecam is ON -> Freecam turns OFF cleanly
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_freecam_active());
+        CHECK(mock.active_cam_id == -1);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == true);
+
+        // Turn Freecam ON while Noclip is ON -> Noclip turns OFF cleanly & no freeze tug-of-war
+        mock.calls.clear();
+        find_row(trainer.build_page("camera_freecam"), "Freecam / Photo Mode")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(trainer.is_freecam_active());
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(has_collision_enable(mock.jason_ped));
+
+        // Next tick: Freecam holds freeze, Noclip must NOT call FREEZE_ENTITY_POSITION(false)
+        mock.calls.clear();
+        trainer.on_script_tick(0.016);
+        CHECK(!has_unfreeze(mock.jason_ped));
+
+        // Turn Freecam OFF cleanly
+        find_row(trainer.build_page("camera"), "Freecam")->on_toggle(false);
+        trainer.on_script_tick(0.016);
+        CHECK(!trainer.is_freecam_active());
+    }
+
+    // 5. Player death while in Noclip cleanly disables Noclip and restores collision/freeze:
+    {
+        // 5a. Via IS_ENTITY_DEAD == true
+        toasts.clear();
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == true);
+
+        mock.calls.clear();
+        mock.report_dead_flag = true;
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(has_collision_enable(mock.jason_ped));
+        CHECK(has_unfreeze(mock.jason_ped));
+        CHECK(has_invincible_set(mock.jason_ped, false));
+        mock.report_dead_flag = false;
+
+        // 5b. Via GET_ENTITY_HEALTH <= 0
+        find_row(trainer.build_page("self"), "Noclip")->on_toggle(true);
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == true);
+
+        mock.calls.clear();
+        mock.report_health = true;
+        mock.ped_health = 0;
+        trainer.on_script_tick(0.016);
+        CHECK(find_row(trainer.build_page("self"), "Noclip")->bool_val == false);
+        CHECK(has_collision_enable(mock.jason_ped));
+        CHECK(has_unfreeze(mock.jason_ped));
+        mock.report_health = false;
+        mock.ped_health = 200;
+    }
+
+    // 6. Protagonist catalog re-selection restores original_protagonist_ped_ instantaneously
+    //    (including vehicle seat warp + temp ped deletion + ZERO duplicate REQUEST_MODEL calls),
+    //    and selecting the other story protagonist while not morphed routes via Path A!
+    {
+        mock.active_ped = mock.temp_ped;
+        mock.temp_exists = true;
+        mock.active_veh = {0x9001ULL, 0x9002ULL};
+        mock.veh_exists = true;
+        mock.ped_seat = -1;
+        TrainerTestAccess::seed_morphed_state(
+            trainer,
+            mock.jason_ped,
+            0x6B13B6B43F959856ULL,
+            scarlett::kPersCharJason,
+            mock.temp_ped);
+
+        toasts.clear();
+        mock.calls.clear();
+        trainer.change_player_model_hash(0x6B13B6B43F959856ULL, "player_story000_00");
+        trainer.on_script_tick(0.016);
+
+        CHECK(count_calls(natives::hash::REQUEST_MODEL) == 0u);
+        CHECK(mock.active_ped.lo == mock.jason_ped.lo && mock.active_ped.hi == mock.jason_ped.hi);
+        CHECK(!mock.temp_exists);
+        CHECK(!TrainerTestAccess::is_original_hidden(trainer));
+        CHECK(TrainerTestAccess::temp_ped_count(trainer) == 0u);
+        CHECK(count_calls(natives::hash::SET_ENTITY_VISIBLE_REAL) >= 1u);
+        CHECK(has_collision_enable(mock.jason_ped));
+        CHECK(has_unfreeze(mock.jason_ped));
+        CHECK(count_calls(natives::hash::CHANGE_PLAYER_TO_PED) == 1u);
+        CHECK(count_calls(natives::hash::TASK_WARP_PED_INTO_VEHICLE) == 1u);
+        CHECK(count_calls(natives::hash::DELETE_PED) == 1u);
+        CHECK(!toasts.empty() && toasts.back() == "Restored Jason");
+
+        // Now NOT morphed and playing as Jason: picking player_story000_00 reports already playing (no REQUEST_MODEL).
+        mock.veh_exists = false;
+        toasts.clear();
+        mock.calls.clear();
+        trainer.change_player_model_hash(0x6B13B6B43F959856ULL, "player_story000_00");
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::REQUEST_MODEL) == 0u);
+        CHECK(!toasts.empty() && toasts.back() == "Already playing as Jason");
+
+        // Now NOT morphed and playing as Jason: picking player_story001_00 (Lucia) routes cleanly via Path A swap!
+        toasts.clear();
+        mock.calls.clear();
+        trainer.change_player_model_hash(natives::model_hash64("player_story001_00"), "player_story001_00");
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::REQUEST_MODEL) == 0u);
+        CHECK(count_calls(natives::hash::CHANGE_PLAYER_TO_PED) == 1u);
+        CHECK(mock.active_ped.lo == mock.lucia_ped.lo && mock.active_ped.hi == mock.lucia_ped.hi);
+    }
+
+    trainer.shutdown_restore();
+    trainer.detach_host();
+}
+
+} // namespace
+
 int main() {
     test_open_close_and_settings();
     test_navigation_wraparound_and_section_headers();
@@ -7546,6 +8051,7 @@ int main() {
     test_wave5_kits_atmosphere_compass_and_opacity();
     test_wave6_bookmarks_fun_and_input_suppression();
     test_wave7_objects_models_wardrobe_and_text_input();
+    test_noclip_safety_and_protagonist_reselect();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

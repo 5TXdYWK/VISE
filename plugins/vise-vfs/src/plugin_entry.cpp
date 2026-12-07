@@ -116,6 +116,11 @@ struct VfsRuntime {
     vise_menu_ext_handle_t rescan_action_handle = 0u;
     vise_menu_ext_handle_t verbose_toggle_handle = 0u;
     vise_menu_ext_handle_t status_action_handle = 0u;
+    vise_menu_ext_handle_t l1_stats_handle = 0u;
+    vise_menu_ext_handle_t l2_stats_handle = 0u;
+    std::string last_l1_stats_label{};
+    std::string last_l2_stats_label{};
+    std::atomic<bool> menu_stats_dirty{false};
 };
 
 std::unique_ptr<VfsRuntime> g_rt;
@@ -308,21 +313,25 @@ void log_status_snapshot(VfsRuntime& rt) {
     const auto st = rt.index.stats();
     const auto cnt = rt.index.counters();
     const auto stream_st = rt.stream_index.stats();
+    const auto stream_sc = rt.stream_index.state_counts();
     const auto stream_cnt = rt.stream_index.counters();
     char buf[768];
     std::snprintf(buf, sizeof(buf),
                   "[vise-vfs] status: hook=%s enabled=%s files=%zu mounts=%zu lookups=%llu hits=%llu rewrites=%llu | "
-                  "stream_hook=%s stream_enabled=%s stream_files=%zu mount_intercepts=%llu addons=%llu late_replacements=%llu skipped_loaded=%llu",
-                  rt.hook.installed() ? "active" : "inactive",
+                  "stream_hook=%s stream_enabled=%s stream_files=%zu stream_bound=%zu stream_failed=%zu "
+                  "mount_intercepts=%llu addons=%llu late_replacements=%llu skipped_loaded=%llu",
+                  rt.hook.installed() ? "active" : (rt.hook_permanently_failed ? "failed" : "deferred"),
                   rt.index.enabled() ? "on" : "off",
                   st.file_count,
                   st.mount_count,
                   static_cast<unsigned long long>(cnt.lookups_total),
                   static_cast<unsigned long long>(cnt.redirect_hits),
                   static_cast<unsigned long long>(cnt.device_calls_rewritten),
-                  rt.stream_hook.installed() ? "active" : "inactive",
+                  rt.stream_hook.installed() ? "active" : (rt.stream_hook_permanently_failed ? "failed" : "deferred"),
                   rt.stream_index.enabled() ? "on" : "off",
                   stream_st.file_count,
+                  stream_sc.active_bound(),
+                  stream_sc.failed,
                   static_cast<unsigned long long>(stream_cnt.mount_intercepts),
                   static_cast<unsigned long long>(stream_cnt.addons_registered),
                   static_cast<unsigned long long>(stream_cnt.late_replacements),
@@ -368,6 +377,7 @@ void VISE_CALL menu_on_toggle_enabled(void* user, int32_t enabled) {
     }
     const bool on = (enabled != 0);
     rt->index.set_enabled(on);
+    rt->menu_stats_dirty.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
             std::string("[vise-vfs] loose-file redirection ") + (on ? "ENABLED" : "DISABLED"));
 }
@@ -382,6 +392,7 @@ void VISE_CALL menu_on_toggle_stream_enabled(void* user, int32_t enabled) {
     if (on) {
         rt->stream_sync_needed.store(true, std::memory_order_release);
     }
+    rt->menu_stats_dirty.store(true, std::memory_order_release);
     log_msg(rt->host, VISE_LOG_INFO,
             std::string("[vise-vfs] stream overrides (mods/stream/) ") + (on ? "ENABLED" : "DISABLED"));
 }
@@ -411,6 +422,76 @@ void VISE_CALL menu_on_dump_status(void* user) {
     }
 }
 
+void refresh_vise_menu_stats(VfsRuntime& rt, bool force = false) {
+    if (rt.menu_ext == nullptr) {
+        return;
+    }
+    const auto st = rt.index.stats();
+    const auto cnt = rt.index.counters();
+    const auto stream_st = rt.stream_index.stats();
+    const auto stream_sc = rt.stream_index.state_counts();
+    const auto stream_cnt = rt.stream_index.counters();
+
+    const std::string l1_label = vise_vfs::format_layer1_menu_status(
+        st, cnt, rt.hook.installed(), rt.hook_permanently_failed, rt.index.enabled());
+    const std::string l2_label = vise_vfs::format_layer2_menu_status(
+        stream_st, stream_sc, rt.stream_hook.installed(), rt.stream_hook_permanently_failed,
+        rt.stream_index.enabled());
+
+    if (!force &&
+        l1_label == rt.last_l1_stats_label &&
+        l2_label == rt.last_l2_stats_label) {
+        return;
+    }
+
+    if (rt.l1_stats_handle != 0u) {
+        (void)rt.menu_ext->unregister_item(rt.l1_stats_handle);
+        rt.l1_stats_handle = 0u;
+    }
+    if (rt.l2_stats_handle != 0u) {
+        (void)rt.menu_ext->unregister_item(rt.l2_stats_handle);
+        rt.l2_stats_handle = 0u;
+    }
+
+    char l1_desc[240]{};
+    std::snprintf(l1_desc, sizeof(l1_desc),
+                  "Layer 1 fiDevice VFS (mods/): %zu loose mount(s), %zu override file(s), "
+                  "%llu lookup(s), %llu hit(s). Press Enter to log full stats.",
+                  st.mount_count,
+                  st.file_count,
+                  static_cast<unsigned long long>(cnt.lookups_total),
+                  static_cast<unsigned long long>(cnt.redirect_hits));
+
+    char l2_desc[240]{};
+    std::snprintf(l2_desc, sizeof(l2_desc),
+                  "Layer 2 RawStreamer (mods/stream/): %zu bound, %zu failed, %llu mount intercept(s), "
+                  "%llu add-on(s), %llu late replace(s). Press Enter to log full stats.",
+                  stream_sc.active_bound(),
+                  stream_sc.failed,
+                  static_cast<unsigned long long>(stream_cnt.mount_intercepts),
+                  static_cast<unsigned long long>(stream_cnt.addons_registered),
+                  static_cast<unsigned long long>(stream_cnt.late_replacements));
+
+    (void)rt.menu_ext->register_action(
+        kMenuPageId,
+        l1_label.c_str(),
+        l1_desc,
+        &menu_on_dump_status,
+        &rt,
+        &rt.l1_stats_handle);
+
+    (void)rt.menu_ext->register_action(
+        kMenuPageId,
+        l2_label.c_str(),
+        l2_desc,
+        &menu_on_dump_status,
+        &rt,
+        &rt.l2_stats_handle);
+
+    rt.last_l1_stats_label = l1_label;
+    rt.last_l2_stats_label = l2_label;
+}
+
 void try_attach_vise_menu(VfsRuntime& rt) {
     if (rt.menu_ext != nullptr) {
         return;
@@ -432,8 +513,8 @@ void try_attach_vise_menu(VfsRuntime& rt) {
 
     if (ext->register_submenu(
             kMenuPageId,
-            "VFS Loose-File Loader (mods/)",
-            "Redirect RAGE virtual paths (mods/) and single streaming assets (mods/stream/) without editing RPFs.",
+            "VISE VFS (mods/ & stream/)",
+            "Layer 1 loose mount overrides (mods/) and Layer 2 single streaming assets (mods/stream/) with zero RPF edits.",
             &rt.submenu_handle) != VISE_OK) {
         return;
     }
@@ -482,6 +563,7 @@ void try_attach_vise_menu(VfsRuntime& rt) {
         &rt.status_action_handle);
 
     rt.menu_ext = ext;
+    refresh_vise_menu_stats(rt, true);
     log_msg(rt.host, VISE_LOG_INFO, "[vise-vfs] registered submenu inside vise-menu Extensions");
 #else
     (void)rt;
@@ -493,6 +575,12 @@ void detach_vise_menu(VfsRuntime& rt) noexcept {
         return;
     }
     try {
+        if (rt.l1_stats_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.l1_stats_handle);
+        }
+        if (rt.l2_stats_handle != 0u) {
+            (void)rt.menu_ext->unregister_item(rt.l2_stats_handle);
+        }
         if (rt.enable_toggle_handle != 0u) {
             (void)rt.menu_ext->unregister_item(rt.enable_toggle_handle);
         }
@@ -513,6 +601,10 @@ void detach_vise_menu(VfsRuntime& rt) noexcept {
         }
     } catch (...) {
     }
+    rt.l1_stats_handle = 0u;
+    rt.l2_stats_handle = 0u;
+    rt.last_l1_stats_label.clear();
+    rt.last_l2_stats_label.clear();
     rt.enable_toggle_handle = 0u;
     rt.stream_enable_toggle_handle = 0u;
     rt.rescan_action_handle = 0u;
@@ -529,11 +621,13 @@ void try_install_hook(VfsRuntime& rt, bool is_init) {
     std::string detail;
     const auto res = rt.hook.install(&rt.index, &on_redirect_hit, &rt, &detail);
     if (res == vise_vfs::HookInstallResult::Installed) {
+        rt.menu_stats_dirty.store(true, std::memory_order_release);
         log_msg(rt.host, VISE_LOG_INFO, "[vise-vfs] " + detail);
     } else if (res == vise_vfs::HookInstallResult::PrologueMismatch ||
                res == vise_vfs::HookInstallResult::ProtectFailed ||
                res == vise_vfs::HookInstallResult::UnsupportedPlatform) {
         rt.hook_permanently_failed = true;
+        rt.menu_stats_dirty.store(true, std::memory_order_release);
         log_msg(rt.host, VISE_LOG_WARN,
                 std::string("[vise-vfs] hook inactive (") +
                 vise_vfs::hook_result_name(res) + "): " + detail);
@@ -552,12 +646,14 @@ void try_install_stream_hook(VfsRuntime& rt, bool is_init) {
     const auto res = rt.stream_hook.install(&rt.stream_index, &on_stream_event, &rt, &detail);
     if (res == vise_vfs::StreamHookInstallResult::Installed) {
         rt.stream_sync_needed.store(true, std::memory_order_release);
+        rt.menu_stats_dirty.store(true, std::memory_order_release);
         log_msg(rt.host, VISE_LOG_INFO, "[vise-vfs] [stream] " + detail);
     } else if (res == vise_vfs::StreamHookInstallResult::PrologueMismatch ||
                res == vise_vfs::StreamHookInstallResult::TrampolineAllocFailed ||
                res == vise_vfs::StreamHookInstallResult::ProtectFailed ||
                res == vise_vfs::StreamHookInstallResult::UnsupportedPlatform) {
         rt.stream_hook_permanently_failed = true;
+        rt.menu_stats_dirty.store(true, std::memory_order_release);
         log_msg(rt.host, VISE_LOG_WARN,
                 std::string("[vise-vfs] stream hook inactive (") +
                 vise_vfs::stream_hook_result_name(res) + "): " + detail);
@@ -604,6 +700,7 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
         const auto stream_st = rt->stream_index.scan(rt->stream_dir, rt->config.max_files);
         format_stream_scan_summary(*rt, stream_st, "hot-rescan stream");
         rt->stream_sync_needed.store(true, std::memory_order_release);
+        rt->menu_stats_dirty.store(true, std::memory_order_release);
     }
 
     // Reconcile pending/bound Layer 2 stream overrides & add-ons safely on the title thread
@@ -616,8 +713,14 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
                 const auto sync_res = rt->stream_hook.sync_pending_on_main_thread(
                     &rt->stream_index, &on_stream_event, rt);
                 log_stream_sync_summary(*rt, sync_res);
+                rt->menu_stats_dirty.store(true, std::memory_order_release);
             }
         }
+    }
+
+    if (rt->menu_ext != nullptr &&
+        (rt->menu_stats_dirty.exchange(false, std::memory_order_acq_rel) || (tick % 60u) == 0u)) {
+        refresh_vise_menu_stats(*rt, false);
     }
 
     if (rt->status_dump_requested.exchange(false, std::memory_order_acq_rel)) {

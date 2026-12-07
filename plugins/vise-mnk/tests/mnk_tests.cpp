@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <limits>
 #include <string>
 
 namespace {
@@ -153,10 +155,10 @@ void test_all_face_bumper_stick_dpad_menu_bindings() {
     expect_btn([](auto& s) { s.key_right = true; }, vise_mnk::kBtnDpadRight);
 }
 
-void test_mouse_look_sensitivity_invert_aim_and_clamping() {
+void test_mouse_look_sensitivity_invert_and_radial_clamping() {
     vise_mnk::MnkConfig cfg{};
     cfg.sensitivity = 1.0f;
-    cfg.aim_sensitivity = 0.5f;
+    cfg.aim_sens_mult = 0.60f;
     cfg.deadzone_comp = 0.0f;
     cfg.invert_y = false;
 
@@ -191,22 +193,7 @@ void test_mouse_look_sensitivity_invert_aim_and_clamping() {
         EXPECT(pad.sThumbRY < -17000);
     }
 
-    // Aiming (RMB) scales sensitivity down by aim_sensitivity
-    {
-        vise_mnk::MnkMapper m1{};
-        vise_mnk::MnkMapper m2{};
-        vise_mnk::MnkInputSnapshot hip{};
-        hip.mouse_look_active = true;
-        hip.mouse_dx = 10.0f;
-        vise_mnk::MnkInputSnapshot ads = hip;
-        ads.mouse_rmb = true;
-        const auto p_hip = m1.update(hip, cfg);
-        const auto p_ads = m2.update(ads, cfg);
-        EXPECT(p_ads.bLeftTrigger == 255u);
-        EXPECT(p_ads.sThumbRX > 0 && p_ads.sThumbRX < p_hip.sThumbRX);
-    }
-
-    // Extreme cardinal mouse deltas clamp cleanly to [-32767, 32767]
+    // Extreme cardinal & diagonal mouse deltas clamp radially to unit circle preserving direction
     {
         vise_mnk::MnkMapper mapper{};
         vise_mnk::MnkInputSnapshot in{};
@@ -223,7 +210,7 @@ void test_mouse_look_sensitivity_invert_aim_and_clamping() {
         EXPECT(py.sThumbRX == 0);
         EXPECT(py.sThumbRY == -32767);
 
-        // Extreme diagonal mouse delta clamps cleanly to unit circle (radius ~32767)
+        // 45-degree diagonal flick clamps to unit circle radius 32767
         mapper.reset();
         in.mouse_dx = 100000.0f;
         in.mouse_dy = 100000.0f;
@@ -232,6 +219,16 @@ void test_mouse_look_sensitivity_invert_aim_and_clamping() {
         EXPECT(pd.sThumbRX > 23100 && pd.sThumbRX < 23240);
         EXPECT(pd.sThumbRY < -23100 && pd.sThumbRY > -23240);
         EXPECT(std::fabs(mag - 32767.0) < 5.0);
+
+        // Non-45-degree fast flick (4:1) preserves exact 4:1 direction ratio on unit circle!
+        mapper.reset();
+        in.mouse_dx = 400.0f;
+        in.mouse_dy = -100.0f;
+        const auto p41 = mapper.update(in, cfg);
+        const double mag41 = std::hypot(static_cast<double>(p41.sThumbRX), static_cast<double>(p41.sThumbRY));
+        EXPECT(std::fabs(mag41 - 32767.0) < 5.0);
+        const double ratio = static_cast<double>(p41.sThumbRX) / static_cast<double>(p41.sThumbRY);
+        EXPECT(std::fabs(ratio - 4.0) < 0.01);
     }
 
     // Keyboard I/J/K/L fallback works when mouse look is inactive
@@ -244,6 +241,233 @@ void test_mouse_look_sensitivity_invert_aim_and_clamping() {
         const auto pad = mapper.update(in, cfg);
         EXPECT(pad.sThumbRX > 23100 && pad.sThumbRX < 23240);
         EXPECT(pad.sThumbRY > 23100 && pad.sThumbRY < 23240);
+    }
+}
+
+void test_ads_aim_sens_mult_scaling_and_clamping() {
+    // Exact 0.60x default scaling with deadzone_comp = 0
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.deadzone_comp = 0.0f;
+        EXPECT(std::fabs(cfg.aim_sens_mult - 0.60f) < 0.001f);
+
+        vise_mnk::MnkMapper m_hip{};
+        vise_mnk::MnkMapper m_ads{};
+        vise_mnk::MnkInputSnapshot hip{};
+        hip.mouse_look_active = true;
+        hip.mouse_dx = 10.0f;
+
+        vise_mnk::MnkInputSnapshot ads = hip;
+        ads.mouse_rmb = true;
+
+        const auto p_hip = m_hip.update(hip, cfg);
+        const auto p_ads = m_ads.update(ads, cfg);
+        EXPECT(p_ads.bLeftTrigger == 255u);
+        EXPECT(p_hip.bLeftTrigger == 0u);
+        const double ratio = static_cast<double>(p_ads.sThumbRX) / static_cast<double>(p_hip.sThumbRX);
+        EXPECT(std::fabs(ratio - 0.60) < 0.01);
+    }
+
+    // High aim_sens_mult (> 1.0) speeds up ADS relative to hip-fire, clamped at 1.50
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.deadzone_comp = 0.0f;
+        cfg.aim_sens_mult = 9.0f; // clamps to 1.50f
+
+        vise_mnk::MnkMapper m_hip{};
+        vise_mnk::MnkMapper m_ads{};
+        vise_mnk::MnkInputSnapshot hip{};
+        hip.mouse_look_active = true;
+        hip.mouse_dx = 5.0f;
+        vise_mnk::MnkInputSnapshot ads = hip;
+        ads.mouse_rmb = true;
+
+        const auto p_hip = m_hip.update(hip, cfg);
+        const auto p_ads = m_ads.update(ads, cfg);
+        const double ratio = static_cast<double>(p_ads.sThumbRX) / static_cast<double>(p_hip.sThumbRX);
+        EXPECT(std::fabs(ratio - 1.50) < 0.01);
+    }
+
+    // Low aim_sens_mult clamps to minimum 0.15
+    {
+        vise_mnk::MnkConfig cfg{};
+        cfg.deadzone_comp = 0.0f;
+        cfg.aim_sens_mult = 0.01f; // clamps to 0.15f
+
+        vise_mnk::MnkMapper m_hip{};
+        vise_mnk::MnkMapper m_ads{};
+        vise_mnk::MnkInputSnapshot hip{};
+        hip.mouse_look_active = true;
+        hip.mouse_dx = 10.0f;
+        vise_mnk::MnkInputSnapshot ads = hip;
+        ads.mouse_rmb = true;
+
+        const auto p_hip = m_hip.update(hip, cfg);
+        const auto p_ads = m_ads.update(ads, cfg);
+        const double ratio = static_cast<double>(p_ads.sThumbRX) / static_cast<double>(p_hip.sThumbRX);
+        EXPECT(std::fabs(ratio - 0.15) < 0.01);
+    }
+}
+
+void test_2d_radial_deadzone_compensation_and_zero_drift() {
+    vise_mnk::MnkConfig cfg{};
+    EXPECT(std::fabs(cfg.deadzone_comp - 0.14f) < 0.001f);
+
+    // Zero mouse delta ALWAYS stays exact (0, 0) even with max deadzone_comp = 0.35 (ZERO drift!)
+    {
+        vise_mnk::MnkConfig max_dz = cfg;
+        max_dz.deadzone_comp = 0.35f;
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        for (int i = 0; i < 10; ++i) {
+            const auto pad = mapper.update(in, max_dz);
+            EXPECT(pad.sThumbRX == 0);
+            EXPECT(pad.sThumbRY == 0);
+        }
+    }
+
+    // Tiny sub-pixel ADS micro-aim (dx = 1 at low sens + low aim_mult) clears inner deadzone!
+    {
+        vise_mnk::MnkConfig micro_cfg{};
+        micro_cfg.sensitivity = 0.25f;
+        micro_cfg.aim_sens_mult = 0.30f;
+        micro_cfg.deadzone_comp = 0.14f;
+
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_rmb = true;
+        in.mouse_dx = 1.0f;
+        in.mouse_dy = 0.0f;
+
+        const auto pad = mapper.update(in, micro_cfg);
+        const int min_dz_axis = static_cast<int>(std::lround(0.14 * 32767.0));
+        EXPECT(pad.sThumbRX > min_dz_axis);
+        EXPECT(pad.sThumbRY == 0);
+    }
+
+    // Diagonal micro-aim (3:4 and 1:2) boosts magnitude onto [deadzone_comp, 1] while preserving exact 2D angle
+    {
+        vise_mnk::MnkMapper m1{};
+        vise_mnk::MnkInputSnapshot in1{};
+        in1.mouse_look_active = true;
+        in1.mouse_dx = 3.0f;
+        in1.mouse_dy = -4.0f; // +X = 3, +Y = 4
+
+        const auto p1 = m1.update(in1, cfg);
+        const double mag1 = std::hypot(static_cast<double>(p1.sThumbRX), static_cast<double>(p1.sThumbRY));
+        const double expected_raw_mag = 5.0 * static_cast<double>(vise_mnk::MnkMapper::kBaseMouseScale);
+        const double expected_boosted = (0.14 + expected_raw_mag * (1.0 - 0.14)) * 32767.0;
+        EXPECT(std::fabs(mag1 - expected_boosted) < 10.0);
+        const double dir_ratio = static_cast<double>(p1.sThumbRX) / static_cast<double>(p1.sThumbRY);
+        EXPECT(std::fabs(dir_ratio - 0.75) < 0.005);
+
+        // 1:2 diagonal
+        vise_mnk::MnkMapper m2{};
+        vise_mnk::MnkInputSnapshot in2{};
+        in2.mouse_look_active = true;
+        in2.mouse_dx = 1.0f;
+        in2.mouse_dy = 2.0f; // +X = 1, -Y = -2
+        const auto p2 = m2.update(in2, cfg);
+        EXPECT(p2.sThumbRX > 0);
+        EXPECT(p2.sThumbRY < 0);
+        const double ratio2 = static_cast<double>(p2.sThumbRX) / static_cast<double>(-p2.sThumbRY);
+        EXPECT(std::fabs(ratio2 - 0.5) < 0.005);
+    }
+
+    // Monotonicity: larger mouse delta produces strictly larger magnitude until saturation
+    {
+        vise_mnk::MnkMapper m_small{};
+        vise_mnk::MnkMapper m_med{};
+        vise_mnk::MnkMapper m_large{};
+        vise_mnk::MnkInputSnapshot s{};
+        s.mouse_look_active = true;
+        s.mouse_dx = 1.0f;
+        const auto ps = m_small.update(s, cfg);
+        s.mouse_dx = 6.0f;
+        const auto pm = m_med.update(s, cfg);
+        s.mouse_dx = 15.0f;
+        const auto pl = m_large.update(s, cfg);
+        EXPECT(ps.sThumbRX > 4500);
+        EXPECT(pm.sThumbRX > ps.sThumbRX);
+        EXPECT(pl.sThumbRX > pm.sThumbRX);
+        EXPECT(pl.sThumbRX <= 32767);
+    }
+}
+
+void test_low_fps_smooth_decay_reversal_and_nan_safety() {
+    vise_mnk::MnkConfig cfg{};
+    cfg.sensitivity = 1.0f;
+    cfg.deadzone_comp = 0.14f;
+    cfg.mouse_smoothing = 0.35f;
+
+    // Smooth decay bridges across zero ticks and reaches exact (0, 0) within kMaxDecayTicks + 1
+    {
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = 10.0f;
+        const auto p0 = mapper.update(in, cfg);
+        EXPECT(p0.sThumbRX > 18000);
+
+        in.mouse_dx = 0.0f;
+        std::int16_t prev = p0.sThumbRX;
+        for (int t = 1; t <= vise_mnk::MnkMapper::kMaxDecayTicks; ++t) {
+            const auto pt = mapper.update(in, cfg);
+            EXPECT(pt.sThumbRX >= 0 && pt.sThumbRX < prev);
+            prev = pt.sThumbRX;
+        }
+        // Tick kMaxDecayTicks + 1 MUST be exact (0, 0) — zero lingering drift!
+        const auto p_stop = mapper.update(in, cfg);
+        EXPECT(p_stop.sThumbRX == 0);
+        EXPECT(p_stop.sThumbRY == 0);
+    }
+
+    // Sharp direction reversal snaps immediately to negative without rubber-banding
+    {
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = 15.0f;
+        const auto p_right = mapper.update(in, cfg);
+        EXPECT(p_right.sThumbRX > 20000);
+
+        in.mouse_dx = -4.0f;
+        const auto p_left = mapper.update(in, cfg);
+        EXPECT(p_left.sThumbRX < -4500);
+    }
+
+    // mouse_smoothing = 0.0f stops immediately on first zero tick
+    {
+        vise_mnk::MnkConfig raw_cfg = cfg;
+        raw_cfg.mouse_smoothing = 0.0f;
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = 10.0f;
+        const auto p0 = mapper.update(in, raw_cfg);
+        EXPECT(p0.sThumbRX > 18000);
+
+        in.mouse_dx = 0.0f;
+        const auto p1 = mapper.update(in, raw_cfg);
+        EXPECT(p1.sThumbRX == 0 && p1.sThumbRY == 0);
+    }
+
+    // Non-finite mouse deltas (NaN / Inf) never poison smoother or produce out-of-range output
+    {
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = std::numeric_limits<float>::quiet_NaN();
+        in.mouse_dy = std::numeric_limits<float>::infinity();
+        const auto p_bad = mapper.update(in, cfg);
+        EXPECT(p_bad.sThumbRX == 0 && p_bad.sThumbRY == 0);
+
+        in.mouse_dx = 5.0f;
+        in.mouse_dy = 0.0f;
+        const auto p_ok = mapper.update(in, cfg);
+        EXPECT(p_ok.sThumbRX > 10000);
     }
 }
 
@@ -309,85 +533,152 @@ void test_menu_open_unfocused_and_disabled_suppression() {
 }
 
 void test_mouse_wheel_pulses() {
-    vise_mnk::MnkMapper mapper{};
-    vise_mnk::MnkConfig cfg{};
-
-    // Hipfire wheel up -> D-Pad Left pulse
+    // Disabled by default (never accidentally opens phone during combat!)
     {
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkConfig def_cfg{};
+        EXPECT(def_cfg.mouse_wheel_enabled == false);
+
         vise_mnk::MnkInputSnapshot in{};
         in.mouse_wheel = 1;
-        const auto p1 = mapper.update(in, cfg);
-        EXPECT((p1.wButtons & vise_mnk::kBtnDpadLeft) != 0u);
-        in.mouse_wheel = 0;
-        const auto p2 = mapper.update(in, cfg);
-        EXPECT((p2.wButtons & vise_mnk::kBtnDpadLeft) != 0u);
-        const auto p3 = mapper.update(in, cfg);
-        EXPECT(p3.wButtons == 0u);
+        const auto p_up = mapper.update(in, def_cfg);
+        EXPECT(p_up.wButtons == 0u);
+
+        in.mouse_wheel = -1;
+        const auto p_dn = mapper.update(in, def_cfg);
+        EXPECT(p_dn.wButtons == 0u);
     }
 
-    // Aiming (RMB) wheel up -> D-Pad Up (zoom in)
+    // Enabled -> wheel up pulses D-Pad Up for kWheelPulseTicks then releases cleanly
     {
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkConfig cfg{};
+        cfg.mouse_wheel_enabled = true;
+
         vise_mnk::MnkInputSnapshot in{};
-        in.mouse_rmb = true;
         in.mouse_wheel = 1;
-        const auto p1 = mapper.update(in, cfg);
-        EXPECT(p1.bLeftTrigger == 255u);
-        EXPECT((p1.wButtons & vise_mnk::kBtnDpadUp) != 0u);
+        for (int t = 0; t < vise_mnk::MnkMapper::kWheelPulseTicks; ++t) {
+            const auto p = mapper.update(in, cfg);
+            EXPECT((p.wButtons & vise_mnk::kBtnDpadUp) != 0u);
+            EXPECT((p.wButtons & vise_mnk::kBtnDpadDown) == 0u);
+            in.mouse_wheel = 0;
+        }
+        const auto p_done = mapper.update(in, cfg);
+        EXPECT(p_done.wButtons == 0u);
+
+        // Wheel down pulses D-Pad Down
+        in.mouse_wheel = -1;
+        const auto p_dn1 = mapper.update(in, cfg);
+        EXPECT((p_dn1.wButtons & vise_mnk::kBtnDpadDown) != 0u);
+
+        // Disabling mid-pulse cancels immediately
+        cfg.mouse_wheel_enabled = false;
+        in.mouse_wheel = 0;
+        const auto p_cancel = mapper.update(in, cfg);
+        EXPECT(p_cancel.wButtons == 0u);
     }
 }
 
-void test_ini_config_parsing_and_serialization() {
-    // Defaults
+void test_ini_config_parsing_serialization_and_file_roundtrip() {
+    // Verify pro-grade defaults
     const vise_mnk::MnkConfig def{};
     EXPECT(def.enabled == true);
     EXPECT(def.mouse_look_on_start == false);
-    EXPECT(std::fabs(def.sensitivity - 1.0f) < 0.001f);
-    EXPECT(std::fabs(def.aim_sensitivity - 0.65f) < 0.001f);
+    EXPECT(std::fabs(def.sensitivity - 1.00f) < 0.001f);
+    EXPECT(std::fabs(def.aim_sens_mult - 0.60f) < 0.001f);
+    EXPECT(std::fabs(def.deadzone_comp - 0.14f) < 0.001f);
+    EXPECT(std::fabs(def.mouse_smoothing - 0.35f) < 0.001f);
     EXPECT(def.invert_y == false);
+    EXPECT(std::fabs(def.walk_scale - 0.45f) < 0.001f);
+    EXPECT(def.mouse_wheel_enabled == false);
 
-    // Parse custom INI with comments, whitespace, and clamping
+    // Parse custom INI with comments and whitespace
     const char* sample =
         "# comment\n"
         "[vise-mnk]\n"
         "enabled = 1\n"
         "mouse_look_on_start = true ; inline comment\n"
         "sensitivity = 1.75\n"
-        "aim_sensitivity = 0.50\n"
+        "aim_sens_mult = 0.50\n"
+        "deadzone_comp = 0.18\n"
+        "mouse_smoothing = 0.25\n"
         "invert_y = yes\n"
-        "deadzone_comp = 0.15\n"
         "walk_scale = 0.40\n"
-        "mouse_wheel_enabled = off\n";
+        "mouse_wheel_enabled = on\n";
 
     const auto parsed = vise_mnk::parse_config_text(sample);
     EXPECT(parsed.enabled == true);
     EXPECT(parsed.mouse_look_on_start == true);
     EXPECT(std::fabs(parsed.sensitivity - 1.75f) < 0.001f);
-    EXPECT(std::fabs(parsed.aim_sensitivity - 0.50f) < 0.001f);
+    EXPECT(std::fabs(parsed.aim_sens_mult - 0.50f) < 0.001f);
+    EXPECT(std::fabs(parsed.deadzone_comp - 0.18f) < 0.001f);
+    EXPECT(std::fabs(parsed.mouse_smoothing - 0.25f) < 0.001f);
     EXPECT(parsed.invert_y == true);
-    EXPECT(std::fabs(parsed.deadzone_comp - 0.15f) < 0.001f);
     EXPECT(std::fabs(parsed.walk_scale - 0.40f) < 0.001f);
-    EXPECT(parsed.mouse_wheel_enabled == false);
+    EXPECT(parsed.mouse_wheel_enabled == true);
 
-    // Round-trip serialize -> parse
-    const std::string text = vise_mnk::serialize_config_text(parsed);
+    // Round-trip serialize_mnk_config -> parse_config_text
+    const std::string text = vise_mnk::serialize_mnk_config(parsed);
     const auto reparsed = vise_mnk::parse_config_text(text);
     EXPECT(reparsed.enabled == parsed.enabled);
     EXPECT(reparsed.mouse_look_on_start == parsed.mouse_look_on_start);
     EXPECT(std::fabs(reparsed.sensitivity - parsed.sensitivity) < 0.01f);
-    EXPECT(std::fabs(reparsed.aim_sensitivity - parsed.aim_sensitivity) < 0.01f);
-    EXPECT(reparsed.invert_y == parsed.invert_y);
+    EXPECT(std::fabs(reparsed.aim_sens_mult - parsed.aim_sens_mult) < 0.01f);
     EXPECT(std::fabs(reparsed.deadzone_comp - parsed.deadzone_comp) < 0.01f);
+    EXPECT(std::fabs(reparsed.mouse_smoothing - parsed.mouse_smoothing) < 0.01f);
+    EXPECT(reparsed.invert_y == parsed.invert_y);
     EXPECT(std::fabs(reparsed.walk_scale - parsed.walk_scale) < 0.01f);
     EXPECT(reparsed.mouse_wheel_enabled == parsed.mouse_wheel_enabled);
+
+    // Legacy key aliases (aim_sensitivity, wheel_dpad) remain supported
+    const auto legacy = vise_mnk::parse_config_text(
+        "aim_sensitivity = 0.72\n"
+        "wheel_dpad = true\n");
+    EXPECT(std::fabs(legacy.aim_sens_mult - 0.72f) < 0.001f);
+    EXPECT(legacy.mouse_wheel_enabled == true);
 
     // Out-of-range values clamp safely, invalid values fall back to defaults
     const auto clamped = vise_mnk::parse_config_text(
         "sensitivity = 999.0\n"
-        "aim_sensitivity = -5.0\n"
+        "aim_sens_mult = -5.0\n"
+        "deadzone_comp = 0.99\n"
+        "mouse_smoothing = 4.2\n"
         "walk_scale = bogus\n");
-    EXPECT(std::fabs(clamped.sensitivity - 5.0f) < 0.001f);
-    EXPECT(std::fabs(clamped.aim_sensitivity - 0.1f) < 0.001f);
-    EXPECT(std::fabs(clamped.walk_scale - 0.45f) < 0.001f);
+    EXPECT(std::fabs(clamped.sensitivity - vise_mnk::kSensitivityMax) < 0.001f);
+    EXPECT(std::fabs(clamped.aim_sens_mult - vise_mnk::kAimSensMultMin) < 0.001f);
+    EXPECT(std::fabs(clamped.deadzone_comp - vise_mnk::kDeadzoneCompMax) < 0.001f);
+    EXPECT(std::fabs(clamped.mouse_smoothing - vise_mnk::kMouseSmoothingMax) < 0.001f);
+    EXPECT(std::fabs(clamped.walk_scale - vise_mnk::kWalkScaleDefault) < 0.001f);
+
+    const auto clamped_low_high = vise_mnk::parse_config_text(
+        "sensitivity = -1.0\n"
+        "aim_sens_mult = 5.0\n"
+        "deadzone_comp = -0.5\n"
+        "mouse_smoothing = -0.2\n"
+        "walk_scale = 0.01\n");
+    EXPECT(std::fabs(clamped_low_high.sensitivity - vise_mnk::kSensitivityMin) < 0.001f);
+    EXPECT(std::fabs(clamped_low_high.aim_sens_mult - vise_mnk::kAimSensMultMax) < 0.001f);
+    EXPECT(std::fabs(clamped_low_high.deadzone_comp - vise_mnk::kDeadzoneCompMin) < 0.001f);
+    EXPECT(std::fabs(clamped_low_high.mouse_smoothing - vise_mnk::kMouseSmoothingMin) < 0.001f);
+    EXPECT(std::fabs(clamped_low_high.walk_scale - vise_mnk::kWalkScaleMin) < 0.001f);
+
+    // Disk save_mnk_config -> load_mnk_config round-trip
+    std::error_code ec;
+    const auto tmp_path = std::filesystem::temp_directory_path(ec) / "vise_mnk_unit_test_roundtrip.ini";
+    if (!ec) {
+        EXPECT(vise_mnk::save_mnk_config(tmp_path, parsed));
+        bool found = false;
+        const auto loaded = vise_mnk::load_mnk_config(tmp_path, &found);
+        EXPECT(found);
+        EXPECT(loaded.enabled == parsed.enabled);
+        EXPECT(std::fabs(loaded.sensitivity - parsed.sensitivity) < 0.01f);
+        EXPECT(std::fabs(loaded.aim_sens_mult - parsed.aim_sens_mult) < 0.01f);
+        EXPECT(std::fabs(loaded.deadzone_comp - parsed.deadzone_comp) < 0.01f);
+        EXPECT(std::fabs(loaded.mouse_smoothing - parsed.mouse_smoothing) < 0.01f);
+        EXPECT(loaded.invert_y == parsed.invert_y);
+        EXPECT(loaded.mouse_wheel_enabled == parsed.mouse_wheel_enabled);
+        std::filesystem::remove(tmp_path, ec);
+    }
 }
 
 void test_sdl3_button_mapping_all_14_buttons() {
@@ -584,10 +875,13 @@ int main() {
     test_lmb_and_rmb_triggers();
     test_wasd_cardinal_diagonal_and_walk();
     test_all_face_bumper_stick_dpad_menu_bindings();
-    test_mouse_look_sensitivity_invert_aim_and_clamping();
+    test_mouse_look_sensitivity_invert_and_radial_clamping();
+    test_ads_aim_sens_mult_scaling_and_clamping();
+    test_2d_radial_deadzone_compensation_and_zero_drift();
+    test_low_fps_smooth_decay_reversal_and_nan_safety();
     test_menu_open_unfocused_and_disabled_suppression();
     test_mouse_wheel_pulses();
-    test_ini_config_parsing_and_serialization();
+    test_ini_config_parsing_serialization_and_file_roundtrip();
     test_sdl3_button_mapping_all_14_buttons();
     test_sdl3_axis_y_polarity_and_triggers();
     test_sdl3_x_qte_fix_and_lmb_rmb_triggers();

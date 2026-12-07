@@ -201,11 +201,16 @@ public:
     bool try_attach() noexcept {
         std::lock_guard lock(mutex_);
         if (attached_.load(std::memory_order_acquire)) {
-            if (!is_sdl_ready_locked()) {
-                reset_virtual_pad_handles_locked();
+            if (is_sdl_ready_locked()) {
+                return true;
+            }
+            reset_virtual_pad_handles_locked();
+            // If SDL3.dll was unloaded or relocated, clear stale exports so we can re-bind cleanly.
+            if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
+                clear_exports_locked();
+            } else {
                 return false;
             }
-            return true;
         }
 
         // Only bind to an already-loaded SDL3.dll so we never trigger unexpected DLL loads.
@@ -334,19 +339,7 @@ public:
         } else {
             reset_virtual_pad_handles_locked();
         }
-        sdl_module_ = nullptr;
-        get_version_ = nullptr;
-        was_init_ = nullptr;
-        get_gamepads_ = nullptr;
-        free_ = nullptr;
-        attach_virtual_joystick_ = nullptr;
-        detach_virtual_joystick_ = nullptr;
-        open_joystick_ = nullptr;
-        close_joystick_ = nullptr;
-        set_virtual_axis_ = nullptr;
-        set_virtual_button_ = nullptr;
-        sdl_version_.store(0, std::memory_order_release);
-        attached_.store(false, std::memory_order_release);
+        clear_exports_locked();
     }
 
 private:
@@ -405,7 +398,38 @@ private:
         return true;
     }
 
+    void clear_exports_locked() noexcept {
+        sdl_module_ = nullptr;
+        get_version_ = nullptr;
+        was_init_ = nullptr;
+        get_gamepads_ = nullptr;
+        free_ = nullptr;
+        attach_virtual_joystick_ = nullptr;
+        detach_virtual_joystick_ = nullptr;
+        open_joystick_ = nullptr;
+        close_joystick_ = nullptr;
+        set_virtual_axis_ = nullptr;
+        set_virtual_button_ = nullptr;
+        sdl_version_.store(0, std::memory_order_release);
+        attached_.store(false, std::memory_order_release);
+    }
+
     void detach_virtual_pad_locked() noexcept {
+        if (virtual_joy_ != nullptr && has_pushed_ &&
+            set_virtual_button_ != nullptr && set_virtual_axis_ != nullptr &&
+            is_sdl_ready_locked()) {
+            const SdlGamepadState neutral = xinput_to_sdl_state(VirtualGamepad{});
+            for (std::size_t i = 0u; i < kSdlButtonCount; ++i) {
+                if (last_state_.buttons[i] != neutral.buttons[i]) {
+                    (void)set_virtual_button_(virtual_joy_, static_cast<int>(i), neutral.buttons[i]);
+                }
+            }
+            for (std::size_t i = 0u; i < kSdlAxisCount; ++i) {
+                if (last_state_.virtual_axes[i] != neutral.virtual_axes[i]) {
+                    (void)set_virtual_axis_(virtual_joy_, static_cast<int>(i), neutral.virtual_axes[i]);
+                }
+            }
+        }
         if (virtual_joy_ != nullptr && close_joystick_ != nullptr) {
             close_joystick_(virtual_joy_);
         }

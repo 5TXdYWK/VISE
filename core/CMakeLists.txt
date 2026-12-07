@@ -109,3 +109,7 @@ if(WIN32 AND (VISE_BUILD_ADAPTERS OR (VISE_BUILD_HOSTS AND VISE_BUILD_PLUGINS)))
         target_compile_options(vise_core_dll PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
+
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
