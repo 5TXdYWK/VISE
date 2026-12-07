@@ -1375,9 +1375,10 @@ def emit_patch_diagnostics(
                     break
 
     # 3b5. CRITICAL ABI BREAK: WEAPON::SET_AMMO_IN_CLIP takes Guid* (u64) as arg2, NOT u32/i32!
+    # A `buf`/`buffer` argument passes its bytes' address, so it is a pointer too.
     if luau_sig is not None and hash_key == SET_AMMO_IN_CLIP_HASH:
         luau_args = _parse_luau_sig_args(luau_sig)
-        if luau_args is not None and len(luau_args) >= 2 and luau_args[1] != "u64":
+        if luau_args is not None and len(luau_args) >= 2 and luau_args[1] not in ("u64", "buf", "buffer"):
             key = (line, "set-ammo-in-clip-guid-ptr-abi", hash_key)
             if key not in seen_warnings:
                 seen_warnings.add(key)
@@ -1396,7 +1397,7 @@ def emit_patch_diagnostics(
                             f"hash dereferences it as a pointer and crashes!), but script signature "
                             f"`{luau_sig}` passes `{luau_args[1]}`. Use "
                             "WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON (0x543FAA0BF5D54848) or "
-                            "pass a Guid* (`u64`)."
+                            "pass a Guid* (`u64`, or a `buf` holding the Guid)."
                         ),
                     )
                 )

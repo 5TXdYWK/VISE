@@ -506,6 +506,8 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         vise.on_tick(function()
             pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,u64,i32->b", ped, guid_ptr, 30)
             pcall(vise.native.call, "0x29A34B68232D56CB", "h,u64,i32->b", ped, guid_ptr, 30)
+            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,buf,i32->b", ped, guid_buf, 30)
+            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,buffer,i32->b", ped, guid_buf, 30)
             pcall(vise.native.call, "WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "h->b", ped)
         end)
         """
