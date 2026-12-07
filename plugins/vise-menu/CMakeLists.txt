@@ -1,4 +1,26 @@
-if(NOT WIN32)
+if(VISE_BUILD_HOSTS OR BUILD_TESTING)
+    add_executable(vise_menu_portable_tests
+        tests/portable_logic_tests.cpp
+    )
+    target_include_directories(vise_menu_portable_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(vise_menu_portable_tests PRIVATE
+        vise::sdk
+    )
+    target_compile_features(vise_menu_portable_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(vise_menu_portable_tests PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(vise_menu_portable_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(
+        NAME vise.offline.menu_portable_unit
+        COMMAND vise_menu_portable_tests
+    )
+endif()
+
+if(NOT WIN32 OR NOT VISE_BUILD_MENU_PLUGIN)
     return()
 endif()
 
