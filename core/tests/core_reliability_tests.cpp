@@ -248,6 +248,29 @@ bool test_scheduler_ped_only_deferral()
     return true;
 }
 
+bool test_scheduler_veh_task_preference()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(6000);
+
+    // Script with ped+obj but WITHOUT veh_task (needed by VI_GIVE_ITEM_TO_PED_ASYNC)
+    // must defer initially so a full ped+obj+veh script wins.
+    CHECK(sched.evaluate(t0, true, true, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.deferring);
+    CHECK(sched.evaluate(t0 + ms(2), true, true, true, true) == ScriptTickDecision::dispatch_rich);
+    CHECK(!sched.deferring);
+    (void)sched.commit_dispatch(t0 + ms(2));
+
+    // If no full ped+obj+veh script arrives within 15ms, partial ped+obj still dispatches.
+    const TimePoint t1 = t0 + ms(30);
+    CHECK(sched.evaluate(t1, true, true, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t1 + ms(14), true, true, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t1 + ms(15), true, true, true, false) == ScriptTickDecision::dispatch_ped_only);
+    (void)sched.commit_dispatch(t1 + ms(15));
+
+    return true;
+}
+
 bool test_scheduler_main_menu_time_fallback()
 {
     auto sched = make_60hz_scheduler();
@@ -394,6 +417,7 @@ int main()
         {"scheduler_20fps", test_scheduler_20fps},
         {"scheduler_5fps", test_scheduler_5fps},
         {"scheduler_ped_only_deferral", test_scheduler_ped_only_deferral},
+        {"scheduler_veh_task_preference", test_scheduler_veh_task_preference},
         {"scheduler_main_menu_time_fallback", test_scheduler_main_menu_time_fallback},
         {"scheduler_main_menu_call_count_fallback", test_scheduler_main_menu_call_count_fallback},
         {"scheduler_non_running_vm_never_rich", test_scheduler_non_running_vm_never_rich},

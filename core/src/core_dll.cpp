@@ -720,10 +720,10 @@ void script_tick_detour(void* script_thread)
                     const bool has_veh = (task_flags & kScriptTaskFlagVehicle) != 0u;
 
                     const auto decision = g_script_bridge.scheduler.evaluate(
-                        now, vm_running, has_ped, has_obj);
+                        now, vm_running, has_ped, has_obj, has_veh);
 
                     if (vise::core::is_dispatch_decision(decision)) {
-                        if (vm_running && has_ped &&
+                        if (vm_running && has_ped && has_veh &&
                             !g_script_bridge.logged_rich_program.exchange(true, std::memory_order_acq_rel)) {
                             try {
                                 log_runtime_info(
