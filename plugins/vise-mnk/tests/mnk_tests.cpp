@@ -868,6 +868,111 @@ void test_sdl3_version_formatting() {
     EXPECT(std::string(buf) == "0.0.0");
 }
 
+void test_ini_bom_sections_overflow_and_paths() {
+    // Leading UTF-8 BOM + [vise-mnk] header + CRLF
+    {
+        const std::string bom_section =
+            "\xEF\xBB\xBF[VISE-MNK]\r\n"
+            "enabled = 0\r\n"
+            "sensitivity = 2.25\r\n";
+        const auto cfg = vise_mnk::parse_config_text(bom_section);
+        EXPECT(cfg.enabled == false);
+        EXPECT(std::fabs(cfg.sensitivity - 2.25f) < 0.001f);
+    }
+
+    // Leading UTF-8 BOM on headerless INI must not corrupt the first key
+    {
+        const std::string bom_key = "\xEF\xBB\xBF""enabled = 0\nsensitivity = 1.50\n";
+        const auto cfg = vise_mnk::parse_config_text(bom_key);
+        EXPECT(cfg.enabled == false);
+        EXPECT(std::fabs(cfg.sensitivity - 1.50f) < 0.001f);
+    }
+
+    // Foreign and malformed INI sections must not bleed into [vise-mnk]
+    {
+        const char* multi_sec =
+            "sensitivity = 1.20\n"
+            "[other]\n"
+            "enabled = 0\n"
+            "sensitivity = 4.90\n"
+            "[unclosed\n"
+            "invert_y = 1\n"
+            "[vise-mnk] trailing_junk\n"
+            "walk_scale = 0.75\n"
+            "[vise-mnk] # inline comment\n"
+            "aim_sens_mult = 0.85\n";
+        const auto cfg = vise_mnk::parse_config_text(multi_sec);
+        EXPECT(cfg.enabled == true);
+        EXPECT(cfg.invert_y == false);
+        EXPECT(std::fabs(cfg.sensitivity - 1.20f) < 0.001f);
+        EXPECT(std::fabs(cfg.walk_scale - vise_mnk::kWalkScaleDefault) < 0.001f);
+        EXPECT(std::fabs(cfg.aim_sens_mult - 0.85f) < 0.001f);
+    }
+
+    // Huge digit strings (> FLT_MAX) clamp cleanly without float-cast-overflow UB
+    {
+        const char* huge_ini =
+            "sensitivity = 999999999999999999999999999999999999999999999\n"
+            "aim_sens_mult = -999999999999999999999999999999999999999999999\n"
+            "deadzone_comp = 999999999999999999999999999999999999999999999abc\n"
+            "mouse_smoothing = NaN\n"
+            "walk_scale = inf\n";
+        const auto cfg = vise_mnk::parse_config_text(huge_ini);
+        EXPECT(std::fabs(cfg.sensitivity - vise_mnk::kSensitivityMax) < 0.001f);
+        EXPECT(std::fabs(cfg.aim_sens_mult - vise_mnk::kAimSensMultMin) < 0.001f);
+        EXPECT(std::fabs(cfg.deadzone_comp - vise_mnk::kDeadzoneCompDefault) < 0.001f);
+        EXPECT(std::fabs(cfg.mouse_smoothing - vise_mnk::kMouseSmoothingDefault) < 0.001f);
+        EXPECT(std::fabs(cfg.walk_scale - vise_mnk::kWalkScaleDefault) < 0.001f);
+    }
+
+    // format_fixed_2 handles non-finite and huge floats without llround overflow UB
+    {
+        EXPECT(vise_mnk::detail::format_fixed_2(std::numeric_limits<float>::quiet_NaN()) == "0.00");
+        EXPECT(vise_mnk::detail::format_fixed_2(std::numeric_limits<float>::infinity()) == "0.00");
+        EXPECT(vise_mnk::detail::format_fixed_2(-std::numeric_limits<float>::infinity()) == "0.00");
+        EXPECT(vise_mnk::detail::format_fixed_2(1e30f) == "1000000000000000.00");
+        EXPECT(vise_mnk::detail::format_fixed_2(-1e30f) == "-1000000000000000.00");
+    }
+
+    // clamp_mnk_config and MnkMapper recover from NaN/Inf config values and FLT_MAX mouse deltas
+    {
+        vise_mnk::MnkConfig bad{};
+        bad.sensitivity = std::numeric_limits<float>::quiet_NaN();
+        bad.aim_sens_mult = std::numeric_limits<float>::infinity();
+        bad.deadzone_comp = -std::numeric_limits<float>::infinity();
+        bad.mouse_smoothing = std::numeric_limits<float>::quiet_NaN();
+        bad.walk_scale = std::numeric_limits<float>::quiet_NaN();
+
+        const auto fixed = vise_mnk::clamp_mnk_config(bad);
+        EXPECT(std::fabs(fixed.sensitivity - vise_mnk::kSensitivityDefault) < 0.001f);
+        EXPECT(std::fabs(fixed.aim_sens_mult - vise_mnk::kAimSensMultDefault) < 0.001f);
+        EXPECT(std::fabs(fixed.deadzone_comp - vise_mnk::kDeadzoneCompDefault) < 0.001f);
+        EXPECT(std::fabs(fixed.mouse_smoothing - vise_mnk::kMouseSmoothingDefault) < 0.001f);
+        EXPECT(std::fabs(fixed.walk_scale - vise_mnk::kWalkScaleDefault) < 0.001f);
+
+        vise_mnk::MnkMapper mapper{};
+        vise_mnk::MnkInputSnapshot in{};
+        in.mouse_look_active = true;
+        in.mouse_dx = std::numeric_limits<float>::max();
+        in.mouse_dy = -std::numeric_limits<float>::max();
+        const auto pad = mapper.update(in, bad);
+        const double mag = std::hypot(static_cast<double>(pad.sThumbRX), static_cast<double>(pad.sThumbRY));
+        EXPECT(pad.sThumbRX > 23100 && pad.sThumbRX < 23240);
+        EXPECT(pad.sThumbRY > 23100 && pad.sThumbRY < 23240);
+        EXPECT(std::fabs(mag - 32767.0) < 5.0);
+    }
+
+    // resolve_base_dir strips trailing separators and case-insensitive "plugins" leaf
+    {
+        EXPECT(vise_mnk::resolve_base_dir("/game/plugins") == std::filesystem::path("/game"));
+        EXPECT(vise_mnk::resolve_base_dir("/game/plugins/") == std::filesystem::path("/game"));
+        EXPECT(vise_mnk::resolve_base_dir("/game/Plugins/") == std::filesystem::path("/game"));
+        EXPECT(vise_mnk::resolve_base_dir("/game/mods/") == std::filesystem::path("/game/mods"));
+        EXPECT(vise_mnk::resolve_base_dir("/") == std::filesystem::path("/"));
+        EXPECT(vise_mnk::resolve_base_dir("plugins") == std::filesystem::path("plugins"));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -887,6 +992,7 @@ int main() {
     test_sdl3_x_qte_fix_and_lmb_rmb_triggers();
     test_sdl3_menu_suppression_zeroes_state();
     test_sdl3_version_formatting();
+    test_ini_bom_sections_overflow_and_paths();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "vise_mnk_tests FAILED (%d failure(s))\n", g_failures);
