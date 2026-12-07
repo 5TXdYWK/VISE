@@ -90,13 +90,20 @@ private:
     static const char* translate_path(LooseFileDevice* self,
                                       const char* input,
                                       std::string& scratch,
-                                      bool notify_log = false) noexcept {
+                                      bool notify_log = false,
+                                      bool* out_rewritten = nullptr) noexcept {
+        if (out_rewritten != nullptr) {
+            *out_rewritten = false;
+        }
         if (self == nullptr || input == nullptr || self->index_ == nullptr) {
             return input;
         }
         try {
             if (self->index_->resolve(input, scratch)) {
                 self->index_->record_device_rewrite();
+                if (out_rewritten != nullptr) {
+                    *out_rewritten = true;
+                }
                 if (notify_log && self->log_fn_ != nullptr) {
                     self->log_fn_(input, scratch.c_str(), self->log_user_);
                 }
@@ -321,17 +328,18 @@ private:
             return dest;
         }
         std::string resolved;
-        const char* path = translate_path(inst, src, resolved, false);
-        if (dest != nullptr && dest_size > 0 && path != nullptr) {
+        bool rewritten = false;
+        const char* path = translate_path(inst, src, resolved, false, &rewritten);
+        if (rewritten && dest != nullptr && dest_size > 0 && path != nullptr) {
             const std::size_t cap = static_cast<std::size_t>(dest_size - 1);
             const std::size_t len = std::min(std::strlen(path), cap);
-            std::memcpy(dest, path, len);
+            std::memmove(dest, path, len);
             dest[len] = '\0';
             return dest;
         }
         using Fn = const char* (*)(FiDeviceObject*, char*, int32_t, const char*);
         auto fn = reinterpret_cast<Fn>(inst->orig_vtable_[fi_slot::kFixRelativeName]);
-        return fn(inst->local_device_, dest, dest_size, path);
+        return fn ? fn(inst->local_device_, dest, dest_size, path) : dest;
     }
 
     // Slot 45 (+0x168): uint32_t GetAttributes(this, const char* filename)

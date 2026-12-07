@@ -361,9 +361,16 @@ std::filesystem::path current_module_dir() {
 }
 #endif
 
+std::filesystem::path utf8_to_path(std::string_view utf8) {
+    return std::filesystem::path(
+        std::u8string_view(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+}
+
 std::filesystem::path resolve_base_dir(const std::filesystem::path& plugin_dir) {
-    const auto leaf = plugin_dir.filename().string();
-    std::string lower = vise_vfs::detail::to_lower_ascii(leaf);
+    const auto u8_leaf = plugin_dir.filename().u8string();
+    const std::string_view leaf(
+        reinterpret_cast<const char*>(u8_leaf.data()), u8_leaf.size());
+    const std::string lower = vise_vfs::detail::to_lower_ascii(leaf);
     if (lower == "plugins" && plugin_dir.has_parent_path()) {
         return plugin_dir.parent_path();
     }
@@ -760,10 +767,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             rt->config = vise_vfs::load_config_file(rt->plugin_dir / "vise-vfs.ini", &found_cfg);
         }
 
-        std::filesystem::path mods_rel(rt->config.mods_dir);
+        const std::filesystem::path mods_rel = utf8_to_path(rt->config.mods_dir);
         rt->mods_dir = mods_rel.is_absolute() ? mods_rel : (rt->base_dir / mods_rel);
 
-        std::filesystem::path stream_rel(rt->config.stream_dir);
+        const std::filesystem::path stream_rel = utf8_to_path(rt->config.stream_dir);
         rt->stream_dir = stream_rel.is_absolute() ? stream_rel : (rt->base_dir / stream_rel);
 
         rt->index.set_enabled(rt->config.enabled);

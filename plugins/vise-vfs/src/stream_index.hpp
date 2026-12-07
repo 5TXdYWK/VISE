@@ -195,13 +195,34 @@ struct StreamHash64KeyHash {
 
 namespace stream_detail {
 
+[[nodiscard]] inline constexpr char to_lower_ascii_char(char ch) noexcept {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
+}
+
 [[nodiscard]] inline std::string to_lower_ascii(std::string_view sv) {
     std::string out;
     out.reserve(sv.size());
     for (const char ch : sv) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        out.push_back(to_lower_ascii_char(ch));
     }
     return out;
+}
+
+[[nodiscard]] inline bool is_path_within_root(const std::filesystem::path& candidate,
+                                              const std::filesystem::path& canonical_root) {
+    std::error_code ec;
+    const std::filesystem::path canon_cand = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        return false;
+    }
+    auto root_it = canonical_root.begin();
+    auto cand_it = canon_cand.begin();
+    for (; root_it != canonical_root.end(); ++root_it, ++cand_it) {
+        if (cand_it == canon_cand.end() || *cand_it != *root_it) {
+            return false;
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] inline bool has_control_chars(std::string_view sv) noexcept {
@@ -360,6 +381,11 @@ public:
                 }
 
                 const std::filesystem::path full_path = dir_entry.path();
+                if (!stream_detail::is_path_within_root(full_path, scan_root)) {
+                    ++stats.skipped_symlinks;
+                    it.increment(ec);
+                    continue;
+                }
                 std::error_code rel_ec;
                 const std::filesystem::path rel = std::filesystem::relative(full_path, scan_root, rel_ec);
                 if (rel_ec || rel.empty()) {
@@ -761,11 +787,26 @@ private:
                            uint32_t hash32,
                            uint64_t hash64,
                            bool is_resource) {
-        if (entry_idx >= entries_.size()) {
+        if (entry_idx >= entries_.size() || (hash32 == 0u && hash64 == 0u)) {
             return false;
         }
         auto& entry = entries_[entry_idx];
         const bool was_bound = (entry.raw_entry_idx != kInvalidRawEntryIndex);
+        if (was_bound) {
+            if (entry.hash32 != 0u) {
+                const auto old32 = hash32_map_.find(StreamHash32Key{entry.file_type_id, entry.hash32});
+                if (old32 != hash32_map_.end() && old32->second == entry_idx) {
+                    hash32_map_.erase(old32);
+                }
+            }
+            if (entry.hash64 != 0u) {
+                const auto old64 = hash64_map_.find(StreamHash64Key{entry.file_type_id, entry.hash64});
+                if (old64 != hash64_map_.end() && old64->second == entry_idx) {
+                    hash64_map_.erase(old64);
+                }
+            }
+        }
+
         entry.raw_entry_idx = raw_entry_idx;
         entry.file_type_id = file_type_id;
         entry.hash32 = hash32;
@@ -976,8 +1017,6 @@ public:
                         raw_idx != kInvalidRawEntryIndex) {
                         effective_handle = static_cast<uint32_t>(raw_idx);
                         intercepted = true;
-                        index_->mark_entry_state_if_generation(
-                            matched_gen, matched_entry_idx, StreamEntryState::InterceptedAtMount);
                     }
                 }
             }
@@ -985,12 +1024,20 @@ public:
 
         const bool ok = backend_->call_register_streaming_file(effective_handle, out_str_index);
         if (intercepted && index_ != nullptr) {
-            index_->mark_entry_state_if_generation(
-                matched_gen, matched_entry_idx, StreamEntryState::InterceptedAtMount, out_str_index);
-            index_->record_mount_intercept();
-            emit_log(StreamEventKind::InterceptedAtMount,
-                     matched_path.c_str(),
-                     "swapped packfile handle to RawStreamer collection 0 at mount");
+            if (ok) {
+                index_->mark_entry_state_if_generation(
+                    matched_gen, matched_entry_idx, StreamEntryState::InterceptedAtMount, out_str_index);
+                index_->record_mount_intercept();
+                emit_log(StreamEventKind::InterceptedAtMount,
+                         matched_path.c_str(),
+                         "swapped packfile handle to RawStreamer collection 0 at mount");
+            } else {
+                index_->mark_entry_state_if_generation(
+                    matched_gen, matched_entry_idx, StreamEntryState::Failed);
+                emit_log(StreamEventKind::SyncError,
+                         matched_path.c_str(),
+                         "RegisterStreamingFile failed for mount-intercepted override");
+            }
         }
         return ok;
     }
