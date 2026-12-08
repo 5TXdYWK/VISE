@@ -71,10 +71,24 @@ bool test_argument_validation()
     CHECK(!error.empty());
     CHECK(!hook.install(code.data(), detour, nullptr, code, 17u, &error));
     CHECK(!error.empty());
-    // Fewer expected bytes than move_len.
+    // Fewer expected bytes than move_len, or more than 64 bytes.
     CHECK(!hook.install(code.data(), detour, nullptr, std::span<const uint8_t>(code.data(), 4u),
                         5u, &error));
     CHECK(!error.empty());
+    std::array<uint8_t, 65> too_long{};
+    CHECK(!hook.install(code.data(), detour, nullptr, too_long, 5u, &error));
+    CHECK(!error.empty());
+    // Self-hook (target == detour) is refused.
+    CHECK(!hook.install(code.data(), code.data(), nullptr, code, 5u, &error));
+    CHECK(error.find("same address") != std::string::npos);
+    // Targets whose first 5 bytes cross an aligned 8-byte word boundary are refused on all platforms.
+    for (std::size_t unaligned_offset : {4u, 5u, 6u, 7u}) {
+        error.clear();
+        CHECK(!hook.install(code.data() + unaligned_offset, detour, nullptr,
+                            std::span<const uint8_t>(code.data() + unaligned_offset, 5u),
+                            5u, &error));
+        CHECK(error.find("aligned 8-byte word") != std::string::npos);
+    }
     CHECK(!hook.installed());
     return true;
 }

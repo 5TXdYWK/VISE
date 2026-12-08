@@ -3,6 +3,7 @@
 #include "carry_spawner_logic.hpp"
 #include "leonida_landmarks.hpp"
 #include "vehicle_catalog.hpp"
+#include "wardrobe_logic.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -15209,6 +15210,10 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
         notify("Invalid wardrobe item hash");
         return;
     }
+    if (wardrobe_logic::is_wardrobe_body_item(item_hash)) {
+        notify("Base body item stays equipped");
+        return;
+    }
     const std::string resolved = label.empty() ? format_hash32(item_hash) : label;
     enqueue([this, item_hash, resolved, equip_on]() {
         if (!inv_.ready()) {
@@ -15222,6 +15227,90 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
         const auto ped = get_player_ped();
         if (!ped.valid()) {
             notify("Local player not ready");
+            return;
+        }
+
+        // On live GTA VI 1.0.2.1, dress the ped directly in place via the game's
+        // look-inventory pipeline (0x01AD8D40 -> 0x01AD8A60 -> 0x02772770 -> 0x027993D0)
+        // and MetaPed category removal (0x027AB720). This applies clothing, outfits,
+        // hairstyles, hair colors, and cosmetics on the first click without waiting on
+        // inventory grants or PersChar respawns.
+        if (scarlett::game_image_base() != 0u) {
+            const uint32_t protag = scarlett::resolve_ped_perschar_hash(inv_, ped);
+            if (protag != live_dressed_protag_) {
+                live_dressed_items_.clear();
+                live_dressed_protag_ = protag;
+            }
+            if (protag != 0u) {
+                (void)scarlett::clear_story_outfit_overrides(inv_, ped, protag);
+            }
+
+            scarlett::PlayerWardrobeState state{};
+            const bool has_wardrobe = scarlett::load_player_wardrobe(inv_, ped, state, -1);
+            if (has_wardrobe && state.find_owned(item_hash) != nullptr) {
+                scarlett::AsyncEntityTask unused_task{};
+                const auto st = scarlett::equip_wardrobe_inventory_item(
+                    inv_, ped, state, item_hash, equip_on, unused_task);
+                if (st == scarlett::WardrobeEquipStatus::EquippedImmediately) {
+                    scarlett::PlayerWardrobeState refreshed{};
+                    if (scarlett::load_player_wardrobe(inv_, ped, refreshed, state.is_male ? 1 : 0)) {
+                        state = refreshed;
+                        sync_player_wardrobe_cache(refreshed);
+                    }
+                }
+            }
+
+            auto lookup_cat = [](uint32_t h) noexcept -> std::optional<uint16_t> {
+                const auto* ci = wardrobe_catalog::find_wardrobe_item(h);
+                return (ci != nullptr) ? std::optional<uint16_t>(ci->category_idx) : std::nullopt;
+            };
+            const auto* target_ci = wardrobe_catalog::find_wardrobe_item(item_hash);
+
+            std::vector<uint32_t> remove_cats;
+            if (target_ci != nullptr) {
+                wardrobe_logic::append_metaped_categories_for_wardrobe_category(
+                    target_ci->category_idx, remove_cats);
+            }
+
+            const std::vector<uint32_t> pieces = wardrobe_logic::build_live_dress_piece_list(
+                state.items, live_dressed_items_, item_hash, equip_on, lookup_cat);
+
+            if (!equip_on) {
+                if (target_ci != nullptr && target_ci->category_idx >= 31u && remove_cats.empty()) {
+                    notify("Select another style to replace: " + resolved);
+                    return;
+                }
+                std::string rm_reason;
+                const bool removed = !remove_cats.empty() &&
+                    scarlett::remove_ped_metaped_categories(
+                        inv_, ped, remove_cats.data(), remove_cats.size(), &rm_reason);
+                char log_buf[160]{};
+                std::snprintf(log_buf, sizeof(log_buf),
+                              "[wardrobe] live unequip: item=0x%08X cats=%zu ok=%d reason=%s",
+                              item_hash, remove_cats.size(), removed ? 1 : 0,
+                              rm_reason.empty() ? "-" : rm_reason.c_str());
+                log(VISE_LOG_INFO, log_buf);
+                notify(removed ? ("Unequipped: " + resolved) : ("Could not unequip: " + resolved));
+                return;
+            }
+
+            // Dress directly in place with the updated piece list (which already omits
+            // conflicting pieces) instead of pre-stripping MetaPed categories first, so
+            // swapping shirts/tops transitions atomically without a brief naked flash frame.
+            std::string dress_reason;
+            const bool dressed = scarlett::dress_ped_live_items(
+                inv_, ped, pieces.data(), pieces.size(), &dress_reason);
+            char log_buf[192]{};
+            std::snprintf(log_buf, sizeof(log_buf),
+                          "[wardrobe] live dress: item=0x%08X pieces=%zu ok=%d reason=%s",
+                          item_hash, pieces.size(), dressed ? 1 : 0,
+                          dress_reason.empty() ? "-" : dress_reason.c_str());
+            log(dressed ? VISE_LOG_INFO : VISE_LOG_WARN, log_buf);
+            if (dressed) {
+                notify("Equipped: " + resolved);
+                return;
+            }
+            notify("Failed to equip " + resolved + (dress_reason.empty() ? "" : (" (" + dress_reason + ")")));
             return;
         }
 
@@ -15635,6 +15724,10 @@ void Trainer::equip_wardrobe_item(uint32_t item_hash, const std::string& label, 
         notify("Invalid wardrobe item hash");
         return;
     }
+    if (variant_hash == 0u && scarlett::game_image_base() != 0u) {
+        equip_catalog_wardrobe_item(item_hash, label, true);
+        return;
+    }
     const std::string resolved = label.empty() ? format_hash32(item_hash) : label;
     enqueue([this, item_hash, resolved, variant_hash]() {
         const auto ped = get_player_ped();
@@ -15707,6 +15800,19 @@ void Trainer::remove_wardrobe_tag(uint32_t tag_hash, const std::string& label) {
         }
 
         const uint32_t protag = scarlett::resolve_ped_perschar_hash(inv_, ped);
+        if (protag != live_dressed_protag_) {
+            live_dressed_items_.clear();
+            live_dressed_protag_ = protag;
+        } else if (!live_dressed_items_.empty()) {
+            live_dressed_items_.erase(
+                std::remove_if(live_dressed_items_.begin(), live_dressed_items_.end(),
+                               [tag_hash](uint32_t h) {
+                                   const auto* ci = wardrobe_catalog::find_wardrobe_item(h);
+                                   return ci != nullptr &&
+                                          wardrobe_logic::wardrobe_category_should_strip(tag_hash, ci->category_idx);
+                               }),
+                live_dressed_items_.end());
+        }
         size_t unequipped = 0u;
         if (protag != 0u) {
             scarlett::PlayerWardrobeState state{};
@@ -15799,6 +15905,15 @@ void Trainer::reset_default_protagonist_outfit() {
         uint32_t perschar = scarlett::resolve_ped_perschar_hash(inv_, ped);
         if (perschar != scarlett::kPersCharJason && perschar != scarlett::kPersCharLucia) {
             perschar = scarlett::kPersCharJason;
+        }
+        live_dressed_items_.clear();
+        live_dressed_protag_ = perschar;
+        if (scarlett::game_image_base() != 0u) {
+            std::string dress_reason;
+            const bool ok = scarlett::dress_ped_live_items(inv_, ped, nullptr, 0u, &dress_reason);
+            notify(ok ? "Restored default protagonist outfit"
+                      : ("Failed to restore default outfit" + (dress_reason.empty() ? "" : (" (" + dress_reason + ")"))));
+            return;
         }
         uint32_t out_ctx = 0u;
         const uint32_t coll = natives::get_default_outfit_collection_for_perschar(inv_, perschar, 0u, &out_ctx);

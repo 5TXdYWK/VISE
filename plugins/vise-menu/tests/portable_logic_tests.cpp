@@ -15,6 +15,7 @@
 #include "wardrobe_catalog_data.hpp"
 #include "wardrobe_logic.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1097,6 +1098,79 @@ void test_wardrobe_logic() {
     CHECK(!strip_tag_affects_full_body(natives::joaat32("coats")));
     CHECK(!wardrobe_category_matches_strip_tag(0u, 0u));
     CHECK(!wardrobe_category_matches_strip_tag(natives::joaat32("unknown_slot"), 8u));
+
+    // Body-place conflict resolution & live-dressing piece list assembly.
+    CHECK(wardrobe_categories_conflict(0u, 1u));   // T-Shirt vs Shirt (both kPlaceTop)
+    CHECK(wardrobe_categories_conflict(0u, 6u));   // Bra replaces Top so it shows
+    CHECK(!wardrobe_categories_conflict(6u, 0u));  // Top layers over Bra
+    CHECK(wardrobe_categories_conflict(1u, 8u));   // Dress replaces Shirt
+    CHECK(wardrobe_categories_conflict(11u, 8u));  // Dress replaces Shorts
+    CHECK(!wardrobe_categories_conflict(1u, 11u)); // Shirt and Shorts coexist
+    CHECK(!wardrobe_categories_conflict(1u, 31u)); // Hair never conflicts with Shirt
+    CHECK(wardrobe_categories_conflict(31u, 31u)); // Hair replaces Hair
+    CHECK(!wardrobe_categories_conflict(31u, 32u));// Hairstyle and Hair Color coexist
+
+    // MetaPed category mapping: clothing populates categories, hair/hair color stays empty.
+    {
+        std::vector<uint32_t> shirt_cats;
+        append_metaped_categories_for_wardrobe_category(1u, shirt_cats);
+        CHECK(!shirt_cats.empty());
+        std::vector<uint32_t> hair_cats;
+        append_metaped_categories_for_wardrobe_category(31u, hair_cats);
+        append_metaped_categories_for_wardrobe_category(32u, hair_cats);
+        CHECK(hair_cats.empty());
+    }
+
+    // Session live-dressed list replaces conflicting pieces while preserving non-conflicting
+    // worn inventory pieces and never including base body items.
+    {
+        struct MockInvItem { uint32_t item_hash; bool worn; };
+        const std::vector<MockInvItem> inv_items = {
+            {kWardrobeBodyFemaleItem, true},
+            {0x1001u, true}, // worn tank top (cat 0)
+            {0x1002u, true}, // worn shorts (cat 11)
+            {0x1003u, true}, // worn shoes (cat 15)
+            {0x1004u, false}, // unworn jacket (cat 4)
+        };
+        auto lookup = [](uint32_t h) -> std::optional<uint16_t> {
+            switch (h) {
+                case 0x1001u: return uint16_t{0u};
+                case 0x1002u: return uint16_t{11u};
+                case 0x1003u: return uint16_t{15u};
+                case 0x1004u: return uint16_t{4u};
+                case 0x2001u: return uint16_t{1u};  // Classic Fit Shirt (cat 1)
+                case 0x2002u: return uint16_t{32u}; // Ash Blonde hair color (cat 32)
+                case 0x2003u: return uint16_t{8u};  // Dress (cat 8)
+                default: return std::nullopt;
+            }
+        };
+        std::vector<uint32_t> session;
+        // 1. Equip unowned shirt -> replaces worn tank top (0x1001), keeps shorts & shoes.
+        auto p1 = build_live_dress_piece_list(inv_items, session, 0x2001u, true, lookup);
+        CHECK(session.size() == 1u && session[0] == 0x2001u);
+        CHECK(p1.size() == 3u);
+        CHECK(std::find(p1.begin(), p1.end(), 0x2001u) != p1.end());
+        CHECK(std::find(p1.begin(), p1.end(), 0x1002u) != p1.end());
+        CHECK(std::find(p1.begin(), p1.end(), 0x1003u) != p1.end());
+        CHECK(std::find(p1.begin(), p1.end(), 0x1001u) == p1.end());
+        CHECK(std::find(p1.begin(), p1.end(), kWardrobeBodyFemaleItem) == p1.end());
+
+        // 2. Equip unowned hair color -> keeps new shirt + shorts + shoes.
+        auto p2 = build_live_dress_piece_list(inv_items, session, 0x2002u, true, lookup);
+        CHECK(session.size() == 2u);
+        CHECK(p2.size() == 4u);
+        CHECK(std::find(p2.begin(), p2.end(), 0x2001u) != p2.end());
+        CHECK(std::find(p2.begin(), p2.end(), 0x2002u) != p2.end());
+
+        // 3. Equip dress -> replaces both new shirt and worn shorts, keeps hair color & shoes.
+        auto p3 = build_live_dress_piece_list(inv_items, session, 0x2003u, true, lookup);
+        CHECK(session.size() == 2u);
+        CHECK(std::find(p3.begin(), p3.end(), 0x2003u) != p3.end());
+        CHECK(std::find(p3.begin(), p3.end(), 0x2002u) != p3.end());
+        CHECK(std::find(p3.begin(), p3.end(), 0x1003u) != p3.end());
+        CHECK(std::find(p3.begin(), p3.end(), 0x2001u) == p3.end());
+        CHECK(std::find(p3.begin(), p3.end(), 0x1002u) == p3.end());
+    }
 }
 
 void test_carry_smoothing_and_sanitization() {

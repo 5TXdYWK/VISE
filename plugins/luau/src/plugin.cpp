@@ -4,6 +4,7 @@
 #include "directory_watch.hpp"
 #include "guarded_read.hpp"
 #include "input_keys.hpp"
+#include "input_pad.hpp"
 #include "luau_config.hpp"
 #include "storage.hpp"
 
@@ -553,6 +554,17 @@ int resolve_lua_vk_arg(lua_State* vm, int idx)
     luaL_typeerror(vm, idx, "number or string");
 }
 
+// A gamepad button or axis name. Unknown names are not an error: the caller answers
+// false / 0 for them, the same as an unknown key name.
+std::string_view check_lua_pad_name(lua_State* vm, int idx)
+{
+    if (lua_type(vm, idx) != LUA_TSTRING)
+        luaL_typeerror(vm, idx, "string");
+    std::size_t len = 0;
+    const char* name = lua_tolstring(vm, idx, &len);
+    return std::string_view(name, len);
+}
+
 bool lua_to_data_value(lua_State* vm, int idx, vise::luau::DataValue& out, std::size_t depth,
                        std::size_t& nodes, std::size_t max_string_bytes,
                        const char*& err_msg)
@@ -969,6 +981,7 @@ public:
     {
         menu_handlers_.fill(LUA_NOREF);
         hud_handlers_.fill(LUA_NOREF);
+        unload_handlers_.fill(LUA_NOREF);
         if (shared_storage) {
             storage_ = shared_storage;
         } else if (owned_storage_path) {
@@ -989,9 +1002,14 @@ public:
     Script(const Script&) = delete;
     Script& operator=(const Script&) = delete;
 
+    // Why a running script is being released. `reload` and `removed` happen on the script
+    // tick; `shutdown` does not, so natives stay unavailable there.
+    enum class UnloadReason { reload, removed, shutdown };
+
     bool load(const std::string& source, const char* chunk = "=offline Luau");
     void activate();
     void tick(double dt);
+    void unload(UnloadReason reason);
     void dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge);
     void invoke_event_listener(int fn_ref, const vise::luau::DataValue& payload,
                                bool allow_natives, bool same_script);
@@ -1035,6 +1053,11 @@ private:
         const vise::luau::DataValue* payload = nullptr;
     };
 
+    struct UnloadCallContext {
+        int fn_ref = LUA_NOREF;
+        std::string_view reason;
+    };
+
     struct Timer {
         uint64_t id = 0;
         int fn_ref = LUA_NOREF;
@@ -1056,6 +1079,7 @@ private:
     static int require_module(lua_State*);
     static int log(lua_State*);
     static int register_tick(lua_State*);
+    static int register_unload(lua_State*);
     static int wait(lua_State*);
     static int joaat(lua_State*);
     static int joaat_lit(lua_State*);
@@ -1073,6 +1097,10 @@ private:
     static int input_is_key_down(lua_State*);
     static int input_is_down(lua_State*);
     static int input_just_pressed(lua_State*);
+    static int input_pad_connected(lua_State*);
+    static int input_pad_is_down(lua_State*);
+    static int input_pad_just_pressed(lua_State*);
+    static int input_pad_axis(lua_State*);
     static int events_on(lua_State*);
     static int events_off(lua_State*);
     static int events_emit(lua_State*);
@@ -1105,6 +1133,7 @@ private:
     static int ui_draw_line(lua_State*);
     static int prepare_thread(lua_State*);
     static int call_event_trampoline(lua_State*);
+    static int call_unload_trampoline(lua_State*);
     const vise_luau_ui_bridge_v1& require_ui_bridge(lua_State* vm, const char* fn_name) const;
     void step(Handler& handler, double dt);
     void tick_timers(double elapsed_ms);
@@ -1134,6 +1163,10 @@ private:
     std::size_t menu_handler_count_ = 0;
     std::array<int, handler_limit> hud_handlers_{};
     std::size_t hud_handler_count_ = 0;
+    std::array<int, handler_limit> unload_handlers_{};
+    std::size_t unload_handler_count_ = 0;
+    bool unloading_ = false;
+    bool storage_frozen_ = false;
     Handler* current_ = nullptr;
     bool in_tick_event_ = false;
     unsigned interrupts_ = 0;
@@ -1143,6 +1176,9 @@ private:
     std::array<uint8_t, 256> input_watched_{};
     std::array<uint8_t, 256> input_prev_{};
     std::array<uint8_t, 256> input_curr_{};
+    bool pad_watched_ = false;
+    uint32_t pad_prev_ = 0;
+    uint32_t pad_curr_ = 0;
     std::vector<QueuedEvent> init_events_;
     std::vector<Timer> timers_;
     uint64_t next_timer_id_ = 0;
@@ -1302,6 +1338,8 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
     lua_setfield(vm, -2, "on_tick");
+    lua_pushcfunction(vm, register_unload, "vise.on_unload");
+    lua_setfield(vm, -2, "on_unload");
     lua_pushcfunction(vm, wait, "WAIT");
     lua_pushvalue(vm, -1);
     lua_setglobal(vm, "WAIT");
@@ -1348,6 +1386,14 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "is_down");
     lua_pushcfunction(vm, input_just_pressed, "vise.input.just_pressed");
     lua_setfield(vm, -2, "just_pressed");
+    lua_pushcfunction(vm, input_pad_connected, "vise.input.pad_connected");
+    lua_setfield(vm, -2, "pad_connected");
+    lua_pushcfunction(vm, input_pad_is_down, "vise.input.pad_is_down");
+    lua_setfield(vm, -2, "pad_is_down");
+    lua_pushcfunction(vm, input_pad_just_pressed, "vise.input.pad_just_pressed");
+    lua_setfield(vm, -2, "pad_just_pressed");
+    lua_pushcfunction(vm, input_pad_axis, "vise.input.pad_axis");
+    lua_setfield(vm, -2, "pad_axis");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "input");
 
@@ -1477,6 +1523,20 @@ int Script::register_tick(lua_State* vm)
 
     self.handlers_[self.handler_count_].function = lua_ref(vm, 1);
     ++self.handler_count_;
+    return 0;
+}
+
+int Script::register_unload(lua_State* vm)
+{
+    auto& self = script(vm);
+    luaL_checktype(vm, 1, LUA_TFUNCTION);
+    if (self.unloading_)
+        luaL_errorL(vm, "unload handlers cannot be registered while unloading");
+    if (self.unload_handler_count_ == self.unload_handlers_.size())
+        luaL_errorL(vm, "Luau unload handler limit exceeded");
+
+    self.unload_handlers_[self.unload_handler_count_] = lua_ref(vm, 1);
+    ++self.unload_handler_count_;
     return 0;
 }
 
@@ -1989,6 +2049,54 @@ int Script::input_just_pressed(lua_State* vm)
     return 1;
 }
 
+int Script::input_pad_connected(lua_State* vm)
+{
+    vise::luau::request_pad_polling();
+    lua_pushboolean(vm, vise::luau::current_pad_state().connected ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_is_down(lua_State* vm)
+{
+    const uint32_t mask = vise::luau::resolve_pad_button(check_lua_pad_name(vm, 1));
+    vise::luau::request_pad_polling();
+    lua_pushboolean(vm, (vise::luau::current_pad_state().buttons & mask) != 0u ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_just_pressed(lua_State* vm)
+{
+    auto& self = script(vm);
+    const uint32_t mask = vise::luau::resolve_pad_button(check_lua_pad_name(vm, 1));
+    vise::luau::request_pad_polling();
+    if (mask == 0u || self.loading_) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    // Buttons are sampled once per tick for each script that asks, so a press is seen by
+    // every script and stays "just pressed" for the whole tick.
+    if (!self.pad_watched_) {
+        self.pad_watched_ = true;
+        self.pad_prev_ = 0u;
+        self.pad_curr_ = vise::luau::current_pad_state().buttons;
+    }
+    const bool pressed = (self.pad_curr_ & mask) != 0u && (self.pad_prev_ & mask) == 0u;
+    lua_pushboolean(vm, pressed ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_axis(lua_State* vm)
+{
+    const int axis = vise::luau::resolve_pad_axis(check_lua_pad_name(vm, 1));
+    vise::luau::request_pad_polling();
+    const double value =
+        axis < 0 ? 0.0
+                 : static_cast<double>(
+                       vise::luau::current_pad_state().axes[static_cast<std::size_t>(axis)]);
+    lua_pushnumber(vm, value);
+    return 1;
+}
+
 int Script::events_on(lua_State* vm)
 {
     auto& self = script(vm);
@@ -2189,7 +2297,7 @@ int Script::storage_set(lua_State* vm)
     const std::string_view key(key_ptr, key_len);
     if (!vise::luau::is_valid_storage_key(key))
         luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
-    if (!self.storage_) {
+    if (!self.storage_ || self.storage_frozen_) {
         lua_pushboolean(vm, 0);
         return 1;
     }
@@ -2217,7 +2325,8 @@ int Script::storage_remove(lua_State* vm)
     const std::string_view key(key_ptr, key_len);
     if (!vise::luau::is_valid_storage_key(key))
         luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
-    const bool removed = self.storage_ ? self.storage_->remove(key) : false;
+    const bool removed =
+        (self.storage_ && !self.storage_frozen_) ? self.storage_->remove(key) : false;
     lua_pushboolean(vm, removed ? 1 : 0);
     return 1;
 }
@@ -2225,7 +2334,7 @@ int Script::storage_remove(lua_State* vm)
 int Script::storage_clear(lua_State* vm)
 {
     auto& self = script(vm);
-    const bool ok = self.storage_ ? self.storage_->clear() : false;
+    const bool ok = (self.storage_ && !self.storage_frozen_) ? self.storage_->clear() : false;
     lua_pushboolean(vm, ok ? 1 : 0);
     return 1;
 }
@@ -2760,6 +2869,64 @@ void Script::tick_timers(double elapsed_ms)
     compact_timers();
 }
 
+int Script::call_unload_trampoline(lua_State* vm)
+{
+    const auto& ctx = *static_cast<const UnloadCallContext*>(lua_touserdata(vm, 1));
+    lua_getref(vm, ctx.fn_ref);
+    lua_pushlstring(vm, ctx.reason.data(), ctx.reason.size());
+    lua_call(vm, 1, 0);
+    return 0;
+}
+
+void Script::unload(UnloadReason reason)
+{
+    // A script that never finished initializing was never running: nothing to clean up.
+    if (!vm_ || loading_ || unloading_)
+        return;
+    unloading_ = true;
+
+    std::string_view reason_name = "shutdown";
+    if (reason == UnloadReason::reload)
+        reason_name = "reload";
+    else if (reason == UnloadReason::removed)
+        reason_name = "removed";
+
+    // On a reload in a watched folder the next version has already loaded the storage file
+    // into its own copy. A write from here would be overwritten by that copy's next write,
+    // so refuse it instead of losing it silently.
+    storage_frozen_ = reason == UnloadReason::reload && owned_storage_ &&
+                      storage_ == &*owned_storage_ && owned_storage_->disk_backed();
+
+    auto* vm = vm_.get();
+    const bool prev_in_tick_event = in_tick_event_;
+    in_tick_event_ = reason != UnloadReason::shutdown;
+    tick_log_count_ = 0;
+
+    // Newest first, like deferred cleanup: later registrations may depend on earlier ones.
+    for (std::size_t i = unload_handler_count_; i-- > 0;) {
+        const int fn_ref = std::exchange(unload_handlers_[i], LUA_NOREF);
+        if (fn_ref == LUA_NOREF)
+            continue;
+        reset_execution();
+        const int saved_top = lua_gettop(vm);
+        UnloadCallContext ctx{fn_ref, reason_name};
+        if (lua_cpcall(vm, call_unload_trampoline, &ctx) != LUA_OK)
+            report(vm, "Luau unload failed");
+        lua_settop(vm, saved_top);
+        lua_unref(vm, fn_ref);
+    }
+    unload_handler_count_ = 0;
+
+    // The cleanup is done, but the VM lives until every script leaving in this pass has
+    // unloaded. Stop listening now, so an event a later script emits from its own handler
+    // cannot restart work here that nothing would clean up.
+    if (event_bus_)
+        event_bus_->unsubscribe_owner(this);
+
+    in_tick_event_ = prev_in_tick_event;
+    storage_frozen_ = false;
+}
+
 void Script::tick(double dt)
 {
     tick_log_count_ = 0;
@@ -2769,6 +2936,10 @@ void Script::tick(double dt)
             input_curr_[vk] =
                 vise::luau::is_virtual_key_down_foreground(static_cast<int>(vk)) ? 1u : 0u;
         }
+    }
+    if (pad_watched_) {
+        pad_prev_ = pad_curr_;
+        pad_curr_ = vise::luau::current_pad_state().buttons;
     }
     const double elapsed = std::isfinite(dt) && dt > 0 ? dt : 0;
     tick_timers(elapsed * 1000.0);
@@ -2938,6 +3109,11 @@ struct Runtime {
         if (!candidate->load(source, chunk))
             return false;
 
+        // The candidate initialized, so the running version is going away: let it clean up
+        // while its VM, timers and event subscriptions are still intact.
+        if (script)
+            script->unload(Script::UnloadReason::reload);
+
         // Destroy the prior VM first so its event subscriptions are unregistered
         // before activating the replacement and flushing queued init events.
         script.reset();
@@ -2956,8 +3132,29 @@ struct Runtime {
         if (!sources)
             return;
 
-        std::erase_if(watched, [sources](const auto& entry) {
-            return !sources->contains(entry.first);
+        // A file over the source limit is not in `sources`. Treat it like an edit that fails
+        // to load: the version that is running keeps running. The exception is a folder at
+        // its max_scripts limit, where the kept versions give their slots to loadable files.
+        const auto& oversized = directory->oversized();
+        std::size_t kept_count = 0;
+        for (const auto& entry : watched) {
+            if (entry.second.active && oversized.contains(entry.first))
+                ++kept_count;
+        }
+        const bool keep_oversized = sources->size() + kept_count <= directory->max_scripts();
+        report_oversized(oversized, keep_oversized);
+
+        for (auto& entry : watched) {
+            if (!entry.second.active || sources->contains(entry.first))
+                continue;
+            if (keep_oversized && oversized.contains(entry.first))
+                continue;
+            entry.second.active->unload(Script::UnloadReason::removed);
+        }
+        std::erase_if(watched, [&](const auto& entry) {
+            if (sources->contains(entry.first))
+                return false;
+            return !(keep_oversized && entry.second.active && oversized.contains(entry.first));
         });
         for (const auto& [name, source] : *sources) {
             auto& entry = watched[name];
@@ -2985,6 +3182,52 @@ struct Runtime {
         directory->accept();
     }
 
+    // Says once per file why a script over the source limit is not (re)loaded, and once
+    // more if the version kept for it has to be retired.
+    void report_oversized(const vise::luau::DirectoryWatch::Names& oversized, bool keep_oversized)
+    {
+        std::erase_if(oversized_reported, [&oversized](const auto& entry) {
+            return !oversized.contains(entry.first);
+        });
+        for (const auto& name : oversized) {
+            const auto running = watched.find(name);
+            const bool has_version = running != watched.end() && running->second.active;
+            const bool kept = has_version && keep_oversized;
+            const auto reported = oversized_reported.find(name);
+            const bool first_report = reported == oversized_reported.end();
+            if (!first_report && !(reported->second && !kept))
+                continue;
+
+            std::string line = "Luau script ";
+            if (first_report && !has_version)
+                line += "not loaded: ";
+            else if (kept)
+                line += "not reloaded: ";
+            else
+                line += "unloaded: ";
+            line.append(name.begin(), name.end());
+            line += " is over the " + std::to_string(directory->max_source_bytes()) +
+                    "-byte source limit";
+            if (kept)
+                line += "; its last working version keeps running";
+            else if (has_version)
+                line += " and the folder is at its max_scripts limit";
+            line += " (raise max_source_bytes in vise.ini or move code into require() modules)";
+            host.log(VISE_LOG_WARN, line);
+            oversized_reported.insert_or_assign(name, kept);
+        }
+    }
+
+    void unload_all(Script::UnloadReason reason) noexcept
+    {
+        if (active)
+            active->unload(reason);
+        for (auto& entry : watched) {
+            if (entry.second.active)
+                entry.second.active->unload(reason);
+        }
+    }
+
     struct WatchedScript {
         std::optional<std::string> loaded_source;
         std::optional<std::string> rejected_source;
@@ -3006,6 +3249,8 @@ struct Runtime {
     std::optional<vise::luau::DirectoryWatch> directory;
     vise::luau::LuauLimits limits;
     std::map<std::u8string, WatchedScript> watched;
+    // Oversized files already reported; the value is whether a running version was kept.
+    std::map<std::u8string, bool> oversized_reported;
 };
 
 int Script::require_module(lua_State* vm)
@@ -3111,6 +3356,7 @@ void VISE_CALL Runtime::tick(void* userdata, double dt) noexcept
     if (!runtime || runtime.get() != userdata || runtime->shutting_down)
         return;
     vise::luau::poll_input_backend();
+    vise::luau::poll_pad_backend();
     runtime->tick_locked(dt);
 }
 
@@ -3171,10 +3417,13 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     vise::Host(host).unregister_tick(tick_handle);
     {
         ScopedLock lock(runtime_mutex);
-        if (runtime && runtime->host.get() == host)
+        if (runtime && runtime->host.get() == host) {
+            runtime->unload_all(Script::UnloadReason::shutdown);
             runtime.reset();
+        }
     }
     vise::luau::shutdown_input_backend();
+    vise::luau::shutdown_pad_backend();
 }
 
 VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)

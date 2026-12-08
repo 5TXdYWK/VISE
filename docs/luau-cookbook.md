@@ -60,6 +60,7 @@ Every edit compiles and initializes inside a fresh, isolated candidate VM **befo
 - **Syntax or init error**: The broken edit is rejected and logged to `vise.log`. Your previously running VM, tick handlers, and timers keep running uninterrupted.
 - **Undo preservation**: Reverting the file back to the exact last-good source keeps the active VM and in-flight timers alive without resetting state.
 - **Per-handler isolation**: A runtime error inside one `vise.on_tick` handler retires only that handler; sibling handlers and other scripts continue normally.
+- **File over the size limit**: A script that grows past `max_source_bytes` (default `64 KiB`) is treated like a broken edit. Its last working version keeps running and `vise.log` names the file and the limit once (`Luau script not reloaded: my_mod.luau is over the 65536-byte source limit; its last working version keeps running ...`). A new file that is already too large logs `Luau script not loaded: ...` instead. Raise `max_source_bytes` in `vise.ini` or move code into `require()` modules under `scripts/lib/`.
 
 ### Enable VS Code IntelliSense & Static Validation
 
@@ -388,6 +389,35 @@ vise.on_tick(function(_dt: number)
 end)
 ```
 
+### Gamepad (`vise.input.pad_*`)
+
+`vise.input` also reads the controller, by name, without going through the game's control actions (which the game switches off in some HUD states):
+
+```luau
+vise.on_tick(function(_dt: number)
+    if not vise.input.pad_connected() then
+        return
+    end
+
+    -- Chord: hold LB, tap D-pad up. `pad_just_pressed` is true for one tick per press.
+    if vise.input.pad_is_down("LB") and vise.input.pad_just_pressed("DPAD_UP") then
+        vise.log("LB + D-pad up")
+    end
+
+    -- Sticks are -1..1 with the dead zone removed (up and right positive); triggers are 0..1.
+    local turn = vise.input.pad_axis("RX")
+    local throttle = vise.input.pad_axis("RT")
+    if turn ~= 0 or throttle > 0.5 then
+        -- steer something
+    end
+end)
+```
+
+- **Buttons:** `"A"`, `"B"`, `"X"`, `"Y"`, `"LB"`, `"RB"`, `"LT"`, `"RT"`, `"LS"`, `"RS"`, `"START"`, `"BACK"`, `"DPAD_UP"`, `"DPAD_DOWN"`, `"DPAD_LEFT"`, `"DPAD_RIGHT"`. The PlayStation names for the same positions work too (`"CROSS"`, `"CIRCLE"`, `"SQUARE"`, `"TRIANGLE"`, `"L1"`, `"R1"`, `"L2"`, `"R2"`, `"L3"`, `"R3"`, `"OPTIONS"`, `"SHARE"`). Names are case-insensitive and typed as `VisePadButton`.
+- **Axes:** `"LX"`, `"LY"`, `"RX"`, `"RY"`, `"LT"`, `"RT"` (`VisePadAxis`).
+- **What it reads:** the pad state the game itself reads through VISE's `xinput1_4.dll`. That is the physical controller, or the `vise-mnk` virtual pad when you play on mouse and keyboard, and it leaves out the buttons `vise-menu` masks while its menu is open, so navigating the menu does not trigger your script.
+- **When there is nothing to read** (Linux, offline hosts, no controller, a controller the runner does not expose through XInput, an unknown name) the answers are `false` and `0`, never an error.
+
 ### Clean Cleanup & World Restoration
 
 Always leave the player's game in a clean, playable state. Whenever your mod alters **time scale**, **clock pause**, **HUD/minimap visibility**, **scripted cameras**, **streaming focus**, or **entity freeze/visibility**, build a single `restore_all()` function and wire it to:
@@ -448,6 +478,36 @@ vise.on_tick(function(_dt: number)
     end
 end)
 ```
+
+### Cleaning Up on Reload (`vise.on_unload`)
+
+Saving a script replaces the running version, and until now nothing told the old version it was going away: whatever it had spawned or switched off stayed that way. Register a cleanup handler with `vise.on_unload` and it runs once, right before the version is released:
+
+```luau
+local spawned: { ViseHandle } = {}
+
+vise.on_unload(function(reason: string)
+    if reason == "shutdown" then
+        return -- not a script tick: natives are unavailable, and the game is closing anyway
+    end
+    for _, entity in spawned do
+        pcall(vise.native.call, "ENTITY::DELETE_ENTITY", "h->", entity)
+    end
+    restore_world_state()
+end)
+```
+
+| `reason` | When | Natives |
+| :--- | :--- | :--- |
+| `"reload"` | A new version of the file initialized and is taking over. | Yes |
+| `"removed"` | The file left the scripts folder. | Yes |
+| `"shutdown"` | The Luau plugin is stopping. | No (`unavailable`) |
+
+- Register at any time, up to eight handlers per script; they run newest first, so a handler can rely on what earlier ones still hold.
+- A handler cannot `WAIT`. An error in one handler is logged as `Luau unload failed` and the rest still run.
+- An edit that fails to load runs no handlers at all: the running version keeps going untouched.
+- A script still hears `vise.events` while its own handlers run. Once they are done it hears nothing more, so another script's cleanup cannot wake it up again.
+- On `"reload"` the new version has already initialized and owns the storage file, so `vise.storage.set` / `remove` / `clear` return `false` inside the handler. Write values to `vise.storage` as they change if the next version should read them.
 
 ---
 

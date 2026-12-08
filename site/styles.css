@@ -19,11 +19,11 @@
   /* Three text roles */
   --fg: #eef1f6;
   --fg-2: #a9b1c1;
-  --fg-3: #7b8496;
+  --fg-3: #8b95a8;
 
   /* Brand: one Vice Dusk pink, kept for actions and the current selection */
   --accent: #d6336c;
-  --accent-hover: #e0447f;
+  --accent-hover: #bf285e;
   --accent-ink: #ffffff;
   --accent-text: #f06595;
   --accent-soft: rgba(214, 51, 108, 0.22);
@@ -71,9 +71,9 @@
   --bg-4: #202b40;
   --fg: #eef2f8;
   --fg-2: #a7b2c6;
-  --fg-3: #7a8699;
+  --fg-3: #8996ab;
   --accent: #2f6fe4;
-  --accent-hover: #3d7bf0;
+  --accent-hover: #245ec9;
   --accent-ink: #ffffff;
   --accent-text: #6ea8fe;
   --accent-soft: rgba(47, 111, 228, 0.24);
@@ -339,13 +339,15 @@ select:focus-visible {
   border-radius: 50%;
   text-decoration: none;
   opacity: 0;
+  visibility: hidden;
   transform: translateY(8px);
   pointer-events: none;
-  transition: opacity var(--t-menu) var(--ease), transform var(--t-menu) var(--ease), background-color var(--t-fast) var(--ease);
+  transition: opacity var(--t-menu) var(--ease), visibility var(--t-menu) var(--ease), transform var(--t-menu) var(--ease), background-color var(--t-fast) var(--ease);
 }
 
 .to-top.is-visible {
   opacity: 1;
+  visibility: visible;
   transform: none;
   pointer-events: auto;
 }
@@ -1145,10 +1147,6 @@ select:focus-visible {
 .search-input:focus {
   border-color: rgba(236, 237, 240, 0.28);
   background: var(--bg-4);
-}
-
-.search-input:focus-visible {
-  outline: none;
 }
 
 .clear-btn {

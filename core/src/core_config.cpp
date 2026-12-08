@@ -333,20 +333,6 @@ CoreConfigResult load_core_config_file(const std::filesystem::path& path)
         return result;
     }
 
-    const auto file_size = std::filesystem::file_size(path, ec);
-    if (ec) {
-        result.ok = false;
-        result.file_found = true;
-        result.error = "failed to query config file size: " + ec.message();
-        return result;
-    }
-    if (file_size > max_config_file_bytes) {
-        result.ok = false;
-        result.file_found = true;
-        result.error = "config file exceeds maximum allowed size";
-        return result;
-    }
-
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         result.ok = false;
@@ -355,15 +341,26 @@ CoreConfigResult load_core_config_file(const std::filesystem::path& path)
         return result;
     }
 
-    std::string contents(static_cast<std::size_t>(file_size), '\0');
-    if (file_size > 0u) {
-        input.read(contents.data(), static_cast<std::streamsize>(file_size));
-        if (!input || input.gcount() != static_cast<std::streamsize>(file_size)) {
-            result.ok = false;
-            result.file_found = true;
-            result.error = "failed to read config file";
-            return result;
+    std::string contents;
+    char buffer[4096];
+    while (input) {
+        input.read(buffer, sizeof(buffer));
+        const std::streamsize got = input.gcount();
+        if (got > 0) {
+            if (contents.size() + static_cast<std::size_t>(got) > max_config_file_bytes) {
+                result.ok = false;
+                result.file_found = true;
+                result.error = "config file exceeds maximum allowed size";
+                return result;
+            }
+            contents.append(buffer, static_cast<std::size_t>(got));
         }
+    }
+    if (input.bad()) {
+        result.ok = false;
+        result.file_found = true;
+        result.error = "failed to read config file";
+        return result;
     }
 
     result = parse_core_config(contents);

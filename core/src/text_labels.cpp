@@ -1,6 +1,7 @@
 #include <vise/text_labels.hpp>
 
 #include <cstring>
+#include <limits>
 #include <utility>
 
 #if defined(_WIN32)
@@ -230,9 +231,19 @@ bool is_set_up(const TextLabelsNative* native) noexcept
 
 } // namespace
 
+TextLabelWords::~TextLabelWords() noexcept
+{
+#if !defined(_WIN32)
+    std::free(store_);
+    store_ = nullptr;
+    used_ = 0u;
+#endif
+}
+
 const char* TextLabelWords::keep(std::string_view words) noexcept
 {
-    if (words.empty() || words.size() > text_label_max)
+    if (words.empty() || words.size() > text_label_max ||
+        words.find('\0') != std::string_view::npos)
         return nullptr;
     for (std::size_t at = 0; at < used_;) {
         const char* const kept = store_ + at;
@@ -259,6 +270,9 @@ const char* TextLabelWords::keep(std::string_view words) noexcept
 bool resolve_text_labels(const TextLabelsHook& hook, uint64_t image_base, uint32_t image_size,
                          TextLabelsGame& out) noexcept
 {
+    if (image_base == 0u || image_size == 0u ||
+        image_base > std::numeric_limits<uint64_t>::max() - image_size)
+        return false;
     for (const uint32_t rva :
          {hook.text_lock, hook.lock, hook.unlock, hook.find_entry, hook.get_words}) {
         if (rva == 0u || rva >= image_size)
@@ -297,6 +311,12 @@ vise_status_t text_label_set_native(void* user, NativeCallContext& ctx) noexcept
         return VISE_ERR_UNAVAILABLE;
 
     std::lock_guard<std::mutex> guard(native->mutex);
+    if (native->disabled.load(std::memory_order_acquire))
+        return VISE_ERR_UNAVAILABLE;
+    if (!slot_of(*native, label) && !free_slot(*native)) {
+        ctx.set_return_u64(0u); // no free override slot
+        return VISE_OK;
+    }
     Work work{native, Op::set, label, nullptr, false};
     work.ours = native->words.keep(std::string_view(text.bytes.data(), text.length));
     if (!work.ours) {
@@ -324,6 +344,8 @@ vise_status_t text_label_clear_native(void* user, NativeCallContext& ctx) noexce
         return VISE_ERR_UNAVAILABLE;
 
     std::lock_guard<std::mutex> guard(native->mutex);
+    if (native->disabled.load(std::memory_order_acquire))
+        return VISE_ERR_UNAVAILABLE;
     if (!slot_of(*native, label)) {
         ctx.set_return_u64(0u);
         return VISE_OK;
@@ -340,6 +362,8 @@ void keep_text_labels(TextLabelsNative& native, std::chrono::steady_clock::time_
     if (!is_set_up(&native) || native.disabled.load(std::memory_order_acquire))
         return;
     std::lock_guard<std::mutex> guard(native.mutex);
+    if (native.disabled.load(std::memory_order_acquire))
+        return;
     if (native.kept_once && now - native.last_keep < text_label_keep_every)
         return;
     bool any = false;

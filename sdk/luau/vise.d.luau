@@ -7208,6 +7208,20 @@ type ViseMemoryApi = {
     read_string: (address: string | number) -> string?,
 }
 
+-- Gamepad button names for vise.input.pad_is_down / pad_just_pressed (case-insensitive).
+-- Xbox and PlayStation names for the same position are interchangeable.
+type VisePadButton =
+    | "A" | "B" | "X" | "Y" | "CROSS" | "CIRCLE" | "SQUARE" | "TRIANGLE"
+    | "LB" | "RB" | "L1" | "R1" | "LEFT_SHOULDER" | "RIGHT_SHOULDER"
+    | "LT" | "RT" | "L2" | "R2" | "LEFT_TRIGGER" | "RIGHT_TRIGGER"
+    | "LS" | "RS" | "L3" | "R3" | "LEFT_STICK" | "RIGHT_STICK"
+    | "START" | "OPTIONS" | "BACK" | "VIEW" | "SELECT" | "SHARE"
+    | "DPAD_UP" | "DPAD_DOWN" | "DPAD_LEFT" | "DPAD_RIGHT"
+    | string
+
+-- Gamepad axis names for vise.input.pad_axis (case-insensitive).
+type VisePadAxis = "LX" | "LY" | "RX" | "RY" | "LT" | "RT" | string
+
 type ViseInputApi = {
     -- Polls a Win32 virtual-key code (0..255). Returns false when unavailable or out of range.
     is_key_down: (vk: number) -> boolean,
@@ -7217,6 +7231,16 @@ type ViseInputApi = {
     -- Rising-edge key press detector (true once per press per script tick, Win32 and Linux evdev).
     -- Accepts numeric VK 0..255 or friendly key name. Returns false when offline/invalid.
     just_pressed: (vk_or_name: ViseKeyCode) -> boolean,
+    -- True while a gamepad the game reads through XInput is connected (Windows; false elsewhere/offline).
+    pad_connected: () -> boolean,
+    -- True while a gamepad button is held. LT / RT count as held past the trigger threshold.
+    -- Unknown names and no gamepad answer false.
+    pad_is_down: (button: VisePadButton) -> boolean,
+    -- Rising-edge gamepad press detector (true for one script tick per press, per script).
+    pad_just_pressed: (button: VisePadButton) -> boolean,
+    -- Stick position in -1..1 with the dead zone removed (up and right are positive), or trigger
+    -- pull in 0..1. Unknown names and no gamepad answer 0.
+    pad_axis: (axis: VisePadAxis) -> number,
 }
 
 type ViseEventsApi = {
@@ -7373,6 +7397,10 @@ type ViseApi = {
     log: (message: string) -> (),
     -- Registers a coroutine tick handler during script initialization (up to 8 per script).
     on_tick: (callback: (dt_seconds: number) -> ()) -> (),
+    -- Registers a cleanup handler (up to 8 per script, at any time). Handlers run once, newest first,
+    -- when the script is replaced by a reload, removed from the scripts folder, or released at shutdown.
+    -- Natives work for "reload" and "removed" (both run on the script tick), not for "shutdown".
+    on_unload: (callback: (reason: "reload" | "removed" | "shutdown") -> ()) -> (),
     -- Yields the current tick handler for 0..60000 ms of positive host tick time.
     wait: (ms: number) -> (),
     -- Computes the case-insensitive ASCII Jenkins One-At-A-Time uint32 hash (RAGE convention).

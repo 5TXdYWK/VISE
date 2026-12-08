@@ -97,6 +97,15 @@ source leaves that VM and its timers in place. A stable deletion retires
 the script and its timers. An unreadable or oversized snapshot keeps the last
 working scripts active.
 
+A `.luau` file over the source size limit is not loaded, and the log says so
+once, naming the file and the limit: `Luau script not loaded: big.luau is over
+the 65536-byte source limit (raise max_source_bytes in vise.ini or move code
+into require() modules)`. If a version of that script is already running, it
+keeps running, the same as after an edit that fails to load (`Luau script not
+reloaded: ...; its last working version keeps running`). The one exception is
+a directory at its `max_scripts` limit: there the kept version is retired so
+a loadable file can have its slot (`Luau script unloaded: ...`).
+
 For custom script menus and always-on HUD overlays, an overlay-capable host can
 bind a size-tagged `vise_luau_ui_bridge_v1` function table via
 `vise_luau_set_ui_bridge` (pass `NULL` to detach) and call
@@ -112,6 +121,18 @@ ticks and UI dispatches internally.
 - `vise.wait(ms)` and `WAIT(ms)` pause the running handler for 0 to 60,000
   milliseconds of positive host tick time. A waiting handler resumes where
   it yielded. `WAIT(0)` still waits for the next tick.
+- `vise.on_unload(function(reason) ... end)` registers a cleanup handler, at
+  any time, up to eight per script. Handlers run once, newest first, when the
+  running script goes away. `reason` is `"reload"` (a new version initialized
+  and is taking over), `"removed"` (the file left the watched directory), or
+  `"shutdown"` (the plugin is stopping). `"reload"` and `"removed"` run on the
+  script tick, so `vise.native.call` works and a script can delete what it
+  spawned; at `"shutdown"` natives report `unavailable`. A handler cannot
+  wait. An error in one is logged and the others still run. A candidate that
+  fails to initialize never runs its handlers, and neither does the version
+  it failed to replace. During a `"reload"` in a watched directory the new
+  version already owns the storage file, so `vise.storage` writes from the
+  handler return `false`.
 - `vise.joaat(text)` returns the case-insensitive ASCII Jenkins One-At-A-Time
   unsigned 32-bit hash as a Luau number.
 - `vise.native.available()` returns `true` when the host advertises the ABI 1.1
@@ -144,6 +165,23 @@ ticks and UI dispatches internally.
   (`0..255`) or case-insensitive friendly names (`"F7"`, `"W"`, `"SPACE"`,
   `"SHIFT"`, `"NUMPAD5"`, etc.), returning `false` cleanly on Linux/offline
   or invalid keys.
+- `vise.input.pad_connected()`, `vise.input.pad_is_down(button)`,
+  `vise.input.pad_just_pressed(button)` and `vise.input.pad_axis(axis)` read
+  the gamepad. Buttons are case-insensitive names: `"A"`, `"B"`, `"X"`, `"Y"`,
+  `"LB"`, `"RB"`, `"LT"`, `"RT"`, `"LS"`, `"RS"`, `"START"`, `"BACK"`,
+  `"DPAD_UP"`, `"DPAD_DOWN"`, `"DPAD_LEFT"`, `"DPAD_RIGHT"`, or the
+  PlayStation names for the same positions (`"CROSS"`, `"L1"`, `"R2"`,
+  `"OPTIONS"`, ...). `"LT"` / `"RT"` count as held past XInput's trigger
+  threshold. `pad_just_pressed` is a per-script rising edge that holds for one
+  tick. `pad_axis` takes `"LX"`, `"LY"`, `"RX"`, `"RY"` (-1 to 1, dead zone
+  removed, up and right positive) or `"LT"`, `"RT"` (0 to 1). On Windows the
+  state comes from `XInputGetState` in the XInput module the process already
+  has, which in the game is VISE's `xinput1_4.dll`: scripts see what the game
+  sees, the physical pad or the `vise-mnk` virtual pad, without the buttons
+  `vise-menu` masks while it is open. Nothing is polled until a script asks,
+  and no XInput module is loaded for it. With no such module (offline hosts),
+  on Linux, with no pad, and for unknown names, the answers are `false` and
+  `0`.
 - `vise.events.on(name, fn) -> token`, `vise.events.off(token) -> boolean`,
   and `vise.events.emit(name, payload?) -> number` provide a cross-script
   pub/sub event bus with isolated value marshaling, recursion-depth caps, and
@@ -181,7 +219,8 @@ Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers
 continue. A successful replacement starts a fresh interpreter.
 
-Each script can register up to eight handlers. Each interpreter has an
+Each script can register up to eight tick handlers and eight unload
+handlers. Each interpreter has an
 8 MiB allocator quota (it counts Luau's 16 or 32 KiB object pages, not live
 data) and a budget of 20,000 VM safepoints per init or resume.
 The input source is capped at 64 KiB. Each script can emit up to 16 log

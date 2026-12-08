@@ -5,6 +5,7 @@
 #include "../src/directory_watch.hpp"
 #include "../src/guarded_read.hpp"
 #include "../src/input_keys.hpp"
+#include "../src/input_pad.hpp"
 #include "../src/linux_evdev_input.hpp"
 #include "../src/luau_config.hpp"
 #include "../src/storage.hpp"
@@ -16,6 +17,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -24,6 +26,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -45,12 +48,14 @@ using vise::offline::Core;
 
 struct Logs {
     std::vector<std::string> infos;
+    std::vector<std::string> warns;
     std::vector<std::string> errors;
     unsigned reload_failures = 0;
     unsigned tick_failures = 0;
     unsigned ui_failures = 0;
     unsigned event_failures = 0;
     unsigned timer_failures = 0;
+    unsigned unload_failures = 0;
 
     std::string_view last_info() const noexcept
     {
@@ -63,6 +68,8 @@ struct Logs {
         const auto text = vise::view(message);
         if (level == VISE_LOG_INFO) {
             self.infos.emplace_back(text);
+        } else if (level == VISE_LOG_WARN) {
+            self.warns.emplace_back(text);
         } else if (level == VISE_LOG_ERROR) {
             self.errors.emplace_back(text);
             if (text.starts_with("Luau reload rejected"))
@@ -75,6 +82,8 @@ struct Logs {
                 ++self.event_failures;
             else if (text.starts_with("Luau timer failed"))
                 ++self.timer_failures;
+            else if (text.starts_with("Luau unload failed"))
+                ++self.unload_failures;
         }
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fputc('\n', stdout);
@@ -182,6 +191,76 @@ bool unit_storage_and_input()
     CHECK(vise::luau::resolve_virtual_key("THIS_NAME_IS_WAY_TOO_LONG") == -1);
     CHECK(!vise::luau::is_virtual_key_down_foreground(-1));
     CHECK(!vise::luau::is_virtual_key_down_foreground(256));
+
+    // 1b. Gamepad button and axis names, and raw report normalization.
+    {
+        using namespace vise::luau;
+        CHECK(resolve_pad_button("A") == pad_a);
+        CHECK(resolve_pad_button("a") == pad_a);
+        CHECK(resolve_pad_button("CROSS") == pad_a);
+        CHECK(resolve_pad_button("B") == pad_b);
+        CHECK(resolve_pad_button("Circle") == pad_b);
+        CHECK(resolve_pad_button("X") == pad_x);
+        CHECK(resolve_pad_button("SQUARE") == pad_x);
+        CHECK(resolve_pad_button("Y") == pad_y);
+        CHECK(resolve_pad_button("TRIANGLE") == pad_y);
+        CHECK(resolve_pad_button("LB") == pad_left_shoulder);
+        CHECK(resolve_pad_button("R1") == pad_right_shoulder);
+        CHECK(resolve_pad_button("LT") == pad_left_trigger);
+        CHECK(resolve_pad_button("r2") == pad_right_trigger);
+        CHECK(resolve_pad_button("LS") == pad_left_stick);
+        CHECK(resolve_pad_button("R3") == pad_right_stick);
+        CHECK(resolve_pad_button("START") == pad_start);
+        CHECK(resolve_pad_button("OPTIONS") == pad_start);
+        CHECK(resolve_pad_button("BACK") == pad_back);
+        CHECK(resolve_pad_button("VIEW") == pad_back);
+        CHECK(resolve_pad_button("DPAD_UP") == pad_dpad_up);
+        CHECK(resolve_pad_button("dpad_down") == pad_dpad_down);
+        CHECK(resolve_pad_button("DPAD_LEFT") == pad_dpad_left);
+        CHECK(resolve_pad_button("DPAD_RIGHT") == pad_dpad_right);
+        CHECK(resolve_pad_button("") == 0u);
+        CHECK(resolve_pad_button("NOT_A_BUTTON") == 0u);
+        CHECK(resolve_pad_button("F7") == 0u);
+        CHECK(resolve_pad_button("THIS_NAME_IS_WAY_TOO_LONG") == 0u);
+
+        CHECK(resolve_pad_axis("LX") == static_cast<int>(pad_axis_lx));
+        CHECK(resolve_pad_axis("ly") == static_cast<int>(pad_axis_ly));
+        CHECK(resolve_pad_axis("RX") == static_cast<int>(pad_axis_rx));
+        CHECK(resolve_pad_axis("RIGHT_Y") == static_cast<int>(pad_axis_ry));
+        CHECK(resolve_pad_axis("LT") == static_cast<int>(pad_axis_lt));
+        CHECK(resolve_pad_axis("R2") == static_cast<int>(pad_axis_rt));
+        CHECK(resolve_pad_axis("") == -1);
+        CHECK(resolve_pad_axis("A") == -1);
+        CHECK(resolve_pad_axis("THIS_NAME_IS_WAY_TOO_LONG") == -1);
+
+        CHECK(!PadState{}.connected);
+
+        // Inside the dead zones and under the trigger threshold: nothing.
+        const PadState idle = make_pad_state(0u, 30u, 0u, 7849, -7849, 8689, -8689);
+        CHECK(idle.connected);
+        CHECK(idle.buttons == 0u);
+        CHECK(idle.axes[pad_axis_lx] == 0.0f && idle.axes[pad_axis_ly] == 0.0f);
+        CHECK(idle.axes[pad_axis_rx] == 0.0f && idle.axes[pad_axis_ry] == 0.0f);
+        CHECK(idle.axes[pad_axis_rt] == 0.0f);
+
+        // Full deflection reaches exactly 1 / -1, including INT16_MIN.
+        const PadState full = make_pad_state(0x1001u, 255u, 31u, 32767, -32768, -32768, 32767);
+        CHECK(full.buttons == (pad_a | pad_dpad_up | pad_left_trigger | pad_right_trigger));
+        CHECK(full.axes[pad_axis_lx] == 1.0f && full.axes[pad_axis_ly] == -1.0f);
+        CHECK(full.axes[pad_axis_rx] == -1.0f && full.axes[pad_axis_ry] == 1.0f);
+        CHECK(full.axes[pad_axis_lt] == 1.0f);
+        CHECK(full.axes[pad_axis_rt] > 0.12f && full.axes[pad_axis_rt] < 0.13f);
+
+        // Just past the dead zone starts near zero, halfway is about half.
+        const PadState soft = make_pad_state(0u, 0u, 0u, 7850, 0, 0, 0);
+        CHECK(soft.axes[pad_axis_lx] > 0.0f && soft.axes[pad_axis_lx] < 0.001f);
+        const PadState half = make_pad_state(0u, 0u, 0u, 20308, 0, 0, 0);
+        CHECK(half.axes[pad_axis_lx] > 0.49f && half.axes[pad_axis_lx] < 0.51f);
+
+        // Nothing polls until a script asks.
+        poll_pad_backend();
+        CHECK(!current_pad_state().connected);
+    }
 
     // 2. Path traversal & reserved device name protection.
     TempDir dir("unit-storage");
@@ -554,6 +633,143 @@ bool input_offline_and_invalid_keys()
     CHECK(host.core.dispatch(0.016) == VISE_OK);
     CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
     CHECK(host.logs.last_info() == "input_ok");
+    host.plugin.stop();
+
+    // Gamepad, no XInput module loaded: everything answers "no pad" without an error.
+    {
+        Host pad_host;
+        CHECK(pad_host.start());
+        CHECK(pad_host.queue(R"(
+            assert(not pcall(function() vise.input.pad_is_down = nil end))
+            assert(vise.input.pad_connected() == false)
+            for _, button in ipairs({ "A", "a", "CROSS", "LB", "RT", "DPAD_UP", "START", "LS" }) do
+                assert(vise.input.pad_is_down(button) == false)
+                assert(vise.input.pad_just_pressed(button) == false)
+            end
+            for _, axis in ipairs({ "LX", "LY", "RX", "RY", "LT", "RT" }) do
+                assert(vise.input.pad_axis(axis) == 0)
+            end
+
+            -- Unknown names answer false / 0; wrong types raise pcall-catchable errors.
+            for _, bad in ipairs({ "", "NO_SUCH_BUTTON", "F7", "LX" }) do
+                assert(vise.input.pad_is_down(bad) == false)
+                assert(vise.input.pad_just_pressed(bad) == false)
+            end
+            assert(vise.input.pad_axis("") == 0)
+            assert(vise.input.pad_axis("A") == 0)
+            assert(not pcall(vise.input.pad_is_down, nil))
+            assert(not pcall(vise.input.pad_just_pressed, 12))
+            assert(not pcall(vise.input.pad_axis, {}))
+
+            vise.on_tick(function()
+                assert(vise.input.pad_connected() == false)
+                assert(vise.input.pad_is_down("A") == false)
+                assert(vise.input.pad_just_pressed("A") == false)
+                assert(vise.input.pad_axis("LX") == 0)
+                vise.log("pad_offline_ok")
+            end)
+        )") == VISE_OK);
+        CHECK(pad_host.core.dispatch(0.016) == VISE_OK);
+        CHECK(pad_host.core.dispatch(0.016) == VISE_OK);
+        CHECK(pad_host.logs.reload_failures == 0 && pad_host.logs.tick_failures == 0);
+        CHECK(pad_host.logs.last_info() == "pad_offline_ok");
+        pad_host.plugin.stop();
+    }
+
+#ifdef _WIN32
+    // Gamepad through a stand-in xinput1_4.dll: the plugin reads the XInput module the
+    // process already has, so loading the fixture first is all it takes.
+    {
+        using FakeSetFn = void(__cdecl*)(std::uint32_t, int, std::uint16_t, std::uint8_t,
+                                         std::uint8_t, std::int16_t, std::int16_t,
+                                         std::int16_t, std::int16_t);
+        using FakePollsFn = std::uint32_t(__cdecl*)(void);
+        OfflineModule fake{luau_fake_xinput_path};
+        CHECK(fake.loaded());
+        const auto fake_set = fake.symbol<FakeSetFn>("fake_xinput_set");
+        const auto fake_polls = fake.symbol<FakePollsFn>("fake_xinput_polls");
+        CHECK(fake_set && fake_polls);
+
+        TempDir dir("pad-watch");
+        CHECK(!dir.path.empty());
+        // Two scripts: each keeps its own pressed edge.
+        const char* const reporter = R"(
+            local name = "%s"
+            vise.on_tick(function()
+                local parts = {
+                    tostring(vise.input.pad_connected()),
+                    tostring(vise.input.pad_is_down("A")),
+                    tostring(vise.input.pad_just_pressed("A")),
+                    tostring(vise.input.pad_is_down("RT")),
+                    tostring(vise.input.pad_just_pressed("dpad_left")),
+                    string.format("%%.2f", vise.input.pad_axis("LX")),
+                    string.format("%%.2f", vise.input.pad_axis("RY")),
+                    string.format("%%.2f", vise.input.pad_axis("LT")),
+                }
+                vise.log(name .. " " .. table.concat(parts, " "))
+            end)
+        )";
+        char source[2048]{};
+        std::snprintf(source, sizeof(source), reporter, "p1");
+        CHECK(dir.write("p1.luau", source));
+        std::snprintf(source, sizeof(source), reporter, "p2");
+        CHECK(dir.write("p2.luau", source));
+
+        Host pad_host;
+        CHECK(pad_host.start());
+        CHECK(pad_host.watch(dir.path) == VISE_OK);
+        const auto tick = [&pad_host] { return pad_host.core.dispatch(0.016) == VISE_OK; };
+        const auto last_two = [&pad_host](std::string_view p1, std::string_view p2) {
+            const auto& infos = pad_host.logs.infos;
+            return infos.size() >= 2u && infos[infos.size() - 2] == p1 && infos.back() == p2;
+        };
+
+        // No pad plugged in yet; nothing was polled before a script asked.
+        CHECK(fake_polls() == 0u);
+        CHECK(pad_host.core.dispatch(0.0) == VISE_OK);
+        CHECK(pad_host.core.dispatch(0.25) == VISE_OK);
+        CHECK(pad_host.logs.reload_failures == 0 && pad_host.logs.tick_failures == 0);
+        CHECK(last_two("p1 false false false false false 0.00 0.00 0.00",
+                       "p2 false false false false false 0.00 0.00 0.00"));
+        CHECK(fake_polls() == 4u); // one look at each slot, then no rescan for 500 ms
+        CHECK(tick());
+        CHECK(fake_polls() == 4u);
+
+        // A pad on slot 1 with A held and the left stick pushed right is found on the next
+        // rescan. "Just pressed" fires once, in both scripts.
+        fake_set(1u, 1, 0x1000u, 0u, 0u, 32767, 0, 0, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        CHECK(tick());
+        CHECK(last_two("p1 true true true false false 1.00 0.00 0.00",
+                       "p2 true true true false false 1.00 0.00 0.00"));
+        CHECK(tick());
+        CHECK(last_two("p1 true true false false false 1.00 0.00 0.00",
+                       "p2 true true false false false 1.00 0.00 0.00"));
+
+        // Release A, pull both triggers, press D-pad left, pull the right stick down.
+        fake_set(1u, 1, 0x0004u, 255u, 200u, 0, 0, 0, -32768);
+        CHECK(tick());
+        CHECK(last_two("p1 true false false true true 0.00 -1.00 1.00",
+                       "p2 true false false true true 0.00 -1.00 1.00"));
+        CHECK(tick());
+        CHECK(last_two("p1 true false false true false 0.00 -1.00 1.00",
+                       "p2 true false false true false 0.00 -1.00 1.00"));
+
+        // Press A again: a new edge.
+        fake_set(1u, 1, 0x1000u, 0u, 0u, 0, 0, 0, 0);
+        CHECK(tick());
+        CHECK(last_two("p1 true true true false false 0.00 0.00 0.00",
+                       "p2 true true true false false 0.00 0.00 0.00"));
+
+        // Unplugged: everything reads as released at once.
+        fake_set(1u, 0, 0u, 0u, 0u, 0, 0, 0, 0);
+        CHECK(tick());
+        CHECK(last_two("p1 false false false false false 0.00 0.00 0.00",
+                       "p2 false false false false false 0.00 0.00 0.00"));
+        CHECK(pad_host.logs.reload_failures == 0 && pad_host.logs.tick_failures == 0);
+        pad_host.plugin.stop();
+    }
+#endif
     return true;
 }
 
@@ -2330,6 +2546,12 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "good_v1");
 
+        // The skipped file is named once, with the limit and what to do about it.
+        CHECK(host.logs.warns.size() == 1u);
+        CHECK(host.logs.warns[0] ==
+              "Luau script not loaded: huge.luau is over the 65536-byte source limit "
+              "(raise max_source_bytes in vise.ini or move code into require() modules)");
+
         // Hot-reloading good.luau still works while huge.luau remains oversized.
         CHECK(dir.write("good.luau", R"(
             vise.on_tick(function()
@@ -2340,6 +2562,7 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.core.dispatch(0.25) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "good_v2");
+        CHECK(host.logs.warns.size() == 1u); // still oversized: not reported again
 
         // Fixing huge.luau to a valid size loads it alongside good.luau.
         CHECK(dir.write("huge.luau", R"(
@@ -2351,6 +2574,97 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.core.dispatch(0.25) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "huge_fixed");
+        CHECK(host.logs.warns.size() == 1u);
+
+        // A running script that grows past the limit keeps its last working version, like a
+        // script with a syntax error does, and the warning says so.
+        CHECK(dir.write("huge.luau", std::string(VISE_LUAU_MAX_SOURCE_BYTES + 1, 'x')));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "huge_fixed");
+        CHECK(host.logs.warns.size() == 2u);
+        CHECK(host.logs.warns[1] ==
+              "Luau script not reloaded: huge.luau is over the 65536-byte source limit; "
+              "its last working version keeps running "
+              "(raise max_source_bytes in vise.ini or move code into require() modules)");
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "huge_fixed");
+        CHECK(host.logs.warns.size() == 2u);
+
+        // Back under the limit with new code: it reloads as usual.
+        CHECK(dir.write("huge.luau", R"(
+            vise.on_tick(function()
+                vise.log("huge_v3")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "huge_v3");
+
+        // Deleting an oversized file retires the version that was kept for it.
+        CHECK(dir.write("huge.luau", std::string(VISE_LUAU_MAX_SOURCE_BYTES + 1, 'x')));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "huge_v3");
+        CHECK(host.logs.warns.size() == 3u);
+        CHECK(std::filesystem::remove(dir.path / "huge.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "good_v2");
+        CHECK(host.logs.warns.size() == 3u);
+        host.plugin.stop();
+    }
+
+    // Part 6: a kept oversized script never pushes the folder past max_scripts. When a new
+    // script needs its slot, the kept version is retired, and the warning says that instead.
+    {
+        TempDir dir("watch-oversized-cap");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("vise.ini", "[vise]\nmax_scripts = 2\nmax_source_bytes = 4096\n"));
+        CHECK(dir.write("a.luau", R"(
+            vise.on_tick(function()
+                vise.log("a")
+            end)
+        )"));
+        CHECK(dir.write("b.luau", R"(
+            vise.on_tick(function()
+                vise.log("b")
+            end)
+        )"));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "b");
+        CHECK(host.logs.warns.empty());
+
+        CHECK(dir.write("b.luau", std::string(4097u, 'x')));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "b");
+        CHECK(host.logs.warns.size() == 1u);
+        CHECK(host.logs.warns[0].starts_with("Luau script not reloaded: b.luau is over the 4096-byte"));
+
+        CHECK(dir.write("c.luau", R"(
+            vise.on_tick(function()
+                vise.log("c")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "c");
+        CHECK(host.logs.infos[host.logs.infos.size() - 2] == "a");
+        CHECK(host.logs.warns.size() == 2u);
+        CHECK(host.logs.warns[1] ==
+              "Luau script unloaded: b.luau is over the 4096-byte source limit and the folder "
+              "is at its max_scripts limit "
+              "(raise max_source_bytes in vise.ini or move code into require() modules)");
         host.plugin.stop();
     }
 
@@ -3778,7 +4092,22 @@ bool directory_watch_unit_tests()
         CHECK(snapshot != nullptr);
         CHECK(snapshot->size() == 1u);
         CHECK(snapshot->contains(u8"ok.luau"));
+        CHECK(watch.oversized().size() == 1u);
+        CHECK(watch.oversized().contains(u8"too_big.luau"));
         CHECK(watch.poll(0.25) == nullptr);
+
+        // Still oversized at another size: the same snapshot, nothing new to report.
+        CHECK(dir.write("too_big.luau", std::string(vise::luau::min_max_source_bytes + 64u, 'y')));
+        CHECK(watch.poll(0.25) == nullptr);
+        CHECK(watch.poll(0.25) == nullptr);
+
+        // Back under the limit: a new snapshot with the file as a source and nothing oversized.
+        CHECK(dir.write("too_big.luau", "return 2\n"));
+        CHECK(watch.poll(0.25) == nullptr);
+        snapshot = watch.poll(0.25);
+        CHECK(snapshot != nullptr);
+        CHECK(snapshot->size() == 2u);
+        CHECK(watch.oversized().empty());
     }
 
     // 3. Symlinked watch directory must be rejected even with a trailing separator.
@@ -3856,6 +4185,278 @@ bool directory_watch_unit_tests()
     return true;
 }
 
+bool has_info(const Logs& logs, std::string_view line)
+{
+    return std::find(logs.infos.begin(), logs.infos.end(), line) != logs.infos.end();
+}
+
+// vise.on_unload: cleanup handlers that run when a script is replaced by a reload, removed from
+// the watched folder, or released at plugin shutdown.
+bool unload_handlers_tests()
+{
+    // Part 1: watched folder. Reload, rejected reload, removal and shutdown.
+    {
+        unsigned cleanup_calls = 0;
+        auto mock_cleanup = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            ++(*static_cast<unsigned*>(u));
+            return VISE_OK;
+        };
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x3333333333333333ULL, mock_cleanup, &cleanup_calls,
+                                  "TEST::CLEANUP") == VISE_OK);
+
+        TempDir dir("unload-watch");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("a.luau", R"(
+            assert(not pcall(function() vise.on_unload = nil end))
+            assert(not pcall(vise.on_unload))
+            assert(not pcall(vise.on_unload, "not a function"))
+
+            vise.on_unload(function(reason)
+                vise.log("a_v1 first:" .. reason)
+            end)
+            vise.on_unload(function(reason)
+                vise.native.call("TEST::CLEANUP", "->")
+                local heard = vise.events.emit("bye", "a_v1")
+                vise.log("a_v1 second:" .. reason .. ":" .. tostring(heard))
+            end)
+        )"));
+        CHECK(dir.write("b.luau", R"(
+            vise.events.on("bye", function(who)
+                vise.log("b heard bye from " .. who)
+            end)
+            vise.on_unload(function(reason)
+                local ok, err = pcall(vise.native.call, "TEST::CLEANUP", "->")
+                local unavailable = string.find(tostring(err), "unavailable", 1, true) ~= nil
+                vise.log("b unload:" .. reason .. ":" .. tostring(ok) .. ":" .. tostring(unavailable))
+            end)
+        )"));
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.infos.empty());
+        CHECK(cleanup_calls == 0u);
+
+        // A good reload runs the old version's handlers, newest first, on the script tick (so
+        // natives work), after the new version initialized and before its init logs appear.
+        CHECK(dir.write("a.luau", R"(
+            vise.log("a_v2 init")
+            vise.on_unload(function(reason)
+                vise.log("a_v2 unload:" .. reason)
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.unload_failures == 0 &&
+              host.logs.event_failures == 0);
+        CHECK(cleanup_calls == 1u);
+        CHECK(host.logs.infos.size() == 4u);
+        CHECK(host.logs.infos[0] == "b heard bye from a_v1");
+        CHECK(host.logs.infos[1] == "a_v1 second:reload:1");
+        CHECK(host.logs.infos[2] == "a_v1 first:reload");
+        CHECK(host.logs.infos[3] == "a_v2 init");
+
+        // A rejected reload runs nobody's handlers: not the candidate's, not the running version's.
+        CHECK(dir.write("a.luau", R"(
+            vise.on_unload(function()
+                vise.log("LEAKED_CANDIDATE_UNLOAD")
+            end)
+            local boom
+            boom()
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 1u);
+        CHECK(host.logs.infos.size() == 4u);
+
+        // Deleting the file unloads the running version with "removed".
+        CHECK(std::filesystem::remove(dir.path / "a.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.infos.size() == 5u);
+        CHECK(host.logs.last_info() == "a_v2 unload:removed");
+        CHECK(!has_info(host.logs, "LEAKED_CANDIDATE_UNLOAD"));
+
+        // Shutdown is not a script tick: the handler still runs, natives report unavailable.
+        host.plugin.stop();
+        CHECK(host.logs.infos.size() == 6u);
+        CHECK(host.logs.last_info() == "b unload:shutdown:false:true");
+        CHECK(cleanup_calls == 1u);
+        CHECK(host.logs.unload_failures == 0);
+        host.core.set_native_registry(nullptr);
+    }
+
+    // Part 2: queued source. Late registration, the cap of eight, and failing handlers.
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            vise.on_unload(function(reason)
+                vise.log("q1 oldest:" .. reason)
+            end)
+            vise.on_unload(function()
+                error("cleanup failed")
+            end)
+            vise.on_unload(function()
+                vise.wait(10)
+            end)
+            local registered_late = false
+            vise.on_tick(function()
+                if registered_late then
+                    return
+                end
+                registered_late = true
+                vise.on_unload(function(reason)
+                    vise.log("q1 from tick:" .. reason)
+                end)
+                for _ = 1, 4 do
+                    vise.on_unload(function() end)
+                end
+                assert(not pcall(vise.on_unload, function() end))
+                vise.log("q1 tick ok")
+            end)
+        )") == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "q1 tick ok");
+
+        // A failing handler (an error, or a wait) is reported and the remaining ones still run.
+        CHECK(host.queue(R"(
+            vise.log("q2 init")
+            vise.on_unload(function(reason)
+                local more = pcall(vise.on_unload, function() end)
+                vise.log("q2 unload:" .. reason .. ":" .. tostring(more))
+            end)
+        )") == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0);
+        CHECK(host.logs.unload_failures == 2u);
+        CHECK(host.logs.infos.size() == 4u);
+        CHECK(host.logs.infos[1] == "q1 from tick:reload");
+        CHECK(host.logs.infos[2] == "q1 oldest:reload");
+        CHECK(host.logs.infos[3] == "q2 init");
+
+        // Handlers run once: a later tick or a second stop does not run them again.
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.infos.size() == 4u);
+        host.plugin.stop();
+        CHECK(host.logs.infos.size() == 5u);
+        CHECK(host.logs.last_info() == "q2 unload:shutdown:false");
+        CHECK(host.logs.unload_failures == 2u);
+    }
+
+    // Part 3: storage in a watched folder. During a reload the new version already owns the
+    // file, so the old version's handler cannot write; on removal it can.
+    {
+        TempDir dir("unload-storage");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("c.luau", R"(
+            assert(vise.storage.set("score", 1) == true)
+            vise.on_unload(function(reason)
+                local set = vise.storage.set("score", 99)
+                local removed = vise.storage.remove("score")
+                local cleared = vise.storage.clear()
+                vise.log("c_v1 unload:" .. reason .. ":" .. tostring(set) .. tostring(removed)
+                    .. tostring(cleared) .. ":" .. tostring(vise.storage.get("score")))
+            end)
+        )"));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0);
+
+        CHECK(dir.write("c.luau", R"(
+            assert(vise.storage.set("score", 2) == true)
+            vise.on_unload(function(reason)
+                vise.log("c_v2 unload:" .. reason .. ":" .. tostring(vise.storage.set("score", 3)))
+            end)
+            vise.on_tick(function()
+                vise.log("c_v2 score:" .. tostring(vise.storage.get("score")))
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.unload_failures == 0);
+        CHECK(has_info(host.logs, "c_v1 unload:reload:falsefalsefalse:1"));
+        CHECK(host.logs.last_info() == "c_v2 score:2");
+
+        CHECK(std::filesystem::remove(dir.path / "c.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "c_v2 unload:removed:true");
+        std::string stored;
+        CHECK(read_file_text(dir.path / ".data" / "c.json", stored));
+        CHECK(stored.find("\"score\":3") != std::string::npos);
+        host.plugin.stop();
+        CHECK(host.logs.unload_failures == 0);
+    }
+
+    // Part 4: a script whose handlers have run hears nothing more. Two scripts leave in the
+    // same poll (and later at shutdown); the second one's handler emits an event the first
+    // listens to. During its own cleanup a script still hears events.
+    {
+        const char* listener = R"(
+            vise.events.on("late", function(who)
+                vise.log("LATE_LISTENER:" .. who)
+            end)
+            vise.events.on("own", function()
+                vise.log("a heard own")
+            end)
+            vise.on_unload(function(reason)
+                vise.log("a unload:" .. reason .. ":" .. tostring(vise.events.emit("own")))
+            end)
+        )";
+        const char* emitter = R"(
+            vise.on_unload(function(reason)
+                vise.log("z unload:" .. reason .. ":" .. tostring(vise.events.emit("late", "z")))
+            end)
+        )";
+        TempDir dir("unload-peers");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("a.luau", listener));
+        CHECK(dir.write("z.luau", emitter));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.infos.empty());
+
+        CHECK(std::filesystem::remove(dir.path / "a.luau"));
+        CHECK(std::filesystem::remove(dir.path / "z.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(!has_info(host.logs, "LATE_LISTENER:z"));
+        CHECK(host.logs.infos.size() == 3u);
+        CHECK(host.logs.infos[0] == "a heard own");
+        CHECK(host.logs.infos[1] == "a unload:removed:1");
+        CHECK(host.logs.infos[2] == "z unload:removed:0");
+
+        CHECK(dir.write("a.luau", listener));
+        CHECK(dir.write("z.luau", emitter));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.infos.size() == 3u);
+        host.plugin.stop();
+        CHECK(!has_info(host.logs, "LATE_LISTENER:z"));
+        CHECK(host.logs.infos.size() == 6u);
+        CHECK(host.logs.infos[4] == "a unload:shutdown:1");
+        CHECK(host.logs.infos[5] == "z unload:shutdown:0");
+        CHECK(host.logs.unload_failures == 0 && host.logs.event_failures == 0);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -3885,8 +4486,10 @@ int main(int argc, char** argv)
         return list_menu_helpers_tests() ? 0 : 1;
     if (scenario == "directory_watch")
         return directory_watch_unit_tests() ? 0 : 1;
+    if (scenario == "unload")
+        return unload_handlers_tests() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, list_menu_helpers, or directory_watch\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, list_menu_helpers, directory_watch, or unload\n",
         stderr);
     return 2;
 }

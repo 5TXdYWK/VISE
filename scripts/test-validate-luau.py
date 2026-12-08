@@ -1272,5 +1272,139 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         self.assertEqual(good_diags, [])
 
 
+    def test_vise_builtin_natives_by_64bit_hash_pass_and_flag_bad_signature(self) -> None:
+        good_src = """
+        local H_HINT = "0x56495345484E5431"
+        local H_PROMPT = "0x5649534549505431"
+        local H_SET_LBL = "0x5649534554584C31"
+        local H_CLR_LBL = "0x5649534554584C30"
+        vise.on_tick(function()
+            pcall(vise.native.call, "0x56495345484E5431", "buf,buf,f32,u32,u32,u32,u32->i32", t_buf, b_buf, 5, 0, 0, 0, 0)
+            pcall(vise.native.call, "0x5649534549505431", "i32,buf->", id, p_buf)
+            pcall(vise.native.call, "0x5649534554584C31", "u32,buf->b", lbl, w_buf)
+            pcall(vise.native.call, "0x5649534554584C30", "u32->b", lbl)
+            pcall(vise.native.resolve, "0x56495345484E5431")
+        end)
+        """
+        diags, hashes_checked, _ = self._validate(good_src)
+        self.assertEqual(diags, [])
+        self.assertEqual(hashes_checked, 9)
+
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "0x5649534554584C31", "u32,buf->", lbl, w_buf)
+            pcall(vise.native.call, "0x5649534554584C30", "u32->", lbl)
+        end)
+        """
+        bad_diags, _, _ = self._validate(bad_src)
+        self.assertEqual(
+            [(d.rule, d.native) for d in bad_diags],
+            [
+                ("vise-native-signature", "VISE::_SET_TEXT_LABEL"),
+                ("vise-native-signature", "VISE::_CLEAR_TEXT_LABEL"),
+            ],
+        )
+
+    def test_vise_builtin_signature_normalization_accepts_tabs_and_aliases(self) -> None:
+        src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,\tbuffer -> bool", lbl, w_buf)
+            pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,\tbuf\t->", id, p_buf)
+        end)
+        """
+        diags, _, _ = self._validate(src)
+        self.assertEqual(diags, [])
+
+    def test_buffer_slot_flags_plain_lua_literals_and_allows_buffers(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", "Title", [[Body]], 5, 0, 0, 0, 0)
+            pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,buf->", id, 'OPEN')
+            pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buffer->b", lbl, nil)
+            pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->b", lbl, 42)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["buffer-arg-not-buffer"] * 5)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", make_buf("Title"), body_buf, 5, 0, 0, 0, 0)
+            pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,buf->", id, buffer.create(16))
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_vise_show_hint_seconds_literal_range_checked(self) -> None:
+        good_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", t_buf, b_buf, 0, 0, 0, 0, 0)
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", t_buf, b_buf, 60, 0, 0, 0, 0)
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", t_buf, b_buf, dur_var, 0, 0, 0, 0)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", t_buf, b_buf, -1, 0, 0, 0, 0)
+            pcall(vise.native.call, "0x56495345484E5431", "buf,buf,f32,u32,u32,u32,u32->i32", t_buf, b_buf, 60.5, 0, 0, 0, 0)
+        end)
+        """
+        bad_diags, _, _ = self._validate(bad_src)
+        self.assertEqual(
+            [(d.rule, d.native) for d in bad_diags],
+            [
+                ("vise-native-arg-range", "VISE::_SHOW_HINT"),
+                ("vise-native-arg-range", "VISE::_SHOW_HINT"),
+            ],
+        )
+
+    def test_prompt_and_list_menu_helper_native_calls_flagged_in_ui_callbacks(self) -> None:
+        bad_src = """
+        local Prompt = require("prompt_helpers")
+        local ListMenu = require("list_menu_helpers")
+
+        local function draw_menu()
+            if vise.ui.button("Open") then
+                ListMenu.open({ "One", "Two" })
+            end
+            if vise.ui.button("Place") then
+                Prompt.at(1, 2, 3, "HI")
+            end
+        end
+        vise.ui.on_menu(draw_menu)
+
+        vise.ui.on_hud(function()
+            ListMenu.set_enabled(1, false)
+            Prompt.remove_all()
+        end)
+        """
+        bad_diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in bad_diags], ["native-in-ui-callback"] * 4)
+        self.assertTrue(all(d.severity == "error" for d in bad_diags))
+
+        good_src = """
+        local Prompt = require("prompt_helpers")
+        local ListMenu = require("list_menu_helpers")
+
+        vise.ui.on_menu(function()
+            if ListMenu.is_open() then
+                vise.ui.text("Row " .. tostring(ListMenu.highlighted()) .. " enabled=" .. tostring(ListMenu.is_enabled(1)))
+            end
+        end)
+
+        vise.on_tick(function()
+            ListMenu.update()
+            Prompt.remove_all()
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+
 if __name__ == "__main__":
     unittest.main()

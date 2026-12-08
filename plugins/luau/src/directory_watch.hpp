@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace vise::luau {
@@ -13,6 +14,7 @@ namespace vise::luau {
 class DirectoryWatch {
 public:
     using Sources = std::map<std::u8string, std::string>;
+    using Names = std::set<std::u8string>;
 
     explicit DirectoryWatch(std::filesystem::path directory,
                             std::size_t max_scripts = default_max_scripts,
@@ -21,16 +23,26 @@ public:
     std::size_t max_scripts() const noexcept { return max_scripts_; }
     std::size_t max_source_bytes() const noexcept { return max_source_bytes_; }
     const Sources* poll(double seconds);
+    // The `.luau` files of the snapshot poll() last returned that are over max_source_bytes.
+    // They are not in its Sources; a change to this set alone also makes a new snapshot.
+    const Names& oversized() const noexcept;
     void accept() noexcept { pending_ = false; }
     bool unavailable() const noexcept { return unavailable_; }
 
 private:
-    std::optional<Sources> read_sources() const;
+    struct Snapshot {
+        Sources sources;
+        Names oversized;
+
+        bool operator==(const Snapshot&) const = default;
+    };
+
+    std::optional<Snapshot> read_snapshot() const;
 
     std::filesystem::path directory_;
     std::size_t max_scripts_ = default_max_scripts;
     std::size_t max_source_bytes_ = default_max_source_bytes;
-    std::optional<Sources> observed_;
+    std::optional<Snapshot> observed_;
     double until_poll_ = 0;
     bool pending_ = false;
     bool unavailable_ = false;

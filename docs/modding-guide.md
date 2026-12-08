@@ -115,6 +115,7 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 | :--- | :--- | :--- |
 | `vise.log` | `vise.log(message)` | Logs an info message to the host console or `vise.log` (truncated to `256` bytes). |
 | `vise.on_tick` | `vise.on_tick(function(dt) ... end)` | Registers a tick handler during top-level init. Handlers run in registration order. |
+| `vise.on_unload` | `vise.on_unload(function(reason) ... end)` | Registers a cleanup handler at any time. Handlers run once, newest first, when the script is replaced by a reload (`"reload"`), leaves the scripts folder (`"removed"`), or the plugin stops (`"shutdown"`). Natives work for `"reload"` and `"removed"`, which run on the script tick. |
 | `WAIT` / `vise.wait` | `WAIT(ms)` or `vise.wait(ms)` | Yields the active tick handler for `0` to `60000` ms of positive finite host time. `WAIT(0)` yields until the next tick. |
 | `vise.joaat` | `vise.joaat(text): number` | Case-insensitive ASCII 32-bit Jenkins One-At-A-Time hash, matching `vise::core::joaat`. |
 | `vise.version` | `vise.version(): {version, abi_major, abi_minor, engine}` | Returns VISE runtime version, C ABI major/minor (`1.1`), and Luau engine identifier. |
@@ -123,6 +124,7 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 | `vise.events` | `on(name, fn) -> token`, `off(token) -> bool`, `emit(name, payload?) -> number` | Cross-script pub/sub event bus with isolated value marshaling, recursion-depth caps, and automatic subscription cleanup on hot reload or unload. |
 | `vise.storage` | `get(k)`, `set(k, v)`, `remove(k)`, `clear()`, `keys()` | Sandboxed per-script JSON KV persistence under `<scripts_dir>/.data/<script_stem>.json` with atomic replacement, strict path-traversal rejection, and a `64 KiB` cap. |
 | `vise.input` | `is_key_down(vk)`, `is_down(vk_or_name)`, `just_pressed(vk_or_name)` | Polls held keys or per-script rising-edge presses using numeric VKs (`0..255`) or case-insensitive friendly names (`"F7"`, `"W"`, `"SPACE"`, `"SHIFT"`, `"NUMPAD5"`, etc.); returns `false` on Linux/offline. |
+| `vise.input` (gamepad) | `pad_connected()`, `pad_is_down(button)`, `pad_just_pressed(button)`, `pad_axis(axis)` | Reads the gamepad the game reads through XInput (the physical pad or the `vise-mnk` virtual pad, minus buttons `vise-menu` masks while open). Buttons: `"A"`, `"B"`, `"X"`, `"Y"`, `"LB"`, `"RB"`, `"LT"`, `"RT"`, `"LS"`, `"RS"`, `"START"`, `"BACK"`, `"DPAD_UP"` ... (PlayStation names work too). Axes: `"LX"`, `"LY"`, `"RX"`, `"RY"` in `-1..1`, `"LT"`, `"RT"` in `0..1`. Answers `false` / `0` on Linux, offline, with no pad, and for unknown names. |
 | `vise.memory` | `read(address, size): buffer?`, `read_string(address): string?` | Checked, read-only copies of game memory at an address a native returned (the `"0x..."` string of a `u64` return, or a number): up to `4096` bytes into a new `buffer`, or NUL-terminated text. `nil` when the memory is not readable; never crashes the game. Windows and Linux. |
 | `vise.native.available` | `vise.native.available(): boolean` | Returns `true` when the host exposes the ABI 1.1 `"natives"` capability. |
 | `vise.native.resolve` | `vise.native.resolve(name): string?` | Resolves any of the 6,829 canonical native names (e.g. `"PLAYER::PLAYER_PED_ID"`) to an uppercase `"0x%016llX"` hex string, or `nil`. |
@@ -177,7 +179,9 @@ end)
 - **Syntax or initialization errors**: Candidate edits compile and initialize inside an isolated VM before committing. On error, the candidate is discarded and the previously running VM and its timers continue uninterrupted.
 - **Undo preservation**: Restoring the exact previously running source after a rejected edit keeps the active VM and its in-flight timers intact without resetting.
 - **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers keep ticking.
+- **Files over the source limit**: A `.luau` file larger than `max_source_bytes` is not loaded and the log names it and the limit once. If a version of the script is already running it keeps running, unless the folder is at its `max_scripts` limit and a loadable file needs the slot.
 - **Clean replacement**: Valid edits replace the script with a fresh interpreter and automatically clean up prior `vise.events` subscriptions and timers.
+- **Unload handlers**: Before the previous version is released, its `vise.on_unload` handlers run so it can delete what it spawned and put game state back. A rejected edit runs no handlers: the running version stays as it is.
 
 ### Sandbox Limits
 
@@ -187,6 +191,7 @@ The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `r
 | :--- | :--- |
 | Script source size (`VISE_LUAU_MAX_SOURCE_BYTES`) | `64 KiB` (`65,536` bytes) |
 | Tick handlers per script | `8` (`vise.on_tick` allowed during init only) |
+| Unload handlers per script | `8` (`vise.on_unload` allowed at any time) |
 | Interpreter memory quota | `8 MiB` per script VM (counts Luau's object pages, not only live data) |
 | Execution budget | `20,000` VM safepoints per init or handler resume |
 | `WAIT(ms)` / `vise.wait(ms)` range | `0` to `60,000` ms (finite number) |

@@ -326,6 +326,36 @@ bool test_reject_syntax_and_unknown_entries()
     return true;
 }
 
+bool test_reject_nul_and_oversized_configs()
+{
+    const std::string with_nul("tick_hz = 60\0\n", 14u);
+    const auto nul_res = parse_core_config(with_nul);
+    CHECK(!nul_res.ok);
+    CHECK(!nul_res.error.empty());
+    CHECK(has_default_values(nul_res.config));
+
+    const auto bom_only = parse_core_config("\xEF\xBB\xBF");
+    CHECK(bom_only.ok);
+    CHECK(has_default_values(bom_only.config));
+
+    const std::string oversized(256u * 1024u + 1u, ' ');
+    const auto oversized_parse = parse_core_config(oversized);
+    CHECK(!oversized_parse.ok);
+    CHECK(!oversized_parse.error.empty());
+    CHECK(has_default_values(oversized_parse.config));
+
+    ScopedTempDir dir;
+    CHECK(dir.create("vise-core-config-oversized"));
+    const auto big_path = dir.path() / "vise.ini";
+    CHECK(write_text_file(big_path, oversized));
+    const auto oversized_load = load_core_config_file(big_path);
+    CHECK(!oversized_load.ok);
+    CHECK(oversized_load.file_found);
+    CHECK(!oversized_load.error.empty());
+    CHECK(has_default_values(oversized_load.config));
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -341,6 +371,8 @@ int main()
     if (!test_reject_path_traversal_and_absolute_paths())
         return 1;
     if (!test_reject_syntax_and_unknown_entries())
+        return 1;
+    if (!test_reject_nul_and_oversized_configs())
         return 1;
 
     std::puts("VISE core config tests passed");

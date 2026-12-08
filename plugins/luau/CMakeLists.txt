@@ -42,6 +42,7 @@ add_library(vise_luau_plugin SHARED
     src/luau_config.cpp
     src/storage.cpp
     src/input_keys.cpp
+    src/input_pad.cpp
     src/linux_evdev_input.cpp
 )
 target_compile_features(vise_luau_plugin PRIVATE cxx_std_20)
@@ -79,6 +80,28 @@ constexpr auto luau_plugin_path = u8R"vise($<TARGET_FILE:vise_luau_plugin>)vise"
 constexpr auto luau_test_temp_base = u8R"vise(@CMAKE_CURRENT_BINARY_DIR@/test-tmp/$<CONFIG>)vise";
 constexpr auto luau_examples_dir = u8R"vise(@PROJECT_SOURCE_DIR@/scripts/examples)vise";
 ]=])
+    if(WIN32)
+        # A stand-in xinput1_4.dll the tests load by full path to drive vise.input.pad_*.
+        # It lives in its own folder so it never sits next to the real proxy.
+        add_library(vise_luau_fake_xinput SHARED tests/fake_xinput.cpp)
+        target_compile_features(vise_luau_fake_xinput PRIVATE cxx_std_20)
+        set_target_properties(vise_luau_fake_xinput PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "xinput1_4"
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-xinput"
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-xinput"
+            ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-xinput"
+            PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-xinput"
+        )
+        if(MSVC)
+            target_compile_options(vise_luau_fake_xinput PRIVATE /W4 /permissive- /utf-8)
+        else()
+            target_compile_options(vise_luau_fake_xinput PRIVATE -Wall -Wextra -Wpedantic)
+        endif()
+        string(APPEND _luau_eco_header
+            "constexpr auto luau_fake_xinput_path = u8R\"vise($<TARGET_FILE:vise_luau_fake_xinput>)vise\";
+")
+    endif()
     string(CONFIGURE "${_luau_eco_header}" _luau_eco_header @ONLY)
     file(GENERATE
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/luau_ecosystem_config.hpp"
@@ -92,6 +115,7 @@ constexpr auto luau_examples_dir = u8R"vise(@PROJECT_SOURCE_DIR@/scripts/example
         src/luau_config.cpp
         src/storage.cpp
         src/input_keys.cpp
+        src/input_pad.cpp
         src/linux_evdev_input.cpp
     )
     target_compile_features(vise_luau_ecosystem_tests PRIVATE cxx_std_20)
@@ -107,13 +131,16 @@ constexpr auto luau_examples_dir = u8R"vise(@PROJECT_SOURCE_DIR@/scripts/example
         target_link_libraries(vise_luau_ecosystem_tests PRIVATE Threads::Threads)
     endif()
     add_dependencies(vise_luau_ecosystem_tests vise_luau_plugin)
+    if(TARGET vise_luau_fake_xinput)
+        add_dependencies(vise_luau_ecosystem_tests vise_luau_fake_xinput)
+    endif()
     if(MSVC)
         target_compile_options(vise_luau_ecosystem_tests PRIVATE /W4 /permissive- /utf-8)
     else()
         target_compile_options(vise_luau_ecosystem_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
-    foreach(_eco_scenario IN ITEMS unit events storage input linux_evdev_input diagnostics showcases timers_hashes require_and_config menu_bridge_and_libs list_menu_helpers directory_watch)
+    foreach(_eco_scenario IN ITEMS unit events storage input linux_evdev_input diagnostics showcases timers_hashes require_and_config menu_bridge_and_libs list_menu_helpers directory_watch unload)
         add_test(
             NAME vise.offline.luau_ecosystem_${_eco_scenario}
             COMMAND vise_luau_ecosystem_tests ${_eco_scenario}
