@@ -744,9 +744,9 @@ Before shipping your mod ZIP:
 ## 9. GameUI Framework
 
 [`scripts/lib/game_ui.luau`](../scripts/lib/game_ui.luau) puts the title's own
-hint box, interaction prompts, list menu, text labels, minimap blips and
-read-only radio state behind one API, with an optional `vise.gameui` provider
-for the surfaces that need a native UI bridge.
+hint box, interaction prompts, list menu, text labels, minimap blips, map
+points of interest and read-only radio state behind one API, with an optional
+`vise.gameui` provider for the surfaces that need a native UI bridge.
 
 ```luau
 local GameUI = require("game_ui")
@@ -769,6 +769,14 @@ GameUI.ask({
 GameUI.prompt_at(120.5, -440.0, 14.2, "OPEN CRATE", function(handle)
     handle:set_text("OPENED")
 end)
+
+-- A saved point of interest in a built-in category (shops, services,
+-- activities, collectibles, custom). The blip uses verified style/colour
+-- hashes; save it under vise.storage so it returns after a load.
+local poi, poi_err = GameUI.map.poi("Crate", { x = 120.5, y = -440.0, z = 14.2 }, "activities")
+if poi == nil then
+    vise.log("map poi: " .. tostring(poi_err))
+end
 ```
 
 Only the hint subset of `notice` works without the bridge. The six notice kinds,

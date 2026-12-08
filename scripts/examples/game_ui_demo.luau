@@ -30,7 +30,7 @@ end
 local function report_capabilities()
     local keys = {
         "hint", "notice", "prompt", "group", "menu", "ask", "page", "movie", "hud",
-        "phone", "pause", "settings", "radio", "blip", "label", "image", "sound",
+        "phone", "pause", "settings", "radio", "blip", "map", "label", "image", "sound",
         "notice_kinds", "phone_apps", "phone_reminders", "phone_messages", "phone_feed",
         "phone_wallpaper", "phone_pictures", "pause_rows", "settings_rows", "radio_stations",
     }
@@ -277,6 +277,30 @@ local function demo_label()
     result("label", ok, err)
 end
 
+local function demo_map()
+    local x, y, z = player_pos()
+    if x == nil then
+        result("map pois", false, "player position unavailable")
+        return
+    end
+    local categories = GameUI.map.list_categories()
+    log("map categories: " .. table.concat(categories, ", "))
+    for i, category in ipairs(categories) do
+        local id, err = GameUI.map.poi("Demo " .. category,
+            { x = x + i * 2, y = y, z = z }, category)
+        result("map poi " .. category, id, err)
+    end
+    local pois = GameUI.map.list_pois()
+    log(string.format("map POIs: %d", #pois))
+    for _, poi in ipairs(pois) do
+        log(string.format("map POI %d %s %s", poi.id, poi.name, poi.category))
+    end
+    local open_ok, open_err = GameUI.map.open()
+    result("map open", open_ok, open_err)
+    local clear_ok, clear_err = GameUI.map.clear()
+    result("map clear", clear_ok, clear_err)
+end
+
 local function demo_image()
     image_until = 5.0
     log("image: drawing examples/game_ui_demo/icon.png for 5 s")
@@ -407,7 +431,7 @@ end
 open_main = function()
     open_list("GameUI Demo", {
         "Capabilities", "Basics", "Notice kinds", "HUD / group / page",
-        "Phone", "Pause / Settings / radio", "Run self-test", "Close everything",
+        "Phone", "Pause / Settings / radio", "Map", "Run self-test", "Close everything",
     }, function(index: number)
         if index == 1 then report_capabilities()
         elseif index == 2 then open_basics()
@@ -415,8 +439,9 @@ open_main = function()
         elseif index == 4 then open_native_ui()
         elseif index == 5 then open_phone()
         elseif index == 6 then open_world_ui()
-        elseif index == 7 then self_test()
-        elseif index == 8 then close_everything()
+        elseif index == 7 then demo_map()
+        elseif index == 8 then self_test()
+        elseif index == 9 then close_everything()
         end
     end)
 end

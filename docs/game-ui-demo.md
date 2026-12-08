@@ -55,6 +55,7 @@ the framework exposes.
 | Radio: station | add a station and wheel tile | native bridge |
 | Radio: read | current station hash / genre | yes |
 | Minimap blip | `MAP::BLIP_ADD_FOR_COORDS` | yes |
+| Map POIs | one POI per built-in category near the player, list categories/POIs, try `map.open()`, clear all | yes (open returns its reason) |
 | Text label | `VISE::_SET_TEXT_LABEL` on `INTERACT_OPEN` | yes |
 | Overlay image | `vise.ui.draw_image` for 5 s | with the image patch |
 | Sound | `vise.audio.play` of the demo click | with the audio patch |
@@ -75,7 +76,9 @@ change is needed.
    **Radio: station** — the native integrations.
 6. **Own page** — the alert screen with our heading, body, two buttons and a
    background; **Own movie** is not installed yet.
-7. **Close everything**.
+7. **Map** — adds one POI per category near the player, logs the category and
+   POI lists, tries `map.open()` (logs the reason), then clears all POIs.
+8. **Close everything**.
 
 For a bug report, copy the `game_ui_demo:` lines from
 `<runner bin>\vise.log`, plus the VISE build (`vise-bundle.json`) and whether

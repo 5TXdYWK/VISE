@@ -2,8 +2,8 @@
 
 `scripts/lib/game_ui.luau` is one small facade over the title's own UI surfaces:
 the interaction prompt, the hint box, the vertical list menu, text labels,
-minimap blips and read-only radio state, plus the VISE overlay image and WAV
-APIs when the build has them.
+minimap blips and map points of interest, and read-only radio state, plus the
+VISE overlay image and WAV APIs when the build has them.
 
 It is honest about the boundary. Everything below marked **Luau** works today
 with the natives VISE already exposes. Everything marked **Native** needs the
@@ -100,6 +100,7 @@ partial bridge shows up in the detailed keys (`phone_apps`, `settings_rows`, ...
 | Radio station/tile (`radio.add_station`, `radio.set_tile`) | - | **Native** | 9 |
 | Text labels (`set_label`, `label`, `clear_label`) | **Luau** | - | - |
 | Minimap blips (`blip`, `remove_blip`) | **Luau** | - | 10 |
+| Map categories and POIs (`map.*`) | **Luau** | - | 10 |
 | Overlay image (`image`) | **Luau**, if this build has `vise.ui.draw_image` | - | 8 |
 | Overlay sound (`sound`) | **Luau**, if this build has `vise.audio.play` | - | 9 |
 
@@ -110,7 +111,8 @@ hint box is not the tip/toast/banner/big/card/choice family and the native table
 has no hint kind. The detailed capability keys are
 `notice_kinds`, `phone_apps`, `phone_reminders`, `phone_messages`, `phone_feed`,
 `phone_wallpaper`, `phone_pictures`, `pause_rows`, `settings_rows` and
-`radio_stations`.
+`radio_stations`. `capabilities.map` is `"luau"` while the blip natives are
+available and `false` otherwise.
 
 ### Why these surfaces need a bridge
 
@@ -329,6 +331,86 @@ handle>`, plus optional `style` (default `0x9A7FB0BF`), `color`, `sprite` and
 `vise.ui.on_menu` callback, not from the tick. `sound` calls `vise.audio.play`.
 Both return `false` when this build does not have the API.
 
+### Map: categories, POIs and blips
+
+```luau
+GameUI.map.blip(coords, opts?) -> id?, err?
+GameUI.map.remove_blip(id) -> boolean, err?
+GameUI.map.category(name, opts?) -> boolean, err?
+GameUI.map.poi(name, coords, category, opts?) -> id?, err?
+GameUI.map.remove_poi(id) -> boolean, err?
+GameUI.map.clear(category?) -> boolean, err?
+GameUI.map.list_categories() -> { string }
+GameUI.map.list_pois() -> { { id, name, coords, category } }
+GameUI.map.open() -> boolean, err?
+GameUI.map.close() -> boolean, err?
+```
+
+`map.blip` is `GameUI.blip` with `coords` first; `opts` takes the same
+`style`, `color`, `sprite` and `scale` hashes. `map.category` registers or
+overrides a category: `label` (a game text label name or hash), `sprite`,
+`style`, `colour` (also accepted as `color`) and `scale`. Fields left out keep
+their current value. `map.poi` names a point in a category; `opts.label`
+overrides the category label and `opts.persist` (default `true`) saves it.
+
+Built-in categories and their verified hashes:
+
+| Category | Style | Colour | Sprite |
+| :--- | :--- | :--- | :--- |
+| `shops` | `BLIP_STYLE_NORTH` `0xA41C8E01` | `COLOR_YELLOW` `0x96085F9C` | none |
+| `services` | `BLIP_STYLE_NORTH` `0xA41C8E01` | `COLOR_WHITE` `0x41DD2EAF` | none |
+| `activities` | `BLIP_STYLE_DEBUG_PINK` `0x9A7FB0BF` | `COLOR_RED` `0x333FC632` | none |
+| `collectibles` | `BLIP_STYLE_DEBUG_PINK` `0x9A7FB0BF` | `COLOR_YELLOW` `0x96085F9C` | none |
+| `custom` | `BLIP_STYLE_NORTH` `0xA41C8E01` | `COLOR_WHITE` `0x41DD2EAF` | none |
+
+The two styles and three colours were read out of the binary (passed to
+`BlipMgr::CreateBlip` and `HudColorMgr::GetColorByHash`). No shop, service or
+activity sprite hash is verified in 1.0.2.1; the only verified sprites are the
+four compass sprites (`BLIP_COMPASS_NORTH` `0xE6BBF69D`, `..._SOUTH`
+`0xD2A0A319`, `..._EAST` `0xB1974EAE`, `..._WEST` `0x490F931E`). Those are not
+POI icons, so the built-in categories set no sprite. Pass your own verified
+hash to `map.category` if you have one.
+
+Verified blip natives used or documented (build 1.0.2.1):
+
+| Native | Hash | Signature | Use |
+| :--- | :--- | :--- | :--- |
+| `MAP::BLIP_ADD_FOR_COORDS` | `0x09692FFDAAB262AC` | `u32,v3->i32` | blip at a point |
+| `MAP::BLIP_ADD_FOR_ENTITY` | `0x2591839EDC08B3D0` | `u32,h,u32,i32,v3,b->i32` | blip on an entity |
+| `MAP::BLIP_ADD_FOR_RADIUS` | `0x15C345EFBC2ED6F4` | `u32,v3,f32,b->i32` | radius blip (not used) |
+| `MAP::REMOVE_BLIP` | `0xB8555AB50D3C3625` | `u64->` | 4-byte out-ref |
+| `MAP::DOES_BLIP_EXIST` | `0xBF7F4C4E327D05E8` | `i32->b` | re-add check |
+| `MAP::SET_BLIP_SPRITE` | `0xF812ADA38B08B2CD` | `i32,u32,b->` | sprite hash |
+| `MAP::_BLIP_SET_STYLE` | `0x67B53D6E12269B48` | `i32,u32->b` | style hash |
+| `MAP::_BLIP_OVERRIDE_COLOUR` | `0xB8122E322D15FD34` | `i32,b,i32->b` | colour hash |
+| `HUD::SET_BLIP_SCALE` | `0x84D05DA82C78BBE9` | `i32,f32->b` | scale |
+| `MAP::_BLIP_SET_TEXT_BY_HASH` | `0xDDBB343E2839E45E` | `i32,u32->` | name/label |
+| `MAP::_BLIP_OVERRIDE_FLASHING` | `0x432C7F795B63E048` | `i32,b,b->b` | flashing (not used) |
+| `MAP::_PLAYER_ADD_ROUTE_TO_BLIP` | `0x0CC0B6F6B3F609C7` | `i32,i32->` | route (not used) |
+| `MAP::_SET_VERTICAL_INDICATOR_ON_BLIP` | `0xB4FE99E6417FB9C0` | `i32,b->b` | short range (not used) |
+
+`opts.label` is a game text label, not free text: the label hash goes through
+`_BLIP_SET_TEXT_BY_HASH`, so arbitrary words show nothing unless the title
+already has that label. `GameUI.set_label` can only rewrite labels the game
+already has.
+
+Custom POIs (default `persist = true`) are saved as JSON under the
+`gameui_map_pois` key in `vise.storage`, at most 128. Coordinates and names are
+validated before anything reaches a native. Saved POIs reload when
+`game_ui.luau` is required and are added when natives are available.
+`GameUI.update` checks their blips (about every 30 updates) with
+`MAP::DOES_BLIP_EXIST` and re-adds the missing ones, which covers a save load
+or a world that comes back. Only POIs are re-added, because their coords are
+stored; a plain `GameUI.blip` stays the caller's to keep or remove.
+`GameUI.close_all` removes the live blips but keeps the saved entries so they
+return on the next load; `map.clear` deletes them.
+
+`map.open` and `map.close` return `false` with a reason. There is no verified
+way to open just the Map screen: the pause menu launches app `0x8646B488`, and
+`UIAPPS::_PUSH_UI_NAVIGATION` takes a 20-byte navigation request, not an app
+hash. `UIAPPS::_CLOSE_ALL_UIAPPS` is verified but closes every UI app, so it is
+not used here.
+
 ---
 
 ## Native bridge contract (`vise.gameui`)
@@ -474,6 +556,8 @@ VISE overlay.
 - Labels: 255 bytes; one label can be lent to one menu row at a time.
 - Blips: styles, colours and sprites are joaat hashes; `remove_blip` zeroes a
   4-byte out-ref.
+- Map POIs: at most 128 saved; a `label` must be a game text label, and the
+  built-in categories have no sprite because no POI sprite hash is verified.
 - Radio: read-only in Luau. No string station setter in the exposed 1.0.2.1
   natives.
 - Notice kinds, HUD types/cards, groups, pages, movies, phone, pause, Settings
