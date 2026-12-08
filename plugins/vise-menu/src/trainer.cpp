@@ -395,6 +395,49 @@ constexpr std::array<int, 4> kToggleKeyVks = {
     return a.lo == b.lo && a.hi == b.hi;
 }
 
+void park_story_protagonist(const natives::Invoker& inv, vise::NativeHandle ped) {
+    if (!inv.ready() || !ped.valid()) {
+        return;
+    }
+    inv.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+    inv.call<void>(natives::hash::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, true);
+    inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, true);
+    inv.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, true);
+    inv.call<void>(natives::hash::SET_ENTITY_COLLISION, ped, false, false, false);
+    (void)scarlett::set_entity_visibility_safe(inv, ped, false);
+    inv.call<void>(natives::hash::SET_ENTITY_VISIBLE, ped, false);
+}
+
+void unpark_story_protagonist(const natives::Invoker& inv, vise::NativeHandle ped) {
+    if (!inv.ready() || !ped.valid()) {
+        return;
+    }
+    inv.call<void>(natives::hash::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, false);
+    inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, false);
+    inv.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
+    inv.call<void>(natives::hash::SET_ENTITY_COLLISION, ped, true, true, false);
+    (void)scarlett::set_entity_visibility_safe(inv, ped, true);
+}
+
+void delete_replaced_morph_ped(const natives::Invoker& inv, vise::NativeHandle ped) {
+    if (!inv.ready() || !ped.valid()) {
+        return;
+    }
+    if (!inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        return;
+    }
+    inv.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+    inv.call<void>(natives::hash::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, true);
+    inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, true);
+    inv.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, true);
+    inv.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, ped, true, true);
+    natives::AlignedHandle aligned(ped);
+    inv.call<void>(natives::hash::DELETE_PED, &aligned);
+    if (inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        inv.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, ped);
+    }
+}
+
 [[nodiscard]] bool finite_vec3(vise::Vec3 v) noexcept {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
@@ -4024,6 +4067,11 @@ void Trainer::begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
         return;
     }
 
+    if (pending_weapon_.active) {
+        notify("Weapon request already pending");
+        return;
+    }
+
     const bool owned = inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON,
                                        ped, weapon_key, static_cast<int32_t>(0), false);
     if (owned) {
@@ -4034,10 +4082,31 @@ void Trainer::begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
         return;
     }
 
-    if (pending_weapon_.active) {
-        notify("Weapon request already pending");
+    scarlett::AsyncEntityTask give_task{};
+    std::string give_reason;
+    if (scarlett::submit_give_item_task_ex(
+            inv_, ped, weapon_key, 1, scarlett::GiveItemFit::SwapRemove, give_task, &give_reason)) {
+        pending_weapon_ = {};
+        pending_weapon_.active = true;
+        pending_weapon_.owner_ped = ped;
+        pending_weapon_.weapon_key = weapon_key;
+        pending_weapon_.display_name = display_name;
+        pending_weapon_.use_give_task = true;
+        pending_weapon_.give_task = give_task;
+        notify("Acquiring " + display_name + "...");
         return;
     }
+    if (scarlett::is_transient_task_token_reason(give_reason)) {
+        pending_weapon_ = {};
+        pending_weapon_.active = true;
+        pending_weapon_.owner_ped = ped;
+        pending_weapon_.weapon_key = weapon_key;
+        pending_weapon_.display_name = display_name;
+        pending_weapon_.awaiting_give_submit = true;
+        notify("Acquiring " + display_name + "...");
+        return;
+    }
+
     if (!scarlett::weapon_acquire_ready()) {
         notify("Weapon inventory bridge unavailable");
         return;
@@ -4072,6 +4141,35 @@ void Trainer::advance_weapon_acquire(vise::NativeHandle ped, double dt) {
         pending_kit_name_.clear();
         pending_kit_granted_ = 0;
         return;
+    }
+
+    if (pending_weapon_.awaiting_give_submit) {
+        scarlett::AsyncEntityTask give_task{};
+        std::string give_reason;
+        if (scarlett::submit_give_item_task_ex(
+                inv_, ped, pending_weapon_.weapon_key, 1,
+                scarlett::GiveItemFit::SwapRemove, give_task, &give_reason)) {
+            pending_weapon_.awaiting_give_submit = false;
+            pending_weapon_.use_give_task = true;
+            pending_weapon_.give_task = give_task;
+        } else if (scarlett::is_transient_task_token_reason(give_reason) &&
+                   pending_weapon_.elapsed_sec < 4.0) {
+            return;
+        } else if (scarlett::weapon_acquire_ready() &&
+                   scarlett::submit_weapon_acquire(ped, pending_weapon_.weapon_key, 120u)) {
+            pending_weapon_.awaiting_give_submit = false;
+            pending_weapon_.use_give_task = false;
+        } else {
+            const std::string name = pending_weapon_.display_name;
+            const bool quiet = pending_weapon_.quiet_toast;
+            pending_weapon_ = {};
+            if (!quiet) {
+                notify("Inventory rejected " + name);
+            } else {
+                advance_weapon_kit_queue(ped);
+            }
+            return;
+        }
     }
 
     if (pending_weapon_.use_give_task && pending_weapon_.give_task.active) {
@@ -4348,8 +4446,9 @@ void Trainer::advance_weapon_kit_queue(vise::NativeHandle ped) {
         // Prefer 1.0.2.1 VI_GIVE_ITEM_TO_PED_ASYNC with GiveItemFit::SwapRemove (MIT credit: ACDevkit/Kerosene)
         // so full carry slots replace cleanly without dropping weapons on the ground; fall back to Scarlett tx bridge.
         scarlett::AsyncEntityTask give_task{};
+        std::string give_reason;
         if (scarlett::submit_give_item_task_ex(
-                inv_, ped, item.weapon_key, 1, scarlett::GiveItemFit::SwapRemove, give_task, nullptr)) {
+                inv_, ped, item.weapon_key, 1, scarlett::GiveItemFit::SwapRemove, give_task, &give_reason)) {
             pending_weapon_ = {};
             pending_weapon_.active = true;
             pending_weapon_.owner_ped = ped;
@@ -4359,6 +4458,17 @@ void Trainer::advance_weapon_kit_queue(vise::NativeHandle ped) {
             pending_weapon_.quiet_toast = true;
             pending_weapon_.use_give_task = true;
             pending_weapon_.give_task = give_task;
+            pending_weapon_.elapsed_sec = 0.0;
+            return;
+        }
+        if (scarlett::is_transient_task_token_reason(give_reason)) {
+            pending_weapon_ = {};
+            pending_weapon_.active = true;
+            pending_weapon_.owner_ped = ped;
+            pending_weapon_.weapon_key = item.weapon_key;
+            pending_weapon_.display_name = item.display_name;
+            pending_weapon_.quiet_toast = true;
+            pending_weapon_.awaiting_give_submit = true;
             pending_weapon_.elapsed_sec = 0.0;
             return;
         }
@@ -5102,11 +5212,9 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
                 road_speed_mph = raw_mph;
             }
         }
-        bool protag_changed = false;
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
             if (char_hash != 0u && char_hash != cached_protagonist_hash_) {
-                protag_changed = true;
                 wardrobe_inventory_loaded_ = false;
                 wardrobe_owned_map_.clear();
                 wardrobe_is_male_ = (char_hash != scarlett::kPersCharLucia);
@@ -5117,13 +5225,8 @@ void Trainer::update_hud_snapshot(vise::NativeHandle ped) {
             wardrobe_state_.equipped_outfit_hash =
                 inv_.call<uint32_t>(natives::hash::GET_EQUIPPED_OUTFIT_FOR_PED, ped);
         }
-        if (protag_changed &&
-            (char_hash == scarlett::kPersCharJason || char_hash == scarlett::kPersCharLucia)) {
-            scarlett::PlayerWardrobeState refreshed{};
-            if (scarlett::load_player_wardrobe(inv_, ped, refreshed, -1)) {
-                sync_player_wardrobe_cache(refreshed);
-            }
-        }
+        // Wardrobe inventory is walked only when that menu is opened.
+        // A protagonist change used to scan up to 8,192 children on this tick.
     }
 
     if (!in_veh) {
@@ -5315,7 +5418,6 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
             std::lock_guard<std::mutex> hlk(hud_mutex_);
             hud_.protagonist_name = target_name;
         }
-        refresh_player_wardrobe(true);
         notify("Switched protagonist to " + target_name);
     } else {
         notify("Protagonist switch to " + target_name + " declined by game");
@@ -6078,10 +6180,8 @@ void Trainer::shutdown_restore() {
     for (const auto& tmp_ped : morphed_temp_peds_) {
         if (tmp_ped.valid() &&
             (!restored_ped.valid() || !handles_equal(tmp_ped, restored_ped)) &&
-            (!original_protagonist_ped_.valid() || !handles_equal(tmp_ped, original_protagonist_ped_)) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, tmp_ped)) {
-            natives::AlignedHandle aligned(tmp_ped);
-            inv_.call<void>(natives::hash::DELETE_PED, &aligned);
+            (!original_protagonist_ped_.valid() || !handles_equal(tmp_ped, original_protagonist_ped_))) {
+            delete_replaced_morph_ped(inv_, tmp_ped);
         }
     }
     morphed_temp_peds_.clear();
@@ -14363,28 +14463,25 @@ void Trainer::advance_ped_morph(vise::NativeHandle ped, double dt) {
         }
 
         const auto old_ped = pending_ped_morph_.old_ped;
-        if (old_ped.valid() && !handles_equal(old_ped, np) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, old_ped)) {
-            if (handles_equal(old_ped, original_protagonist_ped_)) {
-                // Hide & freeze story protagonist safely without deleting it!
-                // NOTE: 0x7CD027BC15860A21 (_ENSURE_ENTITY_IS_HIGH_PRIORITY) does NOT hide entities;
-                // use SET_ENTITY_ALPHA(0) + SET_ENTITY_VISIBLE(false) so the preserved protagonist
-                // actually disappears instead of remaining visible on top of the morphed ped.
-                inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, old_ped, true);
-                inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, old_ped, false, false, false);
-                (void)scarlett::set_entity_visibility_safe(inv_, old_ped, false);
-                inv_.call<void>(natives::hash::SET_ENTITY_VISIBLE, old_ped, false);
+        if (!pending_ped_morph_.old_ped_settled) {
+            const bool old_exists = old_ped.valid() &&
+                inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, old_ped);
+            const auto action = classify_replaced_player_ped(
+                old_exists,
+                handles_equal(old_ped, np),
+                handles_equal(old_ped, original_protagonist_ped_));
+            if (action == ReplacedPedAction::ParkStoryProtagonist) {
+                // Freeze, block events, and hide. Visibility alone leaves the AI fighting.
+                park_story_protagonist(inv_, old_ped);
                 original_protagonist_hidden_ = true;
-            } else {
-                auto old_it = std::find_if(
-                    morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
-                    [&](vise::NativeHandle h) { return handles_equal(h, old_ped); });
-                if (old_it != morphed_temp_peds_.end()) {
-                    morphed_temp_peds_.erase(old_it);
-                    natives::AlignedHandle aligned(old_ped);
-                    inv_.call<void>(natives::hash::DELETE_PED, &aligned);
-                }
+            } else if (action == ReplacedPedAction::DeleteMorphedPed) {
+                morphed_temp_peds_.erase(
+                    std::remove_if(morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
+                                   [&](vise::NativeHandle h) { return handles_equal(h, old_ped); }),
+                    morphed_temp_peds_.end());
+                delete_replaced_morph_ped(inv_, old_ped);
             }
+            pending_ped_morph_.old_ped_settled = true;
         }
 
         if (!handles_equal(np, original_protagonist_ped_)) {
@@ -14980,9 +15077,7 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
     }
     if (handles_equal(cur_ped, original_protagonist_ped_)) {
         if (original_protagonist_hidden_) {
-            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, original_protagonist_ped_, false);
-            inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, original_protagonist_ped_, true, true, false);
-            (void)scarlett::set_entity_visibility_safe(inv_, original_protagonist_ped_, true);
+            unpark_story_protagonist(inv_, original_protagonist_ped_);
             original_protagonist_hidden_ = false;
         }
         if (!quiet_if_not_morphed) {
@@ -15001,9 +15096,7 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
     const int32_t seat = veh.valid() ? find_ped_vehicle_seat(cur_ped, veh) : -2;
 
     const auto orig = original_protagonist_ped_;
-    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, orig, false);
-    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, orig, true, true, false);
-    (void)scarlett::set_entity_visibility_safe(inv_, orig, true);
+    unpark_story_protagonist(inv_, orig);
     original_protagonist_hidden_ = false;
 
     if (finite_vec3(pos)) {
@@ -15019,6 +15112,8 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
         false,
         false);
     if (!swapped) {
+        park_story_protagonist(inv_, orig);
+        original_protagonist_hidden_ = true;
         if (!quiet_if_not_morphed) {
             notify("Failed to switch back to original protagonist ped");
         }
@@ -15029,17 +15124,13 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
         inv_.call<void>(natives::hash::TASK_WARP_PED_INTO_VEHICLE, orig, veh, seat);
     }
 
-    // Delete temporary morphed ped cleanly now that control is back on original protagonist.
-    auto temp_it = std::find_if(
-        morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
-        [&](vise::NativeHandle h) { return handles_equal(h, cur_ped); });
-    if (temp_it != morphed_temp_peds_.end()) {
-        morphed_temp_peds_.erase(temp_it);
-        if (cur_ped.valid() && !handles_equal(cur_ped, orig) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, cur_ped)) {
-            natives::AlignedHandle aligned(cur_ped);
-            inv_.call<void>(natives::hash::DELETE_PED, &aligned);
-        }
+    // Delete the ped we just swapped away from. It is never the story protagonist.
+    morphed_temp_peds_.erase(
+        std::remove_if(morphed_temp_peds_.begin(), morphed_temp_peds_.end(),
+                       [&](vise::NativeHandle h) { return handles_equal(h, cur_ped); }),
+        morphed_temp_peds_.end());
+    if (cur_ped.valid() && !handles_equal(cur_ped, orig)) {
+        delete_replaced_morph_ped(inv_, cur_ped);
     }
 
     {
@@ -15053,7 +15144,6 @@ bool Trainer::restore_original_protagonist_internal(bool quiet_if_not_morphed) {
         wardrobe_inventory_loaded_ = false;
         wardrobe_owned_map_.clear();
     }
-    refresh_player_wardrobe(true);
 
     // Back on the original story protagonist: clear saved morph state so future
     // Jason <-> Lucia switches followed by new NPC morphs capture the active protagonist cleanly.

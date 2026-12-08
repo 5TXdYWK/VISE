@@ -913,6 +913,7 @@ private:
         bool already_owned = false;
         bool quiet_toast = false;
         bool use_give_task = false;
+        bool awaiting_give_submit = false;
         scarlett::AsyncEntityTask give_task{};
         double elapsed_sec = 0.0;
     };
@@ -998,6 +999,7 @@ private:
         int32_t target_seat = -2;
         vise::NativeHandle source_outfit_ped{};
         bool copy_outfit = false;
+        bool old_ped_settled = false;
         scarlett::AsyncEntityTask spawn_task{};
         double elapsed_sec = 0.0;
         double poll_timer_sec = 0.0;

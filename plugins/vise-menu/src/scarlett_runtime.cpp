@@ -2976,11 +2976,71 @@ uint32_t find_script_task_token_diag(uintptr_t base,
         return cached;
     }
 
+    struct VerifiedToken {
+        uint64_t hash = 0u;
+        uint32_t token = 0u;
+        uintptr_t recs = 0u;
+        uint32_t base_token = 0u;
+    };
+    static std::array<VerifiedToken, 8> s_verified{};
+    ReadableRegionCache region_cache{};
+    for (const VerifiedToken& known : s_verified) {
+        if (known.hash != type_hash || known.token == 0u || known.recs < 0x10000u ||
+            known.token < known.base_token) {
+            continue;
+        }
+        uint64_t live_hash = 0u;
+        const uintptr_t hash_addr =
+            known.recs +
+            static_cast<uintptr_t>(known.token - known.base_token) * 136u + 0x10u;
+        if (safe_read_bytes_cached(hash_addr, &live_hash, sizeof(live_hash), region_cache) &&
+            live_hash == type_hash) {
+            s_cache.insert(prog, tab, count, type_hash, known.token);
+            return known.token;
+        }
+    }
+
+    struct AbsentScan {
+        uintptr_t prog = 0u;
+        uintptr_t tab = 0u;
+        uint32_t count = 0u;
+        uint64_t hash = 0u;
+        bool valid = false;
+    };
+    static AbsentScan s_absent{};
+    if (s_absent.valid && s_absent.prog == prog && s_absent.tab == tab &&
+        s_absent.count == count && s_absent.hash == type_hash) {
+        return 0u;
+    }
+
+    struct ScanCursor {
+        bool active = false;
+        uintptr_t prog = 0u;
+        uintptr_t tab = 0u;
+        uint32_t count = 0u;
+        uint64_t hash = 0u;
+        uint32_t range_index = 0u;
+        uint32_t next_token = 0u;
+        bool token_valid = false;
+    };
+    static ScanCursor s_cursor{};
+    if (!s_cursor.active || s_cursor.prog != prog || s_cursor.tab != tab ||
+        s_cursor.count != count || s_cursor.hash != type_hash) {
+        s_cursor = {};
+        s_cursor.active = true;
+        s_cursor.prog = prog;
+        s_cursor.tab = tab;
+        s_cursor.count = count;
+        s_cursor.hash = type_hash;
+    }
+
     constexpr uint32_t kRecStride = 136u;
     constexpr uint32_t kBatchCount = 64u;
     std::array<uint8_t, kBatchCount * kRecStride> buf{};
+    uint32_t batches = 0u;
+    const uint32_t range_limit = std::min<uint32_t>(count, 64u);
 
-    for (uint32_t i = 0u; i < count && i < 64u; ++i) {
+    for (uint32_t i = s_cursor.range_index; i < range_limit; ++i) {
         struct TypeRangeEntry {
             uintptr_t mod;
             uint64_t reserved;
@@ -2990,20 +3050,36 @@ uint32_t find_script_task_token_diag(uintptr_t base,
         static_assert(sizeof(TypeRangeEntry) == 24u);
 
         TypeRangeEntry e{};
-        if (!safe_read(tab + static_cast<uintptr_t>(i) * sizeof(TypeRangeEntry), e) ||
+        if (!safe_read_bytes_cached(tab + static_cast<uintptr_t>(i) * sizeof(TypeRangeEntry),
+                                    &e, sizeof(e), region_cache) ||
             e.mod < 0x10000u || e.end_token <= e.base_token ||
             (e.end_token - e.base_token) > 200000u) {
+            s_cursor.token_valid = false;
             continue;
         }
         uintptr_t recs = 0u;
-        if (!safe_read(e.mod + 0x30u, recs) || recs < 0x10000u) {
+        if (!safe_read_bytes_cached(e.mod + 0x30u, &recs, sizeof(recs), region_cache) ||
+            recs < 0x10000u) {
+            s_cursor.token_valid = false;
             continue;
         }
-        for (uint32_t first = e.base_token; first < e.end_token; first += kBatchCount) {
+        uint32_t first = e.base_token;
+        if (s_cursor.token_valid && s_cursor.range_index == i &&
+            s_cursor.next_token >= e.base_token && s_cursor.next_token < e.end_token) {
+            first = s_cursor.next_token;
+        }
+        for (; first < e.end_token; first += kBatchCount) {
+            if (batches >= vise_menu::kScriptTokenScanBatchesPerCall) {
+                s_cursor.range_index = i;
+                s_cursor.next_token = first;
+                s_cursor.token_valid = true;
+                return 0u;
+            }
+            ++batches;
             const uint32_t n = std::min<uint32_t>(kBatchCount, e.end_token - first);
             const uintptr_t blk =
                 recs + static_cast<uintptr_t>(first - e.base_token) * static_cast<uintptr_t>(kRecStride);
-            if (!safe_read_bytes(blk, buf.data(), static_cast<size_t>(n) * kRecStride)) {
+            if (!safe_read_bytes_cached(blk, buf.data(), static_cast<size_t>(n) * kRecStride, region_cache)) {
                 break;
             }
             for (uint32_t t = 0u; t < n; ++t) {
@@ -3012,11 +3088,30 @@ uint32_t find_script_task_token_diag(uintptr_t base,
                 if (h == type_hash) {
                     const uint32_t found = first + t;
                     s_cache.insert(prog, tab, count, type_hash, found);
+                    static std::size_t s_verified_next = 0u;
+                    std::size_t verified_slot = s_verified.size();
+                    for (std::size_t vi = 0u; vi < s_verified.size(); ++vi) {
+                        if (s_verified[vi].hash == type_hash || s_verified[vi].hash == 0u) {
+                            verified_slot = vi;
+                            break;
+                        }
+                    }
+                    if (verified_slot >= s_verified.size()) {
+                        verified_slot = s_verified_next % s_verified.size();
+                        s_verified_next = verified_slot + 1u;
+                    }
+                    s_verified[verified_slot] = VerifiedToken{type_hash, found, recs, e.base_token};
+                    s_cursor = {};
+                    s_absent = {};
                     return found;
                 }
             }
         }
+        s_cursor.token_valid = false;
+        s_cursor.range_index = i + 1u;
     }
+    s_cursor = {};
+    s_absent = AbsentScan{prog, tab, count, type_hash, true};
     return 0u;
 }
 

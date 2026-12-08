@@ -1248,6 +1248,20 @@ void test_carry_smoothing_and_sanitization() {
     CHECK(is_finite_vec3(hold) && hold.x == fmax);
 }
 
+void test_replaced_ped_action() {
+    using vise_menu::ReplacedPedAction;
+    using vise_menu::classify_replaced_player_ped;
+
+    CHECK(classify_replaced_player_ped(false, false, false) == ReplacedPedAction::None);
+    CHECK(classify_replaced_player_ped(false, false, true) == ReplacedPedAction::None);
+    CHECK(classify_replaced_player_ped(true, true, true) == ReplacedPedAction::None);
+    CHECK(classify_replaced_player_ped(true, true, false) == ReplacedPedAction::None);
+    CHECK(classify_replaced_player_ped(true, false, true) == ReplacedPedAction::ParkStoryProtagonist);
+    CHECK(classify_replaced_player_ped(true, false, false) == ReplacedPedAction::DeleteMorphedPed);
+    CHECK(vise_menu::kScriptTokenScanBatchesPerCall >= 8u);
+    CHECK(vise_menu::kScriptTokenScanBatchesPerCall <= 64u);
+}
+
 void test_script_task_token_cache() {
     using namespace vise_menu;
 
@@ -1315,12 +1329,13 @@ int main() {
     test_wardrobe_and_ped_catalog_data();
     test_wardrobe_logic();
     test_carry_smoothing_and_sanitization();
+    test_replaced_ped_action();
     test_script_task_token_cache();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (16/16 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (17/17 suites)\n");
     return EXIT_SUCCESS;
 }

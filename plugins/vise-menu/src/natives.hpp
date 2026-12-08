@@ -138,6 +138,7 @@ inline constexpr uint64_t GET_PED_IN_VEHICLE_SEAT            = 0x8F49AC9944BF22D
 inline constexpr uint64_t SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE = 0xE4B883B7859ACA96ULL; // (Ped, i32) -> void (3 -> 0)
 inline constexpr uint64_t REMOVE_PED_ALL_WEAPONS             = 0x85733301156C236FULL; // (Ped, b, b) -> void (4 -> 0)
 inline constexpr uint64_t CLEAR_PED_TASKS_IMMEDIATELY        = 0x834CDF67555CB075ULL; // (Ped, b, b) -> void (4 -> 0)
+inline constexpr uint64_t SET_BLOCKING_OF_NON_TEMPORARY_EVENTS = 0x9268240B607556B2ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t IS_PED_SHOOTING                    = 0x32F80E5ECB9E97D7ULL; // (Ped) -> b (2 -> 1)
 // Outgoing damage modifiers (CPedDamageModifier+0xE0, damageType 0..18).
 // NEVER use PED::_SET_TOTAL_PED_DAMAGE_MODIFIER (0xF14EF1058EFF53D6) for outgoing damage — it scales INCOMING damage!
