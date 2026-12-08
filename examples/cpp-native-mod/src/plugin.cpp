@@ -10,9 +10,11 @@
 // Safe on offline hosts (e.g. vise-sdk-host.exe): logs once and stays idle
 // when the "natives" capability is not active.
 
+#include <vise.hpp>
 #include <vise_game.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <string_view>
@@ -77,19 +79,30 @@ void log_live_snapshot(const vise::Host& host) noexcept
 
     const auto clock = world.clock_time();
     const auto ped = player.ped();
-    const auto cam_fwd = camera.cam_forward();
+    const auto raw_cam_fwd = camera.cam_forward();
+    const vise::Vec3 cam_fwd = vise::game::is_finite(raw_cam_fwd) ? raw_cam_fwd : vise::Vec3{};
 
     std::array<char, 224> buf{};
     int written = 0;
-    if (ped.valid()) {
+    if (ped.valid() && ped.exists()) {
         const auto pos = ped.coords();
-        const float heading_deg = ped.heading_deg();
-        written = std::snprintf(
-            buf.data(), buf.size(),
-            "cpp-native-mod: clock=%02d:%02d | pos=(%.2f, %.2f, %.2f) hdg=%.1f deg | cam_fwd=(%.2f, %.2f, %.2f)",
-            clock.hours, clock.minutes, pos.x, pos.y, pos.z,
-            static_cast<double>(heading_deg),
-            static_cast<double>(cam_fwd.x), static_cast<double>(cam_fwd.y), static_cast<double>(cam_fwd.z));
+        const float raw_heading_deg = ped.heading_deg();
+        if (vise::game::is_finite(pos)) {
+            const float heading_deg = std::isfinite(raw_heading_deg) ? raw_heading_deg : 0.0f;
+            written = std::snprintf(
+                buf.data(), buf.size(),
+                "cpp-native-mod: clock=%02d:%02d | pos=(%.2f, %.2f, %.2f) hdg=%.1f deg | cam_fwd=(%.2f, %.2f, %.2f)",
+                clock.hours, clock.minutes,
+                static_cast<double>(pos.x), static_cast<double>(pos.y), static_cast<double>(pos.z),
+                static_cast<double>(heading_deg),
+                static_cast<double>(cam_fwd.x), static_cast<double>(cam_fwd.y),
+                static_cast<double>(cam_fwd.z));
+        } else {
+            written = std::snprintf(
+                buf.data(), buf.size(),
+                "cpp-native-mod: clock=%02d:%02d | player coordinates non-finite (loading transition)",
+                clock.hours, clock.minutes);
+        }
     } else {
         written = std::snprintf(buf.data(), buf.size(),
                                 "cpp-native-mod: clock=%02d:%02d | player ped not ready",
@@ -106,7 +119,7 @@ void log_live_snapshot(const vise::Host& host) noexcept
 
 void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 {
-    if (dt_seconds <= 0.0)
+    if (!std::isfinite(dt_seconds) || dt_seconds <= 0.0)
         return;
 
     const vise::game::NativeInvoker inv(g_state.host);
@@ -142,17 +155,21 @@ void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 
     if (key_just_pressed(kVkF9, g_state.f9_was_down)) {
         const auto player = vise::game::Player::local(inv);
-        g_state.godmode_enabled = !g_state.godmode_enabled;
-        (void)player.set_invincible(g_state.godmode_enabled);
+        const bool next_godmode = !g_state.godmode_enabled;
+        if (player.set_invincible(next_godmode)) {
+            g_state.godmode_enabled = next_godmode;
+            g_state.host.log(VISE_LOG_INFO,
+                             g_state.godmode_enabled ? "cpp-native-mod: godmode ON"
+                                                     : "cpp-native-mod: godmode OFF");
+        } else {
+            g_state.host.log(VISE_LOG_WARN,
+                             "cpp-native-mod: failed to toggle player godmode");
+        }
 
-        if (const auto veh = player.current_vehicle(); veh.valid()) {
+        if (const auto veh = player.current_vehicle(); veh.valid() && veh.exists()) {
             (void)veh.repair();
             (void)veh.wash();
         }
-
-        g_state.host.log(VISE_LOG_INFO,
-                         g_state.godmode_enabled ? "cpp-native-mod: godmode ON"
-                                                 : "cpp-native-mod: godmode OFF");
     }
 }
 
@@ -167,7 +184,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return VISE_ERR_ALREADY_REGISTERED;
     if (!api.has_capability("script_tick"))
         return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "cpp-native-mod", "0.2.0", "VISE");
+    if (const auto status = vise::fill_info(info, "cpp-native-mod", "0.3.2", "VISE");
         status != VISE_OK) {
         return status;
     }

@@ -2,9 +2,9 @@
 //
 // Demonstrates:
 //  - VISE ABI 1.1 plugin lifecycle (VISE_PLUGIN_ENTRY / VISE_PLUGIN_SHUTDOWN)
-//  - High-level C++20 SDK wrappers (<vise_game.hpp> + <vise_natives.hpp>):
-//      vise::game::NativeInvoker, vise::game::Player, vise::game::Entity,
-//      vise::game::Vehicle, vise::game::World
+//  - High-level C++20 SDK wrappers (<vise.hpp> + <vise_game.hpp> + <vise_natives.hpp>):
+//      vise::game::NativeInvoker, vise::game::Player, vise::game::Protagonist,
+//      vise::game::Entity, vise::game::Vehicle, vise::game::World
 //  - Verified GTA VI 1.0.2.1 (Scarlett) conventions:
 //      * ENTITY::GET_ENTITY_HEADING (0x91D0AAF83DCF226A) returns RADIANS
 //      * PLAYER::_GET_PLAYER_CHARACTER_HASH (0x6BB683FC651CCE47) identifies
@@ -17,9 +17,11 @@
 
 #include "telemetry_math.hpp"
 
+#include <vise.hpp>
 #include <vise_game.hpp>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -66,14 +68,22 @@ vise::telemetry::TelemetrySnapshot sample_live_telemetry(const vise::game::Nativ
         in_vehicle ? static_cast<vise::game::Entity>(veh) : static_cast<vise::game::Entity>(ped);
 
     const vise::Vec3 pos = ped.coords(true);
-    const vise::Vec3 vel = active_entity.get_velocity();
+    if (!vise::game::is_finite(pos))
+        return snap;
+
+    const vise::Vec3 raw_vel = active_entity.get_velocity();
+    const vise::Vec3 vel = vise::game::is_finite(raw_vel) ? raw_vel : vise::Vec3{};
 
     /* GTA VI 1.0.2.1 ENTITY::GET_ENTITY_HEADING (0x91D0AAF83DCF226A) returns radians. */
-    const float heading_rad = active_entity.heading_rad();
-    const float speed_mps = in_vehicle ? veh.speed() : ped.speed();
+    const float raw_heading_rad = active_entity.heading_rad();
+    const float heading_rad = std::isfinite(raw_heading_rad) ? raw_heading_rad : 0.0f;
 
-    const uint32_t protagonist_hash = inv.call<uint32_t>(
-        vise::natives::PLAYER::_GET_PLAYER_CHARACTER_HASH, int32_t{0});
+    const float raw_speed_mps = in_vehicle ? veh.speed() : ped.speed();
+    const float speed_mps =
+        (std::isfinite(raw_speed_mps) && raw_speed_mps >= 0.0f) ? raw_speed_mps : 0.0f;
+
+    const vise::game::Protagonist protagonist(inv);
+    const uint32_t protagonist_hash = protagonist.get_character_hash(0u);
 
     const vise::game::World world(inv);
     const auto clock = world.clock_time();
@@ -99,7 +109,7 @@ vise::telemetry::TelemetrySnapshot sample_live_telemetry(const vise::game::Nativ
 
 void VISE_CALL on_tick(void* /*user*/, double dt_seconds)
 {
-    if (dt_seconds <= 0.0)
+    if (!std::isfinite(dt_seconds) || dt_seconds <= 0.0)
         return;
 
     const vise::game::NativeInvoker inv(g_state.host);
@@ -186,7 +196,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return VISE_ERR_ALREADY_REGISTERED;
     if (!api.has_capability("script_tick"))
         return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "cpp-telemetry-hud", "0.1.0", "VISE");
+    if (const auto status = vise::fill_info(info, "cpp-telemetry-hud", "0.3.2", "VISE");
         status != VISE_OK) {
         return status;
     }
