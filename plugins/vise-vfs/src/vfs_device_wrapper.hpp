@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace vise_vfs {
 
@@ -27,11 +28,8 @@ public:
     static constexpr std::chrono::milliseconds kDefaultDrainTimeout{200};
 
     LooseFileDevice() noexcept {
-        for (auto& vt : vtable_buffers_) {
-            vt.fill(nullptr);
-            install_override_slots(vt);
-        }
-        device_.vtable = vtable_buffers_[0u].data();
+        (void)registry();
+        device_.vtable = unbound_vtable();
     }
 
     ~LooseFileDevice() noexcept {
@@ -79,11 +77,18 @@ public:
             return false;
         }
 
+        new_state->wrapper_device = &device_;
         new_state->local_device = local_device;
         new_state->index = index;
         new_state->log = LogCallback{log_fn, log_fn != nullptr ? log_user : nullptr};
 
-        std::size_t next_vt_idx = 0u;
+        VtableArray candidate_vt{};
+        for (std::size_t i = 0u; i < kFiDeviceVtableSlotCount; ++i) {
+            new_state->orig_vtable[i] = local_device->vtable[i];
+            candidate_vt[i] = local_device->vtable[i];
+        }
+        install_override_slots(candidate_vt);
+
         {
             std::lock_guard<std::mutex> lock(instance_mutex_);
             if (bound_.load(std::memory_order_acquire)) {
@@ -96,19 +101,29 @@ public:
                 draining_state_.reset();
             }
 
-            next_vt_idx = 1u - vtable_index_;
-            auto& next_vt = vtable_buffers_[next_vt_idx];
-            for (std::size_t i = 0u; i < kFiDeviceVtableSlotCount; ++i) {
-                new_state->orig_vtable[i] = local_device->vtable[i];
-                next_vt[i] = local_device->vtable[i];
+            // Published vtables are strictly immutable for the lifetime of this
+            // LooseFileDevice so a caller paused after loading device_.vtable
+            // before entering SlotGuard can never observe a mutated or freed table.
+            void** published_vt_ptr = nullptr;
+            for (const auto& existing : published_vtables_) {
+                if (*existing == candidate_vt) {
+                    published_vt_ptr = existing->data();
+                    break;
+                }
             }
-            install_override_slots(next_vt);
+            if (published_vt_ptr == nullptr) {
+                try {
+                    auto immutable_vt = std::make_unique<VtableArray>(candidate_vt);
+                    published_vt_ptr = immutable_vt->data();
+                    published_vtables_.push_back(std::move(immutable_vt));
+                } catch (...) {
+                    return false;
+                }
+            }
 
-            // Atomically swap device_.vtable to the freshly populated buffer so
-            // concurrent callers never observe a null or half-written vtable.
+            // Atomically publish the immutable vtable pointer.
             std::atomic_ref<void**>(device_.vtable).store(
-                next_vt.data(), std::memory_order_release);
-            vtable_index_ = next_vt_idx;
+                published_vt_ptr, std::memory_order_release);
 
             auto& reg = registry();
             std::lock_guard<std::mutex> reg_lock(reg.mutex);
@@ -136,6 +151,8 @@ public:
                 state_to_drain = std::move(active_state_);
                 state_to_drain->active.store(false, std::memory_order_seq_cst);
                 bound_.store(false, std::memory_order_release);
+                std::atomic_ref<void**>(device_.vtable).store(
+                    unbound_vtable(), std::memory_order_release);
                 if (reg.owner == this) {
                     reg.owner = nullptr;
                     reg.state.reset();
@@ -143,6 +160,8 @@ public:
                 draining_state_ = state_to_drain;
             } else {
                 bound_.store(false, std::memory_order_release);
+                std::atomic_ref<void**>(device_.vtable).store(
+                    unbound_vtable(), std::memory_order_release);
                 if (reg.owner == this) {
                     reg.owner = nullptr;
                     reg.state.reset();
@@ -157,7 +176,16 @@ public:
 
         bool drained = (state_to_drain->in_flight.load(std::memory_order_seq_cst) == 0u);
         if (!drained) {
-            draining_.store(true, std::memory_order_release);
+            struct DrainWaiterGuard {
+                BindingState& state;
+                explicit DrainWaiterGuard(BindingState& s) noexcept : state(s) {
+                    state.drain_waiters.fetch_add(1u, std::memory_order_acq_rel);
+                }
+                ~DrainWaiterGuard() noexcept {
+                    state.drain_waiters.fetch_sub(1u, std::memory_order_acq_rel);
+                }
+            } waiter_guard(*state_to_drain);
+
             const auto deadline = std::chrono::steady_clock::now() + timeout;
             std::unique_lock<std::mutex> drain_lock(state_to_drain->drain_mutex);
             drained = state_to_drain->drain_cv.wait_until(
@@ -166,7 +194,6 @@ public:
                 [&state_to_drain]() noexcept {
                     return state_to_drain->in_flight.load(std::memory_order_seq_cst) == 0u;
                 });
-            draining_.store(false, std::memory_order_release);
         }
 
         if (drained) {
@@ -184,7 +211,13 @@ public:
     }
 
     [[nodiscard]] bool is_draining() const noexcept {
-        return draining_.load(std::memory_order_acquire);
+        std::shared_ptr<BindingState> draining;
+        {
+            std::lock_guard<std::mutex> lock(instance_mutex_);
+            draining = draining_state_;
+        }
+        return draining != nullptr &&
+               draining->drain_waiters.load(std::memory_order_acquire) > 0u;
     }
 
     [[nodiscard]] uint32_t in_flight_count() const noexcept {
@@ -234,16 +267,20 @@ public:
     }
 
 private:
+    using VtableArray = std::array<void*, kFiDeviceVtableSlotCount>;
+
     struct LogCallback {
         RedirectLogFn fn = nullptr;
         void* user = nullptr;
     };
 
     struct BindingState {
+        const void* wrapper_device = nullptr;
         FiDeviceObject* local_device = nullptr;
         VfsIndex* index = nullptr;
-        std::array<void*, kFiDeviceVtableSlotCount> orig_vtable{};
+        VtableArray orig_vtable{};
         std::atomic<uint32_t> in_flight{0u};
+        std::atomic<uint32_t> drain_waiters{0u};
         std::atomic<bool> active{true};
         mutable std::mutex drain_mutex;
         std::condition_variable drain_cv;
@@ -257,12 +294,27 @@ private:
         std::shared_ptr<BindingState> state;
     };
 
+    // Immortal registry pointer so static LooseFileDevice destructors (such as
+    // g_hook.loose_device during process/DLL teardown) can never touch a
+    // destroyed registry mutex or shared_ptr.
     static GlobalSlotRegistry& registry() noexcept {
-        static GlobalSlotRegistry reg;
-        return reg;
+        static GlobalSlotRegistry* const reg = new GlobalSlotRegistry();
+        return *reg;
     }
 
-    static void install_override_slots(std::array<void*, kFiDeviceVtableSlotCount>& vt) noexcept {
+    // Single immutable unbound vtable: all 18 overridden slots point to safe
+    // static thunks and non-overridden slots are null. Never mutated after init.
+    static void** unbound_vtable() noexcept {
+        static VtableArray vt = []() noexcept {
+            VtableArray arr{};
+            arr.fill(nullptr);
+            install_override_slots(arr);
+            return arr;
+        }();
+        return vt.data();
+    }
+
+    static void install_override_slots(VtableArray& vt) noexcept {
         vt[fi_slot::kOpenEx]          = reinterpret_cast<void*>(&slot_open_ex);
         vt[fi_slot::kOpenBulk]        = reinterpret_cast<void*>(&slot_open_bulk);
         vt[fi_slot::kCreateBulk]      = reinterpret_cast<void*>(&slot_create_bulk);
@@ -284,17 +336,22 @@ private:
     }
 
     // RAII guard that atomically acquires a shared_ptr<BindingState> and increments
-    // in_flight under the static global registry mutex before ever touching binding
-    // state. Because SlotGuard never dereferences LooseFileDevice*, teardown and
-    // destruction cannot race with slot entry or exit.
+    // in_flight under the static global registry mutex after verifying that `self`
+    // matches the bound wrapper device pointer. Because SlotGuard never dereferences
+    // `self` or LooseFileDevice*, teardown and destruction cannot race with slot
+    // entry or exit, and a stale call on device A can never dispatch to device B.
     class SlotGuard {
     public:
-        SlotGuard() noexcept {
+        explicit SlotGuard(const void* self) noexcept {
+            if (self == nullptr) {
+                return;
+            }
             auto& reg = registry();
             std::lock_guard<std::mutex> lock(reg.mutex);
             if (reg.state != nullptr &&
                 reg.state->active.load(std::memory_order_acquire) &&
-                reg.state->local_device != nullptr) {
+                reg.state->local_device != nullptr &&
+                reg.state->wrapper_device == self) {
                 state_ = reg.state;
                 state_->in_flight.fetch_add(1u, std::memory_order_acq_rel);
             }
@@ -365,12 +422,12 @@ private:
     }
 
     // Slot 01 (+0x008): uint64_t OpenEx(this, const char* filename, bool readOnly, uint32_t share, uint32_t flags)
-    static uint64_t slot_open_ex(FiDeviceObject* /*self*/,
+    static uint64_t slot_open_ex(FiDeviceObject* self,
                                  const char* filename,
                                  uint8_t read_only,
                                  uint32_t share_mode,
                                  uint32_t flags) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return ~uint64_t{0u};
         }
@@ -382,10 +439,10 @@ private:
     }
 
     // Slot 05 (+0x028): uint64_t OpenBulk(this, const char* filename, uint64_t* outPtr)
-    static uint64_t slot_open_bulk(FiDeviceObject* /*self*/,
+    static uint64_t slot_open_bulk(FiDeviceObject* self,
                                    const char* filename,
                                    uint64_t* out_ptr) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return ~uint64_t{0u};
         }
@@ -397,9 +454,9 @@ private:
     }
 
     // Slot 07 (+0x038): uint64_t CreateBulk(this, const char* filename)
-    static uint64_t slot_create_bulk(FiDeviceObject* /*self*/,
+    static uint64_t slot_create_bulk(FiDeviceObject* self,
                                      const char* filename) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return ~uint64_t{0u};
         }
@@ -411,11 +468,11 @@ private:
     }
 
     // Slot 08 (+0x040): uint64_t CreateEx(this, const char* filename, uint32_t share, uint32_t flags)
-    static uint64_t slot_create_ex(FiDeviceObject* /*self*/,
+    static uint64_t slot_create_ex(FiDeviceObject* self,
                                    const char* filename,
                                    uint32_t share_mode,
                                    uint32_t flags) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return ~uint64_t{0u};
         }
@@ -427,8 +484,8 @@ private:
     }
 
     // Slot 23 (+0x0B8): bool Delete(this, const char* filename)
-    static uint8_t slot_delete(FiDeviceObject* /*self*/, const char* filename) {
-        SlotGuard guard;
+    static uint8_t slot_delete(FiDeviceObject* self, const char* filename) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -440,10 +497,10 @@ private:
     }
 
     // Slot 24 (+0x0C0): bool Rename(this, const char* from, const char* to)
-    static uint8_t slot_rename(FiDeviceObject* /*self*/,
+    static uint8_t slot_rename(FiDeviceObject* self,
                                const char* from_path,
                                const char* to_path) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -457,8 +514,8 @@ private:
     }
 
     // Slot 26 (+0x0D0): bool MakeDirectory(this, const char* path)
-    static uint8_t slot_make_directory(FiDeviceObject* /*self*/, const char* path_in) {
-        SlotGuard guard;
+    static uint8_t slot_make_directory(FiDeviceObject* self, const char* path_in) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -470,8 +527,8 @@ private:
     }
 
     // Slot 27 (+0x0D8): bool UnmakeDirectory(this, const char* path)
-    static uint8_t slot_unmake_directory(FiDeviceObject* /*self*/, const char* path_in) {
-        SlotGuard guard;
+    static uint8_t slot_unmake_directory(FiDeviceObject* self, const char* path_in) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -483,8 +540,8 @@ private:
     }
 
     // Slot 28 (+0x0E0): uint64_t GetDiskFreeSpace(this, const char* path)
-    static uint64_t slot_disk_free_space(FiDeviceObject* /*self*/, const char* path_in) {
-        SlotGuard guard;
+    static uint64_t slot_disk_free_space(FiDeviceObject* self, const char* path_in) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -496,8 +553,8 @@ private:
     }
 
     // Slot 31 (+0x0F8): uint64_t GetFileSize(this, const char* filename)
-    static uint64_t slot_get_file_size(FiDeviceObject* /*self*/, const char* filename) {
-        SlotGuard guard;
+    static uint64_t slot_get_file_size(FiDeviceObject* self, const char* filename) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -509,8 +566,8 @@ private:
     }
 
     // Slot 33 (+0x108): uint64_t GetFileTime(this, const char* filename)
-    static uint64_t slot_get_file_time(FiDeviceObject* /*self*/, const char* filename) {
-        SlotGuard guard;
+    static uint64_t slot_get_file_time(FiDeviceObject* self, const char* filename) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -522,10 +579,10 @@ private:
     }
 
     // Slot 34 (+0x110): bool SetFileTime(this, const char* filename, uint64_t filetime)
-    static uint8_t slot_set_file_time(FiDeviceObject* /*self*/,
+    static uint8_t slot_set_file_time(FiDeviceObject* self,
                                       const char* filename,
                                       uint64_t filetime) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -537,11 +594,11 @@ private:
     }
 
     // Slot 35 (+0x118): uint64_t FindFileBeginEx(this, const char* path, void* outData, void* filter)
-    static uint64_t slot_find_file_begin_ex(FiDeviceObject* /*self*/,
+    static uint64_t slot_find_file_begin_ex(FiDeviceObject* self,
                                             const char* path_in,
                                             void* out_data,
                                             void* filter) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return ~uint64_t{0u};
         }
@@ -553,10 +610,10 @@ private:
     }
 
     // Slot 36 (+0x120): uint64_t FindFileBegin(this, const char* path, void* outData)
-    static uint64_t slot_find_file_begin(FiDeviceObject* /*self*/,
+    static uint64_t slot_find_file_begin(FiDeviceObject* self,
                                          const char* path_in,
                                          void* out_data) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return ~uint64_t{0u};
         }
@@ -568,11 +625,11 @@ private:
     }
 
     // Slot 40 (+0x140): const char* FixRelativeName(this, char* dest, int destSize, const char* src)
-    static const char* slot_fix_relative_name(FiDeviceObject* /*self*/,
+    static const char* slot_fix_relative_name(FiDeviceObject* self,
                                               char* dest,
                                               int32_t dest_size,
                                               const char* src) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return dest;
         }
@@ -592,8 +649,8 @@ private:
     }
 
     // Slot 45 (+0x168): uint32_t GetAttributes(this, const char* filename)
-    static uint32_t slot_get_attributes(FiDeviceObject* /*self*/, const char* filename) {
-        SlotGuard guard;
+    static uint32_t slot_get_attributes(FiDeviceObject* self, const char* filename) {
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0xFFFFFFFFu;
         }
@@ -605,10 +662,10 @@ private:
     }
 
     // Slot 46 (+0x170): bool SetAttributes(this, const char* filename, uint32_t attrs)
-    static uint8_t slot_set_attributes(FiDeviceObject* /*self*/,
+    static uint8_t slot_set_attributes(FiDeviceObject* self,
                                        const char* filename,
                                        uint32_t attrs) {
-        SlotGuard guard;
+        SlotGuard guard(self);
         if (!guard.valid()) {
             return 0u;
         }
@@ -625,13 +682,11 @@ private:
     }
 
     FiDeviceObject device_{};
-    std::array<std::array<void*, kFiDeviceVtableSlotCount>, 2u> vtable_buffers_{};
-    std::size_t vtable_index_ = 0u;
     mutable std::mutex instance_mutex_;
+    std::vector<std::unique_ptr<VtableArray>> published_vtables_;
     std::shared_ptr<BindingState> active_state_;
     std::shared_ptr<BindingState> draining_state_;
     std::atomic<bool> bound_{false};
-    std::atomic<bool> draining_{false};
 };
 
 } // namespace vise_vfs

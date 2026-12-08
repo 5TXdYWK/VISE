@@ -1024,6 +1024,17 @@ uint8_t stress_rename(vise_vfs::FiDeviceObject*, const char* from, const char* t
     return 1u;
 }
 
+const char* stress_fix_relative_name(vise_vfs::FiDeviceObject*,
+                                     char* dest,
+                                     int32_t dest_size,
+                                     const char* src) {
+    if (dest != nullptr && dest_size > 0) {
+        std::snprintf(dest, static_cast<std::size_t>(dest_size), "NATIVE:%s",
+                      src ? src : "");
+    }
+    return dest;
+}
+
 void stress_redirect_log(const char* vfs, const char* local, void* user) {
     if (vfs == nullptr || local == nullptr || user != &g_stress) {
         g_stress.bad_path_seen.fetch_add(1u, std::memory_order_relaxed);
@@ -1079,11 +1090,12 @@ void test_loose_device_concurrent_bind_unbind() {
 
     std::array<void*, vise_vfs::kFiDeviceVtableSlotCount> local_vt{};
     local_vt.fill(reinterpret_cast<void*>(&mock_stub_slot));
-    local_vt[vise_vfs::fi_slot::kOpenEx]        = reinterpret_cast<void*>(&stress_open_ex);
-    local_vt[vise_vfs::fi_slot::kOpenBulk]      = reinterpret_cast<void*>(&stress_open_bulk);
-    local_vt[vise_vfs::fi_slot::kGetFileSize]   = reinterpret_cast<void*>(&stress_get_file_size);
-    local_vt[vise_vfs::fi_slot::kGetAttributes] = reinterpret_cast<void*>(&stress_get_attributes);
-    local_vt[vise_vfs::fi_slot::kRename]        = reinterpret_cast<void*>(&stress_rename);
+    local_vt[vise_vfs::fi_slot::kOpenEx]          = reinterpret_cast<void*>(&stress_open_ex);
+    local_vt[vise_vfs::fi_slot::kOpenBulk]        = reinterpret_cast<void*>(&stress_open_bulk);
+    local_vt[vise_vfs::fi_slot::kGetFileSize]     = reinterpret_cast<void*>(&stress_get_file_size);
+    local_vt[vise_vfs::fi_slot::kFixRelativeName] = reinterpret_cast<void*>(&stress_fix_relative_name);
+    local_vt[vise_vfs::fi_slot::kGetAttributes]   = reinterpret_cast<void*>(&stress_get_attributes);
+    local_vt[vise_vfs::fi_slot::kRename]          = reinterpret_cast<void*>(&stress_rename);
 
     std::array<void*, vise_vfs::kFiDeviceVtableSlotCount> alt_vt = local_vt;
     alt_vt[vise_vfs::fi_slot::kGetFileSize] = reinterpret_cast<void*>(&stress_get_file_size_alt);
@@ -1112,11 +1124,7 @@ void test_loose_device_concurrent_bind_unbind() {
     using FixRelFn = const char* (*)(vise_vfs::FiDeviceObject*, char*, int32_t, const char*);
 
     auto open_ex = reinterpret_cast<OpenExFn>(dev->vtable[vise_vfs::fi_slot::kOpenEx]);
-    auto open_bulk = reinterpret_cast<OpenBulkFn>(dev->vtable[vise_vfs::fi_slot::kOpenBulk]);
     auto get_size = reinterpret_cast<GetSizeFn>(dev->vtable[vise_vfs::fi_slot::kGetFileSize]);
-    auto get_attr = reinterpret_cast<GetAttrFn>(dev->vtable[vise_vfs::fi_slot::kGetAttributes]);
-    auto rename_fn = reinterpret_cast<RenameFn>(dev->vtable[vise_vfs::fi_slot::kRename]);
-    auto fix_rel = reinterpret_cast<FixRelFn>(dev->vtable[vise_vfs::fi_slot::kFixRelativeName]);
 
     constexpr auto kBoundedTimeout = std::chrono::milliseconds(2000);
 
@@ -1169,6 +1177,12 @@ void test_loose_device_concurrent_bind_unbind() {
         check(!unbind_done.load(std::memory_order_acquire),
               "stress: unbind does not return before in-flight SlotGuard exits");
 
+        // A concurrent unbind(0ms) timing out must not clear is_draining() while t_unbind waits.
+        check(!loose.unbind(std::chrono::milliseconds(0)),
+              "stress: concurrent unbind(0ms) times out while slot is gated");
+        check(loose.is_draining(),
+              "stress: is_draining() remains true after concurrent unbind(0ms) timeout");
+
         g_stress.release_gate();
         t_slot.join();
         t_unbind.join();
@@ -1179,6 +1193,7 @@ void test_loose_device_concurrent_bind_unbind() {
         check(unbind_done.load(std::memory_order_acquire) &&
                   unbind_drained.load(std::memory_order_acquire),
               "stress: unbind completed with clean drain");
+        check(!loose.is_draining(), "stress: is_draining() is false after all waiters exit");
         check(loose.in_flight_count() == 0u, "stress: in_flight_count == 0 after unbind");
         check(dev->vtable != nullptr, "stress: device_.vtable stays non-null after unbind");
         check(get_size(dev, "common:/data/handling.meta") == 0u,
@@ -1206,11 +1221,42 @@ void test_loose_device_concurrent_bind_unbind() {
             });
             entered = g_stress.gate_entered;
         }
-        check(entered, "timeout: gated slot entered mock backend");
+        if (!entered) {
+            g_stress.release_gate();
+            t_slot.join();
+            g_stress.reset_gate(false);
+            check(false, slot_exited.load(std::memory_order_acquire)
+                             ? "timeout: slot thread exited early before entering mock backend"
+                             : "timeout: timed out waiting for slot thread to enter mock backend");
+            return;
+        }
 
-        // Short explicit timeout: must report false, remain unbound, and keep in_flight == 1.
-        const bool drained = loose.unbind(std::chrono::milliseconds(15));
-        check(!drained, "timeout: unbind reports false when drain times out");
+        // Run unbind(15ms) on a worker thread with an independent test deadline so a
+        // regression where unbind() blocks indefinitely fails cleanly instead of hanging.
+        std::atomic<bool> unbind_finished{false};
+        std::atomic<bool> unbind_drained{true};
+        std::thread t_unbind([&]() {
+            unbind_drained.store(loose.unbind(std::chrono::milliseconds(15)),
+                                 std::memory_order_release);
+            unbind_finished.store(true, std::memory_order_release);
+        });
+
+        const bool unbind_returned_in_time = wait_until_bounded(
+            [&]() { return unbind_finished.load(std::memory_order_acquire); },
+            kBoundedTimeout);
+        check(unbind_returned_in_time,
+              "timeout: unbind(15ms) returned within independent test deadline");
+        if (!unbind_returned_in_time) {
+            g_stress.release_gate();
+            t_slot.join();
+            t_unbind.join();
+            g_stress.reset_gate(false);
+            return;
+        }
+        t_unbind.join();
+
+        check(!unbind_drained.load(std::memory_order_acquire),
+              "timeout: unbind reports false when drain times out");
         check(!loose.is_bound(), "timeout: is_bound() is false after timed-out unbind");
         check(loose.in_flight_count() == 1u,
               "timeout: in_flight_count stays 1 after timed-out unbind");
@@ -1288,40 +1334,91 @@ void test_loose_device_concurrent_bind_unbind() {
               "log_pair: zero torn (log_fn, log_user) pairs observed");
     }
 
-    // Part 4: UAF-window stress (construct/bind/unbind/destroy while a worker enters static thunk)
+    // Part 4: Receiver identity check and UAF-window stress with bounded entry handshake
     {
+        // Stale call through device A (or nullptr) must never dispatch against newly bound device B.
+        vise_vfs::LooseFileDevice dev_a;
+        vise_vfs::LooseFileDevice dev_b;
+        check(dev_a.bind(&mock_local, &index, nullptr, nullptr), "receiver: dev_a bind succeeded");
+        check(dev_a.unbind(kBoundedTimeout), "receiver: dev_a unbind succeeded");
+        check(dev_b.bind(&mock_local_alt, &index, nullptr, nullptr), "receiver: dev_b bind succeeded");
+        check(get_size(dev_a.as_device(), "common:/data/handling.meta") == 0u,
+              "receiver: stale dev_a receiver rejected when dev_b is bound");
+        check(get_size(nullptr, "common:/data/handling.meta") == 0u,
+              "receiver: null receiver rejected when dev_b is bound");
+        check(get_size(dev_b.as_device(), "common:/data/handling.meta") == 9999u,
+              "receiver: active dev_b receiver dispatches normally");
+        check(dev_b.unbind(kBoundedTimeout), "receiver: dev_b unbind succeeded");
+
         std::atomic<bool> stop_uaf{false};
+        std::atomic<vise_vfs::FiDeviceObject*> active_target{nullptr};
+        std::atomic<uint64_t> bound_entries{0u};
         std::atomic<uint64_t> uaf_bad{0u};
         std::thread uaf_worker([&]() {
             while (!stop_uaf.load(std::memory_order_acquire)) {
-                const uint64_t sz = get_size(nullptr, "common:/data/handling.meta");
-                if (sz != 4096u && sz != 0u) {
+                auto* target = active_target.load(std::memory_order_acquire);
+                if (target == nullptr) {
+                    std::this_thread::yield();
+                    continue;
+                }
+                const uint64_t sz = get_size(target, "common:/data/handling.meta");
+                if (sz == 4096u) {
+                    bound_entries.fetch_add(1u, std::memory_order_release);
+                } else if (sz != 0u) {
                     uaf_bad.fetch_add(1u, std::memory_order_relaxed);
                 }
             }
         });
 
+        uint64_t entered_cycles = 0u;
         for (int i = 0; i < 64; ++i) {
             vise_vfs::LooseFileDevice ephemeral;
             check(ephemeral.bind(&mock_local, &index, nullptr, nullptr),
                   "uaf: ephemeral bind succeeded");
-            std::this_thread::yield();
+            const uint64_t before = bound_entries.load(std::memory_order_acquire);
+            active_target.store(ephemeral.as_device(), std::memory_order_release);
+            const bool worker_entered = wait_until_bounded(
+                [&]() { return bound_entries.load(std::memory_order_acquire) > before; },
+                kBoundedTimeout);
+            check(worker_entered,
+                  "uaf: worker entered bound ephemeral wrapper before unbind/destroy");
+            if (worker_entered) {
+                ++entered_cycles;
+            }
             check(ephemeral.unbind(kBoundedTimeout), "uaf: ephemeral unbind drained cleanly");
         }
+        active_target.store(nullptr, std::memory_order_release);
 
         stop_uaf.store(true, std::memory_order_release);
         uaf_worker.join();
+        check(entered_cycles == 64u,
+              "uaf: worker deterministically entered every ephemeral wrapper");
         check(uaf_bad.load(std::memory_order_acquire) == 0u,
               "uaf: zero invalid results across wrapper destruction cycles");
     }
 
-    // Part 5: Concurrent multi-threaded slot calls with deterministic bound/unbound phase handshakes
+    // Part 5: Concurrent multi-threaded slot calls via live vtable with strict per-slot phases
     {
+        enum class StressPhase : uint8_t {
+            StableBound = 0u,
+            Transitioning = 1u,
+            StableUnbound = 2u,
+            Churn = 3u
+        };
+
         std::atomic<bool> stop{false};
+        std::atomic<uint8_t> phase{static_cast<uint8_t>(StressPhase::StableBound)};
         std::atomic<uint64_t> bound_hits{0u};
         std::atomic<uint64_t> unbound_fallbacks{0u};
         std::atomic<uint64_t> bad_returns{0u};
         std::atomic<uint64_t> null_vtable_seen{0u};
+        std::atomic<uint64_t> phase_violations{0u};
+        std::array<std::atomic<uint64_t>, 6u> slot_bound_hits{};
+        std::array<std::atomic<uint64_t>, 6u> slot_unbound_hits{};
+        for (std::size_t i = 0u; i < 6u; ++i) {
+            slot_bound_hits[i].store(0u, std::memory_order_relaxed);
+            slot_unbound_hits[i].store(0u, std::memory_order_relaxed);
+        }
 
         check(loose.bind(&mock_local, &index, &stress_redirect_log, &g_stress),
               "stress: initial bind for phase 1");
@@ -1333,80 +1430,136 @@ void test_loose_device_concurrent_bind_unbind() {
             workers.emplace_back([&, w]() {
                 uint64_t iter = 0u;
                 while (!stop.load(std::memory_order_acquire)) {
+                    const auto phase_before = phase.load(std::memory_order_seq_cst);
                     void** vt = std::atomic_ref<void**>(dev->vtable).load(std::memory_order_acquire);
                     if (vt == nullptr) {
                         null_vtable_seen.fetch_add(1u, std::memory_order_relaxed);
+                        ++iter;
+                        continue;
                     }
-                    switch ((iter + static_cast<uint64_t>(w)) % 6u) {
+
+                    const std::size_t slot_case =
+                        static_cast<std::size_t>((iter + static_cast<uint64_t>(w)) % 6u);
+                    bool saw_bound = false;
+                    bool saw_unbound = false;
+
+                    switch (slot_case) {
                         case 0u: {
-                            const uint64_t h = open_ex(dev, "common:/data/handling.meta", 1u, 3u, 0x80u);
+                            auto fn = reinterpret_cast<OpenExFn>(vt[vise_vfs::fi_slot::kOpenEx]);
+                            if (fn == nullptr) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
+                            const uint64_t h = fn(dev, "common:/data/handling.meta", 1u, 3u, 0x80u);
                             if (h == 0x1234u) {
-                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                                saw_bound = true;
                             } else if (h == ~uint64_t{0u}) {
-                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                saw_unbound = true;
                             } else {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             }
                             break;
                         }
                         case 1u: {
+                            auto fn = reinterpret_cast<OpenBulkFn>(vt[vise_vfs::fi_slot::kOpenBulk]);
+                            if (fn == nullptr) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
                             uint64_t out = 77u;
-                            const uint64_t h = open_bulk(dev, "common:/data/handling.meta", &out);
+                            const uint64_t h = fn(dev, "common:/data/handling.meta", &out);
                             if (h == 0x5678u && out == 0u) {
-                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                                saw_bound = true;
                             } else if (h == ~uint64_t{0u}) {
-                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                saw_unbound = true;
                             } else {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             }
                             break;
                         }
                         case 2u: {
-                            const uint64_t sz = get_size(dev, (iter & 1u) ? "common:/data/handling.meta" : "F:/raw/local.bin");
+                            auto fn = reinterpret_cast<GetSizeFn>(vt[vise_vfs::fi_slot::kGetFileSize]);
+                            if (fn == nullptr) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
+                            const uint64_t sz = fn(dev, (iter & 1u) ? "common:/data/handling.meta" : "F:/raw/local.bin");
                             if (sz == 4096u) {
-                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                                saw_bound = true;
                             } else if (sz == 0u) {
-                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                saw_unbound = true;
                             } else {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             }
                             break;
                         }
                         case 3u: {
-                            const uint32_t attr = get_attr(dev, "COMMON:\\DATA\\handling.meta");
+                            auto fn = reinterpret_cast<GetAttrFn>(vt[vise_vfs::fi_slot::kGetAttributes]);
+                            if (fn == nullptr) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
+                            const uint32_t attr = fn(dev, "COMMON:\\DATA\\handling.meta");
                             if (attr == 0x20u) {
-                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                                saw_bound = true;
                             } else if (attr == 0xFFFFFFFFu) {
-                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                saw_unbound = true;
                             } else {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             }
                             break;
                         }
                         case 4u: {
-                            const uint8_t ok = rename_fn(dev, "common:/data/handling.meta", "common:/data/handling.bak");
+                            auto fn = reinterpret_cast<RenameFn>(vt[vise_vfs::fi_slot::kRename]);
+                            if (fn == nullptr) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
+                            const uint8_t ok = fn(dev, "common:/data/handling.meta", "common:/data/handling.bak");
                             if (ok == 1u) {
-                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                                saw_bound = true;
                             } else if (ok == 0u) {
-                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                saw_unbound = true;
                             } else {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             }
                             break;
                         }
                         default: {
+                            auto fn = reinterpret_cast<FixRelFn>(vt[vise_vfs::fi_slot::kFixRelativeName]);
+                            if (fn == nullptr) {
+                                bad_returns.fetch_add(1u, std::memory_order_relaxed);
+                                break;
+                            }
                             char buf[128]{};
-                            const char* res = fix_rel(dev, buf, static_cast<int32_t>(sizeof(buf)), "common:/data/handling.meta");
+                            const char* res = fn(dev, buf, static_cast<int32_t>(sizeof(buf)), "common:/data/handling.meta");
                             if (res != buf) {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             } else if (std::strcmp(buf, "F:/mods/common/data/handling.meta") == 0) {
-                                bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                                saw_bound = true;
                             } else if (buf[0] == '\0') {
-                                unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                                saw_unbound = true;
                             } else {
                                 bad_returns.fetch_add(1u, std::memory_order_relaxed);
                             }
                             break;
+                        }
+                    }
+
+                    const auto phase_after = phase.load(std::memory_order_seq_cst);
+                    if (saw_bound) {
+                        bound_hits.fetch_add(1u, std::memory_order_relaxed);
+                        slot_bound_hits[slot_case].fetch_add(1u, std::memory_order_release);
+                        if (phase_before == static_cast<uint8_t>(StressPhase::StableUnbound) &&
+                            phase_after == static_cast<uint8_t>(StressPhase::StableUnbound)) {
+                            phase_violations.fetch_add(1u, std::memory_order_relaxed);
+                        }
+                    } else if (saw_unbound) {
+                        unbound_fallbacks.fetch_add(1u, std::memory_order_relaxed);
+                        slot_unbound_hits[slot_case].fetch_add(1u, std::memory_order_release);
+                        if (phase_before == static_cast<uint8_t>(StressPhase::StableBound) &&
+                            phase_after == static_cast<uint8_t>(StressPhase::StableBound)) {
+                            phase_violations.fetch_add(1u, std::memory_order_relaxed);
                         }
                     }
                     ++iter;
@@ -1414,20 +1567,40 @@ void test_loose_device_concurrent_bind_unbind() {
             });
         }
 
-        // Deterministic phase 1: require workers to observe bound execution before unbinding.
-        check(wait_until_bounded(
-                  [&]() { return bound_hits.load(std::memory_order_acquire) > 0u; },
-                  kBoundedTimeout),
-              "stress: workers observed bound slot execution deterministically");
+        // Deterministic phase 1 (held stable bound): every slot must strictly observe bound execution.
+        const bool all_slots_bound = wait_until_bounded(
+            [&]() {
+                for (std::size_t i = 0u; i < 6u; ++i) {
+                    if (slot_bound_hits[i].load(std::memory_order_acquire) == 0u) {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            kBoundedTimeout);
+        check(all_slots_bound,
+              "stress: all 6 slots observed bound execution deterministically in stable bound phase");
 
-        // Deterministic phase 2: unbind and require workers to observe unbound fallback.
+        // Transition to phase 2 (held stable unbound): every slot must strictly observe unbound fallback.
+        phase.store(static_cast<uint8_t>(StressPhase::Transitioning), std::memory_order_seq_cst);
         check(loose.unbind(kBoundedTimeout), "stress: phase 2 unbind drained cleanly");
-        check(wait_until_bounded(
-                  [&]() { return unbound_fallbacks.load(std::memory_order_acquire) > 0u; },
-                  kBoundedTimeout),
-              "stress: workers observed unbound fallback deterministically");
+        phase.store(static_cast<uint8_t>(StressPhase::StableUnbound), std::memory_order_seq_cst);
 
-        // Unrestricted rapid bind/rebind/unbind stress loop (no sleep_for).
+        const bool all_slots_unbound = wait_until_bounded(
+            [&]() {
+                for (std::size_t i = 0u; i < 6u; ++i) {
+                    if (slot_unbound_hits[i].load(std::memory_order_acquire) == 0u) {
+                        return false;
+                    }
+                }
+                return true;
+            },
+            kBoundedTimeout);
+        check(all_slots_unbound,
+              "stress: all 6 slots observed unbound fallback deterministically in stable unbound phase");
+
+        // Active churn phase: either bound or unbound result is valid while toggling rapidly.
+        phase.store(static_cast<uint8_t>(StressPhase::Churn), std::memory_order_seq_cst);
         for (int cycle = 0; cycle < 120; ++cycle) {
             check(loose.bind(&mock_local, &index, (cycle % 2 == 0) ? &stress_redirect_log : nullptr, &g_stress),
                   "stress: bind succeeded in cycle");
@@ -1452,6 +1625,8 @@ void test_loose_device_concurrent_bind_unbind() {
 
         check(null_vtable_seen.load(std::memory_order_acquire) == 0u,
               "stress: device_.vtable was never null during concurrent bind/rebind/unbind");
+        check(phase_violations.load(std::memory_order_acquire) == 0u,
+              "stress: zero per-slot phase expectation violations during stable setup phases");
         check(bad_returns.load(std::memory_order_acquire) == 0u,
               "stress: zero invalid slot return values under concurrent bind/unbind");
         check(g_stress.bad_path_seen.load(std::memory_order_acquire) == 0u,
@@ -1464,7 +1639,6 @@ void test_loose_device_concurrent_bind_unbind() {
               "stress: final state is cleanly unbound with zero in-flight slots");
     }
 }
-
 } // namespace
 
 int main() {
