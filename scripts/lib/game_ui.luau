@@ -993,6 +993,18 @@ local function refresh_capabilities()
     c.phone_pictures = if has_provider("phone_picture") then "native" else false
     c.pause_rows = if has_provider("pause_row") then "native" else false
     c.settings_rows = if has_provider("settings_row") then "native" else false
+
+    -- The adapter knows which native surfaces are actually ready; its table wins
+    -- over the provider-presence guesses above.
+    local bridge_caps = provider_fn("capabilities")
+    if bridge_caps ~= nil then
+        local ok, caps = pcall(bridge_caps)
+        if ok and type(caps) == "table" then
+            for key, value in pairs(caps) do
+                c[key] = value
+            end
+        end
+    end
 end
 
 -- Call once per vise.on_tick: polls live prompts, the list menu and a bridge's

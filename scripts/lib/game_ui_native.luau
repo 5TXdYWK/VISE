@@ -681,6 +681,50 @@ local function build(g: NativeTable): any
         return true, nil
     end
 
+    -- Surface truth from the native status line, so the facade does not claim a
+    -- surface the native bridge still refuses. The status format is the core's
+    -- own; only the tokens below are read.
+    function provider.capabilities(): any
+        local status = call(g.status)
+        if type(status) ~= "string" then
+            return nil
+        end
+        local function has(token: string): boolean
+            return string.find(status, token, 1, true) ~= nil
+        end
+        local c: any = {}
+        if has("hud=ready") then
+            c.notice = "native"
+            c.notice_kinds = "native"
+            c.hud = "native"
+        end
+        if has("groups=prompts") then
+            c.group = "native"
+        end
+        if has("pages=ready") or has("pages=symbols_ok") then
+            c.page = "native"
+        end
+        if has("radio=ready") or has("radio=symbols_ok") then
+            c.radio_stations = "native"
+        end
+        if has("phone=not_supported") then
+            c.phone = false
+            c.phone_apps = false
+            c.phone_reminders = false
+            c.phone_messages = false
+            c.phone_feed = false
+            c.phone_wallpaper = false
+            c.phone_pictures = false
+        end
+        if has("pause/settings=not_supported") then
+            c.pause = false
+            c.pause_rows = false
+            c.settings = false
+            c.settings_rows = false
+        end
+        return c
+    end
+
     return provider
 end
 
