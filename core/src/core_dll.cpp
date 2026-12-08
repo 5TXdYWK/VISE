@@ -2992,10 +2992,10 @@ private:
             // heap. Watch the binding commands that name the home object and
             // the script's own wallpaper notification; the writer runs only
             // inside the grid fill window (M1) under the fault guard.
-            // The phone NearHook set leaves the phone and radio UIs broken when
-            // one hook fails (no rollback). Keep them off until the hook set is
-            // proven; the vanilla phone then works normally.
-            constexpr bool enable_phone_hooks = false;
+            // The hook prologues must end on whole instructions. The symbol
+            // checks use shorter prefixes (they end inside the final `js`), so
+            // the hook lengths below include the full `js rel8`/`js rel32`.
+            constexpr bool enable_phone_hooks = true;
             if (enable_phone_hooks && g_game_ui.phone_symbols_ok) {
                 constexpr std::array<uint8_t, 18> register_prologue = {
                     0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48,
@@ -3013,7 +3013,7 @@ private:
                     0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
                     0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x28,
                 };
-                constexpr std::array<uint8_t, 16> text_prologue = {
+                constexpr std::array<uint8_t, 16> phone_text_prologue = {
                     0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83,
                     0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x44,
                 };
@@ -3027,31 +3027,31 @@ private:
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CCEE0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_register_object),
-                    nullptr, register_prologue, 13u, &hook_error, &register_trampoline);
+                    nullptr, register_prologue, 18u, &hook_error, &register_trampoline);
                 hook_error.clear();
                 const bool unregister_ok = register_ok && phone_unregister_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CE460u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_unregister_object),
-                    nullptr, unregister_prologue, 12u, &hook_error, &unregister_trampoline);
+                    nullptr, unregister_prologue, 14u, &hook_error, &unregister_trampoline);
                 hook_error.clear();
                 const bool field_ok = unregister_ok && phone_field_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CC9A0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_field_changed),
-                    nullptr, field_prologue, 13u, &hook_error, &field_trampoline);
+                    nullptr, field_prologue, 15u, &hook_error, &field_trampoline);
                 hook_error.clear();
                 const bool cleared_ok = field_ok && phone_cleared_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CC860u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_array_cleared),
-                    nullptr, cleared_prologue, 13u, &hook_error, &cleared_trampoline);
+                    nullptr, cleared_prologue, 15u, &hook_error, &cleared_trampoline);
                 hook_error.clear();
                 const bool text_ok = cleared_ok && phone_text_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x37589B0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_text_created),
-                    nullptr, text_prologue, 14u, &hook_error, &text_trampoline);
+                    nullptr, phone_text_prologue, 16u, &hook_error, &text_trampoline);
                 if (register_ok && unregister_ok && field_ok && cleared_ok && text_ok) {
                     vise::core::game_ui_phone_hook_install(
                         register_trampoline.load(), unregister_trampoline.load(),
@@ -3060,8 +3060,20 @@ private:
                     phone_ok = true;
                     log(VISE_LOG_INFO, "game ui: phone home and grid hooks installed");
                 } else {
+                    // A partial set would leave global UI commands hooked with a
+                    // broken trampoline, so take down whatever did install.
+                    phone_text_hook.uninstall();
+                    phone_cleared_hook.uninstall();
+                    phone_field_hook.uninstall();
+                    phone_unregister_hook.uninstall();
+                    phone_register_hook.uninstall();
                     log(VISE_LOG_WARN,
-                        "game ui: phone hooks not installed: " + hook_error);
+                        "game ui: phone hooks not installed: register=" +
+                            std::to_string(register_ok ? 1 : 0) + " unregister=" +
+                            std::to_string(unregister_ok ? 1 : 0) + " field=" +
+                            std::to_string(field_ok ? 1 : 0) + " cleared=" +
+                            std::to_string(cleared_ok ? 1 : 0) + " text=" +
+                            std::to_string(text_ok ? 1 : 0) + " error=" + hook_error);
                 }
             }
             vise::core::game_ui_set_phone_ready(g_game_ui, phone_ok);

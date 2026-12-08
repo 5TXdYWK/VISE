@@ -2622,6 +2622,7 @@ struct RadioPublishCall {
     bool text_ready = false;
     Outcome outcome = Outcome::not_supported;
     uint32_t slot = 0u;
+    uint32_t key = 0u;
 };
 
 void radio_publish_thunk(void* user)
@@ -2687,14 +2688,18 @@ void radio_publish_thunk(void* user)
         call.outcome = RadioPublishCall::Outcome::not_supported;
         return;
     }
-    // The wheel resolves the label through the title's text lookup. Our hash is
-    // served there only while the text hook is installed; otherwise keep the
-    // replaced stock station's own key so a visible name is guaranteed.
-    const uint32_t key = call.text_ready ? call.display_hash : stock_key;
+    // The wheel resolves the label through the stock key's text; keep the stock
+    // key and relabel it separately. A text-hook-only key can leave the station
+    // entry without a resolved label. Use the broadcast category like the mod.
+    const uint32_t key = stock_key;
+    flags &= ~radio_metadata_category_mask;
+    std::memcpy(descriptor.data() + radio_metadata_flags_offset, &flags, sizeof(flags));
     std::memcpy(descriptor.data() + radio_metadata_key_offset, &key, sizeof(key));
 
+    // Keep the descriptor alive for the process: the station stores the pointer.
+    // A game-allocator block can be reused and leaves the wheel with garbage.
     void* const descriptor_copy =
-        game.radio_station_alloc(static_cast<uint64_t>(descriptor.size()));
+        VirtualAlloc(nullptr, descriptor.size(), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!descriptor_copy) {
         call.outcome = RadioPublishCall::Outcome::out_of_memory;
         return;
@@ -2727,6 +2732,7 @@ void radio_publish_thunk(void* user)
     ++runtime.radio_published;
 
     call.slot = slot;
+    call.key = key;
     call.outcome = RadioPublishCall::Outcome::ok;
 }
 
@@ -2756,8 +2762,13 @@ vise_status_t radio_registry_publish(
     }
 
     switch (call.outcome) {
-    case RadioPublishCall::Outcome::ok:
+    case RadioPublishCall::Outcome::ok: {
+        char line[96];
+        std::snprintf(line, sizeof(line), "game ui radio: published slot=%u key=0x%08X",
+                      call.slot, call.key);
+        report(runtime, line);
         return VISE_OK;
+    }
     case RadioPublishCall::Outcome::unavailable:
         return VISE_ERR_UNAVAILABLE;
     case RadioPublishCall::Outcome::out_of_memory:
