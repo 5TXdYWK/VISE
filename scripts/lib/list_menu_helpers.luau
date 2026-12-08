@@ -62,6 +62,9 @@
 --     and the module can't see a list closed or replaced by anything else
 --     (another script, a save load). Call ListMenu.close() when the reason for
 --     your list goes away.
+--   * Long lists scroll: the game shows about three rows at a time around the
+--     highlight (with the highlight on the last row of three, only the last
+--     two are on screen).
 --   * The game's idle camera (after about 30 s without input) hides the list
 --     until the player presses any button.
 --   * VISE has no unload hook. Words a reload left on the pool's labels go back
