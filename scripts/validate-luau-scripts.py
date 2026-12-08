@@ -303,6 +303,14 @@ VISE_BUILTIN_NATIVES: dict[str, str] = {
     "VISE::_CLEAR_TEXT_LABEL": "u32->b",
 }
 
+# Exact 64-bit hashes for VISE's built-in natives (hud_hint.hpp, interaction_text.hpp, text_labels.hpp).
+VISE_BUILTIN_NATIVE_HASHES: dict[str, str] = {
+    "0X56495345484E5431": "VISE::_SHOW_HINT",
+    "0X5649534549505431": "VISE::_SET_INTERACTION_PROMPT_TEXT",
+    "0X5649534554584C31": "VISE::_SET_TEXT_LABEL",
+    "0X5649534554584C30": "VISE::_CLEAR_TEXT_LABEL",
+}
+
 # Same-slot spellings, folded to one form when comparing signatures.
 SIGNATURE_TOKEN_ALIASES: dict[str, str] = {
     "buffer": "buf",
@@ -311,10 +319,52 @@ SIGNATURE_TOKEN_ALIASES: dict[str, str] = {
     "bool": "b",
 }
 
+_LUA_NUM_LITERAL_RE = re.compile(
+    r"^[+-]?(?:0[xX][0-9A-Fa-f_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?)$"
+)
+
+
+def _parse_numeric_literal(expr: str) -> Optional[float]:
+    s = expr.strip()
+    if not _LUA_NUM_LITERAL_RE.fullmatch(s):
+        return None
+    cleaned = s.replace("_", "")
+    try:
+        if cleaned.lower().startswith(("0x", "+0x", "-0x")):
+            return float(int(cleaned, 16))
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _is_non_buffer_lua_literal(expr: str) -> bool:
+    """Return True if expr is a plain Lua literal that cannot be a Luau `buffer`."""
+    s = expr.strip()
+    if not s:
+        return False
+    if s in ("nil", "true", "false"):
+        return True
+    if _LUA_NUM_LITERAL_RE.fullmatch(s):
+        return True
+    if len(s) >= 2 and s[0] in ('"', "'", "`") and s[-1] == s[0]:
+        q = s[0]
+        i = 1
+        while i < len(s) - 1:
+            if s[i] == "\\":
+                i += 2
+                continue
+            if s[i] == q:
+                return False
+            i += 1
+        return True
+    if s.startswith("[[") and s.endswith("]]") and "]]" not in s[2:-2]:
+        return True
+    return False
+
 
 def normalize_signature(sig: str) -> str:
     """Fold whitespace and same-slot token spellings, e.g. 'h, buffer -> bool' -> 'h,buf->b'."""
-    args, _, rets = sig.replace(" ", "").partition("->")
+    args, _, rets = re.sub(r"[ 	]+", "", sig).partition("->")
 
     def fold(side: str) -> str:
         return ",".join(SIGNATURE_TOKEN_ALIASES.get(t, t) for t in side.split(",")) if side else ""
@@ -323,9 +373,15 @@ def normalize_signature(sig: str) -> str:
 
 
 def vise_builtin_diagnostic(
-    *, file_label: str, line: int, col: int, name: str, luau_sig: Optional[str]
+    *,
+    file_label: str,
+    line: int,
+    col: int,
+    name: str,
+    luau_sig: Optional[str],
+    call_args: Optional[list[str]] = None,
 ) -> Optional[Diagnostic]:
-    """An error for an unknown VISE:: name or a VISE native called with the wrong signature."""
+    """An error for an unknown VISE:: name, wrong signature, or out-of-range literal arg."""
     expected = VISE_BUILTIN_NATIVES.get(name)
     if expected is None:
         close = difflib.get_close_matches(name, list(VISE_BUILTIN_NATIVES), n=2, cutoff=0.65)
@@ -352,6 +408,26 @@ def vise_builtin_diagnostic(
             native=name,
             message=f"{name} takes the signature `{expected}`, not `{luau_sig}`.",
         )
+    if (
+        name == "VISE::_SHOW_HINT"
+        and luau_sig is not None
+        and call_args is not None
+        and len(call_args) >= 3
+    ):
+        secs = _parse_numeric_literal(call_args[2])
+        if secs is not None and (secs < 0.0 or secs > 60.0):
+            return Diagnostic(
+                file=file_label,
+                line=line,
+                column=col,
+                severity="error",
+                rule="vise-native-arg-range",
+                native=name,
+                message=(
+                    f"{name} `seconds` argument must be between 0 and 60 "
+                    f"(0 keeps the hint up until cleared), got `{call_args[2].strip()}`."
+                ),
+            )
     return None
 
 
@@ -980,6 +1056,7 @@ def check_runtime_signature_and_arity(
     expected_lua_args = 0
     sig_valid = True
     has_vec3_arg = False
+    buf_arg_indices: list[int] = []
 
     for side_name, side_raw in (("argument", args_part), ("return", rets_part)):
         trimmed = side_raw.strip(" \t")
@@ -1045,6 +1122,8 @@ def check_runtime_signature_and_arity(
                 )
                 continue
             if side_name == "argument":
+                if tok in ARGUMENT_ONLY_SLOT_TYPES:
+                    buf_arg_indices.append(expected_lua_args)
                 expected_lua_args += slot_info[1]
                 if tok in ("v3", "vec3"):
                     has_vec3_arg = True
@@ -1071,6 +1150,28 @@ def check_runtime_signature_and_arity(
                 ),
             )
         )
+        return
+    for buf_idx in buf_arg_indices:
+        if buf_idx < len(call_args):
+            arg_expr = call_args[buf_idx].strip()
+            if _is_non_buffer_lua_literal(arg_expr):
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="buffer-arg-not-buffer",
+                        native=native_name,
+                        hash=norm_hash,
+                        message=(
+                            f"Argument {buf_idx + 1} for `buf`/`buffer` slot in `{call_kind}` "
+                            f"is a Lua literal (`{arg_expr}`), not a Luau `buffer`; allocate a "
+                            "NUL-terminated buffer with `buffer.create(#s + 1)` and "
+                            "`buffer.writestring(b, 0, s)`."
+                        ),
+                    )
+                )
 
 
 def _check_u64_sig_mismatch(luau_sig: str, verified_sig: str) -> bool:
@@ -1885,6 +1986,26 @@ def check_interface_calls(
         )
 
 
+HELPER_MODULE_NATIVE_METHODS: dict[str, tuple[str, ...]] = {
+    "prompt_helpers": ("at", "on", "set_text", "exists", "pressed", "remove", "remove_all"),
+    "list_menu_helpers": ("open", "update", "close", "set_enabled"),
+}
+_HELPER_REQUIRE_ALIAS_RE = re.compile(
+    r'\blocal\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*require\s*\(\s*["\'](?P<mod>prompt_helpers|list_menu_helpers)["\']\s*\)'
+)
+
+
+def _build_helper_ui_call_re(code: str) -> Optional[re.Pattern[str]]:
+    patterns: list[str] = []
+    for rm in _HELPER_REQUIRE_ALIAS_RE.finditer(code):
+        alias = re.escape(rm.group("alias"))
+        methods = "|".join(HELPER_MODULE_NATIVE_METHODS[rm.group("mod")])
+        patterns.append(rf"\b{alias}\.(?:{methods})\b")
+    if not patterns:
+        return None
+    return re.compile("|".join(patterns))
+
+
 def check_native_in_ui_callbacks(
     file_label: str,
     code: str,
@@ -1892,9 +2013,10 @@ def check_native_in_ui_callbacks(
     directives: dict[int, set[str]],
     diagnostics: list[Diagnostic],
 ) -> None:
-    """Flag vise.native.call / vise.native.interface_call inside vise.ui.on_menu / on_hud."""
+    """Flag vise.native.call / interface_call and native-calling helper methods inside vise.ui.*."""
     reported: set[tuple[int, int]] = set()
     named_ui_funcs: dict[str, str] = {}
+    helper_call_re = _build_helper_ui_call_re(code)
 
     for m in UI_CALLBACK_RE.finditer(masked_code):
         cb_name = f"vise.ui.{m.group('fn')}"
@@ -1925,6 +2047,28 @@ def check_native_in_ui_callbacks(
                     ),
                 )
             )
+        if helper_call_re is not None:
+            for hm in helper_call_re.finditer(inner_masked):
+                abs_pos = open_paren + 1 + hm.start()
+                line, col = offset_to_line_col(code, abs_pos)
+                if "ignore" in directives.get(line, set()) or (line, col) in reported:
+                    continue
+                reported.add((line, col))
+                call_txt = hm.group(0)
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="native-in-ui-callback",
+                        message=(
+                            f"`{call_txt}` calls game natives and cannot be called inside "
+                            f"`{cb_name}` (UI render callbacks run off the script tick context); "
+                            "queue a flag and call it inside `vise.on_tick`."
+                        ),
+                    )
+                )
         inner_ident = inner_masked.strip()
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner_ident):
             named_ui_funcs[inner_ident] = cb_name
@@ -1965,6 +2109,28 @@ def check_native_in_ui_callbacks(
                         ),
                     )
                 )
+            if helper_call_re is not None:
+                for hm in helper_call_re.finditer(mline):
+                    col = hm.start() + 1
+                    if "ignore" in directives.get(idx, set()) or (idx, col) in reported:
+                        continue
+                    reported.add((idx, col))
+                    call_txt = hm.group(0)
+                    diagnostics.append(
+                        Diagnostic(
+                            file=file_label,
+                            line=idx,
+                            column=col,
+                            severity="error",
+                            rule="native-in-ui-callback",
+                            message=(
+                                f"`{call_txt}` calls game natives and cannot be called inside "
+                                f"`{fn_name}` registered with `{cb_name}` (UI render callbacks "
+                                "run off the script tick context); queue a flag and call it inside "
+                                "`vise.on_tick`."
+                            ),
+                        )
+                    )
             if stripped.startswith("end") and indent <= fn_indent:
                 in_fn = False
 
@@ -2450,8 +2616,20 @@ def validate_source(
             hashes_checked += 1
             checked_call_targets.add((m.start("target"), m.end("target")))
             h_key = unquoted.upper()
+            vise_name = VISE_BUILTIN_NATIVE_HASHES.get(h_key)
             entry = catalog.by_hash.get(h_key)
-            if entry is None:
+            if vise_name is not None:
+                problem = vise_builtin_diagnostic(
+                    file_label=file_label,
+                    line=line,
+                    col=col,
+                    name=vise_name,
+                    luau_sig=luau_sig if fn == "call" else None,
+                    call_args=call_args,
+                )
+                if problem is not None:
+                    diagnostics.append(problem)
+            elif entry is None:
                 removed = REMOVED_LEGACY_BY_HASH.get(h_key)
                 if removed is not None:
                     legacy_name, replacement = removed
@@ -2499,8 +2677,12 @@ def validate_source(
             entry = catalog.by_name.get(unquoted)
             if unquoted.startswith("VISE::"):
                 problem = vise_builtin_diagnostic(
-                    file_label=file_label, line=line, col=col, name=unquoted,
+                    file_label=file_label,
+                    line=line,
+                    col=col,
+                    name=unquoted,
                     luau_sig=luau_sig if fn == "call" else None,
+                    call_args=call_args,
                 )
                 if problem is not None:
                     diagnostics.append(problem)
@@ -2571,6 +2753,8 @@ def validate_source(
             continue
 
         hashes_checked += 1
+        if h_key in VISE_BUILTIN_NATIVE_HASHES:
+            continue
         entry = catalog.by_hash.get(h_key)
         if entry is None:
             removed = REMOVED_LEGACY_BY_HASH.get(h_key)
