@@ -22,7 +22,7 @@ endif()
 add_dependencies(vise_offline_luau vise_luau_plugin)
 vise_offline_warnings(vise_offline_luau)
 
-foreach(scenario IN ITEMS reload scheduling limits watch lifecycle watch_undo wait_errors natives)
+foreach(scenario IN ITEMS reload scheduling limits memory watch lifecycle watch_undo wait_errors natives)
     add_test(NAME vise.offline.luau_${scenario} COMMAND vise_offline_luau ${scenario})
     set_tests_properties(vise.offline.luau_${scenario} PROPERTIES TIMEOUT 15)
 endforeach()

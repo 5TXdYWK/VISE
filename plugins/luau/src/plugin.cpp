@@ -45,7 +45,13 @@
 
 namespace {
 
-constexpr std::size_t vm_quota = 1024 * 1024;
+// Caps the bytes a script's VM gets from Script::allocate. Luau serves objects
+// up to 1 KiB from its own pages (16 KiB, 32 KiB above 512 bytes), one page per
+// size class for GC objects and another for plain blocks, so this counts pages,
+// not live data: one page in every class is ~1.4 MiB by itself. 8 MiB leaves
+// room for that plus live data and still stops a runaway script quickly. A
+// live-byte cap would need Luau's internal count and a page cap besides.
+constexpr std::size_t vm_quota = 8 * 1024 * 1024;
 constexpr unsigned interrupt_limit = 20000;
 constexpr std::size_t handler_limit = 8;
 constexpr std::size_t log_limit = 16;

@@ -164,7 +164,7 @@ end
 > - Empty buffers are rejected before the native runs (`buffer.create(0)` -> `"buf argument must not be empty"`). A string or other non-buffer is a type error. Both are catchable with `pcall`.
 > - `buf` / `buffer` returns are rejected at signature parse (`"buf is only allowed as a native argument"`). `"->buf"` and `"buf->buffer"` never reach the native. The static checker reports `unsupported-signature-token`.
 > - The pointer is live only for that call. Read results with `buffer.read*` after it returns. Do not store the address.
-> - Buffer storage counts toward the **1 MiB** per-script VM allocator quota (`buffer.create` fails when the quota is exhausted).
+> - Buffer storage counts toward the **8 MiB** per-script VM allocator quota (`buffer.create` fails when the quota is exhausted).
 > - `buf` counts as one Lua argument in arity checks. `u64` is still valid when you already have a pointer; `buf` is how you own the bytes in Luau.
 
 ### Hashing: `vise.mm3_64` vs `vise.joaat` vs `vise.joaat_lit`
@@ -184,7 +184,7 @@ end
 | Extra trailing `BOOL` cell on `1.0.2.1` setters | `CLOCK::SET_CLOCK_TIME` -> `"i32,i32,i32,b->"`; `CAMERA::SET_CAM_COORD` -> `"i32,v3,b->"`; `CAMERA::SET_CAM_ROT` -> `"i32,v3,i32,b->"`; `VEHICLE::SET_VEHICLE_FORWARD_SPEED` -> `"h,f32,b->"` |
 | Wanted natives take a **16-byte Ped handle**, not player index `0` | `PLAYER::SET_PLAYER_WANTED_LEVEL` -> `"h,i32->"` with `PLAYER::PLAYER_PED_ID()` |
 | Vehicle health & dirt are normalized **`[0.0, 1.0]`** | Pass `1.0` for full engine health, `0.0` for clean body (never `1000.0` or `15.0`) |
-| `1 MiB` per-script VM memory quota | Keep each script focused; avoid `require()`-ing multiple large libraries in one VM |
+| `8 MiB` per-script VM memory quota (counts Luau's object pages, not only live data) | Keep each script focused; avoid `require()`-ing multiple large libraries in one VM |
 
 ---
 
@@ -558,5 +558,5 @@ Before shipping your mod ZIP:
    python scripts/validate-luau-scripts.py scripts/photo_mode_director.luau --strict --check
    ```
 2. **Watcher size cap:** Confirm every `.luau` file is strictly `<= 65,536` bytes (`64 KiB`, default `VISE_LUAU_MAX_SOURCE_BYTES`).
-3. **Offline runtime & 1 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
+3. **Offline runtime & 8 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
 4. **Never bundle VISE binaries or user configs:** Do not ship `xinput1_4.dll`, `vise_core.dll`, `vise.ini`, or `plugins/vise-menu-settings.json` inside a mod ZIP.
