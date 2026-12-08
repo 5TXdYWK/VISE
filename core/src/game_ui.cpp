@@ -305,6 +305,47 @@ constexpr std::size_t settings_section_rows_offset = 0x8u;
 constexpr std::size_t settings_section_hash_offset = 0x10u;
 constexpr std::size_t settings_section_size = 0x20u;
 
+// The phone's home object is fed by the title's own script, so the core
+// watches the VM's binding commands and writes the script heap only inside
+// the grid fill window. Handler bytes are checked before any hook is
+// installed; the implementations they call are checked before any write.
+constexpr SymbolSpec phone_symbols[] = {
+    {"phone.register_object", 0x44CCEE0u,
+     "56 48 83 EC 30 83 79 10 00 48 89 CE 0F 88 89 00 00 00"},
+    {"phone.unregister_object", 0x44CE460u,
+     "56 48 83 EC 30 83 79 10 00 48 89 CE 78 7F"},
+    {"phone.notify_field", 0x44CC9A0u,
+     "56 57 48 83 EC 28 83 79 10 00 48 89 CE 78 28"},
+    {"phone.notify_cleared", 0x44CC860u,
+     "56 57 48 83 EC 28 83 79 10 00 48 89 CE 78 28"},
+    {"phone.create_text", 0x37589B0u,
+     "56 57 53 48 83 EC 30 83 79 10 00 48 89 CE 78 44"},
+    {"phone.new", 0x7CD470u,
+     "56 57 53 48 83 EC 30 48 8D 5C 24 28 48 89 CE 48 89 D7"},
+    {"phone.array_store", 0x3DFDBB0u,
+     "4C 8B 49 20 48 89 C8 45 8B 51 6C 41 F6 C2 1C 74 50"},
+    {"phone.new_array", 0xAEB590u,
+     "56 48 83 EC 20 85 D2 89 CE 0F 44 D1 4C 89 C1 E8"},
+    {"phone.field_impl", 0x1517F10u, "56 57 53 48 83 EC 30 48 89 CE E8"},
+    {"phone.cleared_impl", 0x5A74BB0u,
+     "56 48 83 EC 30 48 8D 54 24 20 48 C7 02 00 00 00 00 E8"},
+    {"phone.appended_impl", 0x44D1310u,
+     "56 57 53 48 83 EC 60 48 8D 54 24 20 48 C7 02 00 00 00 00 E8"},
+    {"phone.removed_impl", 0x5E526E0u,
+     "41 56 56 57 53 48 83 EC 68 89 D6 48 8D 54 24 28 48 C7 02 00 00 00 00"},
+    {"phone.lock", hud_lock_rva, "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C"},
+    {"phone.unlock", hud_unlock_rva,
+     "48 8B 01 FF 49 10 75 2A 49 B8 00 00 00 00 FF FF"},
+};
+
+constexpr uint32_t phone_class_home = 0x910D6A0Fu;
+constexpr uint32_t phone_name_home = 0x5AF9E133u;
+constexpr uint64_t phone_field_wallpaper = 0x50u;
+constexpr uint64_t phone_field_grid = 0x28u;
+constexpr uint32_t phone_class_wrapper = 0x3300F2B0u;
+constexpr uint32_t phone_class_grid_item = 0x5E564F80u;
+constexpr uint32_t phone_text_card_count = 0xA7853678u;
+
 constexpr uint32_t hud_lock_object_rva = 0xAAD44E0u; // the scripts' UI command lock
 constexpr std::size_t hud_symbol_count = std::size(hud_symbols);
 constexpr std::size_t prompt_symbol_count = std::size(prompt_symbols);
@@ -312,11 +353,8 @@ constexpr std::size_t picture_symbol_count = std::size(picture_symbols);
 constexpr std::size_t override_symbol_count = std::size(override_symbols);
 constexpr std::size_t page_symbol_count = std::size(page_symbols);
 constexpr std::size_t radio_symbol_count = std::size(radio_symbols);
-constexpr std::size_t radio_registry_symbol_count = std::size(radio_registry_symbols);
-constexpr std::size_t pause_symbol_count = std::size(pause_symbols);
-constexpr std::size_t settings_symbol_count = std::size(settings_symbols);
-constexpr std::size_t pause_data_check_count = std::size(pause_data_checks);
 constexpr std::size_t settings_data_check_count = std::size(settings_data_checks);
+constexpr std::size_t phone_symbol_count = std::size(phone_symbols);
 static_assert(hud_symbol_count == 15u, "the HUD table must cover manager, post, allocator, "
                                       "string setter, lock, unlock and nine constructors");
 static_assert(prompt_symbol_count == 2u, "the prompt table covers lookup and plain-text setter");
@@ -333,6 +371,8 @@ static_assert(pause_symbol_count == 6u, "the pause table covers parse/copy/inser
                                         "and route");
 static_assert(settings_symbol_count == 7u, "the Settings table covers count, maker, growth, "
                                            "section find, value change and the two row slots");
+static_assert(phone_symbol_count == 14u,
+              "the phone table covers the binding handlers, grid writer, notifies and lock");
 
 constexpr uint32_t notice_max_seconds = 60u;
 constexpr std::size_t text_max = 255u;
@@ -3526,6 +3566,254 @@ void settings_build_thunk(void* user) noexcept
     }
 }
 
+// Phone: a guarded writer for the script-heap objects the phone's own script
+// feeds. The core does not allocate outside the grid fill window and never
+// keeps a heap pointer across ticks without re-reading it from the home
+// object. All game calls below run under the fault guard; one fault turns the
+// phone surface off until the game restarts.
+// ---------------------------------------------------------------------------
+
+std::atomic<GameUiRuntime*> g_phone_runtime{nullptr};
+
+using PhoneCellFn = void (*)(void*);
+
+struct PhoneCellCall {
+    PhoneCellFn fn = nullptr;
+    void* cell = nullptr;
+};
+
+void phone_cell_thunk(void* user)
+{
+    const auto& call = *static_cast<const PhoneCellCall*>(user);
+    if (call.fn)
+        call.fn(call.cell);
+}
+
+void disable_phone(GameUiRuntime& runtime, const char* what) noexcept
+{
+    runtime.phone_disabled.store(true, std::memory_order_release);
+    report(runtime, what);
+}
+
+bool phone_cell_args(void* cell, uint64_t* args, uint32_t count) noexcept
+{
+    if (!cell || !args)
+        return false;
+    auto* const array = *static_cast<uint64_t**>(cell);
+    if (!array)
+        return false;
+    for (uint32_t i = 0; i < count; ++i)
+        args[i] = array[i];
+    return true;
+}
+
+struct PhoneStoreCall {
+    GameUiGame* game = nullptr;
+    uint64_t field = 0u;
+    uint64_t value = 0u;
+    bool ran = false;
+};
+
+void phone_store_thunk(void* user)
+{
+    auto& call = *static_cast<PhoneStoreCall*>(user);
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(call.field)), &call.value,
+                sizeof(call.value));
+    call.ran = true;
+}
+
+bool phone_store_u64(GameUiRuntime& runtime, uint64_t field, uint64_t value) noexcept
+{
+    if (!field)
+        return false;
+    PhoneStoreCall call{&runtime.game, field, value, false};
+    const auto fault = invoke_guarded(phone_store_thunk, &call);
+    if (fault.faulted) {
+        disable_phone(runtime, "game ui phone: writing a field faulted");
+        return false;
+    }
+    return call.ran;
+}
+
+struct PhoneNotifyCall {
+    void (*fn)(void*) = nullptr;
+    uint64_t field = 0u;
+    bool ran = false;
+};
+
+void phone_notify_thunk(void* user)
+{
+    auto& call = *static_cast<PhoneNotifyCall*>(user);
+    if (call.fn) {
+        call.fn(reinterpret_cast<void*>(static_cast<uintptr_t>(call.field)));
+        call.ran = true;
+    }
+}
+
+bool phone_take_lock(GameUiRuntime& runtime, bool take) noexcept
+{
+    const auto fn = take ? runtime.game.phone_lock : runtime.game.phone_unlock;
+    if (!fn || !runtime.game.phone_lock_object)
+        return false;
+    LockCall call{fn, runtime.game.phone_lock_object};
+    const auto fault = invoke_guarded(lock_thunk, &call);
+    if (fault.faulted) {
+        disable_phone(runtime, "game ui phone: the UI lock faulted");
+        return false;
+    }
+    return true;
+}
+
+bool phone_notify_field(GameUiRuntime& runtime, uint64_t field) noexcept
+{
+    if (!field || !runtime.game.phone_notify_field)
+        return false;
+    if (!phone_take_lock(runtime, true))
+        return false;
+    PhoneNotifyCall call{runtime.game.phone_notify_field, field, false};
+    const auto fault = invoke_guarded(phone_notify_thunk, &call);
+    const bool unlocked = phone_take_lock(runtime, false);
+    if (fault.faulted) {
+        disable_phone(runtime, "game ui phone: a field notify faulted");
+        return false;
+    }
+    return call.ran && unlocked;
+}
+
+bool phone_write_wallpaper(GameUiRuntime& runtime, uint64_t home, uint64_t key) noexcept
+{
+    if (!home || key == 0u)
+        return false;
+    const uint64_t field = home + phone_field_wallpaper;
+    if (!phone_store_u64(runtime, field, key))
+        return false;
+    return phone_notify_field(runtime, field);
+}
+
+void phone_register_thunk(void* user)
+{
+    auto& runtime = *static_cast<GameUiRuntime*>(user);
+    if (runtime.phone_home.load(std::memory_order_acquire) != 0u)
+        return;
+}
+
+struct PhoneRegisterCall {
+    GameUiRuntime* runtime = nullptr;
+    void* cell = nullptr;
+};
+
+void phone_register_checked(void* user)
+{
+    auto& call = *static_cast<PhoneRegisterCall*>(user);
+    uint64_t args[2]{};
+    if (!phone_cell_args(call.cell, args, 2u))
+        return;
+    const uint32_t name = static_cast<uint32_t>(args[0]);
+    const uint64_t object = args[1];
+    if (name != phone_name_home || object == 0u)
+        return;
+
+    void* klass = nullptr;
+    std::memcpy(&klass, reinterpret_cast<void*>(static_cast<uintptr_t>(object)),
+                sizeof(klass));
+    if (!klass)
+        return;
+    uint32_t type = 0u;
+    std::memcpy(&type, static_cast<uint8_t*>(klass) + 0x18u, sizeof(type));
+    if (type != phone_class_home)
+        return;
+
+    const uint64_t home = object + 8u;
+    call.runtime->phone_home.store(home, std::memory_order_release);
+    call.runtime->phone_fill_active.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> guard(call.runtime->phone_mutex);
+        for (auto& app : call.runtime->phone_apps)
+            app.added = false;
+    }
+    const uint64_t wanted = call.runtime->phone_wallpaper.load(std::memory_order_acquire);
+    if (wanted != 0u)
+        (void)phone_write_wallpaper(*call.runtime, home, wanted);
+}
+
+void phone_unregister_checked(void* user)
+{
+    auto& call = *static_cast<PhoneRegisterCall*>(user);
+    uint64_t args[1]{};
+    if (!phone_cell_args(call.cell, args, 1u) || args[0] == 0u)
+        return;
+    const uint64_t home = call.runtime->phone_home.load(std::memory_order_acquire);
+    if (home == 0u || args[0] != home - 8u)
+        return;
+    call.runtime->phone_home.store(0u, std::memory_order_release);
+    call.runtime->phone_fill_active.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> guard(call.runtime->phone_mutex);
+    for (auto& app : call.runtime->phone_apps)
+        app.added = false;
+}
+
+void phone_field_checked(void* user)
+{
+    auto& call = *static_cast<PhoneRegisterCall*>(user);
+    uint64_t args[1]{};
+    if (!phone_cell_args(call.cell, args, 1u))
+        return;
+    const uint64_t home = call.runtime->phone_home.load(std::memory_order_acquire);
+    const uint64_t wanted = call.runtime->phone_wallpaper.load(std::memory_order_acquire);
+    if (home == 0u || wanted == 0u || args[0] != home + phone_field_wallpaper)
+        return;
+
+    uint64_t current = 0u;
+    std::memcpy(&current, reinterpret_cast<void*>(static_cast<uintptr_t>(args[0])),
+                sizeof(current));
+    if (current == wanted)
+        return;
+    (void)phone_write_wallpaper(*call.runtime, home, wanted);
+}
+
+struct PhoneFillCall {
+    GameUiRuntime* runtime = nullptr;
+    void* cell = nullptr;
+};
+
+void phone_cleared_checked(void* user)
+{
+    auto& call = *static_cast<PhoneFillCall*>(user);
+    uint64_t args[1]{};
+    if (!phone_cell_args(call.cell, args, 1u))
+        return;
+    const uint64_t home = call.runtime->phone_home.load(std::memory_order_acquire);
+    if (home == 0u || args[0] != home + phone_field_grid)
+        return;
+    call.runtime->phone_fill_active.store(true, std::memory_order_release);
+    std::lock_guard<std::mutex> guard(call.runtime->phone_mutex);
+    for (auto& app : call.runtime->phone_apps)
+        app.added = false;
+}
+
+// M1 fills the grid here; M0 only observes the window.
+void phone_text_checked(void*) {}
+
+vise_status_t phone_wallpaper_set_impl(
+    GameUiRuntime& runtime,
+    uint64_t picture_key) noexcept
+{
+    if (picture_key == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.thread_ready || !runtime.thread_ready())
+        return VISE_ERR_UNAVAILABLE;
+    if (!runtime.phone_ready)
+        return runtime.phone_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+    if (runtime.phone_disabled.load(std::memory_order_acquire))
+        return VISE_ERR_UNAVAILABLE;
+
+    runtime.phone_wallpaper.store(picture_key, std::memory_order_release);
+    const uint64_t home = runtime.phone_home.load(std::memory_order_acquire);
+    if (home == 0u)
+        return VISE_ERR_NOT_SUPPORTED; // kept for the next phone open
+    return phone_write_wallpaper(runtime, home, picture_key) ? VISE_OK : VISE_ERR_UNAVAILABLE;
+}
+
 // ---------------------------------------------------------------------------
 // Table entry points. Unimplemented surfaces answer VISE_ERR_NOT_SUPPORTED
 // with their API shape in place, so a script can rely on the table existing.
@@ -3733,9 +4021,10 @@ vise_status_t VISE_CALL api_phone_feed_post(
 
 vise_status_t VISE_CALL api_phone_wallpaper_set(void* ctx, uint64_t picture_key) noexcept
 {
-    if (!ctx || picture_key == 0u)
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    if (!runtime)
         return VISE_ERR_INVALID_ARG;
-    return VISE_ERR_NOT_SUPPORTED;
+    return phone_wallpaper_set_impl(*runtime, picture_key);
 }
 
 vise_status_t VISE_CALL api_phone_picture_set(void* ctx, uint64_t picture_key) noexcept
@@ -4071,6 +4360,20 @@ bool verify_data_checks(
     return true;
 }
 
+void fill_phone_symbols(uint64_t image_base, GameUiGame& game) noexcept
+{
+    const auto at = [image_base](uint32_t rva) {
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(image_base + rva));
+    };
+    game.phone_lock_object = at(hud_lock_object_rva);
+    game.phone_lock = reinterpret_cast<void (*)(void*)>(at(hud_lock_rva));
+    game.phone_unlock = reinterpret_cast<void (*)(void*)>(at(hud_unlock_rva));
+    game.phone_notify_field =
+        reinterpret_cast<void (*)(void*)>(at(0x1517F10u));
+    game.phone_notify_cleared =
+        reinterpret_cast<void (*)(void*)>(at(0x5A74BB0u));
+}
+
 } // namespace
 
 uint64_t game_ui_picture_key(std::string_view name) noexcept
@@ -4362,6 +4665,118 @@ extern "C" void VISE_CALL game_ui_radio_parser(void* parser, void* storage_field
     if (!runtime || !runtime->radio_ready || !storage_field)
         return;
     apply_radio_after_parse(*runtime, static_cast<uint8_t*>(storage_field) - 8u);
+}
+
+std::atomic<void*> g_phone_register_original{nullptr};
+std::atomic<void*> g_phone_unregister_original{nullptr};
+std::atomic<void*> g_phone_field_original{nullptr};
+std::atomic<void*> g_phone_cleared_original{nullptr};
+std::atomic<void*> g_phone_text_original{nullptr};
+
+using PhoneHandlerFn = void (*)(void*);
+
+void phone_forward(std::atomic<void*>& original, void* cell) noexcept
+{
+    const auto fn = reinterpret_cast<PhoneHandlerFn>(original.load(std::memory_order_acquire));
+    if (fn)
+        fn(cell);
+}
+
+void phone_detour_report(GameUiRuntime& runtime, const FaultReport& fault,
+                         const char* what) noexcept
+{
+    if (fault.faulted) {
+        disable_phone(runtime, what);
+        return;
+    }
+}
+
+extern "C" void VISE_CALL game_ui_phone_register_object(void* cell, void*) noexcept
+{
+    phone_forward(g_phone_register_original, cell);
+    GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
+    if (!runtime || !runtime->phone_ready ||
+        runtime->phone_disabled.load(std::memory_order_acquire))
+        return;
+    PhoneRegisterCall call{runtime, cell};
+    phone_detour_report(*runtime, invoke_guarded(phone_register_checked, &call),
+                        "game ui phone: the home registration faulted");
+}
+
+extern "C" void VISE_CALL game_ui_phone_unregister_object(void* cell, void*) noexcept
+{
+    phone_forward(g_phone_unregister_original, cell);
+    GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
+    if (!runtime || !runtime->phone_ready ||
+        runtime->phone_disabled.load(std::memory_order_acquire))
+        return;
+    PhoneRegisterCall call{runtime, cell};
+    phone_detour_report(*runtime, invoke_guarded(phone_unregister_checked, &call),
+                        "game ui phone: the home unregister faulted");
+}
+
+extern "C" void VISE_CALL game_ui_phone_field_changed(void* cell, void*) noexcept
+{
+    phone_forward(g_phone_field_original, cell);
+    GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
+    if (!runtime || !runtime->phone_ready ||
+        runtime->phone_disabled.load(std::memory_order_acquire))
+        return;
+    PhoneRegisterCall call{runtime, cell};
+    phone_detour_report(*runtime, invoke_guarded(phone_field_checked, &call),
+                        "game ui phone: rewriting the wallpaper faulted");
+}
+
+extern "C" void VISE_CALL game_ui_phone_array_cleared(void* cell, void*) noexcept
+{
+    phone_forward(g_phone_cleared_original, cell);
+    GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
+    if (!runtime || !runtime->phone_ready ||
+        runtime->phone_disabled.load(std::memory_order_acquire))
+        return;
+    PhoneFillCall call{runtime, cell};
+    phone_detour_report(*runtime, invoke_guarded(phone_cleared_checked, &call),
+                        "game ui phone: the grid clear faulted");
+}
+
+extern "C" void VISE_CALL game_ui_phone_text_created(void* cell, void*) noexcept
+{
+    phone_forward(g_phone_text_original, cell);
+    GameUiRuntime* const runtime = g_phone_runtime.load(std::memory_order_acquire);
+    if (!runtime || !runtime->phone_ready ||
+        runtime->phone_disabled.load(std::memory_order_acquire))
+        return;
+    PhoneFillCall call{runtime, cell};
+    phone_detour_report(*runtime, invoke_guarded(phone_text_checked, &call),
+                        "game ui phone: the grid fill faulted");
+}
+
+void game_ui_phone_hook_install(
+    void* register_original,
+    void* unregister_original,
+    void* field_original,
+    void* cleared_original,
+    void* text_original) noexcept
+{
+    g_phone_register_original.store(register_original, std::memory_order_release);
+    g_phone_unregister_original.store(unregister_original, std::memory_order_release);
+    g_phone_field_original.store(field_original, std::memory_order_release);
+    g_phone_cleared_original.store(cleared_original, std::memory_order_release);
+    g_phone_text_original.store(text_original, std::memory_order_release);
+}
+
+void game_ui_set_phone_ready(GameUiRuntime& runtime, bool hooks_installed) noexcept
+{
+    runtime.phone_ready = runtime.phone_symbols_ok && hooks_installed;
+    runtime.phone_disabled.store(false, std::memory_order_release);
+    runtime.phone_home.store(0u, std::memory_order_release);
+    runtime.phone_fill_active.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+        runtime.phone_apps.fill({});
+        runtime.next_phone_app_id = 0x4C415001u;
+    }
+    g_phone_runtime.store(&runtime, std::memory_order_release);
 }
 
 uint32_t game_ui_text_add(std::string_view text) noexcept
@@ -4771,7 +5186,8 @@ const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
     api.size = static_cast<uint32_t>(sizeof(vise_gameui_api_v1));
     api.version = VISE_GAMEUI_API_VERSION;
     api.available = (runtime.hud_ready || runtime.prompt_ready || runtime.picture_ready ||
-                     runtime.page_ready || runtime.pause_ready || runtime.settings_ready)
+                     runtime.page_ready || runtime.pause_ready || runtime.settings_ready ||
+                     runtime.phone_ready)
                         ? 1u
                         : 0u;
     api.ctx = &runtime;
@@ -4854,6 +5270,16 @@ bool init_game_ui(
     runtime.pause_ready = false;
     runtime.settings_symbols_ok = false;
     runtime.settings_ready = false;
+    runtime.phone_symbols_ok = false;
+    runtime.phone_ready = false;
+    runtime.phone_disabled.store(false, std::memory_order_release);
+    runtime.phone_home.store(0u, std::memory_order_release);
+    runtime.phone_wallpaper.store(0u, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+        runtime.phone_apps.fill({});
+        runtime.next_phone_app_id = 0x4C415001u;
+    }
     runtime.hud_disabled.store(false, std::memory_order_release);
     runtime.prompt_disabled.store(false, std::memory_order_release);
     game_ui_text_reset();
@@ -4991,6 +5417,15 @@ bool init_game_ui(
         runtime.settings_symbols_ok = true;
     }
 
+    uint32_t phone_verified = 0u;
+    uint32_t phone_missing = 0u;
+    runtime.phone_symbols_ok = verify_symbols(phone_symbols, phone_symbol_count, image_base,
+                                              image_size, phone_verified, phone_missing);
+    if (runtime.phone_symbols_ok && hud_lock_object_rva < image_size)
+        fill_phone_symbols(image_base, runtime.game);
+    else
+        runtime.phone_symbols_ok = false;
+
     // Pause and Settings share the alert page for a row's A action.
     runtime.status_hud_verified = hud_verified;
     runtime.status_hud_missing = hud_missing;
@@ -5004,7 +5439,7 @@ bool init_game_ui(
 
     return runtime.hud_ready || runtime.prompt_ready || runtime.picture_ready ||
            runtime.page_symbols_ok || runtime.radio_symbols_ok || runtime.pause_symbols_ok ||
-           runtime.settings_symbols_ok;
+           runtime.settings_symbols_ok || runtime.phone_symbols_ok;
 }
 
 } // namespace vise::core

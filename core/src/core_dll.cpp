@@ -2803,9 +2803,13 @@ private:
             vise::core::InlineHook pause_route_hook{};
             vise::core::InlineHook settings_count_hook{};
             vise::core::InlineHook settings_change_hook{};
+            vise::core::NearHook phone_register_hook{};
+            vise::core::NearHook phone_unregister_hook{};
+            vise::core::NearHook phone_field_hook{};
             bool text_hook_ok = false;
             bool button_hook_ok = false;
             bool radio_ok = false;
+            bool phone_ok = false;
             if (g_game_ui.page_symbols_ok) {
                 constexpr std::array<uint8_t, 16> text_prologue = {
                     0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
@@ -2981,6 +2985,62 @@ private:
             log(VISE_LOG_INFO,
                 std::string("game ui radio: ") +
                     (g_game_ui.radio_ready ? "ready" : "unavailable"));
+
+            // Phone: the home grid and wallpaper live in the phone script's
+            // heap. Watch the binding commands that name the home object and
+            // the script's own wallpaper notification; the writer runs only
+            // inside the grid fill window (M1) under the fault guard.
+            if (g_game_ui.phone_symbols_ok) {
+                constexpr std::array<uint8_t, 18> register_prologue = {
+                    0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48,
+                    0x89, 0xCE, 0x0F, 0x88, 0x89, 0x00, 0x00, 0x00,
+                };
+                constexpr std::array<uint8_t, 15> unregister_prologue = {
+                    0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10,
+                    0x00, 0x48, 0x89, 0xCE, 0x78, 0x7F,
+                };
+                constexpr std::array<uint8_t, 15> field_prologue = {
+                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
+                    0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x28,
+                };
+                std::string hook_error;
+                std::atomic<void*> register_trampoline{nullptr};
+                std::atomic<void*> unregister_trampoline{nullptr};
+                std::atomic<void*> field_trampoline{nullptr};
+                const bool register_ok = phone_register_hook.install(
+                    reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + 0x44CCEE0u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_phone_register_object),
+                    nullptr, register_prologue, 13u, &hook_error, &register_trampoline);
+                hook_error.clear();
+                const bool unregister_ok = register_ok && phone_unregister_hook.install(
+                    reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + 0x44CE460u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_phone_unregister_object),
+                    nullptr, unregister_prologue, 12u, &hook_error,
+                    &unregister_trampoline);
+                hook_error.clear();
+                const bool field_ok = unregister_ok && phone_field_hook.install(
+                    reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + 0x44CC9A0u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_phone_field_changed),
+                    nullptr, field_prologue, 13u, &hook_error, &field_trampoline);
+                if (register_ok && unregister_ok && field_ok) {
+                    vise::core::game_ui_phone_hook_install(
+                        register_trampoline.load(), unregister_trampoline.load(),
+                        field_trampoline.load(), nullptr, nullptr);
+                    phone_ok = true;
+                    log(VISE_LOG_INFO, "game ui: phone home hooks installed");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "game ui: phone home hooks not installed: " + hook_error);
+                }
+            }
+            vise::core::game_ui_set_phone_ready(g_game_ui, phone_ok);
+            log(VISE_LOG_INFO,
+                std::string("game ui phone: ") +
+                    (g_game_ui.phone_ready ? "ready" : "unavailable"));
+
             log(VISE_LOG_INFO,
                 "game ui address table: hud verified=" + std::to_string(game_ui_hud_verified) +
                     " missing=" + std::to_string(game_ui_hud_missing) + "; pause verified=" +

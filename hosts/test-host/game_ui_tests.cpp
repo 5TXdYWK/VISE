@@ -71,6 +71,8 @@ struct Fake {
     std::array<uint32_t, 5> page_labels{};
     uint32_t page_label_count = 0u;
     std::string page_body;
+    std::vector<uint64_t> phone_fields;
+    int phone_notify_calls = 0;
 };
 
 Fake g_fake;
@@ -374,6 +376,24 @@ void fake_settings_value_change(void*, void*)
     ++g_ps.settings_original_changes;
 }
 
+void fake_phone_lock(void* lock)
+{
+    g_fake.calls.push_back(lock == &g_fake.lock_object ? "phone_lock" : "phone_lock?");
+}
+
+void fake_phone_unlock(void* lock)
+{
+    g_fake.calls.push_back(lock == &g_fake.lock_object ? "phone_unlock" : "phone_unlock?");
+}
+
+void fake_phone_notify_field(void* field)
+{
+    ++g_fake.phone_notify_calls;
+    g_fake.phone_fields.push_back(reinterpret_cast<uint64_t>(field));
+}
+
+void fake_phone_original(void*) {}
+
 bool fake_thread_ready() noexcept
 {
     return g_fake.thread_ok;
@@ -433,19 +453,13 @@ GameUiGame fake_game()
     game.alert_push = &fake_alert_push;
     game.alert_remove = &fake_alert_remove;
     game.alert_update = &fake_alert_update;
-    game.pause_parse_array = &fake_pause_parse_array;
-    game.pause_copy_element = &fake_pause_copy_element;
-    game.pause_insert_after = &fake_pause_insert_after;
-    game.pause_attach = &fake_pause_attach;
-    game.pause_send = &fake_pause_send;
-    game.pause_route = &fake_pause_route;
-    game.settings_section_count = &fake_settings_count;
-    game.settings_row_maker = &fake_settings_row_maker;
-    game.settings_growth = &fake_settings_growth;
-    game.settings_section_find = &fake_settings_section_find;
-    game.settings_value_change = &fake_settings_value_change;
     game.settings_row_refresh = &fake_settings_row_refresh;
     game.settings_row_labels = &fake_settings_row_labels;
+    game.phone_lock_object = &g_fake.lock_object;
+    game.phone_lock = &fake_phone_lock;
+    game.phone_unlock = &fake_phone_unlock;
+    game.phone_notify_field = &fake_phone_notify_field;
+    game.phone_notify_cleared = nullptr;
     return game;
 }
 
@@ -1249,6 +1263,63 @@ bool test_pause_parser_detour()
     return true;
 }
 
+bool test_phone_wallpaper()
+{
+    reset_fake();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    runtime.phone_symbols_ok = true;
+    game_ui_phone_hook_install(
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original), nullptr, nullptr);
+    game_ui_set_phone_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+
+    // A home object the script registered: class pointer at +0, fields +8.
+    alignas(8) uint8_t home[0x100]{};
+    alignas(8) uint8_t home_class[0x80]{};
+    *reinterpret_cast<void**>(home) = home_class;
+    *reinterpret_cast<uint32_t*>(home_class + 0x18u) = 0x910D6A0Fu;
+
+    // Before the phone opens the key is kept but nothing is written.
+    CHECK(api->phone_wallpaper_set(api->ctx, 0x1122334455667788ull) ==
+          VISE_ERR_NOT_SUPPORTED);
+
+    uint64_t args[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home)};
+    void* cell[1] = {args};
+    game_ui_phone_register_object(cell, nullptr);
+    CHECK(runtime.phone_home.load() == reinterpret_cast<uint64_t>(home) + 8u);
+    CHECK(api->phone_wallpaper_set(api->ctx, 0x1122334455667788ull) == VISE_OK);
+    uint64_t written = 0u;
+    std::memcpy(&written, home + 8u + 0x50u, sizeof(written));
+    CHECK(written == 0x1122334455667788ull);
+    CHECK(!g_fake.phone_fields.empty());
+    CHECK(g_fake.phone_fields.back() ==
+          reinterpret_cast<uint64_t>(home) + 8u + 0x50u);
+
+    // The script writes its own key at each open; the notify hook puts ours
+    // back after the script's notification.
+    const uint64_t title_key = 0xC58E8A5D46542B25ull;
+    std::memcpy(home + 8u + 0x50u, &title_key, sizeof(title_key));
+    const auto before = g_fake.phone_fields.size();
+    uint64_t field_args[1] = {reinterpret_cast<uint64_t>(home) + 8u + 0x50u};
+    void* field_cell[1] = {field_args};
+    game_ui_phone_field_changed(field_cell, nullptr);
+    CHECK(g_fake.phone_fields.size() == before + 1u);
+    std::memcpy(&written, home + 8u + 0x50u, sizeof(written));
+    CHECK(written == 0x1122334455667788ull);
+
+    // Close: the home object goes away; the key stays for the next open.
+    uint64_t close_args[1] = {reinterpret_cast<uint64_t>(home)};
+    void* close_cell[1] = {close_args};
+    game_ui_phone_unregister_object(close_cell, nullptr);
+    CHECK(runtime.phone_home.load() == 0u);
+    CHECK(api->phone_wallpaper_set(api->ctx, 0x99ull) == VISE_ERR_NOT_SUPPORTED);
+
+    game_ui_set_phone_ready(runtime, false);
+    return true;
+}
+
 struct FakeRadio {
     uint8_t object[0x20]{};
     uint8_t storage[0x100]{};
@@ -1416,10 +1487,10 @@ int main()
         !test_picture_insertion() ||
 #endif
         !test_text_hook() || !test_text_hook_bounds() || !test_page() ||
-        !test_radio() || !test_phone_validation() || !test_thread_gate() || !test_prompt() ||
-        !test_prompt_without_natives() || !test_notice_refusal_frees() ||
-        !test_pause_settings_validation() || !test_settings_value_change_and_section_count() ||
-        !test_pause_parser_detour()) {
+        !test_radio() || !test_phone_validation() || !test_phone_wallpaper() ||
+        !test_thread_gate() || !test_prompt() || !test_prompt_without_natives() ||
+        !test_notice_refusal_frees() || !test_pause_settings_validation() ||
+        !test_settings_value_change_and_section_count() || !test_pause_parser_detour()) {
         return 1;
     }
     std::printf("game_ui tests passed\n");

@@ -18,7 +18,7 @@ required by this bridge.
 | Interaction groups (`group_show`, `group_poll`, `group_close`) | implemented as prompts | The handbook's group menu never drew; the observed behavior was one plain prompt per choice. Each label is `heading choice`; poll returns 1..count and hides the group, or 0 while none is pressed. |
 | Pictures (`picture_load`, `picture_release`) | implemented | WIC decode, the title's texture/dictionary/TxdStore insertion, card picture pair and holder-guarded release; see the Pictures section. |
 | Pages (`page_show`, `page_update`, `page_poll`, `page_close`) | implemented | Alert screen with our text-hook heading and button labels, a literal body, stock background presets and A/B/X/Y/fifth polling. |
-| Phone (app, reminder, message, feed, wallpaper, picture) | stub | Requires the script-object data-binding path. |
+| Phone (app, reminder, message, feed, wallpaper, picture) | partial | Wallpaper is implemented (M0); the rest need the script-object data-binding path. |
 | Radio station/tile (`radio.station_add/remove/tile_set`) | implemented | Appends a station to a rebuilt `StationList` table and sets its text label and tile picture; byte-checked, not run. |
 | Pause rows (`pause.row_add/row_remove`) | implemented | Up to four rows cloned from Settings' layout source; A opens one alert page per row. Byte-checked, not run. |
 | Settings section/rows (`settings.section_add/remove`, `row_add/remove`) | implemented | One section at the end of Display with up to eight bool-switch rows lent from the tab's own rows; `settings_row_poll` reports changes. Byte-checked, not run. |
@@ -46,7 +46,9 @@ Known display limits from the handbook, kept rather than faked:
   button-event handler); both detours are installed only after that check. The picture override adds
   4/4 symbols (store lookup, wrap, ready test, natural size) and a five-site gate byte group; the
   override installs only when all of them match. Radio adds 2/2 symbols (station parser and reader)
-  plus the radio vtable check.
+  plus the radio vtable check. Phone adds 14/14 symbols (two binding handlers, the field and grid-clear
+  handlers, the localized-text handler, the grid writer and notify implementations, lock/unlock); its
+  three hooks install only after all fourteen match.
 - **Constructors.** Read from the executable: every implemented type constructor takes only the record
   (`rcx`) and stores its own type immediate before calling the shared base constructor. Fields and
   offsets were confirmed against the script fillers and the code constructors for 0, 1, 3, 4, 6, 7, 8,
@@ -299,12 +301,13 @@ can use our heading and button words.
 
 ## Phone
 
-All six phone surfaces are **NOT_SUPPORTED** in this phase, with argument validation in place. The
-phone is not native UI: its home grid, reminders, WhatUp conversations, social feed and wallpaper are
-**script-heap objects owned by the phone's script** (`cellphone` `0xC44A10D7`). The handbook's proven
-implementations hook the script command stream and mutate those objects with the VM's type
-registration, GC handles and list writes; VISE core has no VM object writer, so calling a title
-constructor alone would produce an unregistered object and no draw.
+Phone surfaces are being landed in milestones. M0 (wallpaper) is live; the rest answer
+**NOT_SUPPORTED** with argument validation in place. The phone is not native UI: its home grid,
+reminders, WhatUp conversations, social feed and wallpaper are **script-heap objects owned by the
+phone's script** (`cellphone` `0xC44A10D7`). The handbook's proven implementations hook the script
+command stream and mutate those objects with the VM's type registration, GC handles and list writes;
+VISE core has no general VM object writer, so calling a title constructor alone would produce an
+unregistered object and no draw.
 
 | Surface | State | Missing piece |
 |---|---|---|
@@ -312,12 +315,39 @@ constructor alone would produce an unregistered object and no draw.
 | `phone.reminder_add` | NOT_SUPPORTED | reminder item `0x3233D6B0` in the home object's list `+0x30` |
 | `phone.message_send` | NOT_SUPPORTED | WhatUp `0xCBA665B2` conversation `0xE6AAEE78` and its message list |
 | `phone.feed_post` | NOT_SUPPORTED | social app `0x09D28E26` / post `0x94B462FC` list |
-| `phone.wallpaper_set` | NOT_SUPPORTED | home object `+0x50`/`+0x58` field write and notify |
+| `phone.wallpaper_set` | implemented | Home object `+0x50` write and field notify; repeated at each open. |
 | `phone.picture_set` | NOT_SUPPORTED | the same app-object picture fields |
 
 Icons and wallpaper pictures are ready on the native side once the object layer exists: `picture_load`
 returns an asset id and the asset override/gate above answers it. The Lua names, argument checks and
-offline error paths are live; every call returns `false, "not_supported"`.
+offline error paths are live.
+
+### Phone script-object writer (M0: wallpaper)
+
+The first phone milestone is live. It does not allocate and does not add a GC handle; it only writes
+one 8-byte field into the object the phone's script already registered and tells the UI.
+
+- **Home object.** `_REGISTER_OBJECT` (handler `0x044CCEE0`, RVA; `movabs 0xa6f162820ac173a1` at
+  `+0x9e`) is detoured with a `NearHook` over its first 13 whole instructions (the next byte is a
+  relative branch, so it must not move). A call whose name is `0x5AF9E133` and whose class
+  `[object]` has type `0x910D6A0F` at `+0x18` gives the home object; VISE keeps the field base
+  (`object + 8`, as field offsets are measured from `+8`) and clears it on
+  `_DATABINDING_UNREGISTER_OBJECT` (handler `0x044CE460`, first 12 bytes).
+- **Wallpaper field.** `home + 0x50` is the 64-bit picture key (`0x1DB2724F`). `phone.wallpaper_set`
+  writes the key and calls the title's own field-notify implementation `0x141517F10` (RVA
+  `0x01517F10`) on `&home+0x50`, under the scripts' UI lock `0x14AAD44E0`.
+- **Repeat at each open.** The script rewrites `+0x50` from its own state as the phone opens, so a
+  `NearHook` (first 13 bytes) on `_EVENTS_UI_NOTIFY_FIELD_CHANGED` (handler `0x044CC9A0`) notices
+  `&home+0x50` after the script's own notification and writes our key back, then notifies again.
+  The key is also re-applied when the home object registers.
+- **Errors.** `NOT_SUPPORTED` when the phone symbols or the home object are absent; the wanted key is
+  kept for the next open. `UNAVAILABLE` off the script thread or after a fault. No barrier is needed:
+  the value is a raw 64-bit picture key, not a heap reference.
+
+The name-table path (`0x149E24948`, lookup `0x1459D44B0`, binding `+0x4C8` handle) is documented in
+the handbook but is not used: the registration hook yields the live object pointer directly, which
+avoids relying on the runtime hash table and handle encoding. All phone symbols are byte-checked
+(14/14) before any hook installs; a mismatch leaves the surface `NOT_SUPPORTED`.
 
 ## Radio
 
@@ -440,8 +470,9 @@ that thread.
 2. **Pictures:** card pictures are in. Banner picture pairs and the asset override (phone/radio
    asset-key tiles) remain; those need the type 0 slot layout and the asset-table override hooks.
 3. **Pages:** the alert page and its text hook are in. A movie page would need the movie-view path.
-4. **Phone:** blocked on a VM script-object writer (type registration, GC handles, list growth); the
-   sixth-kind asset pictures and asset override are ready for it.
+4. **Phone:** M0 (wallpaper) is in. M1 (one grid app) is next: it writes inside the phone's own fill
+   window only; the sixth-kind asset pictures and asset override are ready for it.
+   Reminders, WhatUp and the feed need the same writer with their own item classes.
 5. **Pause/Settings:** in. The pause list's layout source is edited before the parser; Settings rows
    are lent bool switches on Display. The lent-switch limit (no link-row action) is documented above.
 6. **Radio:** station table and tile picture are in; audio for a new station remains.
