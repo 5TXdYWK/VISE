@@ -653,6 +653,34 @@ A runnable version is [`scripts/examples/list_menu.luau`](../scripts/examples/li
 
 ---
 
+## Phone Text Messages
+
+One of the game's text messages can be made to show in the phone: `VISE::_ADD_TEXT_MESSAGE` puts it at the end of the thread it belongs to. A message is named by its hash in the game's text message tables.
+
+```luau
+local MESSAGE = 0xF26D2F0F -- a message of the "Lucia" thread on Jason's phone
+
+-- Like every native, this only works inside a tick.
+vise.on_tick(function(_dt: number)
+    if vise.input.just_pressed("NUMPAD6") then
+        -- your own words for it, if you like (see Game Text Labels)
+        vise.native.call("VISE::_SET_TEXT_LABEL", "u32,str->b", MESSAGE, "Meet me at the pier.")
+        -- true when the thread now ends with the message
+        local added = vise.native.call("VISE::_ADD_TEXT_MESSAGE", "u32->b", MESSAGE)
+        vise.log("added: " .. tostring(added))
+    end
+end)
+```
+
+- The phone reads a thread when it is opened and the Messages list when the app is opened: a screen that is already open does not change. No notification or sound comes with the message.
+- It returns `false`, and changes nothing, when the hash is not one of the game's messages, when the player has no messages in that thread yet, when the thread already shows the message, or when the phone's message lists cannot be found for certain (no save is loaded, or the game has just loaded one and still holds the old lists).
+- Nothing is written to the save: the message is gone once the game loads a save again. Add it again after a load if it should stay.
+- A message's words are a text label, so `VISE::_SET_TEXT_LABEL` can give it your own. For most messages the label is the message's own hash.
+- After a fault in the game's code the native turns itself off until the game restarts; calls then raise an error.
+- Offered when the game's profile has `hooks.text_messages` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
+
+A runnable version is [`scripts/examples/text_message.luau`](../scripts/examples/text_message.luau).
+
 ## 8. Packaging a Luau Mod ZIP for Ignition / VISE
 
 Package your mod so users or launchers (Ignition, CNF-Larp, `vise-manage.py`) can extract it directly into `<runner-bin-dir>/` without overwriting VISE core files or user configs.

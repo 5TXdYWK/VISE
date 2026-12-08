@@ -128,6 +128,11 @@ bool test_load_sample_profile()
     CHECK(p.text_labels->locate.size() == 7u);
     CHECK(p.text_labels->locate.front().name == "exists");
     CHECK(p.text_labels->locate.back().name == "get_words");
+    CHECK(p.text_messages.has_value());
+    CHECK(p.text_messages->new_array == 0u);
+    CHECK(p.text_messages->locate.size() == 15u);
+    CHECK(p.text_messages->locate.front().name == "array_of");
+    CHECK(p.text_messages->locate.back().name == "tables");
     CHECK(p.native_watch.empty());
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
@@ -477,6 +482,53 @@ bool test_parse_full_optional_fields()
           ProfileError::unknown_field);
     CHECK(with_labels(R"({"locate": []})").error == ProfileError::invalid_field);
     CHECK(with_labels(R"([1])").error == ProfileError::invalid_field);
+
+    // hooks.text_messages: code patterns only, a step for each of the eleven
+    // address fields.
+    CHECK(!empty_hooks.profile.text_messages.has_value());
+    const auto with_messages = [](std::string_view messages_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.5",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"text_messages": )json";
+        json += messages_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    static constexpr const char* message_fields[] = {
+        "tables",     "array_type", "heap_base", "young_base", "card_table", "heaps",
+        "enter_heap", "leave_heap", "new_array", "lock_heap",  "unlock_heap"};
+    const auto message_steps = [](std::string_view skip) {
+        std::string steps = R"({"name": "h", "scan": "56 57 53 48"})";
+        for (const char* field : message_fields) {
+            if (field != skip)
+                steps += std::string(R"(, {"name": ")") + field + R"(", "from": "h", "rel32": 1})";
+        }
+        return steps;
+    };
+    const auto located_messages = with_messages(R"({"locate": [)" + message_steps("") + "]}");
+    CHECK(located_messages.error == ProfileError::none);
+    CHECK(located_messages.profile.text_messages.has_value());
+    CHECK(located_messages.profile.text_messages->locate.size() == 12u);
+    CHECK(located_messages.profile.text_messages->new_array == 0u);
+    CHECK(!located_messages.profile.text_labels.has_value());
+    for (const char* field : message_fields) {
+        CHECK(with_messages(R"({"locate": [)" + message_steps(field) + "]}").error ==
+              ProfileError::missing_field);
+    }
+    CHECK(with_messages("{}").error == ProfileError::missing_field);
+    CHECK(with_messages(R"({"new_array": "0x10"})").error == ProfileError::unknown_field);
+    CHECK(with_messages(R"({"locate": [)" + message_steps("") + R"(], "code_checks": []})").error ==
+          ProfileError::unknown_field);
+    CHECK(with_messages(R"({"locate": []})").error == ProfileError::invalid_field);
+    CHECK(with_messages(R"([1])").error == ProfileError::invalid_field);
 
     // hooks.native_watch: name, rva, 8-64 prologue bytes, move_len 5-16.
     CHECK(empty_hooks.profile.native_watch.empty());

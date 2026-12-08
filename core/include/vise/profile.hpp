@@ -107,6 +107,31 @@ struct TextLabelsHook {
     std::vector<LocatorStep> locate;
 };
 
+// What VISE::_ADD_TEXT_MESSAGE needs to add a message to a phone thread: the
+// engine's text message tables (`tables`, data: a pointer to them), the script
+// heap (`array_type`, the type every script array starts with; `heap_base`,
+// `young_base` and `card_table`, data: pointers the game's write barrier
+// reads; `heaps`, data: the heap objects), and the script runtime's functions
+// that make a heap the current one and give it back (`enter_heap`,
+// `leave_heap`), that take and give back the current heap's lock (`lock_heap`,
+// `unlock_heap`) and that make a new array (`new_array`). Given only as code
+// patterns: `locate` (see vise/code_locator.hpp) needs a step named after each
+// field, and VISE fills the fields in from the running game.
+struct TextMessagesHook {
+    uint32_t tables = 0;
+    uint32_t array_type = 0;
+    uint32_t heap_base = 0;
+    uint32_t young_base = 0;
+    uint32_t card_table = 0;
+    uint32_t heaps = 0;
+    uint32_t enter_heap = 0;
+    uint32_t leave_heap = 0;
+    uint32_t new_array = 0;
+    uint32_t lock_heap = 0;
+    uint32_t unlock_heap = 0;
+    std::vector<LocatorStep> locate;
+};
+
 // A native handler to watch: VISE hooks it (vise::core::NearHook) and writes
 // each call's arguments, and the memory they point to, to vise.log. For
 // reverse engineering only; the call itself is not changed. `prologue` pins the
@@ -138,6 +163,7 @@ struct Profile {
     std::optional<HudHintHook> hud_hint;
     std::optional<InteractionTextHook> interaction_text;
     std::optional<TextLabelsHook> text_labels;
+    std::optional<TextMessagesHook> text_messages;
     std::vector<NativeWatchHook> native_watch;
 };
 

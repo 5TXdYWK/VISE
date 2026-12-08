@@ -8,6 +8,7 @@
 #include <vise/pattern_scanner.hpp>
 #include <vise/profile.hpp>
 #include <vise/text_labels.hpp>
+#include <vise/text_messages.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -374,16 +375,20 @@ bool test_profile_locators_find_their_layout()
     CHECK(loaded.profile.hud_hint.has_value());
     CHECK(loaded.profile.interaction_text.has_value());
     CHECK(loaded.profile.text_labels.has_value());
+    CHECK(loaded.profile.text_messages.has_value());
     const std::span<const LocatorStep> context_locator = loaded.profile.script_context->locate;
     const std::span<const LocatorStep> hint_locator = loaded.profile.hud_hint->locate;
     const std::span<const LocatorStep> text_locator = loaded.profile.interaction_text->locate;
     const std::span<const LocatorStep> labels_locator = loaded.profile.text_labels->locate;
+    const std::span<const LocatorStep> messages_locator = loaded.profile.text_messages->locate;
     CHECK(check_locator(context_locator).empty());
     CHECK(check_locator(hint_locator).empty());
     CHECK(check_locator(text_locator).empty());
     CHECK(check_locator(labels_locator).empty());
+    CHECK(check_locator(messages_locator).empty());
 
-    for (const auto locator : {context_locator, hint_locator, text_locator, labels_locator}) {
+    for (const auto locator :
+         {context_locator, hint_locator, text_locator, labels_locator, messages_locator}) {
         Image image(0x80000u, 0x1000u, 0x60000u);
         const auto placed = lay_out(locator, image, 0x2000u, 0x70000u);
         const auto result = locate_code(locator, image.view());
@@ -467,6 +472,29 @@ bool test_profile_locators_find_their_layout()
     CHECK(labels_hook.text_lock >= 0x70000u); // data, outside the code
     CHECK(!text_labels_from_located(partial, labels_hook));
     CHECK(!text_labels_from_located(failed, labels_hook));
+
+    // The text messages' results fill every TextMessagesHook field.
+    Image messages_image(0x80000u, 0x1000u, 0x60000u);
+    const auto messages_placed = lay_out(messages_locator, messages_image, 0x2000u, 0x70000u);
+    const auto messages_located = locate_code(messages_locator, messages_image.view());
+    TextMessagesHook messages_hook{};
+    CHECK(text_messages_from_located(messages_located, messages_hook));
+    CHECK(messages_hook.tables == messages_placed.find("tables")->second);
+    CHECK(messages_hook.array_type == messages_placed.find("array_type")->second);
+    CHECK(messages_hook.heap_base == messages_placed.find("heap_base")->second);
+    CHECK(messages_hook.young_base == messages_placed.find("young_base")->second);
+    CHECK(messages_hook.card_table == messages_placed.find("card_table")->second);
+    CHECK(messages_hook.heaps == messages_placed.find("heaps")->second);
+    CHECK(messages_hook.enter_heap == messages_placed.find("enter_heap")->second);
+    CHECK(messages_hook.leave_heap == messages_placed.find("leave_heap")->second);
+    CHECK(messages_hook.new_array == messages_placed.find("new_array")->second);
+    CHECK(messages_hook.lock_heap == messages_placed.find("lock_heap")->second);
+    CHECK(messages_hook.unlock_heap == messages_placed.find("unlock_heap")->second);
+    // The heap objects sit 0xA0 past the table the code names; data, outside the code.
+    CHECK(messages_hook.heaps == messages_placed.find("heap_table")->second + 0xA0u);
+    CHECK(messages_hook.tables >= 0x70000u && messages_hook.heaps >= 0x70000u);
+    CHECK(!text_messages_from_located(partial, messages_hook));
+    CHECK(!text_messages_from_located(failed, messages_hook));
 
     CHECK(context_locator.size() == 1u);
     CHECK(context_locator[0].name == script_context_locate_step);
