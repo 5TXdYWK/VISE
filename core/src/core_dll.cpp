@@ -3030,7 +3030,7 @@ private:
                     0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48,
                     0x89, 0xCE, 0x0F, 0x88, 0x89, 0x00, 0x00, 0x00,
                 };
-                constexpr std::array<uint8_t, 15> unregister_prologue = {
+                constexpr std::array<uint8_t, 14> unregister_prologue = {
                     0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10,
                     0x00, 0x48, 0x89, 0xCE, 0x78, 0x7F,
                 };
@@ -3056,31 +3056,31 @@ private:
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CCEE0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_register_object),
-                    nullptr, register_prologue, 18u, &hook_error, &register_trampoline);
+                    nullptr, register_prologue, 5u, &hook_error, &register_trampoline);
                 hook_error.clear();
                 const bool unregister_ok = register_ok && phone_unregister_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CE460u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_unregister_object),
-                    nullptr, unregister_prologue, 14u, &hook_error, &unregister_trampoline);
+                    nullptr, unregister_prologue, 5u, &hook_error, &unregister_trampoline);
                 hook_error.clear();
                 const bool field_ok = unregister_ok && phone_field_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CC9A0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_field_changed),
-                    nullptr, field_prologue, 15u, &hook_error, &field_trampoline);
+                    nullptr, field_prologue, 6u, &hook_error, &field_trampoline);
                 hook_error.clear();
                 const bool cleared_ok = field_ok && phone_cleared_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CC860u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_array_cleared),
-                    nullptr, cleared_prologue, 15u, &hook_error, &cleared_trampoline);
+                    nullptr, cleared_prologue, 6u, &hook_error, &cleared_trampoline);
                 hook_error.clear();
                 const bool text_ok = cleared_ok && phone_text_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x37589B0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_text_created),
-                    nullptr, phone_text_prologue, 16u, &hook_error, &text_trampoline);
+                    nullptr, phone_text_prologue, 7u, &hook_error, &text_trampoline);
                 if (register_ok && unregister_ok && field_ok && cleared_ok && text_ok) {
                     vise::core::game_ui_phone_hook_install(
                         register_trampoline.load(), unregister_trampoline.load(),
@@ -3660,3 +3660,4 @@ VISE_CORE_API int VISE_CALL vise_core_get_status(vise_core_status_info_t* out_st
 }
 
 } // extern "C"
+
