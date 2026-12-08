@@ -136,6 +136,23 @@ ticks and UI dispatches internally.
   (`0..255`) or case-insensitive friendly names (`"F7"`, `"W"`, `"SPACE"`,
   `"SHIFT"`, `"NUMPAD5"`, etc.), returning `false` cleanly on Linux/offline
   or invalid keys.
+- `vise.input.pad_connected()`, `vise.input.pad_is_down(button)`,
+  `vise.input.pad_just_pressed(button)` and `vise.input.pad_axis(axis)` read
+  the gamepad. Buttons are case-insensitive names: `"A"`, `"B"`, `"X"`, `"Y"`,
+  `"LB"`, `"RB"`, `"LT"`, `"RT"`, `"LS"`, `"RS"`, `"START"`, `"BACK"`,
+  `"DPAD_UP"`, `"DPAD_DOWN"`, `"DPAD_LEFT"`, `"DPAD_RIGHT"`, or the
+  PlayStation names for the same positions (`"CROSS"`, `"L1"`, `"R2"`,
+  `"OPTIONS"`, ...). `"LT"` / `"RT"` count as held past XInput's trigger
+  threshold. `pad_just_pressed` is a per-script rising edge that holds for one
+  tick. `pad_axis` takes `"LX"`, `"LY"`, `"RX"`, `"RY"` (-1 to 1, dead zone
+  removed, up and right positive) or `"LT"`, `"RT"` (0 to 1). On Windows the
+  state comes from `XInputGetState` in the XInput module the process already
+  has, which in the game is VISE's `xinput1_4.dll`: scripts see what the game
+  sees, the physical pad or the `vise-mnk` virtual pad, without the buttons
+  `vise-menu` masks while it is open. Nothing is polled until a script asks,
+  and no XInput module is loaded for it. With no such module (offline hosts),
+  on Linux, with no pad, and for unknown names, the answers are `false` and
+  `0`.
 - `vise.events.on(name, fn) -> token`, `vise.events.off(token) -> boolean`,
   and `vise.events.emit(name, payload?) -> number` provide a cross-script
   pub/sub event bus with isolated value marshaling, recursion-depth caps, and

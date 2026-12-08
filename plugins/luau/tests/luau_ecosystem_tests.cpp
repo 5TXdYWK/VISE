@@ -4,6 +4,7 @@
 
 #include "../src/directory_watch.hpp"
 #include "../src/input_keys.hpp"
+#include "../src/input_pad.hpp"
 #include "../src/linux_evdev_input.hpp"
 #include "../src/luau_config.hpp"
 #include "../src/storage.hpp"
@@ -15,6 +16,7 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +24,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 #if !defined(_WIN32)
 #include <unistd.h>
@@ -177,6 +180,76 @@ bool unit_storage_and_input()
     CHECK(vise::luau::resolve_virtual_key("THIS_NAME_IS_WAY_TOO_LONG") == -1);
     CHECK(!vise::luau::is_virtual_key_down_foreground(-1));
     CHECK(!vise::luau::is_virtual_key_down_foreground(256));
+
+    // 1b. Gamepad button and axis names, and raw report normalization.
+    {
+        using namespace vise::luau;
+        CHECK(resolve_pad_button("A") == pad_a);
+        CHECK(resolve_pad_button("a") == pad_a);
+        CHECK(resolve_pad_button("CROSS") == pad_a);
+        CHECK(resolve_pad_button("B") == pad_b);
+        CHECK(resolve_pad_button("Circle") == pad_b);
+        CHECK(resolve_pad_button("X") == pad_x);
+        CHECK(resolve_pad_button("SQUARE") == pad_x);
+        CHECK(resolve_pad_button("Y") == pad_y);
+        CHECK(resolve_pad_button("TRIANGLE") == pad_y);
+        CHECK(resolve_pad_button("LB") == pad_left_shoulder);
+        CHECK(resolve_pad_button("R1") == pad_right_shoulder);
+        CHECK(resolve_pad_button("LT") == pad_left_trigger);
+        CHECK(resolve_pad_button("r2") == pad_right_trigger);
+        CHECK(resolve_pad_button("LS") == pad_left_stick);
+        CHECK(resolve_pad_button("R3") == pad_right_stick);
+        CHECK(resolve_pad_button("START") == pad_start);
+        CHECK(resolve_pad_button("OPTIONS") == pad_start);
+        CHECK(resolve_pad_button("BACK") == pad_back);
+        CHECK(resolve_pad_button("VIEW") == pad_back);
+        CHECK(resolve_pad_button("DPAD_UP") == pad_dpad_up);
+        CHECK(resolve_pad_button("dpad_down") == pad_dpad_down);
+        CHECK(resolve_pad_button("DPAD_LEFT") == pad_dpad_left);
+        CHECK(resolve_pad_button("DPAD_RIGHT") == pad_dpad_right);
+        CHECK(resolve_pad_button("") == 0u);
+        CHECK(resolve_pad_button("NOT_A_BUTTON") == 0u);
+        CHECK(resolve_pad_button("F7") == 0u);
+        CHECK(resolve_pad_button("THIS_NAME_IS_WAY_TOO_LONG") == 0u);
+
+        CHECK(resolve_pad_axis("LX") == static_cast<int>(pad_axis_lx));
+        CHECK(resolve_pad_axis("ly") == static_cast<int>(pad_axis_ly));
+        CHECK(resolve_pad_axis("RX") == static_cast<int>(pad_axis_rx));
+        CHECK(resolve_pad_axis("RIGHT_Y") == static_cast<int>(pad_axis_ry));
+        CHECK(resolve_pad_axis("LT") == static_cast<int>(pad_axis_lt));
+        CHECK(resolve_pad_axis("R2") == static_cast<int>(pad_axis_rt));
+        CHECK(resolve_pad_axis("") == -1);
+        CHECK(resolve_pad_axis("A") == -1);
+        CHECK(resolve_pad_axis("THIS_NAME_IS_WAY_TOO_LONG") == -1);
+
+        CHECK(!PadState{}.connected);
+
+        // Inside the dead zones and under the trigger threshold: nothing.
+        const PadState idle = make_pad_state(0u, 30u, 0u, 7849, -7849, 8689, -8689);
+        CHECK(idle.connected);
+        CHECK(idle.buttons == 0u);
+        CHECK(idle.axes[pad_axis_lx] == 0.0f && idle.axes[pad_axis_ly] == 0.0f);
+        CHECK(idle.axes[pad_axis_rx] == 0.0f && idle.axes[pad_axis_ry] == 0.0f);
+        CHECK(idle.axes[pad_axis_rt] == 0.0f);
+
+        // Full deflection reaches exactly 1 / -1, including INT16_MIN.
+        const PadState full = make_pad_state(0x1001u, 255u, 31u, 32767, -32768, -32768, 32767);
+        CHECK(full.buttons == (pad_a | pad_dpad_up | pad_left_trigger | pad_right_trigger));
+        CHECK(full.axes[pad_axis_lx] == 1.0f && full.axes[pad_axis_ly] == -1.0f);
+        CHECK(full.axes[pad_axis_rx] == -1.0f && full.axes[pad_axis_ry] == 1.0f);
+        CHECK(full.axes[pad_axis_lt] == 1.0f);
+        CHECK(full.axes[pad_axis_rt] > 0.12f && full.axes[pad_axis_rt] < 0.13f);
+
+        // Just past the dead zone starts near zero, halfway is about half.
+        const PadState soft = make_pad_state(0u, 0u, 0u, 7850, 0, 0, 0);
+        CHECK(soft.axes[pad_axis_lx] > 0.0f && soft.axes[pad_axis_lx] < 0.001f);
+        const PadState half = make_pad_state(0u, 0u, 0u, 20308, 0, 0, 0);
+        CHECK(half.axes[pad_axis_lx] > 0.49f && half.axes[pad_axis_lx] < 0.51f);
+
+        // Nothing polls until a script asks.
+        poll_pad_backend();
+        CHECK(!current_pad_state().connected);
+    }
 
     // 2. Path traversal & reserved device name protection.
     TempDir dir("unit-storage");
@@ -549,6 +622,143 @@ bool input_offline_and_invalid_keys()
     CHECK(host.core.dispatch(0.016) == VISE_OK);
     CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
     CHECK(host.logs.last_info() == "input_ok");
+    host.plugin.stop();
+
+    // Gamepad, no XInput module loaded: everything answers "no pad" without an error.
+    {
+        Host pad_host;
+        CHECK(pad_host.start());
+        CHECK(pad_host.queue(R"(
+            assert(not pcall(function() vise.input.pad_is_down = nil end))
+            assert(vise.input.pad_connected() == false)
+            for _, button in ipairs({ "A", "a", "CROSS", "LB", "RT", "DPAD_UP", "START", "LS" }) do
+                assert(vise.input.pad_is_down(button) == false)
+                assert(vise.input.pad_just_pressed(button) == false)
+            end
+            for _, axis in ipairs({ "LX", "LY", "RX", "RY", "LT", "RT" }) do
+                assert(vise.input.pad_axis(axis) == 0)
+            end
+
+            -- Unknown names answer false / 0; wrong types raise pcall-catchable errors.
+            for _, bad in ipairs({ "", "NO_SUCH_BUTTON", "F7", "LX" }) do
+                assert(vise.input.pad_is_down(bad) == false)
+                assert(vise.input.pad_just_pressed(bad) == false)
+            end
+            assert(vise.input.pad_axis("") == 0)
+            assert(vise.input.pad_axis("A") == 0)
+            assert(not pcall(vise.input.pad_is_down, nil))
+            assert(not pcall(vise.input.pad_just_pressed, 12))
+            assert(not pcall(vise.input.pad_axis, {}))
+
+            vise.on_tick(function()
+                assert(vise.input.pad_connected() == false)
+                assert(vise.input.pad_is_down("A") == false)
+                assert(vise.input.pad_just_pressed("A") == false)
+                assert(vise.input.pad_axis("LX") == 0)
+                vise.log("pad_offline_ok")
+            end)
+        )") == VISE_OK);
+        CHECK(pad_host.core.dispatch(0.016) == VISE_OK);
+        CHECK(pad_host.core.dispatch(0.016) == VISE_OK);
+        CHECK(pad_host.logs.reload_failures == 0 && pad_host.logs.tick_failures == 0);
+        CHECK(pad_host.logs.last_info() == "pad_offline_ok");
+        pad_host.plugin.stop();
+    }
+
+#ifdef _WIN32
+    // Gamepad through a stand-in xinput1_4.dll: the plugin reads the XInput module the
+    // process already has, so loading the fixture first is all it takes.
+    {
+        using FakeSetFn = void(__cdecl*)(std::uint32_t, int, std::uint16_t, std::uint8_t,
+                                         std::uint8_t, std::int16_t, std::int16_t,
+                                         std::int16_t, std::int16_t);
+        using FakePollsFn = std::uint32_t(__cdecl*)(void);
+        OfflineModule fake{luau_fake_xinput_path};
+        CHECK(fake.loaded());
+        const auto fake_set = fake.symbol<FakeSetFn>("fake_xinput_set");
+        const auto fake_polls = fake.symbol<FakePollsFn>("fake_xinput_polls");
+        CHECK(fake_set && fake_polls);
+
+        TempDir dir("pad-watch");
+        CHECK(!dir.path.empty());
+        // Two scripts: each keeps its own pressed edge.
+        const char* const reporter = R"(
+            local name = "%s"
+            vise.on_tick(function()
+                local parts = {
+                    tostring(vise.input.pad_connected()),
+                    tostring(vise.input.pad_is_down("A")),
+                    tostring(vise.input.pad_just_pressed("A")),
+                    tostring(vise.input.pad_is_down("RT")),
+                    tostring(vise.input.pad_just_pressed("dpad_left")),
+                    string.format("%%.2f", vise.input.pad_axis("LX")),
+                    string.format("%%.2f", vise.input.pad_axis("RY")),
+                    string.format("%%.2f", vise.input.pad_axis("LT")),
+                }
+                vise.log(name .. " " .. table.concat(parts, " "))
+            end)
+        )";
+        char source[2048]{};
+        std::snprintf(source, sizeof(source), reporter, "p1");
+        CHECK(dir.write("p1.luau", source));
+        std::snprintf(source, sizeof(source), reporter, "p2");
+        CHECK(dir.write("p2.luau", source));
+
+        Host pad_host;
+        CHECK(pad_host.start());
+        CHECK(pad_host.watch(dir.path) == VISE_OK);
+        const auto tick = [&pad_host] { return pad_host.core.dispatch(0.016) == VISE_OK; };
+        const auto last_two = [&pad_host](std::string_view p1, std::string_view p2) {
+            const auto& infos = pad_host.logs.infos;
+            return infos.size() >= 2u && infos[infos.size() - 2] == p1 && infos.back() == p2;
+        };
+
+        // No pad plugged in yet; nothing was polled before a script asked.
+        CHECK(fake_polls() == 0u);
+        CHECK(pad_host.core.dispatch(0.0) == VISE_OK);
+        CHECK(pad_host.core.dispatch(0.25) == VISE_OK);
+        CHECK(pad_host.logs.reload_failures == 0 && pad_host.logs.tick_failures == 0);
+        CHECK(last_two("p1 false false false false false 0.00 0.00 0.00",
+                       "p2 false false false false false 0.00 0.00 0.00"));
+        CHECK(fake_polls() == 4u); // one look at each slot, then no rescan for 500 ms
+        CHECK(tick());
+        CHECK(fake_polls() == 4u);
+
+        // A pad on slot 1 with A held and the left stick pushed right is found on the next
+        // rescan. "Just pressed" fires once, in both scripts.
+        fake_set(1u, 1, 0x1000u, 0u, 0u, 32767, 0, 0, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        CHECK(tick());
+        CHECK(last_two("p1 true true true false false 1.00 0.00 0.00",
+                       "p2 true true true false false 1.00 0.00 0.00"));
+        CHECK(tick());
+        CHECK(last_two("p1 true true false false false 1.00 0.00 0.00",
+                       "p2 true true false false false 1.00 0.00 0.00"));
+
+        // Release A, pull both triggers, press D-pad left, pull the right stick down.
+        fake_set(1u, 1, 0x0004u, 255u, 200u, 0, 0, 0, -32768);
+        CHECK(tick());
+        CHECK(last_two("p1 true false false true true 0.00 -1.00 1.00",
+                       "p2 true false false true true 0.00 -1.00 1.00"));
+        CHECK(tick());
+        CHECK(last_two("p1 true false false true false 0.00 -1.00 1.00",
+                       "p2 true false false true false 0.00 -1.00 1.00"));
+
+        // Press A again: a new edge.
+        fake_set(1u, 1, 0x1000u, 0u, 0u, 0, 0, 0, 0);
+        CHECK(tick());
+        CHECK(last_two("p1 true true true false false 0.00 0.00 0.00",
+                       "p2 true true true false false 0.00 0.00 0.00"));
+
+        // Unplugged: everything reads as released at once.
+        fake_set(1u, 0, 0u, 0u, 0u, 0, 0, 0, 0);
+        CHECK(tick());
+        CHECK(last_two("p1 false false false false false 0.00 0.00 0.00",
+                       "p2 false false false false false 0.00 0.00 0.00"));
+        CHECK(pad_host.logs.reload_failures == 0 && pad_host.logs.tick_failures == 0);
+        pad_host.plugin.stop();
+    }
+#endif
     return true;
 }
 
