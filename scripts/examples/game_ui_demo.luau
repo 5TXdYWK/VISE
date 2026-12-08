@@ -13,7 +13,7 @@
 local GameUI = require("game_ui")
 local okBridge, MenuBridge = pcall(require, "menu_bridge")
 local bridge: any = nil
-local BLIP_STYLES = require("game_ui_styles")
+local BLIP_SPRITES = require("game_ui_sprites")
 
 local function log(message: string)
     vise.log("game_ui_demo: " .. message)
@@ -245,9 +245,12 @@ local function demo_phone_post()
 end
 
 local function demo_phone_wallpaper()
-    -- Load under the stock wallpaper asset name so the asset override answers
-    -- the phone's own wallpaper lookup. Do not load the same file twice: the
-    -- picture cache is keyed by path, and a second name is refused.
+    -- Load the blurred copy from its own file first (the picture cache is keyed
+    -- by path), then the main wallpaper under the stock asset name.
+    if type(vise.gameui) == "table" and type(vise.gameui.picture_load) == "function" then
+        vise.gameui.picture_load("examples/game_ui_demo/wallpaper_blurred.png",
+            "phone_home_background_01_blurred")
+    end
     local ok, err = GameUI.phone.wallpaper({
         path = "examples/game_ui_demo/wallpaper.png",
         name = "phone_home_background_01",
@@ -359,22 +362,23 @@ local function demo_label()
     result("label", ok, err)
 end
 
--- Every blip style hash from the game's own style table (the generated
--- game_ui_styles module). Laid out in a 25 m grid centered 3 km west.
--- Adds one chunk of the style grid from the tick so the Luau execution budget
--- is never exceeded (1,101 native calls in one tick is too much).
+-- Every sprite hash observed on live game blips (the generated
+-- game_ui_sprites module), drawn on the waypoint style so the full map shows
+-- them. Laid out in a 25 m grid centered 3 km west. Spawned in chunks from the
+-- tick to stay inside the Luau execution budget.
+local STYLE_WAYPOINT = 0x85C4987B
 local function spawn_tour_chunk()
-    local count = #BLIP_STYLES
+    local count = #BLIP_SPRITES
     local last = math.min(tour_next + TOUR_CHUNK - 1, count)
     for i = tour_next, last do
-        local style = BLIP_STYLES[i]
+        local sprite = BLIP_SPRITES[i]
         local column = (i - 1) % TOUR_COLUMNS
         local row = math.floor((i - 1) / TOUR_COLUMNS)
         local id = GameUI.map.blip({
             x = tour_x + (column - (TOUR_COLUMNS - 1) / 2) * TOUR_SPACING,
             y = tour_y + (row - (tour_rows - 1) / 2) * TOUR_SPACING,
             z = tour_z,
-        }, { style = style })
+        }, { style = STYLE_WAYPOINT, sprite = sprite })
         if id ~= nil then
             map_ids[#map_ids + 1] = id
         end
@@ -383,7 +387,7 @@ local function spawn_tour_chunk()
     if tour_next > count then
         tour_active = false
         local open_ok, open_err = GameUI.map.open()
-        log(string.format("map tour: %d of %d styles created; open: %s",
+        log(string.format("map sprites: %d of %d created; open: %s",
             #map_ids, count, tostring(open_ok)))
         log("map open: " .. tostring(open_err))
         if #map_ids == 0 then
@@ -392,21 +396,21 @@ local function spawn_tour_chunk()
         end
         map_until = 60.0
         GameUI.hud.show("toast", "GAMEUI MAP", string.format(
-            "%d blip styles, 25 m grid, for 60 s.", #map_ids))
+            "%d sprite icons, 25 m grid, for 60 s.", #map_ids))
     end
 end
 
 local function demo_map()
     local x, y, z = player_pos()
     if x == nil then
-        result("map styles", false, "player position unavailable")
+        result("map sprites", false, "player position unavailable")
         return
     end
     clear_demo_blips()
     tour_x = x - 3000
     tour_y = y
     tour_z = z
-    tour_rows = math.ceil(#BLIP_STYLES / TOUR_COLUMNS)
+    tour_rows = math.ceil(#BLIP_SPRITES / TOUR_COLUMNS)
     tour_next = 1
     tour_active = true
 end
