@@ -322,25 +322,45 @@ offline error paths are live; every call returns `false, "not_supported"`.
 ## Radio
 
 `radio.station_add(label, pictureKey?)`, `radio.station_remove(id)` and `radio.tile_set(id, pictureKey)`
-are implemented and byte-checked, not yet run.
+are implemented, byte-checked and fake-tested, not yet run in game.
 
-- The title's `StationList` is parsed by `0x5B23F90` into the radio object at `[0x14AB5CDF8]` (vtable
-  `0x1461DA110`, storage pointer `+0x8`, u16 count `+0x10`, room `+0x12`). An `InlineHook` on the
-  parser (18-byte prologue) calls the original, caches the title's `0x18`-byte entries, then builds a
-  **new** storage with the title entries followed by ours and writes the pointer/count/room. The old
-  storage is never modified or freed.
-- Entry fields: `StationName` `+0`, `DisplayName` `+4` (our text-hook id), `IconTextureDictionary`
-  `+8` (the `picture_load` key), `IconTexture` `+0x10` (the picture's joaat hash). The wheel reads the
-  table in order and wraps; the picture is answered by the asset override (or the store pair).
-- Bounds: at most 16 stations of ours, 64 entries total, `u16` counts; a full table or allocation
-  failure refuses the add and rolls back. A duplicate label returns the existing station id.
-- The radio reader `0x2462970` is byte-checked but not called: the table is built directly. The
-  `A` action is the script's (`0x144BF73E0`); the native side only supplies the table. Audio for a new
-  station is not implemented (the decoder does not know its samples), so a live press can select the
-  station but stay silent.
-- One fault in the parser hook leaves the title table untouched and turns radio off until restart.
-  Remaining live-run risk: the parser and `station_add` can run on different threads; the table write
-  is mutexed in our code but the title does not lock the table for our write.
+- **The wheel draws from the audio registry, not the parsed `StationList`.** The wheel reads
+  `audRadioAudioEntity` at `[image_base + 0x0AB5CDF8]`: a 256-entry pointer table at `+0x40`,
+  u32 station count at `+0x840` (stock `141`) and u32 unlocked count at `+0x964` (stock `22`).
+  Appending past `unlocked` never draws. `radio.station_add` therefore builds a station object the
+  way the working radio mod does and publishes it into the registry:
+  - read the stock station at `table[unlocked]`, copy its 80-byte descriptor from `station+0x360`
+    (class id `+0` must be `0x10`), clear the broadcast category bits (`flags &= ~0x3C` in the
+    descriptor);
+  - allocate the descriptor copy and a `0x660`-byte station through `0x14F97130`, then call the
+    constructor `0x141984410` (station, descriptor) and initializer `0x14242ECB0` (station);
+  - hold the title lock (`[0x14AAD44E0]` with `0x140004B40` / `0x144D9DAB0`), re-check the
+    manager, count and slot pointer, write `table[unlocked] = station`, then `unlocked += 1`.
+    `count` (141) is never changed and no write leaves `table[0..count)`.
+- **Byte checks before any write:** the registry's allocator, constructor, initializer, lock and
+  unlock are byte-checked as their own 5/5 table; the manager global must be inside the image; at
+  publish time `count == 141`, `22 <= unlocked < count`, every `table[0..count)` pointer non-null,
+  and the replaced station's metadata class id is `0x10`. A mismatch answers `NOT_SUPPORTED` and
+  writes nothing; a fault turns radio off until restart.
+- **Display name:** the descriptor's key (`+0x8`) is our text-hook hash while the page/text hook is
+  active (`page_ready`). If the text hook is not installed, the replaced stock station's own key is
+  kept so a visible label is guaranteed. This assumes the wheel's label lookup is the title text
+  lookup the hook detours; that is the one live-run unknown. If a real run shows a blank or hash
+  label, keep the stock key (or a known visible stock hash such as WKTT `0x8AA15692`) as the
+  documented fallback; the station itself still draws because the registry slot is published.
+- The parsed `StationList` hook (`0x15B23F90`, vtable `0x1461DA110`, storage `+0x8`, u16 count
+  `+0x10`, room `+0x12`) still caches the title's `0x18`-byte entries and rebuilds a table of ours
+  inside `runtime.radio_stations`. It is our bookkeeping and id/duplicate source, **not** the wheel's
+  draw source; the old storage is never modified or freed. Its reader `0x2462970` is byte-checked but
+  not called.
+- Bounds: at most 16 stations of ours, 64 parsed entries, 141 registry entries (never past
+  `count`); a full table or allocation failure refuses the add and rolls back. A duplicate label
+  returns the existing station id.
+- Known limits: `station_remove` clears our list and the parsed table but cannot safely unlink a
+  published registry slot, and `tile_set` updates only parsed entry fields, so a removed station and
+  a changed tile still show the published registry object until restart. Audio for a new station is
+  not implemented (the decoder does not know its samples), so a live press can select the station
+  but stay silent.
 
 `radio.station()` / `radio.genre()` read-only paths are unchanged.
 

@@ -75,12 +75,30 @@ constexpr uint32_t picture_store_lookup_rva = 0x1A2FED0u;
 constexpr uint32_t picture_wrap_rva = 0x4036F20u;
 constexpr uint32_t picture_ready_test_rva = 0x13B8A20u;
 constexpr uint32_t picture_natural_size_rva = 0x15BE960u;
-constexpr uint32_t radio_object_global_rva = 0x4AB5CDF8u;
-constexpr uint32_t radio_vtable_rva = 0x61DA110u;
 constexpr uint32_t radio_parser_rva = 0x5B23F90u;
 constexpr uint32_t radio_reader_rva = 0x2462970u;
+constexpr uint32_t radio_vtable_rva = 0x61DA110u;
 constexpr std::size_t radio_entry_size = 0x18u;
 constexpr std::size_t radio_max_entries = 64u;
+// audRadioAudioEntity registry, the table the game's wheel draws from.
+constexpr uint32_t radio_manager_global_rva = 0x0AB5CDF8u;
+constexpr uint32_t radio_station_alloc_rva = 0x4F97130u;
+constexpr uint32_t radio_station_ctor_rva = 0x1984410u;
+constexpr uint32_t radio_station_init_rva = 0x242ECB0u;
+constexpr std::size_t radio_manager_table_offset = 0x40u;
+constexpr std::size_t radio_manager_count_offset = 0x840u;
+constexpr std::size_t radio_manager_unlocked_offset = 0x964u;
+constexpr std::size_t radio_manager_table_capacity =
+    (radio_manager_count_offset - radio_manager_table_offset) / sizeof(void*);
+constexpr uint32_t radio_stock_count = 141u;
+constexpr uint32_t radio_stock_unlocked = 22u;
+constexpr std::size_t radio_station_size = 0x660u;
+constexpr std::size_t radio_station_metadata_offset = 0x360u;
+constexpr std::size_t radio_metadata_size = 80u;
+constexpr std::size_t radio_metadata_flags_offset = 1u;
+constexpr std::size_t radio_metadata_key_offset = 8u;
+constexpr uint32_t radio_metadata_category_mask = 0x3Cu;
+constexpr uint8_t radio_metadata_class_id = 0x10u;
 constexpr uint32_t picture_store_rva = 0x0AB42E88u;
 // Pictures stay off until the texture insertion and asset override are seen in a
 // live run. Enabling them faulted at boot (0xc0000096) before any script called
@@ -187,6 +205,20 @@ constexpr SymbolSpec radio_symbols[] = {
      "66 85 D2 74 11 0F B7 C2 44 39 01 74 12 48 83 C1 18 48 FF C8 75 F2"},
 };
 
+// The audRadioAudioEntity registry the wheel draws from: its station
+// allocator, constructor and initializer, taken from the working radio mod.
+constexpr SymbolSpec radio_registry_symbols[] = {
+    {"radio.station_alloc", radio_station_alloc_rva,
+     "BA 10 00 00 00 E9 36 50 E0 FF"},
+    {"radio.station_ctor", radio_station_ctor_rva,
+     "41 56 56 57 53 48 83 EC 38 C5 F8 29 74 24 20 48 89 D7 48 89 CE E8"},
+    {"radio.station_init", radio_station_init_rva,
+     "41 57 41 56 41 54 56 57 55 53 48 81 EC 80 00 00 00 C5 F9 7F 7C 24 70 C5"},
+    {"radio.lock", hud_lock_rva, "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C"},
+    {"radio.unlock", hud_unlock_rva,
+     "48 8B 01 FF 49 10 75 2A 49 B8 00 00 00 00 FF FF"},
+};
+
 // Pause list: the layout-source parser path. The first five functions are
 // called by us; the last four entries are also detoured (the entry bytes are
 // the whole prologue, so nothing relative is moved into a trampoline).
@@ -280,6 +312,7 @@ constexpr std::size_t picture_symbol_count = std::size(picture_symbols);
 constexpr std::size_t override_symbol_count = std::size(override_symbols);
 constexpr std::size_t page_symbol_count = std::size(page_symbols);
 constexpr std::size_t radio_symbol_count = std::size(radio_symbols);
+constexpr std::size_t radio_registry_symbol_count = std::size(radio_registry_symbols);
 constexpr std::size_t pause_symbol_count = std::size(pause_symbols);
 constexpr std::size_t settings_symbol_count = std::size(settings_symbols);
 constexpr std::size_t pause_data_check_count = std::size(pause_data_checks);
@@ -294,6 +327,8 @@ static_assert(override_symbol_count == 4u, "the override table covers store look
 static_assert(page_symbol_count == 6u, "the page table covers text lookup, alert manager, push, "
                                        "remove, update and button events");
 static_assert(radio_symbol_count == 2u, "the radio table covers the parser and its reader");
+static_assert(radio_registry_symbol_count == 5u,
+              "the radio registry table covers the station allocator, constructor, initializer, lock and unlock");
 static_assert(pause_symbol_count == 6u, "the pause table covers parse/copy/insert, attach, send "
                                         "and route");
 static_assert(settings_symbol_count == 7u, "the Settings table covers count, maker, growth, "
@@ -2532,8 +2567,167 @@ bool find_picture_by_key(
     uint32_t& texture_hash,
     uint32_t& width,
     uint32_t& height) noexcept;
-bool refresh_radio_from_global(GameUiRuntime& runtime) noexcept;
 bool rebuild_radio_table_locked(GameUiRuntime& runtime) noexcept;
+
+// One publish attempt against audRadioAudioEntity's station table. The title
+// lock is held by the caller; this thunk allocates a copy of a stock station's
+// 80-byte descriptor, constructs a station object and swaps it into the slot
+// at `unlocked`, then bumps `unlocked`. `count` is never changed.
+struct RadioPublishCall {
+    enum class Outcome { ok, unavailable, not_supported, out_of_memory };
+
+    GameUiRuntime* runtime = nullptr;
+    uint32_t display_hash = 0u;
+    bool text_ready = false;
+    Outcome outcome = Outcome::not_supported;
+    uint32_t slot = 0u;
+};
+
+void radio_publish_thunk(void* user)
+{
+    auto& call = *static_cast<RadioPublishCall*>(user);
+    GameUiRuntime& runtime = *call.runtime;
+    GameUiGame& game = runtime.game;
+    if (!game.radio_manager_global) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+    void* const manager = *game.radio_manager_global;
+    if (!manager) {
+        call.outcome = RadioPublishCall::Outcome::unavailable;
+        return;
+    }
+
+    auto* const bytes = static_cast<uint8_t*>(manager);
+    uint32_t count = 0u;
+    uint32_t unlocked = 0u;
+    std::memcpy(&count, bytes + radio_manager_count_offset, sizeof(count));
+    std::memcpy(&unlocked, bytes + radio_manager_unlocked_offset, sizeof(unlocked));
+    if (count != radio_stock_count || unlocked < radio_stock_unlocked ||
+        unlocked >= count || unlocked >= radio_manager_table_capacity) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+
+    auto* const table = reinterpret_cast<void**>(bytes + radio_manager_table_offset);
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (!table[i]) {
+            call.outcome = RadioPublishCall::Outcome::not_supported;
+            return;
+        }
+    }
+
+    const uint32_t slot = unlocked;
+    void* const original = table[slot];
+    void* metadata = nullptr;
+    std::memcpy(&metadata, static_cast<uint8_t*>(original) + radio_station_metadata_offset,
+                sizeof(metadata));
+    if (!metadata) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+    uint8_t class_id = 0u;
+    std::memcpy(&class_id, metadata, sizeof(class_id));
+    if (class_id != radio_metadata_class_id) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+
+    std::array<uint8_t, radio_metadata_size> descriptor{};
+    std::memcpy(descriptor.data(), metadata, descriptor.size());
+    uint32_t flags = 0u;
+    uint32_t template_key = 0u;
+    std::memcpy(&flags, descriptor.data() + radio_metadata_flags_offset, sizeof(flags));
+    std::memcpy(&template_key, descriptor.data() + radio_metadata_key_offset,
+                sizeof(template_key));
+    if (template_key == 0u) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+    flags &= ~radio_metadata_category_mask;
+    // The wheel resolves the label through the title's text lookup. Our hash is
+    // served there only while the text hook is installed; otherwise keep the
+    // replaced stock station's own key so a visible name is guaranteed.
+    const uint32_t key = call.text_ready ? call.display_hash : template_key;
+    std::memcpy(descriptor.data() + radio_metadata_flags_offset, &flags, sizeof(flags));
+    std::memcpy(descriptor.data() + radio_metadata_key_offset, &key, sizeof(key));
+
+    void* const descriptor_copy =
+        game.radio_station_alloc(static_cast<uint64_t>(descriptor.size()));
+    if (!descriptor_copy) {
+        call.outcome = RadioPublishCall::Outcome::out_of_memory;
+        return;
+    }
+    std::memcpy(descriptor_copy, descriptor.data(), descriptor.size());
+
+    void* const station = game.radio_station_alloc(radio_station_size);
+    if (!station) {
+        call.outcome = RadioPublishCall::Outcome::out_of_memory;
+        return;
+    }
+    game.radio_station_ctor(station, descriptor_copy);
+    game.radio_station_init(station);
+
+    // The lock was held throughout, but re-read rather than trust the snapshot.
+    if (*game.radio_manager_global != manager || table[slot] != original) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+    uint32_t count_now = 0u;
+    uint32_t unlocked_now = 0u;
+    std::memcpy(&count_now, bytes + radio_manager_count_offset, sizeof(count_now));
+    std::memcpy(&unlocked_now, bytes + radio_manager_unlocked_offset, sizeof(unlocked_now));
+    if (count_now != count || unlocked_now != unlocked) {
+        call.outcome = RadioPublishCall::Outcome::not_supported;
+        return;
+    }
+
+    table[slot] = station;
+    const uint32_t next = unlocked + 1u;
+    std::memcpy(bytes + radio_manager_unlocked_offset, &next, sizeof(next));
+
+    call.slot = slot;
+    call.outcome = RadioPublishCall::Outcome::ok;
+}
+
+vise_status_t radio_registry_publish(
+    GameUiRuntime& runtime,
+    uint32_t display_hash) noexcept
+{
+    if (!runtime.radio_registry_ok || !runtime.game.radio_manager_global ||
+        !runtime.game.radio_station_alloc || !runtime.game.radio_station_ctor ||
+        !runtime.game.radio_station_init) {
+        return VISE_ERR_NOT_SUPPORTED;
+    }
+    if (!call_lock(runtime, true))
+        return VISE_ERR_UNAVAILABLE;
+
+    RadioPublishCall call{};
+    call.runtime = &runtime;
+    call.display_hash = display_hash;
+    call.text_ready = runtime.page_ready;
+    const auto fault = invoke_guarded(radio_publish_thunk, &call);
+    const bool released = call_lock(runtime, false);
+    if (fault.faulted || !released) {
+        runtime.radio_disabled.store(true, std::memory_order_release);
+        report(runtime,
+               "game ui: radio registry write faulted; radio is off until restart");
+        return VISE_ERR_INTERNAL;
+    }
+
+    switch (call.outcome) {
+    case RadioPublishCall::Outcome::ok:
+        return VISE_OK;
+    case RadioPublishCall::Outcome::unavailable:
+        return VISE_ERR_UNAVAILABLE;
+    case RadioPublishCall::Outcome::out_of_memory:
+        return VISE_ERR_OUT_OF_MEMORY;
+    case RadioPublishCall::Outcome::not_supported:
+    default:
+        runtime.radio_registry_ok = false;
+        return VISE_ERR_NOT_SUPPORTED;
+    }
+}
 
 vise_status_t radio_station_add_impl(
     GameUiRuntime& runtime,
@@ -2546,8 +2740,10 @@ vise_status_t radio_station_add_impl(
     *out_id = 0u;
     if (!runtime.thread_ready || !runtime.thread_ready())
         return VISE_ERR_UNAVAILABLE;
+    if (!runtime.radio_symbols_ok || !runtime.radio_registry_ok)
+        return VISE_ERR_NOT_SUPPORTED;
     if (!runtime.radio_ready)
-        return runtime.radio_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+        return VISE_ERR_UNAVAILABLE;
     if (runtime.radio_disabled.load(std::memory_order_acquire))
         return VISE_ERR_UNAVAILABLE;
 
@@ -2568,9 +2764,6 @@ vise_status_t radio_station_add_impl(
             return VISE_ERR_NOT_FOUND;
         icon_hash = hash;
     }
-
-    if (!runtime.radio_object)
-        (void)refresh_radio_from_global(runtime);
 
     std::lock_guard<std::mutex> guard(runtime.radio_mutex);
     for (auto& station : runtime.radio_stations) {
@@ -2602,9 +2795,16 @@ vise_status_t radio_station_add_impl(
     slot->icon_key = picture_key;
     slot->icon_hash = icon_hash;
 
-    if (runtime.radio_object && !rebuild_radio_table_locked(runtime)) {
+    // The wheel draws from the audRadioAudioEntity registry, so the station is
+    // published there first. The parsed StationList rebuild stays as our own
+    // bookkeeping/fallback and is not the draw source.
+    const vise_status_t published = radio_registry_publish(runtime, display_hash);
+    if (published != VISE_OK) {
         *slot = {};
-        return VISE_ERR_OUT_OF_MEMORY;
+        return published;
+    }
+    if (runtime.radio_object && !rebuild_radio_table_locked(runtime)) {
+        report(runtime, "game ui: radio parsed table rebuild failed; registry station kept");
     }
     *out_id = id;
     return VISE_OK;
@@ -2616,8 +2816,10 @@ vise_status_t radio_station_remove_impl(GameUiRuntime& runtime, uint32_t id) noe
         return VISE_ERR_INVALID_ARG;
     if (!runtime.thread_ready || !runtime.thread_ready())
         return VISE_ERR_UNAVAILABLE;
+    if (!runtime.radio_symbols_ok || !runtime.radio_registry_ok)
+        return VISE_ERR_NOT_SUPPORTED;
     if (!runtime.radio_ready)
-        return runtime.radio_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+        return VISE_ERR_UNAVAILABLE;
 
     std::lock_guard<std::mutex> guard(runtime.radio_mutex);
     bool found = false;
@@ -2644,8 +2846,10 @@ vise_status_t radio_tile_set_impl(
         return VISE_ERR_INVALID_ARG;
     if (!runtime.thread_ready || !runtime.thread_ready())
         return VISE_ERR_UNAVAILABLE;
+    if (!runtime.radio_symbols_ok || !runtime.radio_registry_ok)
+        return VISE_ERR_NOT_SUPPORTED;
     if (!runtime.radio_ready)
-        return runtime.radio_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+        return VISE_ERR_UNAVAILABLE;
 
     uint32_t icon_hash = 0u;
     if (picture_key != 0u) {
@@ -3726,6 +3930,23 @@ void fill_prompt_symbols(uint64_t image_base, GameUiGame& game) noexcept
         at(prompt_set_text_rva));
 }
 
+void fill_radio_registry_symbols(uint64_t image_base, GameUiGame& game) noexcept
+{
+    const auto at = [image_base](uint32_t rva) {
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(image_base + rva));
+    };
+    game.radio_manager_global = reinterpret_cast<void**>(at(radio_manager_global_rva));
+    game.radio_station_alloc =
+        reinterpret_cast<void* (*)(uint64_t)>(at(radio_station_alloc_rva));
+    game.radio_station_ctor = reinterpret_cast<void* (*)(void*, const void*)>(
+        at(radio_station_ctor_rva));
+    game.radio_station_init =
+        reinterpret_cast<void (*)(void*)>(at(radio_station_init_rva));
+    game.native_lock = at(hud_lock_object_rva);
+    game.lock = reinterpret_cast<void (*)(void*)>(at(hud_lock_rva));
+    game.unlock = reinterpret_cast<void (*)(void*)>(at(hud_unlock_rva));
+}
+
 [[maybe_unused]] void fill_picture_symbols(uint64_t image_base, GameUiGame& game) noexcept
 {
     const auto at = [image_base](uint32_t rva) {
@@ -4023,37 +4244,6 @@ namespace {
 std::atomic<void*> g_radio_original{nullptr};
 using RadioParserFn = void (*)(void*, void*);
 
-struct RadioGlobalProbe {
-    uint64_t image_base = 0u;
-    void* radio = nullptr;
-    uint8_t* storage = nullptr;
-    uint16_t count = 0u;
-    bool valid = false;
-};
-
-void radio_global_probe_thunk(void* user)
-{
-    auto& probe = *static_cast<RadioGlobalProbe*>(user);
-    auto* const global = reinterpret_cast<void**>(
-        static_cast<uintptr_t>(probe.image_base + radio_object_global_rva));
-    void* const radio = *global;
-    if (!radio)
-        return;
-    if (*reinterpret_cast<void* const*>(radio) != reinterpret_cast<const void*>(
-                                                  static_cast<uintptr_t>(probe.image_base +
-                                                                         radio_vtable_rva)))
-        return;
-    const uint16_t count = *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(radio) + 0x10u);
-    const uint16_t room = *reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(radio) + 0x12u);
-    auto* const storage = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(radio) + 8u);
-    if (count > radio_max_entries || room < count || (count != 0u && !storage))
-        return;
-    probe.radio = radio;
-    probe.storage = storage;
-    probe.count = count;
-    probe.valid = true;
-}
-
 void cache_radio_title_entries(
     GameUiRuntime& runtime,
     const uint8_t* storage,
@@ -4118,19 +4308,6 @@ bool rebuild_radio_table_locked(GameUiRuntime& runtime) noexcept
     return true;
 }
 
-bool refresh_radio_from_global(GameUiRuntime& runtime) noexcept
-{
-    RadioGlobalProbe probe{};
-    probe.image_base = runtime.image_base;
-    const auto fault = invoke_guarded(radio_global_probe_thunk, &probe);
-    if (fault.faulted || !probe.valid)
-        return false;
-    std::lock_guard<std::mutex> guard(runtime.radio_mutex);
-    runtime.radio_object = probe.radio;
-    cache_radio_title_entries(runtime, probe.storage, probe.count);
-    return true;
-}
-
 void apply_radio_after_parse(GameUiRuntime& runtime, void* radio) noexcept
 {
     if (!radio)
@@ -4162,7 +4339,7 @@ void game_ui_radio_hook_install(void* original) noexcept
 
 void game_ui_set_radio_ready(GameUiRuntime& runtime, bool hook_installed) noexcept
 {
-    runtime.radio_ready = runtime.radio_symbols_ok && hook_installed;
+    runtime.radio_ready = runtime.radio_symbols_ok && runtime.radio_registry_ok && hook_installed;
     runtime.radio_disabled.store(false, std::memory_order_release);
     runtime.radio_object = nullptr;
     runtime.radio_title_count = 0u;
@@ -4667,6 +4844,7 @@ bool init_game_ui(
     runtime.page_symbols_ok = false;
     runtime.page_ready = false;
     runtime.radio_symbols_ok = false;
+    runtime.radio_registry_ok = false;
     runtime.radio_ready = false;
     runtime.radio_disabled.store(false, std::memory_order_release);
     runtime.radio_object = nullptr;
@@ -4781,6 +4959,14 @@ bool init_game_ui(
     uint32_t radio_missing = 0u;
     runtime.radio_symbols_ok = verify_symbols(radio_symbols, radio_symbol_count, image_base,
                                               image_size, radio_verified, radio_missing);
+    uint32_t radio_registry_verified = 0u;
+    uint32_t radio_registry_missing = 0u;
+    runtime.radio_registry_ok =
+        verify_symbols(radio_registry_symbols, radio_registry_symbol_count, image_base,
+                       image_size, radio_registry_verified, radio_registry_missing) &&
+        static_cast<uint64_t>(radio_manager_global_rva) + sizeof(void*) <= image_size;
+    if (runtime.radio_registry_ok)
+        fill_radio_registry_symbols(image_base, runtime.game);
 
     uint32_t pause_verified = 0u;
     uint32_t pause_missing = 0u;

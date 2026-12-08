@@ -4249,8 +4249,8 @@ int Script::gameui_phone_app_add(lua_State* vm)
         return 2;
     }
     uint32_t id = 0u;
-    return push_gameui_id(vm,
-                          bridge->phone_app_add(bridge->ctx, name, label, icon, &id), id);
+    const vise_status_t status = bridge->phone_app_add(bridge->ctx, name, label, icon, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_phone_app_remove(lua_State* vm)
@@ -4270,8 +4270,8 @@ int Script::gameui_phone_reminder_add(lua_State* vm)
     const char* title = luaL_checkstring(vm, 1);
     const char* body = optional_gameui_text(vm, 2);
     uint32_t id = 0u;
-    return push_gameui_id(vm,
-                          bridge->phone_reminder_add(bridge->ctx, title, body, &id), id);
+    const vise_status_t status = bridge->phone_reminder_add(bridge->ctx, title, body, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_phone_message_send(lua_State* vm)
@@ -4282,8 +4282,8 @@ int Script::gameui_phone_message_send(lua_State* vm)
     const char* thread = luaL_checkstring(vm, 1);
     const char* body = luaL_checkstring(vm, 2);
     uint32_t id = 0u;
-    return push_gameui_id(vm,
-                          bridge->phone_message_send(bridge->ctx, thread, body, &id), id);
+    const vise_status_t status = bridge->phone_message_send(bridge->ctx, thread, body, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_phone_feed_post(lua_State* vm)
@@ -4300,8 +4300,9 @@ int Script::gameui_phone_feed_post(lua_State* vm)
         return 2;
     }
     uint32_t id = 0u;
-    return push_gameui_id(
-        vm, bridge->phone_feed_post(bridge->ctx, title, body, picture, &id), id);
+    const vise_status_t status =
+        bridge->phone_feed_post(bridge->ctx, title, body, picture, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_phone_wallpaper_set(lua_State* vm)
@@ -4339,7 +4340,8 @@ int Script::gameui_pause_row_add(lua_State* vm)
         return push_gameui_unavailable(vm);
     const char* label = luaL_checkstring(vm, 1);
     uint32_t id = 0u;
-    return push_gameui_id(vm, bridge->pause_row_add(bridge->ctx, label, &id), id);
+    const vise_status_t status = bridge->pause_row_add(bridge->ctx, label, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_pause_row_remove(lua_State* vm)
@@ -4358,7 +4360,8 @@ int Script::gameui_settings_section_add(lua_State* vm)
         return push_gameui_unavailable(vm);
     const char* name = luaL_checkstring(vm, 1);
     uint32_t id = 0u;
-    return push_gameui_id(vm, bridge->settings_section_add(bridge->ctx, name, &id), id);
+    const vise_status_t status = bridge->settings_section_add(bridge->ctx, name, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_settings_section_remove(lua_State* vm)
@@ -4477,8 +4480,9 @@ int Script::gameui_radio_station_add(lua_State* vm)
         return 2;
     }
     uint32_t id = 0u;
-    return push_gameui_id(vm,
-                          bridge->radio_station_add(bridge->ctx, label, picture, &id), id);
+    const vise_status_t status =
+        bridge->radio_station_add(bridge->ctx, label, picture, &id);
+    return push_gameui_id(vm, status, id);
 }
 
 int Script::gameui_radio_station_remove(lua_State* vm)

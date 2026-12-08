@@ -1256,6 +1256,68 @@ struct FakeRadio {
 
 FakeRadio g_fake_radio;
 
+struct FakeRadioRegistry {
+    std::array<uint8_t, 0x1000> manager{};
+    std::array<void*, 141> table{};
+    std::array<std::array<uint8_t, 0x380>, 141> stations{};
+    std::array<std::array<uint8_t, 80>, 141> metadata{};
+    std::array<std::array<uint8_t, 0x660>, 4> created_stations{};
+    std::array<std::array<uint8_t, 80>, 4> created_metadata{};
+    void* manager_ptr = nullptr;
+    int metadata_used = 0;
+    int stations_used = 0;
+};
+
+FakeRadioRegistry g_registry;
+
+void* fake_radio_alloc(uint64_t size)
+{
+    if (size == 80u && g_registry.metadata_used < 4) {
+        return g_registry.created_metadata[static_cast<std::size_t>(g_registry.metadata_used++)]
+            .data();
+    }
+    if (size == 0x660u && g_registry.stations_used < 4) {
+        return g_registry.created_stations[static_cast<std::size_t>(g_registry.stations_used++)]
+            .data();
+    }
+    return nullptr;
+}
+
+void* fake_radio_ctor(void* station, const void* descriptor)
+{
+    std::memcpy(static_cast<uint8_t*>(station) + 0x360u, &descriptor, sizeof(descriptor));
+    return station;
+}
+
+void fake_radio_init(void*)
+{
+}
+
+void reset_registry()
+{
+    g_registry = FakeRadioRegistry{};
+    g_registry.manager_ptr = g_registry.manager.data();
+    for (std::size_t i = 0u; i < g_registry.table.size(); ++i) {
+        auto* const station = g_registry.stations[i].data();
+        auto* const metadata = g_registry.metadata[i].data();
+        metadata[0] = 0x10u;
+        const uint32_t flags = 0u;
+        const uint32_t key = 0x1000u + static_cast<uint32_t>(i);
+        const uint32_t order = 22000u + static_cast<uint32_t>(i);
+        std::memcpy(metadata + 1u, &flags, sizeof(flags));
+        std::memcpy(metadata + 8u, &key, sizeof(key));
+        std::memcpy(metadata + 12u, &order, sizeof(order));
+        std::memcpy(station + 0x360u, &metadata, sizeof(metadata));
+        g_registry.table[i] = station;
+    }
+    std::memcpy(g_registry.manager.data() + 0x40u, g_registry.table.data(),
+                g_registry.table.size() * sizeof(void*));
+    const uint32_t count = 141u;
+    const uint32_t unlocked = 22u;
+    std::memcpy(g_registry.manager.data() + 0x840u, &count, sizeof(count));
+    std::memcpy(g_registry.manager.data() + 0x964u, &unlocked, sizeof(unlocked));
+}
+
 void fake_radio_parser(void*, void* storage_field)
 {
     auto* const object = static_cast<uint8_t*>(storage_field) - 8u;
@@ -1276,11 +1338,18 @@ void fake_radio_parser(void*, void* storage_field)
 bool test_radio()
 {
     reset_fake();
+    reset_registry();
     g_fake_radio = FakeRadio{};
     game_ui_text_reset();
     GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
     runtime.image_base = 0x140000000ull;
     runtime.radio_symbols_ok = true;
+    runtime.radio_registry_ok = true;
+    runtime.page_ready = true; // text hook serves our display name
+    runtime.game.radio_manager_global = &g_registry.manager_ptr;
+    runtime.game.radio_station_alloc = &fake_radio_alloc;
+    runtime.game.radio_station_ctor = &fake_radio_ctor;
+    runtime.game.radio_station_init = &fake_radio_init;
     game_ui_set_override_ready(runtime, false); // sets the active runtime pointer
     game_ui_radio_hook_install(reinterpret_cast<void*>(&fake_radio_parser));
     game_ui_set_radio_ready(runtime, true);
@@ -1297,6 +1366,25 @@ bool test_radio()
     std::memcpy(&display, storage + 2u * 0x18u + 4u, sizeof(display));
     CHECK(display == game_ui_text_add("VISE Radio"));
 
+    // The registry append is what the wheel draws: slot 22 replaced, unlocked 23.
+    CHECK(g_registry.stations_used == 1);
+    uint32_t count = 0u;
+    uint32_t unlocked = 0u;
+    std::memcpy(&count, g_registry.manager.data() + 0x840u, sizeof(count));
+    std::memcpy(&unlocked, g_registry.manager.data() + 0x964u, sizeof(unlocked));
+    CHECK(count == 141u);
+    CHECK(unlocked == 23u);
+    void* published_station = g_registry.manager.data() + 0x40u;
+    std::memcpy(&published_station, g_registry.manager.data() + 0x40u + 22u * sizeof(void*),
+                sizeof(published_station));
+    CHECK(published_station == g_registry.created_stations[0].data());
+    const void* metadata = nullptr;
+    std::memcpy(&metadata, static_cast<const uint8_t*>(published_station) + 0x360u,
+                sizeof(metadata));
+    uint32_t key = 0u;
+    std::memcpy(&key, static_cast<const uint8_t*>(metadata) + 8u, sizeof(key));
+    CHECK(key == display);
+
     CHECK(api->radio_tile_set(api->ctx, id, 0u) == VISE_OK);
     CHECK(api->radio_station_remove(api->ctx, id) == VISE_OK);
     CHECK(*reinterpret_cast<uint16_t*>(g_fake_radio.object + 0x10u) == 2u);
@@ -1304,6 +1392,14 @@ bool test_radio()
     CHECK(api->radio_station_add(api->ctx, "", 0u, &id) == VISE_ERR_INVALID_ARG);
     CHECK(api->radio_station_remove(api->ctx, 0u) == VISE_ERR_INVALID_ARG);
     CHECK(api->radio_tile_set(api->ctx, 0u, 0u) == VISE_ERR_INVALID_ARG);
+
+    // A count mismatch is refused before any write.
+    const uint32_t wrong_count = 140u;
+    std::memcpy(g_registry.manager.data() + 0x840u, &wrong_count, sizeof(wrong_count));
+    CHECK(api->radio_station_add(api->ctx, "Refused", 0u, &id) == VISE_ERR_NOT_SUPPORTED);
+    CHECK(id == 0u);
+    std::memcpy(&unlocked, g_registry.manager.data() + 0x964u, sizeof(unlocked));
+    CHECK(unlocked == 23u);
 
     game_ui_set_radio_ready(runtime, false);
     return true;

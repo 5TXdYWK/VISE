@@ -99,6 +99,13 @@ struct GameUiGame {
     void (*settings_value_change)(void* page, void* address) = nullptr;
     void (*settings_row_refresh)(void* row) = nullptr;
     void (*settings_row_labels)(void* row) = nullptr;
+
+    // Radio registry (audRadioAudioEntity, byte-checked before use). The
+    // wheel reads this table; the parsed StationList is not the draw source.
+    void** radio_manager_global = nullptr;
+    void* (*radio_station_alloc)(uint64_t size) = nullptr;
+    void* (*radio_station_ctor)(void* station, const void* descriptor) = nullptr;
+    void (*radio_station_init)(void* station) = nullptr;
 };
 
 struct GameUiRuntime;
@@ -233,6 +240,7 @@ struct GameUiRuntime {
     std::vector<uint8_t> radio_title_entries; // cached 0x18-byte title entries
     uint32_t radio_title_count = 0u;
     void* radio_object = nullptr;
+    bool radio_registry_ok = false; // audRadioAudioEntity symbols verified
 
     std::array<char, 768> status_text{};
     uint32_t status_hud_verified = 0u;

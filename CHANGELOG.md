@@ -17,6 +17,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Clean Runner Bundles Without Active Demo Spam (Issue #77):** Moved `hello.asi`/`hello.so` to `plugins/.disabled/` and `reminder.luau` to `scripts/examples/reminder.luau`, removed duplicate live `scripts/vise_trainer.luau`, and omitted `profiles/natives.example.json` from live runner bundles so fresh player installs no longer spam `vise.log` or load example entries.
 - **Core Diagnostics for Low Tick Rate & Skipped Natives (`core_dll.cpp`, Issue #81):** Added `VISE_LOG_WARN` reporting with actual vs configured `tick_hz` when the 10-second script tick rate drops below half of `tick_hz`, and logged skipped native handler names/hashes/reasons during live native verification.
 
+### Fixed
+- **Game UI bindings returned 0 for successful adds, and radio stations never reached the wheel:**
+  Luau bindings passed an out-parameter and its value in one `push_gameui_id` call, so C++ evaluated
+  the pre-call `id` (0) before the bridge filled it; `radio.station_add`, `pause.row_add`,
+  `settings.section_add` and the phone add/send/feed bindings now call first, store the status, then
+  push. `radio.station_add` also publishes into the registry the wheel actually draws
+  (`audRadioAudioEntity` at `[image_base + 0x0AB5CDF8]`, table `+0x40`, count `+0x840`, unlocked
+  `+0x964`), not just the parsed `StationList`: it copies a stock station's 80-byte descriptor,
+  allocates/constructs a `0x660` station through `0x14F97130`/`0x141984410`/`0x14242ECB0`, and under
+  the title lock (`[0x14AAD44E0]`) replaces `table[unlocked]` and increments `unlocked`, leaving
+  `count` at 141. Allocator, constructor, initializer and lock are byte-checked 5/5; counts, table
+  pointers and metadata class id are checked before the write; a mismatch is `NOT_SUPPORTED`.
+  Registry and parsing details are in `docs/game-ui-native-bridge.md`.
+
 ---
 
 ## [0.3.2] - 2026-12-09
