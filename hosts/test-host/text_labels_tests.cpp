@@ -568,6 +568,10 @@ bool test_resolve_and_located()
     hook.lock = 0u;
     CHECK(!resolve_text_labels(hook, 0x140000000ull, 0x1000u, untouched));
     CHECK(untouched.lock == nullptr);
+    hook.lock = 0x200u;
+    CHECK(!resolve_text_labels(hook, 0ull, 0x1000u, untouched));
+    CHECK(!resolve_text_labels(hook, 0x140000000ull, 0u, untouched));
+    CHECK(!resolve_text_labels(hook, ~uint64_t{0u} - 0x100u, 0x1000u, untouched));
 
     LocatorResult located{};
     located.ok = true;
@@ -585,6 +589,43 @@ bool test_resolve_and_located()
     LocatorResult failed = located;
     failed.ok = false;
     CHECK(!text_labels_from_located(failed, filled));
+    return true;
+}
+
+bool test_words_rejects_embedded_nul()
+{
+    TextLabelWords words;
+    const std::string_view with_nul("ab\0cd", 5u);
+    CHECK(words.keep(with_nul) == nullptr);
+    CHECK(words.used() == 0u);
+    CHECK(words.keep("") == nullptr);
+    CHECK(words.used() == 0u);
+    const char* const ok = words.keep("ab");
+    CHECK(ok != nullptr);
+    CHECK(std::strcmp(ok, "ab") == 0);
+    CHECK(words.used() == 3u);
+    return true;
+}
+
+bool test_full_override_slots_preserve_word_store()
+{
+    reset_fake();
+    Table& table = g_fake.tables.back();
+    table.entries.reserve(text_label_max_overrides + 4u);
+    for (uint32_t i = 0; i < text_label_max_overrides + 1u; ++i) {
+        table.strings.emplace_back("w");
+        table.index[0x2000u + i] = table.entries.size();
+        table.entries.push_back(TextEntry{plain_vtable, table.strings.back().c_str()});
+    }
+    TextLabelsNative native;
+    make_native(native);
+    for (uint32_t i = 0; i < text_label_max_overrides; ++i)
+        CHECK(shown(set_label(native, 0x2000u + i, "slot")));
+    const std::size_t used_before = native.words.used();
+    g_fake.calls.clear();
+    CHECK(refused(set_label(native, 0x2000u + text_label_max_overrides, "brand-new-unused-words")));
+    CHECK(native.words.used() == used_before);
+    CHECK(g_fake.calls.empty());
     return true;
 }
 
@@ -616,6 +657,8 @@ int main()
         {"fault_unlocks_and_disables", test_fault_unlocks_and_disables},
         {"arg_counts", test_arg_counts},
         {"resolve_and_located", test_resolve_and_located},
+        {"words_rejects_embedded_nul", test_words_rejects_embedded_nul},
+        {"full_override_slots_preserve_word_store", test_full_override_slots_preserve_word_store},
     };
     int failed = 0;
     for (const auto& test : tests) {

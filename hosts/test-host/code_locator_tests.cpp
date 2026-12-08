@@ -473,6 +473,54 @@ bool test_profile_locators_find_their_layout()
     return true;
 }
 
+bool test_overlapping_code_ranges_deduplicated()
+{
+    Image image(0x4000u, 0x1000u, 0x1000u);
+    // Add overlapping, duplicate, and empty code ranges.
+    image.code.push_back(CodeRange{0x1400u, 0x1000u}); // overlaps [0x1000, 0x2000)
+    image.code.push_back(CodeRange{0x1000u, 0x1000u}); // exact duplicate
+    image.code.push_back(CodeRange{0x1500u, 0u});      // empty range
+
+    image.put(0x1600u, "AA BB CC DD 77 88");
+    image.put(0x1700u, "55 E8 ?? ?? ?? ?? C3");
+    image.rel32(0x1702u, 0x1600u);
+
+    const LocatorStep steps[] = {
+        {.name = "target", .scan = "AA BB CC DD 77 88"},
+        {.name = "caller", .scan = "55 E8 ?? ?? ?? ?? C3", .refs = {{{0x02u, "target"}}}},
+        {.name = "resolved", .from = "caller", .rel32 = 0x02u, .expect = "AA BB ?? DD"},
+    };
+    const auto result = locate_code(steps, image.view());
+    CHECK(result.ok);
+    CHECK(result.rva("target") == 0x1600u);
+    CHECK(result.rva("caller") == 0x1700u);
+    CHECK(result.rva("resolved") == 0x1600u);
+    return true;
+}
+
+bool test_rva_bounds_and_overflow_guards()
+{
+    Image image(0x3000u, 0x1000u, 0x1000u);
+    image.put(0x1100u, "DE AD BE EF");
+
+    // Offset that would wrap uint32_t if truncated without 64-bit bounds check.
+    const LocatorStep wrap_offset[] = {
+        {.name = "a", .scan = "DE AD BE EF"},
+        {.name = "b", .from = "a", .offset = 0xFFFFF000u},
+    };
+    const auto wrapped = locate_code(wrap_offset, image.view());
+    CHECK(!wrapped.ok);
+    CHECK(contains(wrapped.error, "lies outside the image"));
+
+    // CodeRange whose rva + size would wrap uint32_t.
+    Image overflow_range(0x2000u, 0xFFFFF800u, 0x1000u);
+    const LocatorStep one[] = {{.name = "a", .scan = "DE AD"}};
+    const auto bad = locate_code(one, overflow_range.view());
+    CHECK(!bad.ok);
+    CHECK(contains(bad.error, "outside the image"));
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -488,6 +536,8 @@ int main()
         {"check_locator", test_check_locator},
         {"executable_code_ranges", test_executable_code_ranges},
         {"profile_locators_find_their_layout", test_profile_locators_find_their_layout},
+        {"overlapping_code_ranges_deduplicated", test_overlapping_code_ranges_deduplicated},
+        {"rva_bounds_and_overflow_guards", test_rva_bounds_and_overflow_guards},
     };
     int failed = 0;
     for (const auto& test : tests) {

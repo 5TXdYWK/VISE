@@ -95,14 +95,19 @@ bool resolve_text_labels(const TextLabelsHook& hook, uint64_t image_base, uint32
 // script that sets the same words over and over uses no more room.
 class TextLabelWords {
 public:
+    TextLabelWords() noexcept = default;
+    ~TextLabelWords() noexcept;
+    TextLabelWords(const TextLabelWords&) = delete;
+    TextLabelWords& operator=(const TextLabelWords&) = delete;
+
     // A copy of `words`; nullptr once text_label_store_cap bytes would be
-    // exceeded or the room could not be had.
+    // exceeded, `words` contains an embedded NUL, or the room could not be had.
     const char* keep(std::string_view words) noexcept;
     // Bytes used, NULs included.
     std::size_t used() const noexcept { return used_; }
 
 private:
-    char* store_ = nullptr; // text_label_store_cap bytes, never freed
+    char* store_ = nullptr; // text_label_store_cap bytes; retained on Windows for DLL-unload safety
     std::size_t used_ = 0u;
 };
 

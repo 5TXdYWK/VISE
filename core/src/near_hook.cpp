@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 // VISE_NEAR_HOOK_WIN64 comes from near_hook.hpp.
@@ -51,9 +52,18 @@ std::uintptr_t align_down(std::uintptr_t v, std::uintptr_t a) noexcept
     return v - (v % a);
 }
 
-std::uintptr_t align_up(std::uintptr_t v, std::uintptr_t a) noexcept
+bool align_up_checked(std::uintptr_t v, std::uintptr_t a, std::uintptr_t& out) noexcept
 {
-    return align_down(v + a - 1u, a);
+    const std::uintptr_t rem = v % a;
+    if (rem == 0u) {
+        out = v;
+        return true;
+    }
+    const std::uintptr_t add = a - rem;
+    if (v > std::numeric_limits<std::uintptr_t>::max() - add)
+        return false;
+    out = v + add;
+    return true;
 }
 
 void* try_alloc_at(std::uintptr_t addr) noexcept
@@ -76,12 +86,19 @@ void* alloc_near(std::uintptr_t target) noexcept
     const std::uintptr_t gran = std::max<std::uintptr_t>(si.dwAllocationGranularity, 4096u);
     const auto app_min = reinterpret_cast<std::uintptr_t>(si.lpMinimumApplicationAddress);
     const auto app_max = reinterpret_cast<std::uintptr_t>(si.lpMaximumApplicationAddress);
-    const std::uintptr_t lo = std::max<std::uintptr_t>(target > near_range ? target - near_range : 0u,
-                                                       align_up(app_min, gran));
-    const std::uintptr_t hi = std::min<std::uintptr_t>(target + near_range, app_max);
+    std::uintptr_t min_aligned = 0u;
+    if (!align_up_checked(app_min, gran, min_aligned))
+        return nullptr;
+    const std::uintptr_t lo =
+        std::max<std::uintptr_t>(target > near_range ? target - near_range : 0u, min_aligned);
+    const std::uintptr_t max_near =
+        target <= std::numeric_limits<std::uintptr_t>::max() - near_range
+            ? target + near_range
+            : std::numeric_limits<std::uintptr_t>::max();
+    const std::uintptr_t hi = std::min<std::uintptr_t>(max_near, app_max);
 
     std::uintptr_t addr = align_down(target, gran);
-    while (addr >= lo + gran) {
+    while (addr >= lo && addr - lo >= gran) {
         addr -= gran;
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) == 0)
@@ -92,24 +109,36 @@ void* alloc_near(std::uintptr_t target) noexcept
         } else {
             // Skip the rest of this allocation in one step.
             const auto alloc_base = reinterpret_cast<std::uintptr_t>(mbi.AllocationBase);
-            if (alloc_base != 0u && alloc_base < addr)
-                addr = align_up(alloc_base, gran);
+            std::uintptr_t next_addr = 0u;
+            if (alloc_base != 0u && alloc_base < addr &&
+                align_up_checked(alloc_base, gran, next_addr) && next_addr <= addr)
+                addr = next_addr;
         }
     }
 
-    addr = align_up(target, gran);
-    while (addr + block_size <= hi) {
+    if (!align_up_checked(target, gran, addr))
+        return nullptr;
+    while (hi >= block_size && addr <= hi - block_size) {
         MEMORY_BASIC_INFORMATION mbi{};
         if (VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) == 0)
             break;
         if (mbi.State == MEM_FREE) {
             if (void* p = try_alloc_at(addr))
                 return p;
+            if (addr > std::numeric_limits<std::uintptr_t>::max() - gran)
+                break;
             addr += gran;
         } else {
-            const auto region_end =
-                reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-            addr = std::max(align_up(region_end, gran), addr + gran);
+            const auto base_addr = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+            if (mbi.RegionSize > std::numeric_limits<std::uintptr_t>::max() - base_addr)
+                break;
+            const std::uintptr_t region_end = base_addr + mbi.RegionSize;
+            std::uintptr_t next_region = 0u;
+            if (!align_up_checked(region_end, gran, next_region))
+                break;
+            if (addr > std::numeric_limits<std::uintptr_t>::max() - gran)
+                break;
+            addr = std::max(next_region, addr + gran);
         }
     }
     return nullptr;
@@ -271,6 +300,10 @@ bool NearHook::install(void* target,
         set_error(out_error, "near hook detour must not be null");
         return false;
     }
+    if (target == detour) {
+        set_error(out_error, "near hook target and detour must not be the same address");
+        return false;
+    }
     if (move_len < min_move_len || move_len > max_move_len) {
         set_error(out_error, "near hook move_len must be between 5 and 16 bytes");
         return false;
@@ -279,8 +312,6 @@ bool NearHook::install(void* target,
         set_error(out_error, "near hook expected_prologue must be move_len to 64 bytes");
         return false;
     }
-
-#if VISE_NEAR_HOOK_WIN64
     const auto target_addr = reinterpret_cast<std::uintptr_t>(target);
     const std::uintptr_t word_addr = target_addr & ~static_cast<std::uintptr_t>(7u);
     const std::size_t word_offset = target_addr - word_addr;
@@ -288,6 +319,8 @@ bool NearHook::install(void* target,
         set_error(out_error, "near hook target's first 5 bytes must lie within one aligned 8-byte word");
         return false;
     }
+
+#if VISE_NEAR_HOOK_WIN64
 
     // One snapshot: the patched word, read in one access, then the expected
     // bytes. The trampoline and the compare-exchange both come from it, so a
