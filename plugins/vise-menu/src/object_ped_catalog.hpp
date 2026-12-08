@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -269,6 +270,51 @@ struct WardrobeGroomingState {
     out_hash = natives::joaat32(trimmed);
     out_label.assign(trimmed.begin(), trimmed.end());
     return out_hash != 0u;
+}
+
+// Pure AABB human-scale prop evaluator (credit: MIT joeplenty/menyoo-dx12).
+// Rejects giant building/terrain shells (max_dim > 14.0m) and microscopic markers (max_dim < 0.08m).
+// For CModelInfo-only entries (from_world_pool == false), restricts to [0.25m, 12.0m].
+// Returns true iff accepted; assigns out_tier (0 = sweet-spot solid 0.55..4.5m prop, 1 = medium, 2 = large)
+// and out_score (higher is preferred within the same tier).
+[[nodiscard]] inline bool evaluate_human_scale_prop_aabb(float dx,
+                                                         float dy,
+                                                         float dz,
+                                                         bool from_world_pool,
+                                                         int& out_tier,
+                                                         float& out_score) noexcept {
+    out_tier = 2;
+    out_score = 0.0f;
+    if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz) ||
+        dx < 0.0f || dy < 0.0f || dz < 0.0f) {
+        return false;
+    }
+    const float max_dim = std::max({dx, dy, dz});
+    const float min_dim = std::min({dx, dy, dz});
+
+    // Reject all giant building/terrain shells (> 14.0m) and microscopic/zero-AABB markers (< 0.08m).
+    if (max_dim > 14.0f || max_dim < 0.08f) {
+        return false;
+    }
+    // For CModelInfo fallback entries, tighten bounds to [0.25m, 12.0m].
+    if (!from_world_pool && (max_dim < 0.25f || max_dim > 12.0f)) {
+        return false;
+    }
+
+    if (max_dim >= 0.55f && max_dim <= 4.5f && min_dim >= 0.12f) {
+        // Sweet-spot human-scale solid props (chairs, tables, crates, barrels, cones, barriers, lamps, planters).
+        out_tier = 0;
+        out_score = 100.0f - std::fabs(max_dim - 1.4f) * 18.0f + std::min(min_dim, 1.0f) * 20.0f;
+        return true;
+    }
+    if (max_dim >= 0.25f && max_dim <= 7.0f) {
+        out_tier = 1;
+        out_score = 50.0f - std::fabs(max_dim - 1.2f) * 6.0f + std::min(min_dim, 0.5f) * 10.0f;
+        return true;
+    }
+    out_tier = 2;
+    out_score = 10.0f - max_dim * 0.5f;
+    return true;
 }
 
 } // namespace vise_menu
