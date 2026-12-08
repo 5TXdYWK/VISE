@@ -137,6 +137,18 @@ bool is_valid_module_segment(std::string_view seg) noexcept
     return true;
 }
 
+std::filesystem::path normalize_dir_path(const std::filesystem::path& dir)
+{
+    std::filesystem::path normalized = dir.lexically_normal();
+    while (!normalized.has_filename() && normalized.has_relative_path()) {
+        std::filesystem::path parent = normalized.parent_path();
+        if (parent == normalized)
+            break;
+        normalized = std::move(parent);
+    }
+    return normalized;
+}
+
 std::optional<std::string> read_bounded_ini_file(const std::filesystem::path& path) noexcept
 {
     try {
@@ -250,11 +262,12 @@ LuauLimits load_luau_limits_for_scripts_dir(const std::filesystem::path& scripts
         if (scripts_dir.empty() || !scripts_dir.is_absolute())
             return LuauLimits{};
 
-        const std::filesystem::path parent_ini = scripts_dir.parent_path() / "vise.ini";
+        const std::filesystem::path normalized_dir = normalize_dir_path(scripts_dir);
+        const std::filesystem::path parent_ini = normalized_dir.parent_path() / "vise.ini";
         if (auto text = read_bounded_ini_file(parent_ini))
             return parse_luau_limits_from_ini(*text);
 
-        const std::filesystem::path local_ini = scripts_dir / "vise.ini";
+        const std::filesystem::path local_ini = normalized_dir / "vise.ini";
         if (auto text = read_bounded_ini_file(local_ini))
             return parse_luau_limits_from_ini(*text);
     } catch (...) {
@@ -299,14 +312,16 @@ std::optional<std::filesystem::path> resolve_module_path(
         if (segments.empty())
             return std::nullopt;
 
+        const std::filesystem::path normalized_dir = normalize_dir_path(scripts_dir);
+
         std::error_code ec;
-        const auto root_status = std::filesystem::symlink_status(scripts_dir, ec);
+        const auto root_status = std::filesystem::symlink_status(normalized_dir, ec);
         if (ec || std::filesystem::is_symlink(root_status) ||
             !std::filesystem::is_directory(root_status)) {
             return std::nullopt;
         }
 
-        const std::filesystem::path lib_dir = scripts_dir / "lib";
+        const std::filesystem::path lib_dir = normalized_dir / "lib";
         const auto lib_status = std::filesystem::symlink_status(lib_dir, ec);
         if (ec || std::filesystem::is_symlink(lib_status) ||
             !std::filesystem::is_directory(lib_status)) {

@@ -2,6 +2,7 @@
 #include <vise.hpp>
 #include <vise_luau.h>
 
+#include "../src/directory_watch.hpp"
 #include "../src/input_keys.hpp"
 #include "../src/linux_evdev_input.hpp"
 #include "../src/luau_config.hpp"
@@ -22,6 +23,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -2505,6 +2509,36 @@ bool require_and_config_limits()
         CHECK(!vise::luau::resolve_module_path(dir.path, "COM1").has_value());
         const std::string with_nul("math\0helpers", 12);
         CHECK(!vise::luau::resolve_module_path(dir.path, with_nul).has_value());
+
+        // Trailing-slash & dot-segment scripts_dir must still resolve parent vise.ini.
+        TempDir cfg_root("unit-cfg-trailing-slash");
+        CHECK(!cfg_root.path.empty());
+        const auto cfg_scripts = cfg_root.path / "scripts";
+        CHECK(std::filesystem::create_directories(cfg_scripts, ec) && !ec);
+        CHECK(cfg_root.write("vise.ini",
+                             "[vise]\n"
+                             "max_scripts = 17\n"
+                             "max_source_bytes = 8192\n"
+                             "max_storage_bytes = 12288\n"));
+        const auto from_trailing = vise::luau::load_luau_limits_for_scripts_dir(cfg_scripts / "");
+        CHECK(from_trailing.max_scripts == 17u);
+        CHECK(from_trailing.max_source_bytes == 8192u);
+        CHECK(from_trailing.max_storage_bytes == 12288u);
+
+        const auto from_dot = vise::luau::load_luau_limits_for_scripts_dir(cfg_scripts / ".");
+        CHECK(from_dot.max_scripts == 17u);
+        CHECK(from_dot.max_source_bytes == 8192u);
+        CHECK(from_dot.max_storage_bytes == 12288u);
+
+        // Symlinked scripts_dir must be rejected even with a trailing separator.
+        const auto sym_scripts = dir.path.parent_path() / (dir.path.filename().string() + "-sym");
+        std::filesystem::create_directory_symlink(dir.path, sym_scripts, ec);
+        if (!ec) {
+            CHECK(!vise::luau::resolve_module_path(sym_scripts, "math_helpers").has_value());
+            CHECK(!vise::luau::resolve_module_path(sym_scripts / "", "math_helpers").has_value());
+            std::error_code rm_ec;
+            std::filesystem::remove(sym_scripts, rm_ec);
+        }
     }
 
     // 3. Integration tests: require() loading, caching, traversal rejection, circular guard, size cap.
@@ -3492,6 +3526,114 @@ bool list_menu_helpers_tests()
     return true;
 }
 
+bool directory_watch_unit_tests()
+{
+    // 1. Clamping of max_scripts and max_source_bytes.
+    {
+        TempDir dir("unit-dw-clamp");
+        CHECK(!dir.path.empty());
+        vise::luau::DirectoryWatch low(dir.path, 0u, 1u);
+        CHECK(low.max_scripts() == vise::luau::min_max_scripts);
+        CHECK(low.max_source_bytes() == vise::luau::min_max_source_bytes);
+
+        vise::luau::DirectoryWatch high(dir.path, 9999u, 999999999u);
+        CHECK(high.max_scripts() == vise::luau::upper_max_scripts);
+        CHECK(high.max_source_bytes() == vise::luau::upper_max_source_bytes);
+    }
+
+    // 2. Two-poll debounce, oversized script skipping, and trailing-slash directory handling.
+    {
+        TempDir dir("unit-dw-poll");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("ok.luau", "return 1\n"));
+        CHECK(dir.write("ignored.txt", "not luau\n"));
+        CHECK(dir.write("too_big.luau", std::string(vise::luau::min_max_source_bytes + 16u, 'x')));
+
+        vise::luau::DirectoryWatch watch(dir.path / "", 4u, vise::luau::min_max_source_bytes);
+        CHECK(watch.poll(0.25) == nullptr);
+        CHECK(!watch.unavailable());
+        const auto* snapshot = watch.poll(0.25);
+        CHECK(snapshot != nullptr);
+        CHECK(snapshot->size() == 1u);
+        CHECK(snapshot->contains(u8"ok.luau"));
+        CHECK(watch.poll(0.25) == nullptr);
+    }
+
+    // 3. Symlinked watch directory must be rejected even with a trailing separator.
+    {
+        TempDir dir("unit-dw-symlink");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("hello.luau", "return true\n"));
+
+        const auto sym_dir = dir.path.parent_path() / (dir.path.filename().string() + "-sym");
+        std::error_code ec;
+        std::filesystem::create_directory_symlink(dir.path, sym_dir, ec);
+        if (!ec) {
+            vise::luau::DirectoryWatch watch(sym_dir / "");
+            CHECK(watch.poll(0.25) == nullptr);
+            CHECK(watch.unavailable());
+            std::error_code rm_ec;
+            std::filesystem::remove(sym_dir, rm_ec);
+        }
+    }
+
+    // 4. Storage trailing-slash bridge_dir_override, symlink rejection, and load() error handling.
+    {
+        TempDir dir("unit-storage-hardening");
+        CHECK(!dir.path.empty());
+
+        const auto bridge_dir = dir.path / "bridge";
+        const auto bridge_with_slash = bridge_dir / "";
+        CHECK(vise::luau::write_menu_bridge_json("{\"ok\":true}", bridge_with_slash));
+
+        {
+            std::ofstream cmd(bridge_dir / "custom_menu_cmd.json", std::ios::binary | std::ios::trunc);
+            cmd << "{\"action\":\"ping\"}";
+        }
+        const auto cmd_text = vise::luau::read_menu_bridge_cmd_json(bridge_with_slash);
+        CHECK(cmd_text.has_value());
+        CHECK(*cmd_text == "{\"action\":\"ping\"}");
+
+        // Symlinked directories with trailing slashes must be rejected by storage & menu bridge.
+        const auto sym_dir = dir.path.parent_path() / (dir.path.filename().string() + "-sym");
+        std::error_code ec;
+        std::filesystem::create_directory_symlink(dir.path, sym_dir, ec);
+        if (!ec) {
+            CHECK(!vise::luau::resolve_storage_path(sym_dir, "demo").has_value());
+            CHECK(!vise::luau::resolve_storage_path(sym_dir / "", "demo").has_value());
+            CHECK(!vise::luau::write_menu_bridge_json("{\"x\":1}", sym_dir / ""));
+            CHECK(!vise::luau::read_menu_bridge_cmd_json(sym_dir / "").has_value());
+            std::error_code rm_ec;
+            std::filesystem::remove(sym_dir, rm_ec);
+        }
+
+#if !defined(_WIN32)
+        // Non-ENOENT stat failure (EACCES) must fail load() instead of succeeding as empty.
+        if (::geteuid() != 0) {
+            const auto locked_dir = dir.path / "locked";
+            CHECK(std::filesystem::create_directory(locked_dir, ec) && !ec);
+            const auto locked_file = locked_dir / "state.json";
+            {
+                std::ofstream out(locked_file, std::ios::binary | std::ios::trunc);
+                out << "{\"k\":1}";
+            }
+            std::filesystem::permissions(locked_dir, std::filesystem::perms::none,
+                                         std::filesystem::perm_options::replace, ec);
+            if (!ec) {
+                vise::luau::ScriptStorage locked_store(locked_file);
+                const bool loaded = locked_store.load();
+                std::error_code restore_ec;
+                std::filesystem::permissions(locked_dir, std::filesystem::perms::owner_all,
+                                             std::filesystem::perm_options::replace, restore_ec);
+                CHECK(!loaded);
+            }
+        }
+#endif
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -3519,8 +3661,10 @@ int main(int argc, char** argv)
         return menu_bridge_and_libs_tests() ? 0 : 1;
     if (scenario == "list_menu_helpers")
         return list_menu_helpers_tests() ? 0 : 1;
+    if (scenario == "directory_watch")
+        return directory_watch_unit_tests() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, or list_menu_helpers\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, list_menu_helpers, or directory_watch\n",
         stderr);
     return 2;
 }

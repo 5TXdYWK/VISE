@@ -238,6 +238,91 @@ int test_non_regular_and_extension_filtering()
     return 0;
 }
 
+class ScopedCurrentPath {
+public:
+    explicit ScopedCurrentPath(const std::filesystem::path& target)
+    {
+        std::error_code ec;
+        previous_ = std::filesystem::current_path(ec);
+        if (ec)
+            return;
+        std::filesystem::current_path(target, ec);
+        if (!ec)
+            active_ = true;
+    }
+
+    ~ScopedCurrentPath()
+    {
+        if (active_) {
+            std::error_code ec;
+            std::filesystem::current_path(previous_, ec);
+        }
+    }
+
+    ScopedCurrentPath(const ScopedCurrentPath&) = delete;
+    ScopedCurrentPath& operator=(const ScopedCurrentPath&) = delete;
+
+    bool active() const noexcept { return active_; }
+
+private:
+    std::filesystem::path previous_;
+    bool active_ = false;
+};
+
+int test_relative_path_loading()
+{
+    ScopedTempDir temp_dir;
+    if (!temp_dir.create("vise-plugin-manager-rel"))
+        return fail("could not create relative-path temporary test directory");
+
+    if (!copy_fixture(hello_fixture, temp_dir.path() / "01-hello.asi") ||
+        !copy_fixture(c_fixture, temp_dir.path() / "02-c-abi.asi")) {
+        return fail("could not copy relative-path test fixtures");
+    }
+
+    ScopedCurrentPath cwd(temp_dir.path());
+    if (!cwd.active())
+        return fail("could not switch current working directory for relative-path test");
+
+    {
+        FixtureLogs logs;
+        Core core(capture_log, &logs);
+        PluginManager manager(core);
+
+        const auto diag = manager.load_plugin(std::filesystem::path("01-hello.asi"));
+        if (diag.error != PluginLoadError::none ||
+            diag.status != VISE_OK ||
+            manager.loaded_count() != 1 ||
+            manager.loaded_names() != std::vector<std::string>{"01-hello.asi"}) {
+            std::fprintf(stderr, "relative load_plugin failed: %s\n", diag.message.c_str());
+            return fail("load_plugin did not load bare relative filename");
+        }
+
+        if (core.dispatch(0.375) != VISE_OK || logs.hello_ticks != 1)
+            return fail("dispatch failed after relative load_plugin");
+    }
+
+    {
+        FixtureLogs logs;
+        Core core(capture_log, &logs);
+        PluginManager manager(core);
+
+        const auto report = manager.load_directory(std::filesystem::path("."));
+        const std::vector<std::string> expected_names{"01-hello.asi", "02-c-abi.asi"};
+        if (report.loaded != 2 ||
+            !report.failures.empty() ||
+            manager.loaded_count() != 2 ||
+            manager.loaded_names() != expected_names) {
+            return fail("load_directory('.') did not load relative directory plugins cleanly");
+        }
+
+        if (core.dispatch(0.375) != VISE_OK || logs.hello_ticks != 1 || logs.c_ticks != 1)
+            return fail("dispatch failed after relative load_directory");
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -245,6 +330,8 @@ int main()
     if (const int status = test_directory_load_and_isolation(); status != 0)
         return status;
     if (const int status = test_non_regular_and_extension_filtering(); status != 0)
+        return status;
+    if (const int status = test_relative_path_loading(); status != 0)
         return status;
 
     std::puts("VISE plugin manager tests: passed");

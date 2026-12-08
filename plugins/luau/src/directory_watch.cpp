@@ -11,11 +11,25 @@ namespace vise::luau {
 namespace {
 constexpr double poll_seconds = 0.25;
 constexpr std::size_t min_directory_limit = 64;
+
+std::filesystem::path normalize_watch_directory(std::filesystem::path dir)
+{
+    if (dir.empty())
+        return dir;
+    dir = dir.lexically_normal();
+    while (!dir.has_filename() && dir.has_relative_path()) {
+        std::filesystem::path parent = dir.parent_path();
+        if (parent == dir)
+            break;
+        dir = std::move(parent);
+    }
+    return dir;
+}
 }
 
 DirectoryWatch::DirectoryWatch(std::filesystem::path directory, std::size_t max_scripts,
                                std::size_t max_source_bytes)
-    : directory_(std::move(directory)),
+    : directory_(normalize_watch_directory(std::move(directory))),
       max_scripts_(std::clamp(max_scripts, min_max_scripts, upper_max_scripts)),
       max_source_bytes_(
           std::clamp(max_source_bytes, min_max_source_bytes, upper_max_source_bytes))
