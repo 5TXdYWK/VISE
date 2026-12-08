@@ -99,19 +99,31 @@ inline constexpr std::array<const char*, 8> kVehicleDomainChoices = {{
 
 namespace detail {
 
-[[nodiscard]] inline std::string to_lower_trimmed(std::string_view s) {
+[[nodiscard]] inline std::string sanitize_text(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        const auto uc = static_cast<unsigned char>(c);
+        if (uc < 0x20u || uc == 0x7Fu) {
+            continue;
+        }
+        out.push_back(c);
+    }
     size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+    while (start < out.size() && std::isspace(static_cast<unsigned char>(out[start]))) {
         ++start;
     }
-    size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+    size_t end = out.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(out[end - 1]))) {
         --end;
     }
-    std::string out;
-    out.reserve(end - start);
-    for (size_t i = start; i < end; ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
+    return out.substr(start, end - start);
+}
+
+[[nodiscard]] inline std::string to_lower_trimmed(std::string_view s) {
+    std::string out = sanitize_text(s);
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return out;
 }
@@ -190,6 +202,8 @@ namespace detail {
 
 [[nodiscard]] inline VehiclePreset sanitize_vehicle_preset(VehiclePreset p) {
     p.model = detail::to_lower_trimmed(p.model);
+    p.display_name = detail::sanitize_text(p.display_name);
+    p.name = detail::sanitize_text(p.name);
     if (p.display_name.empty()) {
         p.display_name = p.model;
     }
@@ -370,7 +384,7 @@ public:
         if (key.empty()) {
             return;
         }
-        std::string label(display_name);
+        std::string label = detail::sanitize_text(display_name);
         if (label.empty()) {
             label = key;
         }
@@ -550,10 +564,10 @@ public:
                 (void)detail::find_json_bool(obj, "nitrous", pr.nitrous);
                 double dval = 1.0;
                 if (detail::find_json_number(obj, "top_speed_mult", dval)) {
-                    pr.top_speed_mult = static_cast<float>(dval);
+                    (void)menu_settings_detail::try_double_to_float(dval, pr.top_speed_mult);
                 }
                 if (detail::find_json_number(obj, "lights_mode", dval)) {
-                    pr.lights_mode = static_cast<int>(dval);
+                    (void)menu_settings_detail::try_double_to_int(dval, pr.lights_mode);
                 }
                 (void)detail::find_json_bool(obj, "clean", pr.clean);
                 pr = sanitize_vehicle_preset(std::move(pr));
@@ -593,6 +607,7 @@ public:
                     continue;
                 }
                 (void)detail::find_json_string(obj, "display_name", entry.display_name);
+                entry.display_name = detail::sanitize_text(entry.display_name);
                 if (entry.display_name.empty()) {
                     entry.display_name = entry.model;
                 }

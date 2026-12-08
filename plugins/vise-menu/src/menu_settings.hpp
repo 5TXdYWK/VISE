@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -431,6 +432,40 @@ namespace menu_settings_detail {
         return false;
     }
     out = val;
+    return true;
+}
+
+[[nodiscard]] inline bool try_double_to_int(double v, int& out) noexcept {
+    if (!std::isfinite(v) ||
+        v < static_cast<double>(std::numeric_limits<int>::min()) ||
+        v > static_cast<double>(std::numeric_limits<int>::max())) {
+        return false;
+    }
+    out = static_cast<int>(v);
+    return true;
+}
+
+[[nodiscard]] inline bool try_double_to_u32(double v, std::uint32_t& out) noexcept {
+    if (!std::isfinite(v) ||
+        v < 0.0 ||
+        v > static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+        return false;
+    }
+    out = static_cast<std::uint32_t>(v);
+    return true;
+}
+
+[[nodiscard]] inline bool try_double_to_float(double v, float& out) noexcept {
+    if (!std::isfinite(v) ||
+        v < static_cast<double>(std::numeric_limits<float>::lowest()) ||
+        v > static_cast<double>(std::numeric_limits<float>::max())) {
+        return false;
+    }
+    const float f = static_cast<float>(v);
+    if (!std::isfinite(f)) {
+        return false;
+    }
+    out = f;
     return true;
 }
 
@@ -879,31 +914,31 @@ public:
             double num = 0.0;
             bool bval = false;
             if (menu_settings_detail::find_json_number(obj, "theme", num)) {
-                parsed.ui.theme = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.ui.theme);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "pos_x", num)) {
-                parsed.ui.pos_x = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.ui.pos_x);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "pos_y", num)) {
-                parsed.ui.pos_y = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.ui.pos_y);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "width", num)) {
-                parsed.ui.width = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.ui.width);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "ui_scale", num)) {
-                parsed.ui.ui_scale = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.ui.ui_scale);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "menu_opacity", num)) {
-                parsed.ui.menu_opacity = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.ui.menu_opacity);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "toggle_vk", num)) {
-                parsed.ui.toggle_vk = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.ui.toggle_vk);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_bool(obj, "show_telemetry_hud", bval)) {
@@ -915,7 +950,7 @@ public:
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "gamepad_combo", num)) {
-                parsed.ui.gamepad_combo = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.ui.gamepad_combo);
                 recognized = true;
             }
             if (menu_settings_detail::find_json_bool(obj, "sound_haptics", bval)) {
@@ -945,22 +980,22 @@ public:
                 parsed.prefs.speed_use_mph = bval;
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "fast_run_mult", num)) {
-                parsed.prefs.fast_run_mult = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.prefs.fast_run_mult);
             }
             if (menu_settings_detail::find_json_bool(tuning_obj, "super_jump", bval)) {
                 parsed.prefs.super_jump = bval;
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "boost_speed", num)) {
-                parsed.prefs.boost_speed = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.prefs.boost_speed);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "longarm_carry_limit", num)) {
-                parsed.prefs.longarm_carry_limit = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.prefs.longarm_carry_limit);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "noclip_speed", num)) {
-                parsed.prefs.noclip_speed = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.prefs.noclip_speed);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "freecam_speed", num)) {
-                parsed.prefs.freecam_speed = static_cast<float>(num);
+                (void)menu_settings_detail::try_double_to_float(num, parsed.prefs.freecam_speed);
             }
             if (menu_settings_detail::find_json_bool(tuning_obj, "save_toggles", bval)) {
                 parsed.prefs.save_toggles = bval;
@@ -981,19 +1016,19 @@ public:
                 parsed.prefs.seatbelt = bval;
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "noclip_hotkey_vk", num)) {
-                parsed.prefs.noclip_hotkey_vk = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.prefs.noclip_hotkey_vk);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "freecam_hotkey_vk", num)) {
-                parsed.prefs.freecam_hotkey_vk = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.prefs.freecam_hotkey_vk);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "waypoint_tp_hotkey_vk", num)) {
-                parsed.prefs.waypoint_tp_hotkey_vk = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.prefs.waypoint_tp_hotkey_vk);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "heal_hotkey_vk", num)) {
-                parsed.prefs.heal_hotkey_vk = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.prefs.heal_hotkey_vk);
             }
             if (menu_settings_detail::find_json_number(tuning_obj, "firstperson_hotkey_vk", num)) {
-                parsed.prefs.firstperson_hotkey_vk = static_cast<int>(num);
+                (void)menu_settings_detail::try_double_to_int(num, parsed.prefs.firstperson_hotkey_vk);
             }
         }
 
@@ -1024,15 +1059,15 @@ public:
                 double h = 0.0;
                 if (!menu_settings_detail::find_json_number(bm_obj, "x", x) ||
                     !menu_settings_detail::find_json_number(bm_obj, "y", y) ||
-                    !menu_settings_detail::find_json_number(bm_obj, "z", z)) {
+                    !menu_settings_detail::find_json_number(bm_obj, "z", z) ||
+                    !menu_settings_detail::try_double_to_float(x, bm.x) ||
+                    !menu_settings_detail::try_double_to_float(y, bm.y) ||
+                    !menu_settings_detail::try_double_to_float(z, bm.z)) {
                     continue;
                 }
-                bm.x = static_cast<float>(x);
-                bm.y = static_cast<float>(y);
-                bm.z = static_cast<float>(z);
                 if (menu_settings_detail::find_json_number(bm_obj, "heading_rad", h) ||
                     menu_settings_detail::find_json_number(bm_obj, "heading", h)) {
-                    bm.heading_rad = static_cast<float>(h);
+                    (void)menu_settings_detail::try_double_to_float(h, bm.heading_rad);
                 }
                 (void)menu_settings_detail::find_json_string(bm_obj, "name", bm.name);
                 bm.name = menu_settings_detail::sanitize_bookmark_name(bm.name);
