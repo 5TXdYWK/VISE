@@ -738,3 +738,46 @@ Before shipping your mod ZIP:
 2. **Watcher size cap:** Confirm every `.luau` file is strictly `<= 65,536` bytes (`64 KiB`, default `VISE_LUAU_MAX_SOURCE_BYTES`).
 3. **Offline runtime & 8 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
 4. **Never bundle VISE binaries or user configs:** Do not ship `xinput1_4.dll`, `vise_core.dll`, `vise.ini`, or `plugins/vise-menu-settings.json` inside a mod ZIP.
+
+---
+
+## 9. GameUI Framework
+
+[`scripts/lib/game_ui.luau`](../scripts/lib/game_ui.luau) puts the title's own
+hint box, interaction prompts, list menu, text labels, minimap blips and
+read-only radio state behind one API, with an optional `vise.gameui` provider
+for the surfaces that need a native UI bridge.
+
+```luau
+local GameUI = require("game_ui")
+
+vise.on_tick(function(_dt)
+    GameUI.update() -- prompts, the list menu and any native-bridge objects
+end)
+
+GameUI.hint("CRATE", "Press A to open it.")
+
+GameUI.ask({
+    title = "CRATE",
+    body = "What do you want to do?",
+    options = { "Open", { text = "Locked", enabled = false }, "Leave" },
+    on_select = function(index, label)
+        GameUI.hint("CRATE", string.format("Picked %d: %s", index, tostring(label)))
+    end,
+})
+
+GameUI.prompt_at(120.5, -440.0, 14.2, "OPEN CRATE", function(handle)
+    handle:set_text("OPENED")
+end)
+```
+
+Only the hint subset of `notice` works without the bridge. The six notice kinds,
+HUD types/cards, interaction groups, own pages/movies, phone, pause/Settings rows
+and radio stations return a clear "not installed" result until the separate
+native bridge supplies `vise.gameui`.
+
+`GameUI.capabilities` reports each surface as `"luau"`, `"native"` or `false`.
+See [docs/game-ui-framework.md](game-ui-framework.md) for the full API, the
+provider contract and the roadmap, and
+[`scripts/examples/game_ui_tour.luau`](../scripts/examples/game_ui_tour.luau)
+for a runnable F7 demo.
