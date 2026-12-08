@@ -18,7 +18,7 @@ required by this bridge.
 | Interaction groups (`group_show`, `group_poll`, `group_close`) | implemented as prompts | The handbook's group menu never drew; the observed behavior was one plain prompt per choice. Each label is `heading choice`; poll returns 1..count and hides the group, or 0 while none is pressed. |
 | Pictures (`picture_load`, `picture_release`) | implemented | WIC decode, the title's texture/dictionary/TxdStore insertion, card picture pair and holder-guarded release; see the Pictures section. |
 | Pages (`page_show`, `page_update`, `page_poll`, `page_close`) | implemented | Alert screen with our text-hook heading and button labels, a literal body, stock background presets and A/B/X/Y/fifth polling. |
-| Phone (app, reminder, message, feed, wallpaper, picture) | partial | Wallpaper is implemented (M0); the rest need the script-object data-binding path. |
+| Phone (app, reminder, message, feed, wallpaper, picture) | partial | Wallpaper (M0) and one grid app (M1) are implemented; the rest need their own item writers. |
 | Radio station/tile (`radio.station_add/remove/tile_set`) | implemented | Appends a station to a rebuilt `StationList` table and sets its text label and tile picture; byte-checked, not run. |
 | Pause rows (`pause.row_add/row_remove`) | implemented | Up to four rows cloned from Settings' layout source; A opens one alert page per row. Byte-checked, not run. |
 | Settings section/rows (`settings.section_add/remove`, `row_add/remove`) | implemented | One section at the end of Display with up to eight bool-switch rows lent from the tab's own rows; `settings_row_poll` reports changes. Byte-checked, not run. |
@@ -48,7 +48,7 @@ Known display limits from the handbook, kept rather than faked:
   override installs only when all of them match. Radio adds 2/2 symbols (station parser and reader)
   plus the radio vtable check. Phone adds 14/14 symbols (two binding handlers, the field and grid-clear
   handlers, the localized-text handler, the grid writer and notify implementations, lock/unlock); its
-  three hooks install only after all fourteen match.
+  five hooks install only after all fourteen match.
 - **Constructors.** Read from the executable: every implemented type constructor takes only the record
   (`rcx`) and stores its own type immediate before calling the shared base constructor. Fields and
   offsets were confirmed against the script fillers and the code constructors for 0, 1, 3, 4, 6, 7, 8,
@@ -301,17 +301,17 @@ can use our heading and button words.
 
 ## Phone
 
-Phone surfaces are being landed in milestones. M0 (wallpaper) is live; the rest answer
-**NOT_SUPPORTED** with argument validation in place. The phone is not native UI: its home grid,
-reminders, WhatUp conversations, social feed and wallpaper are **script-heap objects owned by the
-phone's script** (`cellphone` `0xC44A10D7`). The handbook's proven implementations hook the script
-command stream and mutate those objects with the VM's type registration, GC handles and list writes;
-VISE core has no general VM object writer, so calling a title constructor alone would produce an
-unregistered object and no draw.
+Phone surfaces are being landed in milestones. M0 (wallpaper) and M1 (one grid app) are live; the
+rest answer **NOT_SUPPORTED** with argument validation in place. The phone is not native UI: its home
+grid, reminders, WhatUp conversations, social feed and wallpaper are **script-heap objects owned by
+the phone's script** (`cellphone` `0xC44A10D7`). The handbook's proven implementations hook the
+script command stream and mutate those objects with the VM's type registration, GC handles and list
+writes; VISE core has no general VM object writer, so calling a title constructor alone would produce
+an unregistered object and no draw.
 
 | Surface | State | Missing piece |
 |---|---|---|
-| `phone.app_add` / `app_remove` | NOT_SUPPORTED | home grid `0x5E564F80` and page-object list `0x8B9612CB` writes on the phone script |
+| `phone.app_add` / `app_remove` | implemented | One grid icon added inside the phone's fill window; remove takes only ours out. |
 | `phone.reminder_add` | NOT_SUPPORTED | reminder item `0x3233D6B0` in the home object's list `+0x30` |
 | `phone.message_send` | NOT_SUPPORTED | WhatUp `0xCBA665B2` conversation `0xE6AAEE78` and its message list |
 | `phone.feed_post` | NOT_SUPPORTED | social app `0x09D28E26` / post `0x94B462FC` list |
@@ -348,6 +348,49 @@ The name-table path (`0x149E24948`, lookup `0x1459D44B0`, binding `+0x4C8` handl
 the handbook but is not used: the registration hook yields the live object pointer directly, which
 avoids relying on the runtime hash table and handle encoding. All phone symbols are byte-checked
 (14/14) before any hook installs; a mismatch leaves the surface `NOT_SUPPORTED`.
+
+### Phone grid app (M1: one icon)
+
+The second milestone adds one icon of ours to the home grid. It allocates, so it does so **only inside
+the phone's own fill window**.
+
+- **Window.** The grid list is `home+0x28` (storage at `list+8`, count `list+0x10`, changes
+  `list+0x14`; storage room at `storage+0xC`, elements from `storage+0x28`). A `NearHook` (first 13
+  bytes) on `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` (handler `0x044CC860`) sees `&home+0x28` and opens the
+  window. A `NearHook` (first 14 bytes) on `_CREATE_LOCALIZED_TEXT` (handler `0x037589B0`) sees
+  `(0, 0xA7853678, 0)` — the "N Notifications" card text the script creates immediately after the
+  grid — and closes it. Nothing is allocated at any other time.
+- **Write.** `new` is `0x1407CD470` (`new(out, class)`, whole prologue checked). The wrapper class
+  comes from `list.storage[count-1]` and must have type `0x3300F2B0`; its item class must have type
+  `0x5E564F80`. The item is allocated first and parked in `storage[count]` with the array store
+  `0x143DFDBB0` (past the count, invisible) so a collection during the next allocation keeps it; the
+  wrapper is allocated next (young, so its item reference needs no barrier), the last item's 0x20
+  field bytes are copied, the id (`+0x0`), label hash (`+0x4`), picture key (`+0x8`) and dot byte
+  (`+0x10`) are written, and the array store puts the wrapper in `storage[count]`. The wrapper class
+  flags at `+0x6C` must show no finalizer or value-class bits, which is what keeps `new` in the
+  nursery. Every address is re-read from the home object after each `new` because the heap may move.
+- **Tell the UI.** Notifies in the script's order: item `+0x0`, `+0x8`, `+0x10`, `+0x4`, then count
+  and changes +1, then `_EVENTS_UI_NOTIFY_ARRAY_APPENDED(&home+0x28)`. The four field notifies use
+  `0x141517F10`; append uses `0x1444D1310`; all under the scripts' UI lock.
+- **Bounds.** The list is not grown: `count < room` (the title's grid is 14 in room 16) and room is at
+  most 64. `new_array` `0x140AEB590` is byte-checked but not called. `_REGISTER_TYPE` is not called
+  (the script registers the type and fields at each open), and no GC handle is made (the notify makes
+  its own). At most 8 apps of ours are tracked.
+- **API.** `phone.app_add(name, label?, icon?)` returns a stable synthetic id (`0x4C415001..`) and
+  deduplicates by `joaat(name)`. The label is a text-hook hash; the icon is a `picture_load` key the
+  asset override answers (0 draws no icon). The dot is 0. While the phone is open it returns `OK`
+  (the app is queued and lands at the next grid clear); while the phone is closed it returns
+  `UNAVAILABLE` and keeps the app for the next open. `phone.app_remove(id)` untracks it and, when the
+  live list still holds that id, moves later elements down, nulls the last slot, decrements
+  count/increments changes and calls `_EVENTS_UI_NOTIFY_ARRAY_REMOVED_AT` (`0x145E526E0`). It only
+  ever removes a wrapper whose item id is ours.
+- **Crash risk.** This is the first core path that writes the title's script heap. It is not run in
+  game. Every write is gated by the home class/name, the wrapper and item class type hashes, list
+  bounds and null checks, and the whole fill runs under the fault guard; one fault turns the phone
+  surface off until restart. A wrong pointer that is still writable could corrupt a live script
+  object rather than fault, so the class and bounds checks above are the real safety line. The home
+  object is old and stable across openings per the handbook, but a collection could move the list
+  storage; that is why every step re-reads it. Do not hold a pointer from one tick to the next.
 
 ## Radio
 
@@ -470,9 +513,10 @@ that thread.
 2. **Pictures:** card pictures are in. Banner picture pairs and the asset override (phone/radio
    asset-key tiles) remain; those need the type 0 slot layout and the asset-table override hooks.
 3. **Pages:** the alert page and its text hook are in. A movie page would need the movie-view path.
-4. **Phone:** M0 (wallpaper) is in. M1 (one grid app) is next: it writes inside the phone's own fill
-   window only; the sixth-kind asset pictures and asset override are ready for it.
-   Reminders, WhatUp and the feed need the same writer with their own item classes.
+4. **Phone:** M0 (wallpaper) and M1 (one grid app) are in: the home object is found by its binding
+   command and the grid is written only inside the script's fill window. Reminders, WhatUp and the
+   feed need the same guarded writer with their own item classes; the page-object list is not touched.
+   Asset pictures are ready.
 5. **Pause/Settings:** in. The pause list's layout source is edited before the parser; Settings rows
    are lent bool switches on Display. The lent-switch limit (no link-row action) is documented above.
 6. **Radio:** station table and tile picture are in; audio for a new station remains.
@@ -495,5 +539,5 @@ fallback; the rows stay empty until then.
 - `scripts/examples/game_ui_picture.luau` — 2x2 quadrant picture card example.
 - `scripts/examples/game_ui_quadrants.png` — red/green top, blue/white bottom test picture.
 - `scripts/examples/game_ui_page.luau` — alert page with A/B polling example.
-- `scripts/examples/game_ui_phone.luau` — phone call surface with a clear NOT_SUPPORTED/offline path.
+- `scripts/examples/game_ui_phone.luau` - wallpaper + one grid app, with a retry and an offline/no-bridge path.
 - `scripts/examples/game_ui_radio.luau` — station add/tile/remove with a clear NOT_SUPPORTED/offline path.

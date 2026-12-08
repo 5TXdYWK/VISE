@@ -3664,17 +3664,54 @@ bool phone_take_lock(GameUiRuntime& runtime, bool take) noexcept
     return true;
 }
 
-bool phone_notify_field(GameUiRuntime& runtime, uint64_t field) noexcept
+bool phone_notify_one(GameUiRuntime& runtime, void (*fn)(void*), uint64_t field) noexcept
 {
-    if (!field || !runtime.game.phone_notify_field)
+    if (!field || !fn)
         return false;
     if (!phone_take_lock(runtime, true))
         return false;
-    PhoneNotifyCall call{runtime.game.phone_notify_field, field, false};
+    PhoneNotifyCall call{fn, field, false};
     const auto fault = invoke_guarded(phone_notify_thunk, &call);
     const bool unlocked = phone_take_lock(runtime, false);
     if (fault.faulted) {
         disable_phone(runtime, "game ui phone: a field notify faulted");
+        return false;
+    }
+    return call.ran && unlocked;
+}
+
+bool phone_notify_field(GameUiRuntime& runtime, uint64_t field) noexcept
+{
+    return phone_notify_one(runtime, runtime.game.phone_notify_field, field);
+}
+
+bool phone_notify_appended(GameUiRuntime& runtime, uint64_t field) noexcept
+{
+    return phone_notify_one(runtime, runtime.game.phone_notify_appended, field);
+}
+
+bool phone_notify_removed(GameUiRuntime& runtime, uint64_t field, uint32_t index) noexcept
+{
+    if (!field || !runtime.game.phone_notify_removed)
+        return false;
+    if (!phone_take_lock(runtime, true))
+        return false;
+    struct RemovedCall {
+        void (*fn)(void*, uint32_t) = nullptr;
+        uint64_t field = 0u;
+        uint32_t index = 0u;
+        bool ran = false;
+    } call{runtime.game.phone_notify_removed, field, index, false};
+    const auto fault = invoke_guarded(
+        [](void* user) {
+            auto& c = *static_cast<RemovedCall*>(user);
+            c.fn(reinterpret_cast<void*>(static_cast<uintptr_t>(c.field)), c.index);
+            c.ran = true;
+        },
+        &call);
+    const bool unlocked = phone_take_lock(runtime, false);
+    if (fault.faulted) {
+        disable_phone(runtime, "game ui phone: a list notify faulted");
         return false;
     }
     return call.ran && unlocked;
@@ -3776,6 +3813,8 @@ struct PhoneFillCall {
     void* cell = nullptr;
 };
 
+bool flush_phone_apps(GameUiRuntime& runtime, uint64_t home) noexcept;
+
 void phone_cleared_checked(void* user)
 {
     auto& call = *static_cast<PhoneFillCall*>(user);
@@ -3791,8 +3830,29 @@ void phone_cleared_checked(void* user)
         app.added = false;
 }
 
-// M1 fills the grid here; M0 only observes the window.
-void phone_text_checked(void*) {}
+// M1 fills the grid inside the script's own fill window: after the grid's
+// CLEARED and at the "N Notifications" text call that ends the fill. Nothing
+// is allocated at any other time.
+void phone_text_checked(void* user)
+{
+    auto& call = *static_cast<PhoneFillCall*>(user);
+    if (!call.runtime->phone_fill_active.load(std::memory_order_acquire))
+        return;
+    uint64_t args[3]{};
+    if (!phone_cell_args(call.cell, args, 3u))
+        return;
+    if (args[0] != 0u || static_cast<uint32_t>(args[1]) != phone_text_card_count)
+        return;
+
+    call.runtime->phone_fill_active.store(false, std::memory_order_release);
+    const uint64_t home = call.runtime->phone_home.load(std::memory_order_acquire);
+    if (home == 0u)
+        return;
+    (void)flush_phone_apps(*call.runtime, home);
+    const uint64_t wanted = call.runtime->phone_wallpaper.load(std::memory_order_acquire);
+    if (wanted != 0u)
+        (void)phone_write_wallpaper(*call.runtime, home, wanted);
+}
 
 vise_status_t phone_wallpaper_set_impl(
     GameUiRuntime& runtime,
@@ -3812,6 +3872,405 @@ vise_status_t phone_wallpaper_set_impl(
     if (home == 0u)
         return VISE_ERR_NOT_SUPPORTED; // kept for the next phone open
     return phone_write_wallpaper(runtime, home, picture_key) ? VISE_OK : VISE_ERR_UNAVAILABLE;
+}
+
+// Growable list and array layouts, absolute from the object start (the class
+// pointer is the first 8 bytes).
+constexpr uint64_t phone_list_storage = 0x8u;
+constexpr uint64_t phone_list_count = 0x10u;
+constexpr uint64_t phone_list_changes = 0x14u;
+constexpr uint64_t phone_array_room = 0xCu;
+constexpr uint64_t phone_array_elements = 0x28u;
+constexpr uint64_t phone_wrapper_item = 0x8u;
+constexpr uint64_t phone_wrapper_word = 0x10u;
+constexpr uint64_t phone_item_fields = 0x20u;
+constexpr uint32_t phone_grid_max_items = 64u;
+
+struct PhoneGrid {
+    uint64_t list = 0u;
+    uint64_t storage = 0u;
+    uint32_t length = 0u;
+    uint32_t count = 0u;
+    uint32_t changes = 0u;
+    uint32_t room = 0u;
+    void* wrapper_class = nullptr;
+    void* item_class = nullptr;
+    uint64_t wrapper = 0u;
+    uint64_t item = 0u;
+    uint64_t word = 0u;
+};
+
+template <typename T>
+bool phone_read(uint64_t address, T& value) noexcept
+{
+    if (!address)
+        return false;
+    std::memcpy(&value, reinterpret_cast<void*>(static_cast<uintptr_t>(address)),
+                sizeof(value));
+    return true;
+}
+
+template <typename T>
+bool phone_write(uint64_t address, T value) noexcept
+{
+    if (!address)
+        return false;
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(address)), &value,
+                sizeof(value));
+    return true;
+}
+
+bool read_phone_grid(uint64_t home, PhoneGrid& grid) noexcept
+{
+    if (!phone_read(home + phone_field_grid, grid.list) || grid.list == 0u)
+        return false;
+    if (!phone_read(grid.list + phone_list_storage, grid.storage) || grid.storage == 0u)
+        return false;
+    if (!phone_read(grid.storage + 0x8u, grid.length) ||
+        !phone_read(grid.list + phone_list_count, grid.count) ||
+        !phone_read(grid.list + phone_list_changes, grid.changes) ||
+        !phone_read(grid.storage + phone_array_room, grid.room))
+        return false;
+    if (grid.count == 0u || grid.count > grid.room || grid.room > phone_grid_max_items ||
+        grid.length < grid.count || grid.length > phone_grid_max_items)
+        return false;
+
+    if (!phone_read(grid.storage + phone_array_elements +
+                        static_cast<uint64_t>(grid.count - 1u) * 8u,
+                    grid.wrapper) ||
+        grid.wrapper == 0u)
+        return false;
+    if (!phone_read(grid.wrapper, grid.wrapper_class) || !grid.wrapper_class)
+        return false;
+    uint32_t wrapper_type = 0u;
+    if (!phone_read(reinterpret_cast<uint64_t>(grid.wrapper_class) + 0x18u, wrapper_type) ||
+        wrapper_type != phone_class_wrapper)
+        return false;
+    // A finalizer flag sends `new` to old-space pools; then the wrapper could
+    // be old when it takes the young item. The plain wrapper class has none.
+    uint32_t wrapper_flags = 0u;
+    if (!phone_read(reinterpret_cast<uint64_t>(grid.wrapper_class) + 0x6Cu, wrapper_flags) ||
+        (wrapper_flags & 0x405Cu) != 0u)
+        return false;
+    if (!phone_read(grid.wrapper + phone_wrapper_item, grid.item) || grid.item == 0u)
+        return false;
+    if (!phone_read(grid.item, grid.item_class) || !grid.item_class)
+        return false;
+    uint32_t item_type = 0u;
+    if (!phone_read(reinterpret_cast<uint64_t>(grid.item_class) + 0x18u, item_type) ||
+        item_type != phone_class_grid_item)
+        return false;
+    if (!phone_read(grid.wrapper + phone_wrapper_word, grid.word))
+        return false;
+    return true;
+}
+
+struct PhoneNewCall {
+    void (*fn)(void**, void*) = nullptr;
+    void* klass = nullptr;
+    void* object = nullptr;
+    bool ran = false;
+};
+
+void phone_new_thunk(void* user)
+{
+    auto& call = *static_cast<PhoneNewCall*>(user);
+    call.fn(&call.object, call.klass);
+    call.ran = true;
+}
+
+bool phone_new_object(GameUiRuntime& runtime, void* klass, void*& object) noexcept
+{
+    object = nullptr;
+    if (!klass || !runtime.game.phone_new)
+        return false;
+    PhoneNewCall call{runtime.game.phone_new, klass, nullptr, false};
+    const auto fault = invoke_guarded(phone_new_thunk, &call);
+    if (fault.faulted) {
+        disable_phone(runtime, "game ui phone: allocating a grid item faulted");
+        return false;
+    }
+    if (!call.ran || !call.object)
+        return false;
+    object = call.object;
+    return true;
+}
+
+struct PhoneStoreItemCall {
+    void (*fn)(void*, uint32_t, void*) = nullptr;
+    uint64_t array = 0u;
+    uint32_t index = 0u;
+    void* value = nullptr;
+};
+
+void phone_store_item_thunk(void* user)
+{
+    auto& call = *static_cast<PhoneStoreItemCall*>(user);
+    call.fn(reinterpret_cast<void*>(static_cast<uintptr_t>(call.array)), call.index, call.value);
+}
+
+bool phone_store_item(
+    GameUiRuntime& runtime,
+    uint64_t array,
+    uint32_t index,
+    void* value) noexcept
+{
+    if (!array || !runtime.game.phone_array_store)
+        return false;
+    PhoneStoreItemCall call{runtime.game.phone_array_store, array, index, value};
+    const auto fault = invoke_guarded(phone_store_item_thunk, &call);
+    if (fault.faulted) {
+        disable_phone(runtime, "game ui phone: an array store faulted");
+        return false;
+    }
+    return true;
+}
+
+bool phone_grid_can_append(const PhoneGrid& grid) noexcept
+{
+    return grid.count < grid.room && grid.count < grid.length;
+}
+
+bool append_phone_app(
+    GameUiRuntime& runtime,
+    uint64_t home,
+    const GameUiRuntime::PhoneApp& app) noexcept
+{
+    PhoneGrid grid{};
+    if (!read_phone_grid(home, grid) || !phone_grid_can_append(grid))
+        return false;
+
+    // Allocate the item first and park it in the slot just past the count so a
+    // collection during the wrapper allocation keeps it (and the array store
+    // performs the only old->young barrier we need). The wrapper is then young
+    // when it takes the item, so its reference needs no barrier.
+    void* item = nullptr;
+    if (!phone_new_object(runtime, grid.item_class, item))
+        return false;
+    if (!read_phone_grid(home, grid) || !phone_grid_can_append(grid))
+        return false;
+    if (!phone_store_item(runtime, grid.storage, grid.count, item))
+        return false;
+
+    void* wrapper = nullptr;
+    if (!phone_new_object(runtime, grid.wrapper_class, wrapper))
+        return false;
+    // Re-read: the second allocation may have moved the list, the template and
+    // our item (the array slot and the list hold it, so the GC updates both).
+    if (!read_phone_grid(home, grid) || !phone_grid_can_append(grid))
+        return false;
+
+    uint64_t live_item = 0u;
+    if (!phone_read(grid.storage + phone_array_elements +
+                        static_cast<uint64_t>(grid.count) * 8u,
+                    live_item) ||
+        live_item == 0u)
+        return false;
+
+    std::array<uint8_t, phone_item_fields> fields{};
+    std::memcpy(fields.data(),
+                reinterpret_cast<void*>(static_cast<uintptr_t>(grid.item + 8u)),
+                fields.size());
+    auto* const item_bytes = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(live_item)) + 8u;
+    std::memcpy(item_bytes, fields.data(), fields.size());
+    if (!phone_write(reinterpret_cast<uint64_t>(item_bytes) + 0u, app.id) ||
+        !phone_write(reinterpret_cast<uint64_t>(item_bytes) + 4u, app.label_hash) ||
+        !phone_write(reinterpret_cast<uint64_t>(item_bytes) + 8u, app.icon_key))
+        return false;
+    item_bytes[0x10u] = 0u; // dot
+
+    if (!phone_write(reinterpret_cast<uint64_t>(wrapper) + phone_wrapper_item,
+                     live_item) ||
+        !phone_write(reinterpret_cast<uint64_t>(wrapper) + phone_wrapper_word, grid.word))
+        return false;
+    if (!phone_store_item(runtime, grid.storage, grid.count, wrapper))
+        return false;
+
+    const uint64_t field = reinterpret_cast<uint64_t>(item_bytes);
+    if (!phone_notify_field(runtime, field + 0x0u) ||
+        !phone_notify_field(runtime, field + 0x8u) ||
+        !phone_notify_field(runtime, field + 0x10u) ||
+        !phone_notify_field(runtime, field + 0x4u))
+        return false;
+
+    // The notifies allocate handles, so re-read the list before committing the
+    // count: the list object may have moved even though its contents did not.
+    PhoneGrid fresh{};
+    if (!read_phone_grid(home, fresh) || fresh.count != grid.count)
+        return false;
+    if (!phone_write(fresh.list + phone_list_count, fresh.count + 1u) ||
+        !phone_write(fresh.list + phone_list_changes, fresh.changes + 1u))
+        return false;
+    return phone_notify_appended(runtime, home + phone_field_grid);
+}
+
+bool flush_phone_apps(GameUiRuntime& runtime, uint64_t home) noexcept
+{
+    if (home == 0u)
+        return false;
+    std::array<GameUiRuntime::PhoneApp, 8> pending{};
+    std::size_t count = 0u;
+    {
+        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+        for (const auto& app : runtime.phone_apps) {
+            if (app.active && !app.added && count < pending.size())
+                pending[count++] = app;
+        }
+    }
+    bool any = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!append_phone_app(runtime, home, pending[i]))
+            break;
+        any = true;
+        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+        for (auto& tracked : runtime.phone_apps) {
+            if (tracked.id == pending[i].id) {
+                tracked.added = true;
+                break;
+            }
+        }
+    }
+    return any;
+}
+
+vise_status_t phone_app_add_impl(
+    GameUiRuntime& runtime,
+    const char* name,
+    const char* label,
+    uint64_t icon_key,
+    uint32_t* out_id) noexcept
+{
+    if (!out_id)
+        return VISE_ERR_INVALID_ARG;
+    *out_id = 0u;
+    if (!name || name[0] == '\0')
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.thread_ready || !runtime.thread_ready())
+        return VISE_ERR_UNAVAILABLE;
+    if (!runtime.phone_ready)
+        return runtime.phone_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+    if (runtime.phone_disabled.load(std::memory_order_acquire))
+        return VISE_ERR_UNAVAILABLE;
+
+    std::string name_text;
+    std::string label_text;
+    if (!read_text(name, name_text) || name_text.empty())
+        return VISE_ERR_INVALID_ARG;
+    if (!read_text(label, label_text) || label_text.empty())
+        label_text = name_text;
+    const uint32_t name_hash = joaat(name_text);
+    const uint32_t label_hash = TextHook::instance().add(label_text);
+    if (label_hash == 0u)
+        return VISE_ERR_OUT_OF_MEMORY;
+
+    uint32_t id = 0u;
+    {
+        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+        for (auto& app : runtime.phone_apps) {
+            if (app.active && app.name_hash == name_hash) {
+                id = app.id;
+                app.label_hash = label_hash;
+                app.icon_key = icon_key;
+                app.added = false;
+                break;
+            }
+        }
+        if (id == 0u) {
+            for (auto& app : runtime.phone_apps) {
+                if (!app.active) {
+                    id = runtime.next_phone_app_id++;
+                    if (id == 0u)
+                        id = runtime.next_phone_app_id++;
+                    app.id = id;
+                    app.name_hash = name_hash;
+                    app.label_hash = label_hash;
+                    app.icon_key = icon_key;
+                    app.active = true;
+                    app.added = false;
+                    break;
+                }
+            }
+        }
+    }
+    if (id == 0u)
+        return VISE_ERR_OUT_OF_MEMORY;
+
+    *out_id = id;
+    const uint64_t home = runtime.phone_home.load(std::memory_order_acquire);
+    if (runtime.phone_fill_active.load(std::memory_order_acquire) && home != 0u)
+        (void)flush_phone_apps(runtime, home);
+    // The app is tracked. It draws at the next fill window; while the phone is
+    // closed, the caller gets UNAVAILABLE and tries on a later open.
+    return home != 0u ? VISE_OK : VISE_ERR_UNAVAILABLE;
+}
+
+bool remove_phone_app(GameUiRuntime& runtime, uint64_t home, uint32_t id) noexcept
+{
+    PhoneGrid grid{};
+    if (!read_phone_grid(home, grid))
+        return false;
+    for (uint32_t i = 0; i < grid.count; ++i) {
+        uint64_t wrapper = 0u;
+        if (!phone_read(grid.storage + phone_array_elements + static_cast<uint64_t>(i) * 8u,
+                        wrapper) ||
+            wrapper == 0u)
+            continue;
+        uint64_t item = 0u;
+        uint32_t item_id = 0u;
+        if (!phone_read(wrapper + phone_wrapper_item, item) || item == 0u ||
+            !phone_read(item + 8u, item_id) || item_id != id)
+            continue;
+
+        for (uint32_t j = i; j + 1u < grid.count; ++j) {
+            uint64_t next = 0u;
+            if (!phone_read(grid.storage + phone_array_elements +
+                                static_cast<uint64_t>(j + 1u) * 8u,
+                            next))
+                return false;
+            if (!phone_store_item(runtime, grid.storage, j, reinterpret_cast<void*>(
+                                                                static_cast<uintptr_t>(next))))
+                return false;
+        }
+        if (!phone_store_item(runtime, grid.storage, grid.count - 1u, nullptr))
+            return false;
+        if (!phone_write(grid.list + phone_list_count, grid.count - 1u) ||
+            !phone_write(grid.list + phone_list_changes, grid.changes + 1u))
+            return false;
+        return phone_notify_removed(runtime, home + phone_field_grid, i);
+    }
+    return true; // not in the rebuilt grid; tracking alone is enough
+}
+
+vise_status_t phone_app_remove_impl(GameUiRuntime& runtime, uint32_t id) noexcept
+{
+    if (id == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.thread_ready || !runtime.thread_ready())
+        return VISE_ERR_UNAVAILABLE;
+    if (!runtime.phone_ready)
+        return runtime.phone_symbols_ok ? VISE_ERR_UNAVAILABLE : VISE_ERR_NOT_SUPPORTED;
+    if (runtime.phone_disabled.load(std::memory_order_acquire))
+        return VISE_ERR_UNAVAILABLE;
+
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> guard(runtime.phone_mutex);
+        for (auto& app : runtime.phone_apps) {
+            if (app.active && app.id == id) {
+                app.active = false;
+                app.added = false;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found)
+        return VISE_ERR_NOT_FOUND;
+
+    const uint64_t home = runtime.phone_home.load(std::memory_order_acquire);
+    if (home != 0u && !runtime.phone_fill_active.load(std::memory_order_acquire))
+        (void)remove_phone_app(runtime, home, id);
+    return VISE_OK;
 }
 
 // ---------------------------------------------------------------------------
@@ -3975,21 +4434,18 @@ vise_status_t VISE_CALL api_page_poll(
 }
 
 vise_status_t VISE_CALL api_phone_app_add(
-    void* ctx, const char* name, const char*, uint64_t, uint32_t* out_id) noexcept
+    void* ctx, const char* name, const char* label, uint64_t icon_key, uint32_t* out_id) noexcept
 {
-    if (!ctx || !name || name[0] == '\0' || !out_id)
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    if (!runtime)
         return VISE_ERR_INVALID_ARG;
-    *out_id = 0u;
-    // The phone grid is a script-heap object owned by the phone's script; see
-    // the phone section of docs/game-ui-native-bridge.md.
-    return VISE_ERR_NOT_SUPPORTED;
+    return phone_app_add_impl(*runtime, name, label, icon_key, out_id);
 }
 
 vise_status_t VISE_CALL api_phone_app_remove(void* ctx, uint32_t id) noexcept
 {
-    if (!ctx || id == 0u)
-        return VISE_ERR_INVALID_ARG;
-    return VISE_ERR_NOT_SUPPORTED;
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    return runtime ? phone_app_remove_impl(*runtime, id) : VISE_ERR_INVALID_ARG;
 }
 
 vise_status_t VISE_CALL api_phone_reminder_add(
@@ -4372,6 +4828,16 @@ void fill_phone_symbols(uint64_t image_base, GameUiGame& game) noexcept
         reinterpret_cast<void (*)(void*)>(at(0x1517F10u));
     game.phone_notify_cleared =
         reinterpret_cast<void (*)(void*)>(at(0x5A74BB0u));
+    game.phone_notify_appended =
+        reinterpret_cast<void (*)(void*)>(at(0x44D1310u));
+    game.phone_notify_removed =
+        reinterpret_cast<void (*)(void*, uint32_t)>(at(0x5E526E0u));
+    game.phone_new =
+        reinterpret_cast<void (*)(void**, void*)>(at(0x7CD470u));
+    game.phone_array_store =
+        reinterpret_cast<void (*)(void*, uint32_t, void*)>(at(0x3DFDBB0u));
+    game.phone_new_array = reinterpret_cast<void* (*)(uint32_t, uint32_t, void*)>(
+        at(0xAEB590u));
 }
 
 } // namespace

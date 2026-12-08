@@ -2806,6 +2806,8 @@ private:
             vise::core::NearHook phone_register_hook{};
             vise::core::NearHook phone_unregister_hook{};
             vise::core::NearHook phone_field_hook{};
+            vise::core::NearHook phone_cleared_hook{};
+            vise::core::NearHook phone_text_hook{};
             bool text_hook_ok = false;
             bool button_hook_ok = false;
             bool radio_ok = false;
@@ -3003,10 +3005,20 @@ private:
                     0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
                     0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x28,
                 };
+                constexpr std::array<uint8_t, 15> cleared_prologue = {
+                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79,
+                    0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x28,
+                };
+                constexpr std::array<uint8_t, 16> text_prologue = {
+                    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83,
+                    0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x44,
+                };
                 std::string hook_error;
                 std::atomic<void*> register_trampoline{nullptr};
                 std::atomic<void*> unregister_trampoline{nullptr};
                 std::atomic<void*> field_trampoline{nullptr};
+                std::atomic<void*> cleared_trampoline{nullptr};
+                std::atomic<void*> text_trampoline{nullptr};
                 const bool register_ok = phone_register_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CCEE0u)),
@@ -3017,23 +3029,35 @@ private:
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CE460u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_unregister_object),
-                    nullptr, unregister_prologue, 12u, &hook_error,
-                    &unregister_trampoline);
+                    nullptr, unregister_prologue, 12u, &hook_error, &unregister_trampoline);
                 hook_error.clear();
                 const bool field_ok = unregister_ok && phone_field_hook.install(
                     reinterpret_cast<void*>(
                         static_cast<uintptr_t>(matched_base + 0x44CC9A0u)),
                     reinterpret_cast<void*>(&vise::core::game_ui_phone_field_changed),
                     nullptr, field_prologue, 13u, &hook_error, &field_trampoline);
-                if (register_ok && unregister_ok && field_ok) {
+                hook_error.clear();
+                const bool cleared_ok = field_ok && phone_cleared_hook.install(
+                    reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + 0x44CC860u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_phone_array_cleared),
+                    nullptr, cleared_prologue, 13u, &hook_error, &cleared_trampoline);
+                hook_error.clear();
+                const bool text_ok = cleared_ok && phone_text_hook.install(
+                    reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + 0x37589B0u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_phone_text_created),
+                    nullptr, text_prologue, 14u, &hook_error, &text_trampoline);
+                if (register_ok && unregister_ok && field_ok && cleared_ok && text_ok) {
                     vise::core::game_ui_phone_hook_install(
                         register_trampoline.load(), unregister_trampoline.load(),
-                        field_trampoline.load(), nullptr, nullptr);
+                        field_trampoline.load(), cleared_trampoline.load(),
+                        text_trampoline.load());
                     phone_ok = true;
-                    log(VISE_LOG_INFO, "game ui: phone home hooks installed");
+                    log(VISE_LOG_INFO, "game ui: phone home and grid hooks installed");
                 } else {
                     log(VISE_LOG_WARN,
-                        "game ui: phone home hooks not installed: " + hook_error);
+                        "game ui: phone hooks not installed: " + hook_error);
                 }
             }
             vise::core::game_ui_set_phone_ready(g_game_ui, phone_ok);

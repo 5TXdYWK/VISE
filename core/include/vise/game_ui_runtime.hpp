@@ -114,6 +114,11 @@ struct GameUiGame {
     void (*phone_unlock)(void*) = nullptr;
     void (*phone_notify_field)(void*) = nullptr;
     void (*phone_notify_cleared)(void*) = nullptr;
+    void (*phone_notify_appended)(void*) = nullptr;
+    void (*phone_notify_removed)(void*, uint32_t) = nullptr;
+    void (*phone_new)(void** out, void* klass) = nullptr;
+    void (*phone_array_store)(void* array, uint32_t index, void* value) = nullptr;
+    void* (*phone_new_array)(uint32_t length, uint32_t room, void* klass) = nullptr;
 };
 
 struct GameUiRuntime;
@@ -201,6 +206,7 @@ struct GameUiRuntime {
     // key to keep writing into home+0x50, and our tracked grid apps.
     struct PhoneApp {
         uint32_t id = 0u;
+        uint32_t name_hash = 0u;
         uint32_t label_hash = 0u;
         uint64_t icon_key = 0u;
         bool active = false;
