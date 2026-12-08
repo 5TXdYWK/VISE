@@ -780,6 +780,6 @@ native bridge supplies `vise.gameui`.
 See [docs/game-ui-framework.md](game-ui-framework.md) for the full API, the
 provider contract and the roadmap, and
 [`scripts/examples/game_ui_tour.luau`](../scripts/examples/game_ui_tour.luau)
-for a runnable F7 demo. The full capability demo, with a VISE menu page and a
+for a runnable F7 demo. The full capability demo, with an F7 list menu and a
 per-surface log, is [`scripts/examples/game_ui_demo.luau`](../scripts/examples/game_ui_demo.luau)
 (see [docs/game-ui-demo.md](game-ui-demo.md)).

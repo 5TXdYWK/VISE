@@ -1,17 +1,16 @@
 --!strict
 -- GameUI demo: try every surface the framework knows about.
 --
--- Open VISE Menu (F4) -> Extensions & Custom Menus -> GameUI Demo, or press F7
--- for a quick capability report.  Every action logs PASS / SKIP / FAIL and the
--- reason; native-only surfaces say "native bridge not installed" until the
--- native GameUI bridge is in the build.  Nothing is faked.
+-- Press F7 for the demo list (the title's own list menu).  Every action logs
+-- PASS / SKIP / FAIL and the reason; native-only surfaces say "native bridge
+-- not installed" until the native GameUI bridge is in the build.  Nothing is
+-- faked.
 --
 -- Assets used by the image/sound actions:
 --   scripts/examples/game_ui_demo/icon.png
 --   scripts/examples/game_ui_demo/click.wav
 
 local GameUI = require("game_ui")
-local okBridge, MenuBridge = pcall(require, "menu_bridge")
 
 local function log(message: string)
     vise.log("game_ui_demo: " .. message)
@@ -297,44 +296,110 @@ local function close_everything()
     result("close all", true)
 end
 
--- VISE menu page -------------------------------------------------------------
-local bridge: any = nil
-if okBridge then
-    bridge = MenuBridge.new()
-    local page = bridge:add_menu("game_ui_demo", "GameUI Demo", "Try every GameUI surface. Results go to vise.log.")
-    page:add_action("caps", "Log capabilities", "Write every surface state to vise.log.", report_capabilities)
-    page:add_action("selftest", "Run self-test", "Hint, prompt, blip, label, radio read, sound and image.", self_test)
-    page:add_action("hint", "Hint box", "The title's own hint box.", demo_hint)
-    page:add_action("ask", "List page / ask", "The title's list menu with a hint.", demo_ask)
-    page:add_action("prompt", "Prompt on player", "An interaction prompt with a press callback.", demo_prompt)
-    page:add_action("notice_tip", "Notice: tip", "HUD message type 4.", function() demo_notice("tip") end)
-    page:add_action("notice_toast", "Notice: toast", "HUD message type 11.", function() demo_notice("toast") end)
-    page:add_action("notice_banner", "Notice: banner", "HUD message type 0.", function() demo_notice("banner") end)
-    page:add_action("notice_big", "Notice: big", "HUD message type 1.", function() demo_notice("big") end)
-    page:add_action("notice_card", "Notice: card", "HUD message type 12 with a picture.", function() demo_notice("card") end)
-    page:add_action("notice_choice", "Notice: choice", "HUD message type 7 with answers.", function() demo_notice("choice") end)
-    page:add_action("hud", "HUD message", "The HUD message manager's toast.", demo_hud)
-    page:add_action("group", "Interaction group", "The title's interaction menu.", demo_group)
-    page:add_action("page", "Own page", "A page in the title UI.", demo_page)
-    page:add_action("movie", "Own movie", "A Scaleform movie page.", demo_movie)
-    page:add_action("phone_app", "Phone: app", "Add an app to the phone grid.", demo_phone_app)
-    page:add_action("phone_reminder", "Phone: reminder", "Add a reminder.", demo_phone_reminder)
-    page:add_action("phone_message", "Phone: message", "Send a WhatUp message.", demo_phone_message)
-    page:add_action("phone_post", "Phone: post", "Add a social feed post.", demo_phone_post)
-    page:add_action("phone_wallpaper", "Phone: wallpaper", "Set the wallpaper.", demo_phone_wallpaper)
-    page:add_action("phone_picture", "Phone: picture", "Add a phone picture.", demo_phone_picture)
-    page:add_action("pause", "Pause row", "Add a row to the pause menu.", demo_pause_row)
-    page:add_action("settings", "Settings row", "Add a Settings section and toggle.", demo_settings)
-    page:add_action("radio_add", "Radio: station", "Add a station and wheel tile.", demo_radio_add)
-    page:add_action("radio_read", "Radio: read", "Read the current station/genre.", demo_radio_read)
-    page:add_action("blip", "Minimap blip", "Add a blip at the player.", demo_blip)
-    page:add_action("label", "Text label", "Set INTERACT_OPEN to GAMEUI OPEN.", demo_label)
-    page:add_action("image", "Overlay image", "Draw the demo icon for 5 s.", demo_image)
-    page:add_action("sound", "Sound", "Play the demo click.", demo_sound)
-    page:add_action("close", "Close everything", "Remove the demo's prompts, menu, blips and label.", close_everything)
-    bridge:sync(true)
-else
-    log("menu_bridge unavailable; use F7 for the capability report")
+-- Game list demo menus -------------------------------------------------------
+-- The title has one list; each pick closes it and the callback may open the
+-- next page. No menu_bridge page, so this does not replace another mod's
+-- custom VISE-menu page.
+local open_main: any = nil
+
+local function open_list(title: string, rows: { any }, on_select: (number) -> ())
+    local ok, err = GameUI.menu(rows, {
+        on_select = function(index: number, _label: any)
+            on_select(index)
+        end,
+    })
+    if not ok then
+        result("menu " .. title, false, err)
+    end
+end
+
+local function open_basics()
+    open_list("Basics", {
+        "Hint box", "Ask / list page", "Prompt on player", "Minimap blip",
+        "Text label", "Radio read", "Overlay image", "Sound", "Back",
+    }, function(index: number)
+        if index == 1 then demo_hint()
+        elseif index == 2 then demo_ask()
+        elseif index == 3 then demo_prompt()
+        elseif index == 4 then demo_blip()
+        elseif index == 5 then demo_label()
+        elseif index == 6 then demo_radio_read()
+        elseif index == 7 then demo_image()
+        elseif index == 8 then demo_sound()
+        elseif index == 9 then open_main()
+        end
+    end)
+end
+
+local function open_notices()
+    open_list("Notice kinds", {
+        "Tip", "Toast", "Banner", "Big", "Card", "Choice", "Back",
+    }, function(index: number)
+        local kinds = { "tip", "toast", "banner", "big", "card", "choice" }
+        if index >= 1 and index <= #kinds then
+            demo_notice(kinds[index])
+        elseif index == 7 then
+            open_main()
+        end
+    end)
+end
+
+local function open_native_ui()
+    open_list("HUD / group / page", {
+        "HUD toast", "Interaction group", "Own page", "Own movie", "Back",
+    }, function(index: number)
+        if index == 1 then demo_hud()
+        elseif index == 2 then demo_group()
+        elseif index == 3 then demo_page()
+        elseif index == 4 then demo_movie()
+        elseif index == 5 then open_main()
+        end
+    end)
+end
+
+local function open_phone()
+    open_list("Phone", {
+        "App", "Reminder", "WhatUp message", "Feed post", "Wallpaper", "Picture", "Back",
+    }, function(index: number)
+        if index == 1 then demo_phone_app()
+        elseif index == 2 then demo_phone_reminder()
+        elseif index == 3 then demo_phone_message()
+        elseif index == 4 then demo_phone_post()
+        elseif index == 5 then demo_phone_wallpaper()
+        elseif index == 6 then demo_phone_picture()
+        elseif index == 7 then open_main()
+        end
+    end)
+end
+
+local function open_world_ui()
+    open_list("Pause / Settings / radio", {
+        "Pause row", "Settings section + row", "Add radio station", "Radio read", "Back",
+    }, function(index: number)
+        if index == 1 then demo_pause_row()
+        elseif index == 2 then demo_settings()
+        elseif index == 3 then demo_radio_add()
+        elseif index == 4 then demo_radio_read()
+        elseif index == 5 then open_main()
+        end
+    end)
+end
+
+open_main = function()
+    open_list("GameUI Demo", {
+        "Capabilities", "Basics", "Notice kinds", "HUD / group / page",
+        "Phone", "Pause / Settings / radio", "Run self-test", "Close everything",
+    }, function(index: number)
+        if index == 1 then report_capabilities()
+        elseif index == 2 then open_basics()
+        elseif index == 3 then open_notices()
+        elseif index == 4 then open_native_ui()
+        elseif index == 5 then open_phone()
+        elseif index == 6 then open_world_ui()
+        elseif index == 7 then self_test()
+        elseif index == 8 then close_everything()
+        end
+    end)
 end
 
 if type(vise.on_unload) == "function" then
@@ -344,16 +409,16 @@ if type(vise.on_unload) == "function" then
 end
 
 vise.on_tick(function(_dt: number)
-    if bridge ~= nil then
-        bridge:poll()
-    end
     GameUI.update()
     if image_until > 0.0 then
         image_until = math.max(0.0, image_until - _dt)
     end
     if vise.input.just_pressed("F7") then
-        report_capabilities()
-        demo_hint()
+        if GameUI.is_menu_open() then
+            GameUI.close_menu()
+        else
+            open_main()
+        end
     end
 end)
 
@@ -363,4 +428,4 @@ vise.ui.on_hud(function()
     end
 end)
 
-log("loaded; F7 = capability report, VISE Menu -> Extensions -> GameUI Demo")
+log("loaded; press F7 for the GameUI demo list")

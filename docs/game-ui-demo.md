@@ -15,7 +15,6 @@ Copy:
 scripts\lib\game_ui.luau              -> <runner bin>\scripts\lib\
 scripts\lib\prompt_helpers.luau       -> <runner bin>\scripts\lib\   (VISE ships it)
 scripts\lib\list_menu_helpers.luau    -> <runner bin>\scripts\lib\   (VISE ships it)
-scripts\lib\menu_bridge.luau          -> <runner bin>\scripts\lib\   (VISE ships it)
 scripts\examples\game_ui_demo.luau    -> <runner bin>\scripts\
 scripts\examples\game_ui_demo\        -> <runner bin>\scripts\examples\game_ui_demo\
 ```
@@ -26,12 +25,14 @@ the script somewhere else, copy that folder next to it and keep the paths.
 
 ## Open it
 
-- **VISE Menu** (`F4` or `Insert`) -> **Extensions & Custom Menus** -> **GameUI Demo**.
-- **`F7`** logs the capability report and shows the hint box.
-- Every menu action writes `game_ui_demo: ...` lines to `vise.log`.
+- Press **`F7`** to open the demo list (the title's own list menu). `F7` again
+  closes it.
+- The first page groups the surfaces; each sub-page runs one action.
+- Every action writes `game_ui_demo: ...` lines to `vise.log`.
 
-The page is built with VISE's `menu_bridge`, so it appears under Extensions. If
-the page is missing, use **Refresh Script Menus (`custom_menu.json`)** there.
+The demo deliberately does **not** use VISE's `menu_bridge` page, so it does not
+replace another mod's custom VISE-menu page. It uses the same title list menu
+the framework exposes.
 
 ## Actions
 
@@ -63,7 +64,7 @@ change is needed.
 
 ## Suggested demo sequence
 
-1. **Log capabilities** — show the surface matrix in `vise.log`.
+1. Press **F7**, choose **Capabilities** — show the surface matrix in `vise.log`.
 2. **Hint box** and **Prompt on player** — the title's own UI, no overlay.
 3. **List page / ask** — pick rows, show the greyed row and cancel.
 4. **Notice: tip / toast / banner / big / card / choice** — the HUD message
