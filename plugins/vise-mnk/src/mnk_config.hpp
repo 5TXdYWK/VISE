@@ -172,7 +172,10 @@ inline MnkConfig clamp_mnk_config(MnkConfig cfg) noexcept {
     return cfg;
 }
 
-inline MnkConfig parse_config_text(std::string_view text) {
+inline MnkConfig parse_config_text(std::string_view text, bool* out_enabled_explicit = nullptr) {
+    if (out_enabled_explicit != nullptr) {
+        *out_enabled_explicit = false;
+    }
     // Strip leading UTF-8 BOM written by Windows editors (Notepad / PowerShell).
     if (text.size() >= 3u &&
         static_cast<unsigned char>(text[0]) == 0xEFu &&
@@ -228,6 +231,9 @@ inline MnkConfig parse_config_text(std::string_view text) {
 
         if (key == "enabled") {
             cfg.enabled = detail::parse_bool(val, cfg.enabled);
+            if (out_enabled_explicit != nullptr) {
+                *out_enabled_explicit = true;
+            }
         } else if (key == "mouse_look_on_start") {
             cfg.mouse_look_on_start = detail::parse_bool(val, cfg.mouse_look_on_start);
         } else if (key == "sensitivity") {
@@ -286,9 +292,14 @@ inline std::string serialize_config_text(const MnkConfig& cfg) {
     return serialize_mnk_config(cfg);
 }
 
-inline MnkConfig load_config_file(const std::filesystem::path& path, bool* out_found = nullptr) {
+inline MnkConfig load_config_file(const std::filesystem::path& path,
+                                  bool* out_found = nullptr,
+                                  bool* out_enabled_explicit = nullptr) {
     if (out_found != nullptr) {
         *out_found = false;
+    }
+    if (out_enabled_explicit != nullptr) {
+        *out_enabled_explicit = false;
     }
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec) || ec) {
@@ -304,11 +315,13 @@ inline MnkConfig load_config_file(const std::filesystem::path& path, bool* out_f
     if (out_found != nullptr) {
         *out_found = true;
     }
-    return parse_config_text(content);
+    return parse_config_text(content, out_enabled_explicit);
 }
 
-inline MnkConfig load_mnk_config(const std::filesystem::path& path, bool* out_found = nullptr) {
-    return load_config_file(path, out_found);
+inline MnkConfig load_mnk_config(const std::filesystem::path& path,
+                                 bool* out_found = nullptr,
+                                 bool* out_enabled_explicit = nullptr) {
+    return load_config_file(path, out_found, out_enabled_explicit);
 }
 
 inline bool save_mnk_config(const std::filesystem::path& path, const MnkConfig& cfg) {
@@ -342,6 +355,41 @@ inline std::filesystem::path resolve_base_dir(const std::filesystem::path& plugi
         return normalized.parent_path();
     }
     return normalized;
+}
+
+// Signals that the host runner already provides native 1:1 PC mouse & keyboard
+// (e.g. LarpCity, CNF-Larp, LARPSLOP). On such runners, vise-mnk starts in
+// standby (disabled, zero Raw Input hook) unless the user explicitly enabled it
+// in vise-mnk.ini or toggled it on in vise-menu > Extensions.
+struct NativeMnkRunnerProbe {
+    std::string_view exe_name{};
+    bool has_larp_env = false;
+    bool has_controls_ini = false;
+};
+
+[[nodiscard]] inline const char* detect_native_mnk_runner_reason(const NativeMnkRunnerProbe& probe) {
+    const std::string lower = detail::to_lower_ascii(detail::trim_ascii(probe.exe_name));
+    if (lower == "larp.exe" || lower == "larp" || lower.rfind("larp", 0u) == 0u) {
+        return "larp-family host exe";
+    }
+    if (probe.has_larp_env) {
+        return "LARP_* runner environment";
+    }
+    if (probe.has_controls_ini) {
+        return "runner controls.ini";
+    }
+    return nullptr;
+}
+
+[[nodiscard]] inline bool should_auto_standby_for_native_runner(
+    bool enabled_explicit_in_config,
+    const NativeMnkRunnerProbe& probe,
+    const char** out_reason = nullptr) {
+    const char* reason = detect_native_mnk_runner_reason(probe);
+    if (out_reason != nullptr) {
+        *out_reason = reason;
+    }
+    return !enabled_explicit_in_config && reason != nullptr;
 }
 
 } // namespace vise_mnk

@@ -973,6 +973,44 @@ void test_ini_bom_sections_overflow_and_paths() {
     }
 }
 
+void test_native_mnk_runner_auto_standby() {
+    using vise_mnk::NativeMnkRunnerProbe;
+
+    // LarpCity / CNF-Larp / LARPSLOP auto-standby when user did not explicitly set enabled=1.
+    const char* reason = nullptr;
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"larp.exe", false, false}, &reason));
+    EXPECT(reason != nullptr);
+
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"LARPSLOP.EXE", false, false}, &reason));
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"custom_runner.exe", true, false}, &reason));
+    EXPECT(vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"custom_runner.exe", false, true}, &reason));
+
+    // Explicit `enabled = ...` in vise-mnk.ini overrides auto-standby.
+    EXPECT(!vise_mnk::should_auto_standby_for_native_runner(
+        true, NativeMnkRunnerProbe{"larp.exe", true, true}, &reason));
+    EXPECT(reason != nullptr);
+
+    // Non-native-MnK runners (Vesper, ReVIctory, offline test host) remain active by default.
+    EXPECT(!vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"vesper.exe", false, false}, &reason));
+    EXPECT(reason == nullptr);
+    EXPECT(!vise_mnk::should_auto_standby_for_native_runner(
+        false, NativeMnkRunnerProbe{"revictory.exe", false, false}, &reason));
+    EXPECT(reason == nullptr);
+
+    // parse_config_text reports whether `enabled` was explicitly configured.
+    bool explicit_flag = true;
+    (void)vise_mnk::parse_config_text("[vise-mnk]\nsensitivity = 1.50\n", &explicit_flag);
+    EXPECT(!explicit_flag);
+
+    (void)vise_mnk::parse_config_text("[vise-mnk]\nenabled = 1\n", &explicit_flag);
+    EXPECT(explicit_flag);
+}
+
 } // namespace
 
 int main() {
@@ -993,6 +1031,7 @@ int main() {
     test_sdl3_menu_suppression_zeroes_state();
     test_sdl3_version_formatting();
     test_ini_bom_sections_overflow_and_paths();
+    test_native_mnk_runner_auto_standby();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "vise_mnk_tests FAILED (%d failure(s))\n", g_failures);

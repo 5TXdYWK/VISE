@@ -198,6 +198,8 @@ struct MnkRuntime {
     std::atomic<bool> menu_refresh_needed{false};
     std::atomic<bool> status_dump_requested{false};
     std::atomic<uint64_t> tick_counter{0u};
+    bool native_mnk_runner_detected = false;
+    const char* native_mnk_runner_reason = nullptr;
 
 #ifdef _WIN32
     HANDLE stop_event = nullptr;
@@ -282,6 +284,9 @@ std::string format_menu_status_label(MnkRuntime& rt, const vise_mnk::MnkConfig& 
 
     std::string suffix;
     if (!cfg.enabled) {
+        if (rt.native_mnk_runner_detected) {
+            return "Status: Native Runner MnK (Standby)";
+        }
         suffix = " | Disabled";
     } else {
         suffix = look ? " | Look: ON" : " | Look: OFF";
@@ -354,14 +359,40 @@ void poll_thread_main(MnkRuntime* rt) {
             nullptr);
         if (msg_hwnd != nullptr) {
             SetWindowLongPtrW(msg_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&raw_acc));
+        }
+    }
+
+    // Register Raw Input strictly on demand when vise-mnk is enabled and no physical pad is
+    // connected. Windows Raw Input for mouse is process-wide (one hwndTarget per process), so
+    // registering while disabled would hijack WM_INPUT from runners that provide native MnK
+    // (LarpCity, CNF-Larp, LARPSLOP).
+    auto set_raw_mouse_capture = [&](bool want_capture) noexcept {
+        if (want_capture == raw_mouse_registered) {
+            return;
+        }
+        if (want_capture) {
+            if (msg_hwnd == nullptr) {
+                return;
+            }
             RAWINPUTDEVICE rid{};
             rid.usUsagePage = 0x01u; // Generic Desktop Controls
             rid.usUsage = 0x02u;     // Mouse
             rid.dwFlags = RIDEV_INPUTSINK;
             rid.hwndTarget = msg_hwnd;
             raw_mouse_registered = (RegisterRawInputDevices(&rid, 1u, sizeof(rid)) != FALSE);
+        } else {
+            RAWINPUTDEVICE rid{};
+            rid.usUsagePage = 0x01u;
+            rid.usUsage = 0x02u;
+            rid.dwFlags = RIDEV_REMOVE;
+            rid.hwndTarget = nullptr;
+            (void)RegisterRawInputDevices(&rid, 1u, sizeof(rid));
+            raw_mouse_registered = false;
+            raw_acc.dx = 0;
+            raw_acc.dy = 0;
+            raw_acc.wheel = 0;
         }
-    }
+    };
 
     const DWORD self_pid = GetCurrentProcessId();
     vise_mnk::MnkMapper mapper{};
@@ -510,6 +541,7 @@ void poll_thread_main(MnkRuntime* rt) {
         }
 
         if (!cfg.enabled || physical_pad) {
+            set_raw_mouse_capture(false);
             mapper.reset();
             if (virtual_pad_active) {
                 rt->bridge.set_virtual_pad(nullptr, false);
@@ -521,6 +553,7 @@ void poll_thread_main(MnkRuntime* rt) {
             }
             continue;
         }
+        set_raw_mouse_capture(true);
 
         vise_mnk::MnkInputSnapshot snap{};
         snap.focused = focused;
@@ -847,6 +880,9 @@ void VISE_CALL menu_on_reset_defaults(void* user) {
     {
         std::lock_guard lock(rt->config_mutex);
         rt->config = vise_mnk::MnkConfig{};
+        if (rt->native_mnk_runner_detected) {
+            rt->config.enabled = false;
+        }
     }
     rt->mouse_look_desired.store(false, std::memory_order_release);
     persist_config(*rt);
@@ -1102,15 +1138,74 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
         rt->config_path = rt->plugin_dir / "vise-mnk.ini";
 
         bool found_cfg = false;
-        rt->config = vise_mnk::load_config_file(rt->config_path, &found_cfg);
+        bool enabled_explicit = false;
+        rt->config = vise_mnk::load_config_file(rt->config_path, &found_cfg, &enabled_explicit);
         if (!found_cfg) {
             const auto alt_cfg = rt->base_dir / "vise-mnk.ini";
-            rt->config = vise_mnk::load_config_file(alt_cfg, &found_cfg);
+            rt->config = vise_mnk::load_config_file(alt_cfg, &found_cfg, &enabled_explicit);
             if (found_cfg) {
                 rt->config_path = alt_cfg;
             }
         }
-        rt->mouse_look_desired.store(rt->config.mouse_look_on_start, std::memory_order_release);
+
+        // Detect runners that already provide native 1:1 PC mouse & keyboard (LarpCity,
+        // CNF-Larp, LARPSLOP) and start in standby with zero Raw Input registration unless
+        // the user explicitly set `enabled = 1` in vise-mnk.ini.
+        std::string host_exe_name;
+        bool has_larp_env = false;
+        bool has_controls_ini = false;
+#ifdef _WIN32
+        {
+            wchar_t exe_buf[MAX_PATH * 2]{};
+            const DWORD exe_len = GetModuleFileNameW(nullptr, exe_buf, static_cast<DWORD>(std::size(exe_buf)));
+            if (exe_len > 0u && exe_len < std::size(exe_buf)) {
+                const std::filesystem::path exe_path(exe_buf);
+                host_exe_name = exe_path.filename().string();
+                std::error_code ec;
+                const auto exe_dir = exe_path.parent_path();
+                auto has_controls_in = [&](const std::filesystem::path& dir) noexcept {
+                    if (dir.empty()) {
+                        return false;
+                    }
+                    return (std::filesystem::is_regular_file(dir / "controls.ini", ec) && !ec) ||
+                           (std::filesystem::is_regular_file(dir / "controls.example.ini", ec) && !ec);
+                };
+                has_controls_ini = has_controls_in(exe_dir) || has_controls_in(exe_dir.parent_path());
+            }
+            static constexpr const wchar_t* kLarpEnvVars[] = {
+                L"LARP_MOUSE_CAMERA",
+                L"LARP_PROMPTS",
+                L"LARP_CONTROLS",
+                L"LARP_CONTROLS_INI",
+                L"LARP_CACHE_DIR",
+            };
+            for (const wchar_t* var : kLarpEnvVars) {
+                if (GetEnvironmentVariableW(var, nullptr, 0u) > 0u) {
+                    has_larp_env = true;
+                    break;
+                }
+            }
+        }
+#endif
+        const vise_mnk::NativeMnkRunnerProbe runner_probe{
+            host_exe_name,
+            has_larp_env,
+            has_controls_ini,
+        };
+        const char* native_reason = nullptr;
+        if (vise_mnk::should_auto_standby_for_native_runner(enabled_explicit, runner_probe, &native_reason)) {
+            rt->config.enabled = false;
+            rt->config.mouse_look_on_start = false;
+            rt->native_mnk_runner_detected = true;
+            rt->native_mnk_runner_reason = native_reason;
+        } else if (native_reason != nullptr) {
+            rt->native_mnk_runner_detected = true;
+            rt->native_mnk_runner_reason = native_reason;
+        }
+
+        rt->mouse_look_desired.store(
+            rt->config.enabled && rt->config.mouse_look_on_start,
+            std::memory_order_release);
 
         const bool bridge_ok = rt->bridge.attach();
         const bool sdl_ok = rt->sdl_bridge.try_attach();
@@ -1119,18 +1214,29 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             start_poll_thread(*rt);
 #endif
             log_sdl3_attached_once(*rt);
-            char buf[360]{};
-            std::snprintf(
-                buf,
-                sizeof(buf),
-                "[vise-mnk] active: universal PC MnK -> virtual XInput/SDL3 gamepad "
-                "(enabled=%s, sens=%.2f, aim_mult=%.2f, dz=%.2f, invert_y=%s, F2=Mouse Look, X=Xbox X QTE fix)",
-                rt->config.enabled ? "on" : "off",
-                static_cast<double>(rt->config.sensitivity),
-                static_cast<double>(rt->config.aim_sens_mult),
-                static_cast<double>(rt->config.deadzone_comp),
-                rt->config.invert_y ? "on" : "off");
-            log_msg(rt->host, VISE_LOG_INFO, buf);
+            if (!rt->config.enabled && rt->native_mnk_runner_detected) {
+                char buf[360]{};
+                std::snprintf(
+                    buf,
+                    sizeof(buf),
+                    "[vise-mnk] native runner MnK detected (%s); starting in standby (disabled, "
+                    "zero Raw Input hook) — enable in vise-menu > Extensions or set enabled=1 in vise-mnk.ini",
+                    rt->native_mnk_runner_reason ? rt->native_mnk_runner_reason : "native runner");
+                log_msg(rt->host, VISE_LOG_INFO, buf);
+            } else {
+                char buf[360]{};
+                std::snprintf(
+                    buf,
+                    sizeof(buf),
+                    "[vise-mnk] active: universal PC MnK -> virtual XInput/SDL3 gamepad "
+                    "(enabled=%s, sens=%.2f, aim_mult=%.2f, dz=%.2f, invert_y=%s, F2=Mouse Look, X=Xbox X QTE fix)",
+                    rt->config.enabled ? "on" : "off",
+                    static_cast<double>(rt->config.sensitivity),
+                    static_cast<double>(rt->config.aim_sens_mult),
+                    static_cast<double>(rt->config.deadzone_comp),
+                    rt->config.invert_y ? "on" : "off");
+                log_msg(rt->host, VISE_LOG_INFO, buf);
+            }
         } else {
             log_msg(rt->host, VISE_LOG_INFO,
                     "[vise-mnk] xinput1_4 virtual pad bridge not present (standby mode)");
