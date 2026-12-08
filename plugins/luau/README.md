@@ -153,8 +153,9 @@ ticks and UI dispatches internally.
   interface virtual slot through the same marshaler.
 - `vise.memory.read(address, size)` copies up to `4096` bytes of game memory
   into a new `buffer`, and `vise.memory.read_string(address)` reads
-  NUL-terminated text. `address` is the `"0x..."` string a `u64` native return
-  gives, or a number. Both are checked reads (the ones behind `str` returns):
+  NUL-terminated text (cut at `4096` bytes). `address` is the `"0x..."` string
+  a `u64` native return gives, or a number. Both are checked reads (the ones
+  behind `str` returns):
   they return `nil` when the memory is not readable and never fault. There is
   no write counterpart.
 - `vise.input.is_key_down(vk)` polls a Win32 virtual key state (dynamically

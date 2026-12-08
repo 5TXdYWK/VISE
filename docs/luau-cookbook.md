@@ -187,7 +187,7 @@ end
 | Side | Luau value | What the native cell holds |
 | :--- | :--- | :--- |
 | Argument | a string (numbers are not converted) | The address of a private, NUL-terminated copy, valid until the native returns. |
-| Return | a string, or `nil` | Read as a `const char*`. `nil` when the cell is null, is not an address, or points at memory with no readable terminated text. |
+| Return | a string, or `nil` | Read as a `const char*`. `nil` when the cell is null, is not an address, or points at memory that stops being readable before the text ends. Text with no NUL in its first `4096` bytes is not `nil`: it comes back cut to those `4096` bytes. |
 
 > **Gotchas**
 >
@@ -219,13 +219,13 @@ local name = vise.memory.read_string(at_of_the_text)
 | Function | Gives | When it gives `nil` |
 | :--- | :--- | :--- |
 | `vise.memory.read(address, size)` | A new `buffer` with a copy of `size` bytes (`1` to `4096`). | Any of the bytes is not readable. |
-| `vise.memory.read_string(address)` | The NUL-terminated text at `address`, at most `4096` bytes. | No readable, terminated text there. |
+| `vise.memory.read_string(address)` | The NUL-terminated text at `address`. Text with no NUL in its first `4096` bytes comes back cut to those `4096` bytes. | The memory is not readable, or stops being readable before the text ends. |
 
 > **Gotchas**
 >
 > - `address` is the `"0x..."` string a `u64` return gives, or a number (`tonumber(at) + 0x28` for a field; addresses fit a Luau number exactly). A `0x0000000000000000` return reads as `nil`, so one `if` covers "not found".
 > - You get a **copy**. It does not change when the game changes its data, and writing to the buffer changes nothing in the game. There is no write function.
-> - The read is checked: a null, stale or simply wrong address gives `nil` instead of crashing the game. It cannot tell you that the layout you assume is right, so compare a value you know (an id, a hash) before trusting the rest.
+> - The read is checked: an address with nothing readable behind it (null, unmapped, or simply wrong) gives `nil` instead of crashing the game. That is all it checks. A stale address whose memory is still mapped reads whatever is there now, and a wrong layout reads the wrong bytes, so compare a value you know (an id, a hash) before trusting the rest.
 > - A record the game moves or frees (most are rebuilt when a save loads) must be asked for again; keep the key, not the address.
 > - For a 64-bit field read two halves: `buffer.readu32(bytes, off)` and `buffer.readu32(bytes, off + 4)`.
 > - On an unknown platform (not Windows or Linux) both functions always give `nil`.

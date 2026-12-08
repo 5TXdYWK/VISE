@@ -2029,6 +2029,9 @@ int guarded_reads_with_vm_read_refused(int refusal, const RefusedReadInputs& in)
     got = read_c_string(addr(in.pages), in.room, in.pages_size);
     if (failed(got.ok && got.length == in.pages_size - 1u))
         return check;
+    // 12: an address above where x86-64 user space ends is refused, not faulted on.
+    if (failed(!read_bytes(0x0000800000000000ull, out, 1u)))
+        return check;
     return 0;
 }
 
@@ -2410,6 +2413,7 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(!read_c_string(0u, out.data(), out.size()).ok);
         CHECK(!read_c_string(0x1000u, out.data(), out.size()).ok);
         CHECK(!read_c_string(0xFFFF800000000000ull, out.data(), out.size()).ok);
+        CHECK(!read_c_string(0x0000800000000000ull, out.data(), out.size()).ok);
         CHECK(!read_c_string(addr(city), out.data(), 0u).ok);
         CHECK(!read_c_string(addr(city), nullptr, 8u).ok);
 
@@ -2445,6 +2449,7 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(!read_bytes(0u, block.data(), 4u));
         CHECK(!read_bytes(0x1000u, block.data(), 4u));
         CHECK(!read_bytes(0xFFFF800000000000ull, block.data(), 4u));
+        CHECK(!read_bytes(0x0000800000000000ull, block.data(), 4u));
         CHECK(!read_bytes(addr(city), nullptr, 4u));
         CHECK(!read_bytes(addr(city), block.data(), 0u));
         CHECK(read_bytes(addr(tail_bad), block.data(), 3u) &&

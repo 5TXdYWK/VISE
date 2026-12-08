@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#if defined(__linux__)
+#include <atomic>
+#include <cerrno>
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -12,6 +16,7 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
+#include <fcntl.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -26,7 +31,14 @@ namespace {
 // User-mode addresses data can live at. The first 64 KiB are never mapped on either
 // platform, which also turns small integers mistaken for pointers into "nothing there".
 constexpr std::uint64_t lowest_address = 0x10000u;
+#if defined(_WIN32)
+// The last 64 KiB of user space are never mapped either.
 constexpr std::uint64_t highest_address = 0x00007FFFFFFEFFFFull;
+#else
+// Where Linux user space ends depends on the machine and the kernel (47 to 57 address
+// bits). This only rules out what is user space on none of them; the kernel refuses the rest.
+constexpr std::uint64_t highest_address = 0x00FFFFFFFFFFFFFFull;
+#endif
 
 // Copies up to `want` bytes starting at `cursor` and returns how many it copied: at least
 // one, or zero when the first byte is not readable. It stops early at the end of the
@@ -63,6 +75,34 @@ std::size_t copy_some(std::uintptr_t cursor, char* out, std::size_t want) noexce
     return count;
 }
 #else
+// Set once the kernel has refused process_vm_readv itself, so later reads go straight to
+// the pipe.
+std::atomic<bool> vm_read_refused{false};
+
+// Copies `count` bytes, all within one page, through a pipe: write() makes the kernel take
+// them from our memory, and it answers EFAULT, without a fault, when they are not readable.
+bool copy_through_pipe(std::uintptr_t cursor, char* out, std::size_t count) noexcept
+{
+    int ends[2] = {-1, -1};
+    if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0)
+        return false;
+    // An empty pipe takes a page in one write and gives it back in one read.
+    ssize_t moved = 0;
+    do {
+        moved = write(ends[1], reinterpret_cast<const void*>(cursor), count);
+    } while (moved < 0 && errno == EINTR);
+    bool whole = moved >= 0 && static_cast<std::size_t>(moved) == count;
+    if (whole) {
+        do {
+            moved = read(ends[0], out, count);
+        } while (moved < 0 && errno == EINTR);
+        whole = moved >= 0 && static_cast<std::size_t>(moved) == count;
+    }
+    close(ends[0]);
+    close(ends[1]);
+    return whole;
+}
+
 std::size_t copy_some(std::uintptr_t cursor, char* out, std::size_t want) noexcept
 {
     // One page at a time: the kernel copies a request whole or not at all, so a request that
@@ -70,12 +110,23 @@ std::size_t copy_some(std::uintptr_t cursor, char* out, std::size_t want) noexce
     constexpr std::size_t page = 0x1000u;
     const std::size_t count =
         std::min(want, page - static_cast<std::size_t>(cursor & (page - 1u)));
-    const iovec local{out, count};
-    const iovec remote{reinterpret_cast<void*>(cursor), count};
-    const ssize_t copied = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
-    if (copied < 0 || static_cast<std::size_t>(copied) != count)
-        return 0u;
-    return count;
+    if (!vm_read_refused.load(std::memory_order_relaxed)) {
+        const iovec local{out, count};
+        const iovec remote{reinterpret_cast<void*>(cursor), count};
+        ssize_t copied = 0;
+        do {
+            copied = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+        } while (copied < 0 && errno == EINTR);
+        if (copied >= 0)
+            return static_cast<std::size_t>(copied) == count ? count : 0u;
+        // Container, Flatpak and Steam runtime seccomp profiles refuse the call itself with
+        // EPERM or ENOSYS. That says nothing about the memory, so ask another way. Any
+        // other error is the kernel's answer about these bytes.
+        if (errno != EPERM && errno != ENOSYS)
+            return 0u;
+        vm_read_refused.store(true, std::memory_order_relaxed);
+    }
+    return copy_through_pipe(cursor, out, count) ? count : 0u;
 }
 #endif
 
