@@ -412,6 +412,9 @@ void unpark_story_protagonist(const natives::Invoker& inv, vise::NativeHandle pe
     if (!inv.ready() || !ped.valid()) {
         return;
     }
+    const int32_t cur_tid = inv.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+    (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+    (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Collision, false, 0, cur_tid, true);
     inv.call<void>(natives::hash::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped, false);
     inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, false);
     inv.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, false);
@@ -651,12 +654,15 @@ constexpr uint64_t kHashIsEntityDead = 0x18AFB44582A4E077ULL;
     return 0u;
 }
 
-void restore_entity_noclip_state(const natives::Invoker& inv,
+bool restore_entity_noclip_state(const natives::Invoker& inv,
                                  vise::NativeHandle ent,
                                  bool is_ped = false,
-                                 bool safe_lift_from_geometry = true) noexcept {
+                                 bool safe_lift_from_geometry = true,
+                                 bool has_owner_tid = false,
+                                 int32_t owner_tid = 0,
+                                 bool drain_script_locks = false) noexcept {
     if (!inv.ready() || !ent.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ent)) {
-        return;
+        return false;
     }
     if (safe_lift_from_geometry) {
         // Lift the entity cleanly above any intersecting roof/floor surface BEFORE re-enabling
@@ -675,6 +681,15 @@ void restore_entity_noclip_state(const natives::Invoker& inv,
             }
         }
     }
+    bool direct_unlocked = false;
+    if (is_ped) {
+        const int32_t cur_tid = inv.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+        const bool col_ok = scarlett::clear_ped_script_lock(
+            ent, scarlett::PedLockKind::Collision, has_owner_tid, owner_tid, cur_tid, drain_script_locks);
+        const bool frz_ok = scarlett::clear_ped_script_lock(
+            ent, scarlett::PedLockKind::Freeze, has_owner_tid, owner_tid, cur_tid, drain_script_locks);
+        direct_unlocked = col_ok && frz_ok;
+    }
     inv.call<void>(natives::hash::SET_ENTITY_COLLISION, ent, true, true, false);
     inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ent, false);
     inv.call<void>(natives::hash::SET_ENTITY_DYNAMIC, ent, true);
@@ -688,6 +703,7 @@ void restore_entity_noclip_state(const natives::Invoker& inv,
                                     ? vise::Vec3{0.0f, 0.0f, -0.05f}
                                     : vise::Vec3{0.0f, 0.0f, 0.0f};
     inv.call<void>(natives::hash::SET_ENTITY_VELOCITY, ent, wake_vel);
+    return direct_unlocked;
 }
 
 void restore_ped_visibility_state(const natives::Invoker& inv, vise::NativeHandle ped) noexcept {
@@ -964,6 +980,11 @@ void Trainer::detach_host() {
     noclip_has_pos_ = false;
     noclip_force_release_ = false;
     noclip_release_ticks_ = 0;
+    noclip_lock_has_tid_ = false;
+    noclip_lock_thread_id_ = 0;
+    noclip_locked_ent_ = {};
+    noclip_locked_is_ped_ = false;
+    noclip_unlock_elapsed_sec_ = 0.0;
     noclip_land_ent_ = {};
     noclip_land_ped_ = {};
     noclip_land_grace_sec_ = 0.0;
@@ -973,6 +994,8 @@ void Trainer::detach_host() {
     prev_freecam_ = false;
     freecam_has_state_ = false;
     freecam_frozen_ent_ = {};
+    freecam_lock_has_tid_ = false;
+    freecam_lock_tid_ = 0;
     scarlett::firstperson_native_shutdown();
     fp_cam_handle_ = -1;
     prev_first_person_ = false;
@@ -1220,6 +1243,7 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
         noclip_target_ = {};
         noclip_has_pos_ = false;
         noclip_release_ticks_ = 0;
+        noclip_lock_has_tid_ = false;
         noclip_lock_thread_id_ = 0;
         noclip_locked_ent_ = {};
         noclip_locked_is_ped_ = false;
@@ -1252,16 +1276,29 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
         push_unique(get_player_vehicle(ped));
     }
 
+    bool ped_direct_unlocked = false;
     for (std::size_t i = 0u; i < count; ++i) {
         const bool is_ped = ped.valid() && handles_equal(candidates[i], ped);
-        restore_entity_noclip_state(inv_, candidates[i], is_ped, /*safe_lift_from_geometry=*/true);
+        const bool direct = restore_entity_noclip_state(
+            inv_,
+            candidates[i],
+            is_ped,
+            /*safe_lift_from_geometry=*/true,
+            noclip_lock_has_tid_,
+            noclip_lock_thread_id_,
+            /*drain_script_locks=*/is_ped);
+        if (is_ped && direct) {
+            ped_direct_unlocked = true;
+        }
     }
 
-    // On 1.0.2.1 peds, SET_ENTITY_COLLISION/FREEZE locks are keyed by (script_thread_id, 0x48391B87)
-    // via 0x1411712A0 (SCRIPT::GET_ID_OF_THIS_THREAD). Clear pending lock tracking only if the
-    // owning script thread just ran the restore (or no thread id was recorded).
+    // On 1.0.2.1 peds, clear_ped_script_lock removes the exact (tid, 0x48391B87) entries from
+    // LockTable::Remove (0x019D0A70) immediately on any script thread. Keep the thread-match
+    // fallback only when running without the direct 1.0.2.1 lock-table path.
     const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
-    if (noclip_lock_thread_id_ == 0 || cur_tid == 0 || cur_tid == noclip_lock_thread_id_) {
+    if (!noclip_lock_has_tid_ || !noclip_locked_is_ped_ || ped_direct_unlocked ||
+        cur_tid == noclip_lock_thread_id_) {
+        noclip_lock_has_tid_ = false;
         noclip_lock_thread_id_ = 0;
         noclip_locked_ent_ = {};
         noclip_locked_is_ped_ = false;
@@ -1352,14 +1389,21 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
             stop_noclip_unconditionally(target, ped);
             prev_noclip_ = false;
             noclip_release_ticks_ = freecam_enabled ? 0 : 3;
-        } else if (noclip_lock_thread_id_ != 0 && noclip_locked_ent_.valid()) {
-            // Wait for the exact script thread that acquired the ped collision lock to run
-            // SET_ENTITY_COLLISION(true) so the Swiss-table lock key (thread_id, 0x48391B87) is removed.
+        } else if (noclip_lock_has_tid_ && noclip_locked_ent_.valid()) {
+            // Fallback when direct 1.0.2.1 lock-table unlock was unavailable: wait for the owning
+            // script thread (including tid == 0) to run SET_ENTITY_COLLISION(true).
             noclip_unlock_elapsed_sec_ += std::clamp(dt, 0.0, 0.25);
             const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
             if (cur_tid == noclip_lock_thread_id_ || noclip_unlock_elapsed_sec_ >= 3.0) {
-                restore_entity_noclip_state(inv_, noclip_locked_ent_, noclip_locked_is_ped_,
-                                            /*safe_lift_from_geometry=*/false);
+                (void)restore_entity_noclip_state(
+                    inv_,
+                    noclip_locked_ent_,
+                    noclip_locked_is_ped_,
+                    /*safe_lift_from_geometry=*/false,
+                    noclip_lock_has_tid_,
+                    noclip_lock_thread_id_,
+                    /*drain_script_locks=*/noclip_locked_is_ped_);
+                noclip_lock_has_tid_ = false;
                 noclip_lock_thread_id_ = 0;
                 noclip_locked_ent_ = {};
                 noclip_locked_is_ped_ = false;
@@ -1371,11 +1415,16 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
             } else {
                 // Reinforce unfreeze + collision restore across consecutive ticks so physics never sticks.
                 if (target.valid()) {
-                    restore_entity_noclip_state(inv_, target, handles_equal(target, ped),
-                                                /*safe_lift_from_geometry=*/false);
+                    const bool target_is_ped_rel = handles_equal(target, ped);
+                    (void)restore_entity_noclip_state(
+                        inv_, target, target_is_ped_rel,
+                        /*safe_lift_from_geometry=*/false,
+                        false, 0, /*drain_script_locks=*/target_is_ped_rel);
                 }
                 if (ped.valid() && !handles_equal(target, ped)) {
-                    restore_entity_noclip_state(inv_, ped, true, /*safe_lift_from_geometry=*/false);
+                    (void)restore_entity_noclip_state(
+                        inv_, ped, true, /*safe_lift_from_geometry=*/false,
+                        false, 0, /*drain_script_locks=*/true);
                 }
                 --noclip_release_ticks_;
             }
@@ -1414,7 +1463,9 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     const vise::NativeHandle tracked = ext.noclip_entity.valid() ? ext.noclip_entity : noclip_target_;
     if (tracked.valid() && !handles_equal(tracked, target)) {
         const bool tracked_is_ped = ped.valid() && handles_equal(tracked, ped);
-        restore_entity_noclip_state(inv_, tracked, tracked_is_ped, /*safe_lift_from_geometry=*/true);
+        (void)restore_entity_noclip_state(
+            inv_, tracked, tracked_is_ped, /*safe_lift_from_geometry=*/true,
+            noclip_lock_has_tid_, noclip_lock_thread_id_, /*drain_script_locks=*/tracked_is_ped);
         if (inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, tracked) &&
             ((tracked_is_ped && !god_mode_on) || (!tracked_is_ped && !veh_god_on))) {
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, tracked, false);
@@ -1422,6 +1473,10 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         ext.noclip_entity = {};
         noclip_target_ = {};
         noclip_has_pos_ = false;
+        noclip_lock_has_tid_ = false;
+        noclip_lock_thread_id_ = 0;
+        noclip_locked_ent_ = {};
+        noclip_locked_is_ped_ = false;
     }
 
     const bool target_is_ped = ped.valid() && handles_equal(target, ped);
@@ -1443,6 +1498,7 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         }
         inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, target, false, false, false);
         noclip_lock_thread_id_ = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+        noclip_lock_has_tid_ = true;
         noclip_locked_ent_ = target;
         noclip_locked_is_ped_ = target_is_ped;
         noclip_unlock_elapsed_sec_ = 0.0;
@@ -1562,20 +1618,33 @@ void Trainer::stop_freecam_unconditionally(vise::NativeHandle ped) {
     }
 
     if (!noclip_active && !pending_tp_.active) {
+        const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
         if (freecam_frozen_ent_.valid() &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, freecam_frozen_ent_)) {
+            if (ped.valid() && handles_equal(freecam_frozen_ent_, ped)) {
+                (void)scarlett::clear_ped_script_lock(
+                    freecam_frozen_ent_, scarlett::PedLockKind::Freeze,
+                    freecam_lock_has_tid_, freecam_lock_tid_, cur_tid, true);
+            }
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, freecam_frozen_ent_, false);
         }
         if (ped.valid()) {
             const auto target = get_move_target(ped);
             if (target.valid() && !handles_equal(target, freecam_frozen_ent_) &&
                 inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target)) {
+                if (handles_equal(target, ped)) {
+                    (void)scarlett::clear_ped_script_lock(
+                        target, scarlett::PedLockKind::Freeze,
+                        freecam_lock_has_tid_, freecam_lock_tid_, cur_tid, true);
+                }
                 inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, false);
             }
         }
     }
 
     freecam_frozen_ent_ = {};
+    freecam_lock_has_tid_ = false;
+    freecam_lock_tid_ = 0;
     prev_freecam_ = false;
     freecam_has_state_ = false;
 }
@@ -1831,17 +1900,36 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         const auto move_ent = get_move_target(ped);
         if (freecam_frozen_ent_.valid() && !handles_equal(freecam_frozen_ent_, move_ent) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, freecam_frozen_ent_)) {
+            if (handles_equal(freecam_frozen_ent_, ped)) {
+                const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+                (void)scarlett::clear_ped_script_lock(
+                    freecam_frozen_ent_, scarlett::PedLockKind::Freeze,
+                    freecam_lock_has_tid_, freecam_lock_tid_, cur_tid, true);
+            }
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, freecam_frozen_ent_, false);
+            freecam_frozen_ent_ = {};
+            freecam_lock_has_tid_ = false;
+            freecam_lock_tid_ = 0;
         }
-        if (move_ent.valid()) {
+        if (move_ent.valid() && !handles_equal(freecam_frozen_ent_, move_ent)) {
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, move_ent, true);
             freecam_frozen_ent_ = move_ent;
+            freecam_lock_tid_ = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+            freecam_lock_has_tid_ = true;
         }
     } else if (freecam_frozen_ent_.valid() && !noclip_active && !pending_tp_.active) {
         if (inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, freecam_frozen_ent_)) {
+            if (ped.valid() && handles_equal(freecam_frozen_ent_, ped)) {
+                const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+                (void)scarlett::clear_ped_script_lock(
+                    freecam_frozen_ent_, scarlett::PedLockKind::Freeze,
+                    freecam_lock_has_tid_, freecam_lock_tid_, cur_tid, true);
+            }
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, freecam_frozen_ent_, false);
         }
         freecam_frozen_ent_ = {};
+        freecam_lock_has_tid_ = false;
+        freecam_lock_tid_ = 0;
     }
 
     const float dt_f = static_cast<float>(dt);
@@ -4666,6 +4754,11 @@ void Trainer::begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float
             pending_tp_.target_entity.valid() &&
             !handles_equal(pending_tp_.target_entity, target) &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_tp_.target_entity)) {
+            if (handles_equal(pending_tp_.target_entity, pending_tp_.owner_ped)) {
+                const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+                (void)scarlett::clear_ped_script_lock(
+                    pending_tp_.target_entity, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+            }
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_tp_.target_entity, false);
         }
     } else if (finite_vec3(cur)) {
@@ -4753,6 +4846,11 @@ void Trainer::advance_teleport(vise::NativeHandle ped, double dt) {
         if (pending_tp_.froze_entity && !noclip_active &&
             pending_tp_.target_entity.valid() &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_tp_.target_entity)) {
+            if (handles_equal(pending_tp_.target_entity, pending_tp_.owner_ped)) {
+                const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+                (void)scarlett::clear_ped_script_lock(
+                    pending_tp_.target_entity, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+            }
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_tp_.target_entity, false);
         }
         pending_tp_ = {};
@@ -5981,6 +6079,11 @@ void Trainer::shutdown_restore() {
         noclip_has_pos_ = false;
         noclip_force_release_ = false;
         noclip_release_ticks_ = 0;
+        noclip_lock_has_tid_ = false;
+        noclip_lock_thread_id_ = 0;
+        noclip_locked_ent_ = {};
+        noclip_locked_is_ped_ = false;
+        noclip_unlock_elapsed_sec_ = 0.0;
         noclip_land_ent_ = {};
         noclip_land_ped_ = {};
         noclip_land_grace_sec_ = 0.0;
@@ -5988,6 +6091,8 @@ void Trainer::shutdown_restore() {
         prev_freecam_ = false;
         freecam_has_state_ = false;
         freecam_frozen_ent_ = {};
+        freecam_lock_has_tid_ = false;
+        freecam_lock_tid_ = 0;
         stop_first_person_unconditionally(true);
         keep_area_clear_timer_ = 0.0;
         carry_rt_ = {};
@@ -6051,6 +6156,11 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::CLEAR_FOCUS);
         if (pending_tp_.froze_entity && pending_tp_.target_entity.valid() &&
             inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, pending_tp_.target_entity)) {
+            if (handles_equal(pending_tp_.target_entity, pending_tp_.owner_ped)) {
+                const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+                (void)scarlett::clear_ped_script_lock(
+                    pending_tp_.target_entity, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+            }
             inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, pending_tp_.target_entity, false);
         }
         pending_tp_ = {};

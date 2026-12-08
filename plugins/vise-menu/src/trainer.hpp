@@ -1407,6 +1407,7 @@ private:
     bool noclip_has_pos_ = false;
     bool noclip_force_release_ = false;
     int noclip_release_ticks_ = 0;
+    bool noclip_lock_has_tid_ = false;
     int32_t noclip_lock_thread_id_ = 0;
     vise::NativeHandle noclip_locked_ent_{};
     bool noclip_locked_is_ped_ = false;
@@ -1423,6 +1424,8 @@ private:
     float last_freecam_fov_ = 60.0f;
     float last_freecam_blur_ = 0.0f;
     vise::NativeHandle freecam_frozen_ent_{};
+    bool freecam_lock_has_tid_ = false;
+    int32_t freecam_lock_tid_ = 0;
 
     int32_t fp_cam_handle_ = -1;
     bool prev_first_person_ = false;

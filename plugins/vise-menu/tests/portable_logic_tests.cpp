@@ -254,6 +254,18 @@ void test_clock_pause_route() {
     CHECK(select_clock_pause_route(true, false, true) == ClockPauseRoute::DirectGlobalFlag);
 }
 
+void test_ped_lock_key_packing() {
+    using namespace vise_menu::scarlett;
+
+    // 1.0.2.1 0x141171280 packs tid into low 32 bits and source_hash (0x48391B87) into high 32 bits.
+    CHECK(kPedScriptLockSourceHash == 0x48391B87u);
+    CHECK(static_cast<int32_t>(PedLockKind::Freeze) == 0);
+    CHECK(static_cast<int32_t>(PedLockKind::Collision) == 2);
+    CHECK(pack_ped_lock_key(0u) == 0x48391B8700000000ull);
+    CHECK(pack_ped_lock_key(0x12345678u) == 0x48391B8712345678ull);
+    CHECK(pack_ped_lock_key(0xFFFFFFFFu, 0x01020304u) == 0x01020304FFFFFFFFull);
+}
+
 struct FakeCameraComponent {
     std::uint64_t vtable = 0u;
     std::uint8_t pad0[0x90]{};
@@ -1322,6 +1334,7 @@ int main() {
     test_vehicle_catalog();
     test_explosion_catalog();
     test_clock_pause_route();
+    test_ped_lock_key_packing();
     test_first_person_controller();
     test_loadout_presets();
     test_saved_locations();
@@ -1336,6 +1349,6 @@ int main() {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (17/17 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (18/18 suites)\n");
     return EXIT_SUCCESS;
 }
