@@ -28,12 +28,12 @@
   };
 
   const REGION_COLORS = {
-    vice_city: "#e8836b",
-    vice_keys: "#4fb3c9",
-    south_coast: "#5cbf8a",
-    north_nw: "#d4a64a",
-    offshore: "#6f93d8",
-    sky: "#a08fd6",
+    vice_city: "#ff2e93",
+    vice_keys: "#00e5ff",
+    south_coast: "#34d399",
+    north_nw: "#ff944d",
+    offshore: "#60a5fa",
+    sky: "#a78bfa",
   };
 
   const ECS_DOMAIN_CHIP = {
@@ -2162,10 +2162,10 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Water backdrop: a small tone shift inside one neutral, darkest at the edges
+    // Deep water backdrop
     const bgGrad = ctx.createRadialGradient(cssW * 0.55, cssH * 0.45, 30, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.78);
-    bgGrad.addColorStop(0, isMidnight ? "#11151c" : "#16171a");
-    bgGrad.addColorStop(1, isMidnight ? "#07080b" : "#09090b");
+    bgGrad.addColorStop(0, isMidnight ? "#0c1b33" : "#10162c");
+    bgGrad.addColorStop(1, "#040710");
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, cssW, cssH);
 
@@ -2175,16 +2175,15 @@
     const rectW = br.x - tl.x;
     const rectH = br.y - tl.y;
 
-    // Playable area reads as the island block: accent-tinted fill
-    ctx.fillStyle = isMidnight ? "rgba(122, 167, 245, 0.06)" : "rgba(240, 138, 75, 0.06)";
+    ctx.fillStyle = isMidnight ? "rgba(34, 211, 238, 0.035)" : "rgba(255, 46, 147, 0.03)";
     ctx.fillRect(tl.x, tl.y, rectW, rectH);
 
     // Subtle landmass region contours (stylized orientation zones around verified anchors)
     const zones = [
-      { x: -1300, y: 150, rx: 2200, ry: 2500, label: "VICE CITY", color: "rgba(232,131,107,0.08)" },
-      { x: -1900, y: -5600, rx: 1800, ry: 900, label: "VICE KEYS", color: "rgba(79,179,201,0.08)" },
-      { x: -3500, y: -3800, rx: 1900, ry: 1100, label: "SOUTH COAST", color: "rgba(92,191,138,0.08)" },
-      { x: -4600, y: 4400, rx: 2800, ry: 2200, label: "PORT GELLHORN / KALAGA", color: "rgba(212,166,74,0.08)" },
+      { x: -1300, y: 150, rx: 2200, ry: 2500, label: "VICE CITY", color: "rgba(255,46,147,0.08)" },
+      { x: -1900, y: -5600, rx: 1800, ry: 900, label: "VICE KEYS", color: "rgba(0,229,255,0.08)" },
+      { x: -3500, y: -3800, rx: 1900, ry: 1100, label: "SOUTH COAST", color: "rgba(52,211,153,0.08)" },
+      { x: -4600, y: 4400, rx: 2800, ry: 2200, label: "PORT GELLHORN / KALAGA", color: "rgba(255,148,77,0.08)" },
     ];
     zones.forEach(function (z) {
       const c = xf.worldToScreen(z.x, z.y);
@@ -2194,7 +2193,7 @@
       ctx.fillStyle = z.color;
       ctx.fill();
       ctx.font = "500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-      ctx.fillStyle = "rgba(236, 237, 240, 0.3)";
+      ctx.fillStyle = "rgba(148, 163, 184, 0.36)";
       ctx.textAlign = "center";
       ctx.fillText(z.label, c.x, c.y + 4);
       ctx.restore();
@@ -2210,7 +2209,7 @@
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     for (let gx = -10000; gx <= 4000; gx += 2000) {
       const p = xf.worldToScreen(gx, 0);
-      ctx.strokeStyle = gx === 0 ? "rgba(236, 237, 240, 0.2)" : "rgba(236, 237, 240, 0.06)";
+      ctx.strokeStyle = gx === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
       ctx.beginPath();
       ctx.moveTo(p.x, tl.y);
       ctx.lineTo(p.x, br.y);
@@ -2220,7 +2219,7 @@
     }
     for (let gy = -8000; gy <= 10000; gy += 2000) {
       const p = xf.worldToScreen(0, gy);
-      ctx.strokeStyle = gy === 0 ? "rgba(236, 237, 240, 0.2)" : "rgba(236, 237, 240, 0.06)";
+      ctx.strokeStyle = gy === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
       ctx.beginPath();
       ctx.moveTo(tl.x, p.y);
       ctx.lineTo(br.x, p.y);
@@ -2231,7 +2230,7 @@
 
     // Origin (0,0) crosshair
     const orig = xf.worldToScreen(0, 0);
-    ctx.strokeStyle = "rgba(236, 237, 240, 0.6)";
+    ctx.strokeStyle = "rgba(0, 229, 255, 0.7)";
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(orig.x - 8, orig.y);
@@ -2239,12 +2238,12 @@
     ctx.moveTo(orig.x, orig.y - 8);
     ctx.lineTo(orig.x, orig.y + 8);
     ctx.stroke();
-    ctx.fillStyle = "rgba(236, 237, 240, 0.6)";
+    ctx.fillStyle = "rgba(0, 229, 255, 0.8)";
     ctx.fillText("(0, 0)", orig.x + 6, orig.y - 6);
     ctx.restore();
 
     // Playable bounds border
-    ctx.strokeStyle = isMidnight ? "rgba(122, 167, 245, 0.6)" : "rgba(240, 138, 75, 0.6)";
+    ctx.strokeStyle = isMidnight ? "rgba(56, 189, 248, 0.55)" : "rgba(255, 46, 147, 0.55)";
     ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 4]);
     ctx.strokeRect(tl.x, tl.y, rectW, rectH);
@@ -2271,7 +2270,7 @@
     });
 
     screenPins.forEach(function (pin) {
-      const color = REGION_COLORS[pin.lm.r] || "#a6a7ae";
+      const color = REGION_COLORS[pin.lm.r] || "#00e5ff";
       const isSelected = pin.idx === assetState.mapSelectedIdx;
       const isHovered = pin.idx === assetState.mapHoverIdx;
       const r = isSelected ? 7.5 : (isHovered ? 6.5 : 5);
@@ -2299,13 +2298,13 @@
       }
       ctx.fillStyle = color;
       ctx.fill();
-      ctx.strokeStyle = isMidnight ? "#0a0c11" : "#0e0f11";
+      ctx.strokeStyle = "#060811";
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       if (isSelected || isHovered || assetState.mapZoom >= 1.8) {
         ctx.font = (isSelected ? "500 11.5px " : "400 11px ") + "Inter, Segoe UI, sans-serif";
-        ctx.fillStyle = "#ececee";
+        ctx.fillStyle = "#f8fafc";
         ctx.textAlign = "left";
         ctx.fillText(pin.lm.n, pin.x + r + 5, pin.y + 4);
       }
@@ -2317,8 +2316,8 @@
     const sx = cssW - 22 - scalePx;
     const sy = cssH - 22;
     if (scalePx >= 24 && scalePx <= 220) {
-      ctx.strokeStyle = "rgba(236, 237, 240, 0.6)";
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.8)";
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(sx, sy - 4);
       ctx.lineTo(sx, sy);
@@ -2326,7 +2325,7 @@
       ctx.lineTo(sx + scalePx, sy - 4);
       ctx.stroke();
       ctx.font = "10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-      ctx.fillStyle = "rgba(236, 237, 240, 0.6)";
+      ctx.fillStyle = "rgba(226, 232, 240, 0.8)";
       ctx.textAlign = "center";
       ctx.fillText("2 km", sx + scalePx * 0.5, sy - 6);
     }
@@ -2334,19 +2333,19 @@
     // Compass rose (North indicator)
     const compX = cssW - 30;
     const compY = 74;
-    ctx.strokeStyle = "rgba(236, 237, 240, 0.24)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(compX, compY, 14, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = "rgba(236, 237, 240, 0.8)";
+    ctx.fillStyle = "#00e5ff";
     ctx.font = "500 10px ui-monospace, monospace";
     ctx.textAlign = "center";
     ctx.fillText("N", compX, compY - 4);
     ctx.beginPath();
     ctx.moveTo(compX, compY + 1);
     ctx.lineTo(compX, compY + 10);
-    ctx.strokeStyle = "rgba(236, 237, 240, 0.8)";
+    ctx.strokeStyle = "#00e5ff";
     ctx.stroke();
 
     ctx.restore();
@@ -2361,7 +2360,7 @@
     }
     const regionObj = assetState.data.map.regions.find(function (r) { return r.id === lm.r; });
     const regionLabel = regionObj ? regionObj.label : lm.r;
-    const color = REGION_COLORS[lm.r] || "#a6a7ae";
+    const color = REGION_COLORS[lm.r] || "#00e5ff";
 
     els.mapInspector.innerHTML =
       '<div class="map-inspector-head">' +
@@ -2392,7 +2391,7 @@
     const parts = visible.map(function (entry) {
       const lm = entry.lm;
       const active = entry.idx === assetState.mapSelectedIdx;
-      const color = REGION_COLORS[lm.r] || "#a6a7ae";
+      const color = REGION_COLORS[lm.r] || "#00e5ff";
       return (
         '<button class="landmark-item' + (active ? " active" : "") + '" type="button" data-lm-select="' + entry.idx + '">' +
           '<span class="landmark-item-title">' +

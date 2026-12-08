@@ -5,41 +5,42 @@
  */
 
 :root {
-  /* Surfaces, darkest to lightest */
-  --bg-code: #0e0f11;
-  --bg-0: #101113;
-  --bg-1: #131416;
-  --bg-2: #18191c;
-  --bg-3: #202125;
-  --bg-4: #28292e;
+  /* Surfaces: the navy of Vice City after sunset, darkest to lightest */
+  --bg-code: #060912;
+  --bg-0: #080b16;
+  --bg-1: #0b0f1d;
+  --bg-2: #101628;
+  --bg-3: #161f38;
+  --bg-4: #1e2948;
 
-  --line: rgba(236, 237, 240, 0.08);
-  --line-strong: rgba(236, 237, 240, 0.14);
+  --line: rgba(148, 163, 184, 0.14);
+  --line-strong: rgba(148, 163, 184, 0.26);
 
   /* Three text roles */
-  --fg: #ececee;
-  --fg-2: #a6a7ae;
-  --fg-3: #85868d;
+  --fg: #f4f6fb;
+  --fg-2: #b4bdd0;
+  --fg-3: #8390aa;
 
-  /* One accent: the sunset over the bay */
-  --accent: #f08a4b;
-  --accent-hover: #f59c64;
-  --accent-ink: #1b120b;
-  --accent-soft: rgba(240, 138, 75, 0.24);
+  /* Brand: Vice Dusk pink leads, cyan carries data (hashes, RVAs, links) */
+  --accent: #ff2e93;
+  --accent-hover: #ff52a6;
+  --accent-ink: #1a0410;
+  --accent-soft: rgba(255, 46, 147, 0.24);
+  --data: #00e5ff;
 
-  /* Status colours, used as dots and thin borders only */
-  --c-red: #e5534b;
-  --c-yellow: #d6a541;
-  --c-sand: #ab9a70;
-  --c-green: #4cc38a;
-  --c-teal: #3db7a6;
-  --c-blue: #5b9bd5;
-  --c-sky: #56acd4;
-  --c-violet: #9a8bd8;
-  --c-rose: #d97a9c;
+  /* Status and category colours from the original palette */
+  --c-red: #fb7185;
+  --c-yellow: #fbbf24;
+  --c-sand: #ff944d;
+  --c-green: #34d399;
+  --c-teal: #2dd4bf;
+  --c-blue: #60a5fa;
+  --c-sky: #38bdf8;
+  --c-violet: #a78bfa;
+  --c-rose: #f472b6;
 
   /* Kept for inline styles that app.js writes */
-  --accent-cyan: var(--fg);
+  --accent-cyan: var(--data);
 
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -58,19 +59,20 @@
 }
 
 [data-theme="midnight"] {
-  --bg-code: #0a0c11;
-  --bg-0: #0c0e13;
-  --bg-1: #0f1117;
-  --bg-2: #14171e;
-  --bg-3: #1b1f28;
-  --bg-4: #232835;
-  --fg: #eceef4;
-  --fg-2: #a4a9b8;
-  --fg-3: #828999;
-  --accent: #7aa7f5;
-  --accent-hover: #93b8f8;
-  --accent-ink: #0b1220;
-  --accent-soft: rgba(122, 167, 245, 0.24);
+  --bg-code: #04060c;
+  --bg-0: #05080f;
+  --bg-1: #09101f;
+  --bg-2: #0f192d;
+  --bg-3: #162540;
+  --bg-4: #1e3052;
+  --fg: #eef3fb;
+  --fg-2: #b0bdd3;
+  --fg-3: #7f8ea9;
+  --accent: #38bdf8;
+  --accent-hover: #5ccafa;
+  --accent-ink: #03131f;
+  --accent-soft: rgba(56, 189, 248, 0.24);
+  --data: #22d3ee;
 }
 
 *, *::before, *::after {
@@ -109,14 +111,14 @@ body {
 a {
   color: var(--fg);
   text-decoration: underline;
-  text-decoration-color: var(--line-strong);
+  text-decoration-color: color-mix(in srgb, var(--data) 45%, transparent);
   text-underline-offset: 3px;
   transition: color var(--t-fast) var(--ease), text-decoration-color var(--t-fast) var(--ease);
 }
 
 a:hover {
-  color: var(--fg);
-  text-decoration-color: var(--accent);
+  color: var(--data);
+  text-decoration-color: var(--data);
 }
 
 code, pre, kbd {
@@ -131,8 +133,8 @@ p code, li code, .section-desc code, .stat-meta code, .eyebrow code, .feature-ca
   font-size: 0.86em;
   padding: 1px 4px;
   border-radius: var(--radius-xs);
-  background: rgba(236, 237, 240, 0.06);
-  color: var(--fg);
+  background: color-mix(in srgb, var(--data) 9%, transparent);
+  color: color-mix(in srgb, var(--data) 55%, var(--fg));
 }
 
 .sr-only {
@@ -205,12 +207,12 @@ select:focus-visible {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(19, 20, 22, 0.94);
+  background: rgba(11, 15, 29, 0.92);
   border-bottom: 1px solid var(--line);
 }
 
 [data-theme="midnight"] .topbar {
-  background: rgba(15, 17, 23, 0.94);
+  background: rgba(9, 16, 31, 0.92);
 }
 
 .topbar-inner {
@@ -460,6 +462,10 @@ select:focus-visible {
   max-width: 12em;
 }
 
+.hero h1 .hl {
+  color: var(--accent);
+}
+
 .hero-lead {
   margin: 0 0 32px;
   font-size: 18px;
@@ -584,7 +590,7 @@ select:focus-visible {
 }
 
 .record-code .tok-str {
-  color: var(--fg);
+  color: var(--data);
 }
 
 .record-code .tok-num {
@@ -660,6 +666,12 @@ select:focus-visible {
   color: var(--fg);
 }
 
+.stat-value.accent-pink { color: var(--accent); }
+.stat-value.accent-amber { color: var(--c-sand); }
+.stat-value.accent-cyan { color: var(--data); }
+.stat-value.accent-emerald { color: var(--c-green); }
+.stat-value.accent-violet { color: var(--c-violet); }
+
 .stat-label {
   font-size: 14px;
   color: var(--fg);
@@ -696,7 +708,7 @@ select:focus-visible {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 20px;
-  color: var(--fg-3);
+  color: var(--accent);
 }
 
 .feature-card h3 {
@@ -747,7 +759,7 @@ select:focus-visible {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 16px;
-  color: var(--fg-3);
+  color: var(--accent);
 }
 
 .section h2 {
@@ -1095,8 +1107,8 @@ select:focus-visible {
 
 .filter-pill.active {
   color: var(--fg);
-  background: var(--bg-4);
-  border-color: rgba(236, 237, 240, 0.24);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .filter-pill.pill-amber::before,
@@ -1355,7 +1367,7 @@ mark.hl {
   flex-wrap: wrap;
 }
 
-/* Status chips: quiet mono flags, colour only in the dot */
+/* Status chips: mono flags in their status colour on a faint tint of it */
 .status-chip {
   display: inline-flex;
   align-items: center;
@@ -1366,23 +1378,14 @@ mark.hl {
   font-size: 11px;
   font-weight: 400;
   line-height: 1;
-  color: var(--fg-2);
-  background: rgba(236, 237, 240, 0.04);
-  border: 1px solid var(--line);
+  color: var(--chip, var(--fg-2));
+  background: color-mix(in srgb, var(--chip, #94a3b8) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--chip, #94a3b8) 30%, transparent);
   border-radius: var(--radius-xs);
   white-space: nowrap;
 }
 
-.status-chip::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--chip, var(--fg-3));
-  flex-shrink: 0;
-}
-
-.chip-hazard { --chip: var(--c-red); color: var(--fg); }
+.chip-hazard { --chip: var(--c-red); }
 .chip-high { --chip: var(--c-yellow); }
 .chip-noop { --chip: var(--c-violet); }
 .chip-medium { --chip: var(--c-sand); }
@@ -1403,11 +1406,6 @@ mark.hl {
   color: var(--fg-3);
 }
 
-.chip-ok::before,
-.chip-channel::before {
-  display: none;
-}
-
 .mono-cell {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -1417,7 +1415,7 @@ mark.hl {
 }
 
 .mono-cell.rva {
-  color: var(--fg);
+  color: var(--data);
 }
 
 /* ---------- Expanded native detail ---------- */
@@ -1483,8 +1481,8 @@ mark.hl {
 .copy-code-btn.is-copied,
 .mini-copy.is-copied {
   color: var(--c-green) !important;
-  border-color: rgba(76, 195, 138, 0.4) !important;
-  background: rgba(76, 195, 138, 0.08) !important;
+  border-color: color-mix(in srgb, var(--c-green) 40%, transparent) !important;
+  background: color-mix(in srgb, var(--c-green) 8%, transparent) !important;
 }
 
 .detail-meta-grid {
@@ -1562,28 +1560,28 @@ mark.hl {
 
 .abi-panel.is-hazard,
 .deep-re-panel.is-hazard {
-  border-color: rgba(229, 83, 75, 0.38);
+  border-color: color-mix(in srgb, var(--c-red) 38%, transparent);
 }
 
 .abi-panel.is-noop {
-  border-color: rgba(154, 139, 216, 0.32);
+  border-color: color-mix(in srgb, var(--c-violet) 32%, transparent);
 }
 
 .discovery-panel {
-  border-color: rgba(76, 195, 138, 0.28);
+  border-color: color-mix(in srgb, var(--c-green) 28%, transparent);
 }
 
 .discovery-panel.is-contradict,
 .deep-re-panel.is-misnamed {
-  border-color: rgba(214, 165, 65, 0.36);
+  border-color: color-mix(in srgb, var(--c-yellow) 36%, transparent);
 }
 
 .discovery-panel.is-pass3 {
-  border-color: rgba(61, 183, 166, 0.3);
+  border-color: color-mix(in srgb, var(--c-teal) 30%, transparent);
 }
 
 .deep-re-panel.is-radians {
-  border-color: rgba(217, 122, 156, 0.32);
+  border-color: color-mix(in srgb, var(--c-rose) 32%, transparent);
 }
 
 .abi-panel-head {
@@ -1635,7 +1633,7 @@ mark.hl {
 }
 
 .sig-box.sig-verified {
-  border-color: rgba(76, 195, 138, 0.3);
+  border-color: color-mix(in srgb, var(--c-green) 30%, transparent);
 }
 
 .sig-box.sig-verified code {
@@ -1745,7 +1743,7 @@ mark.hl {
   overflow-x: auto;
   font-size: 12.5px;
   line-height: 20px;
-  color: #d4d5da;
+  color: #dbe3f0;
 }
 
 .detail-footer-actions {
@@ -2172,7 +2170,7 @@ mark.hl {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(8, 9, 10, 0.92);
+  background: rgba(4, 6, 13, 0.92);
 }
 
 .lightbox-close {
@@ -2427,7 +2425,7 @@ mark.hl {
   left: 12px;
   display: flex;
   border-radius: var(--radius-sm);
-  background: rgba(14, 15, 17, 0.9);
+  background: color-mix(in srgb, var(--bg-0) 90%, transparent);
   border: 1px solid var(--line);
   pointer-events: none;
 }
@@ -2467,7 +2465,7 @@ mark.hl {
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--fg);
-  background: rgba(14, 15, 17, 0.9);
+  background: color-mix(in srgb, var(--bg-0) 90%, transparent);
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   cursor: pointer;
@@ -2505,13 +2503,13 @@ mark.hl {
   border-radius: 50%;
 }
 
-/* Region colours: the one place the page uses several hues, each one a region */
-.dot-vice { background: #e8836b; }
-.dot-keys { background: #4fb3c9; }
-.dot-coast { background: #5cbf8a; }
-.dot-north { background: #d4a64a; }
-.dot-offshore { background: #6f93d8; }
-.dot-sky { background: #a08fd6; }
+/* Region colours, shared with the map pins */
+.dot-vice { background: #ff2e93; }
+.dot-keys { background: #00e5ff; }
+.dot-coast { background: #34d399; }
+.dot-north { background: #ff944d; }
+.dot-offshore { background: #60a5fa; }
+.dot-sky { background: #a78bfa; }
 
 .map-tooltip {
   position: absolute;
