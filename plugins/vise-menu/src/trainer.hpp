@@ -1449,6 +1449,8 @@ private:
     AsyncBodyguardSpawn pending_bg_spawn_{};
     AsyncWardrobeOp pending_wardrobe_op_{};
     PendingOutfitStrip pending_outfit_strip_{};
+    std::vector<uint32_t> live_dressed_items_;
+    uint32_t live_dressed_protag_ = 0u;
     AsyncCannonVehicle pending_cannon_veh_{};
     QueuedCannonShot queued_cannon_shot_{};
     std::vector<CannonImpulse> cannon_impulses_;

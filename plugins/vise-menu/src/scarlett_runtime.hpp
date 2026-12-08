@@ -594,6 +594,31 @@ struct OutfitSlotStripResult {
                                                          vise::NativeHandle ped,
                                                          uint32_t menu_tag_hash) noexcept;
 
+// Clears PERSCHAR / preset outfit overrides for a story protagonist so live wardrobe
+// changes are not overwritten by story mission outfits.
+[[nodiscard]] bool clear_story_outfit_overrides(const natives::Invoker& inv,
+                                                vise::NativeHandle ped,
+                                                uint32_t char_hash) noexcept;
+
+// Removes the given 1.0.2.1 MetaPed category hashes directly from a live ped via
+// 0x027AB720 (flags=0x1D), prologue-verified and SEH-guarded (MIT credit: ACDevkit/Kerosene).
+[[nodiscard]] bool remove_ped_metaped_categories(const natives::Invoker& inv,
+                                                 vise::NativeHandle ped,
+                                                 const uint32_t* categories,
+                                                 size_t count,
+                                                 std::string* out_reason = nullptr) noexcept;
+
+// Dresses a live ped in place using the game's 1.0.2.1 look-inventory pipeline
+// (0x01AD8D40 -> 0x01AD8A60 -> 0x02772770 -> 0x027993D0 with game completion 0x0384FD20),
+// prologue-verified and SEH-guarded (MIT credit: ACDevkit/Kerosene).
+// Works for clothing, outfits, hair, hair colors, and cosmetics without despawning the ped
+// or waiting on inventory item grants.
+[[nodiscard]] bool dress_ped_live_items(const natives::Invoker& inv,
+                                        vise::NativeHandle ped,
+                                        const uint32_t* item_hashes,
+                                        size_t count,
+                                        std::string* out_reason = nullptr) noexcept;
+
 // Equips or unequips a wardrobe item by hash for the character represented by `state`.
 // - equip_on == true & owned  -> unequips worn items in the same catalog category, equips item immediately.
 // - equip_on == true & !owned -> calls submit_give_item_task(..., out_give_task) and returns EnqueuedGiveItem.

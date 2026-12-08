@@ -90,7 +90,18 @@ constexpr uintptr_t kRvaOutfitCollectionPool    = 0x078A34D0u;
 // RequestOutfitCollection(u32 coll, u8 owner=6, const void* done_cb_32B, const void* fail_cb_32B) -> bool
 // Prologue: 41 56 56 57 53 48 81 EC 98 00 00 00 89 CE 48 8D
 constexpr uintptr_t kRvaOutfitCollectionRequest = 0x027993D0u;
-constexpr uint32_t  kPedBodyType0Key         = 0xF6A70676u;
+// 1.0.2.1 live MetaPed category removal & look-inventory dressing pipeline (MIT credit: ACDevkit/Kerosene).
+constexpr uintptr_t kRvaMetaPedLookup           = 0x00FE83B0u;
+constexpr uintptr_t kRvaMetaPedRemoveCategories = 0x027AB720u;
+constexpr uintptr_t kRvaLookNewInv              = 0x01AD8D40u;
+constexpr uintptr_t kRvaLookAttachPed           = 0x01AD8A60u;
+constexpr uintptr_t kRvaLookFillItem            = 0x02772770u;
+constexpr uintptr_t kRvaLookOnBuilt             = 0x0384FD20u;
+constexpr uintptr_t kRvaLookCopy20              = 0x02FA9450u;
+constexpr uintptr_t kRvaLookOnFailedFree        = 0x02799220u;
+constexpr uintptr_t kRvaLookCopy4               = 0x013B41F0u;
+constexpr uintptr_t kRvaLookDestroyNop          = 0x00004380u;
+constexpr uint32_t  kPedBodyType0Key            = 0xF6A70676u;
 
 constexpr int64_t kMaxCashBalance = 999999999LL;
 
@@ -397,6 +408,189 @@ bool seh_request_outfit_collection(uintptr_t base, uint32_t coll) noexcept {
 #if defined(_MSC_VER)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+#endif
+}
+
+struct MetaPedCategorySlice {
+    const uint32_t* categories;
+    uint32_t count;
+    uint32_t reserved;
+};
+static_assert(sizeof(MetaPedCategorySlice) == 16, "MetaPedCategorySlice layout");
+
+struct GameLookDelegate {
+    const void* ctx;
+    uint64_t invoke;
+    uint64_t copy;
+    uint64_t destroy;
+};
+static_assert(sizeof(GameLookDelegate) == 32, "GameLookDelegate layout");
+
+#pragma pack(push, 4)
+struct GameLookBuiltCtx {
+    uint32_t ped_handle;
+    uint32_t inv_id;
+    uint8_t flag;
+    uint8_t pad[3];
+    uint32_t ref[2];
+};
+#pragma pack(pop)
+static_assert(sizeof(GameLookBuiltCtx) == 0x14, "GameLookBuiltCtx layout");
+
+bool matches_code_prologue(uintptr_t base, uintptr_t rva, const uint8_t* expected, size_t len) noexcept {
+    if (base == 0u || len == 0u || len > 32u) {
+        return false;
+    }
+    uint8_t actual[32]{};
+    return safe_read_bytes(base + rva, actual, len) && std::memcmp(actual, expected, len) == 0;
+}
+
+bool verify_metaped_remove_prologues(uintptr_t base) noexcept {
+    static constexpr uint8_t kResolveSig[] = {0x56u, 0x48u, 0x83u, 0xECu, 0x20u, 0xE8u};
+    static constexpr uint8_t kMetaSig[]    = {0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du, 0x00u, 0x00u, 0x06u, 0x00u};
+    static constexpr uint8_t kRemoveSig[]  = {
+        0x41u, 0x56u, 0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x30u,
+        0x48u, 0x85u, 0xC9u, 0x74u, 0x48u, 0x83u
+    };
+    return matches_code_prologue(base, kRvaPedResolve, kResolveSig, sizeof(kResolveSig)) &&
+           matches_code_prologue(base, kRvaMetaPedLookup, kMetaSig, sizeof(kMetaSig)) &&
+           matches_code_prologue(base, kRvaMetaPedRemoveCategories, kRemoveSig, sizeof(kRemoveSig));
+}
+
+bool verify_live_dress_prologues(uintptr_t base) noexcept {
+    static constexpr uint8_t kResolveSig[] = {0x56u, 0x48u, 0x83u, 0xECu, 0x20u, 0xE8u};
+    static constexpr uint8_t kNewInvSig[]  = {0x56u, 0x57u, 0x53u, 0x48u, 0x83u, 0xECu, 0x20u, 0x48u, 0x89u, 0xCEu};
+    static constexpr uint8_t kAttachSig[]  = {0x41u, 0xB0u, 0x02u, 0xE9u, 0xA8u, 0x03u, 0x00u, 0x00u};
+    static constexpr uint8_t kFillSig[]    = {
+        0x55u, 0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x55u, 0x41u,
+        0x54u, 0x56u, 0x57u, 0x53u, 0x48u, 0x81u, 0xECu, 0xA8u
+    };
+    static constexpr uint8_t kBuildSig[]   = {
+        0x41u, 0x56u, 0x56u, 0x57u, 0x53u, 0x48u, 0x81u, 0xECu,
+        0x98u, 0x00u, 0x00u, 0x00u, 0x89u, 0xCEu
+    };
+    static constexpr uint8_t kBuiltSig[]   = {
+        0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x78u, 0x44u, 0x8Bu,
+        0x01u, 0x49u, 0x81u, 0xF8u, 0xFFu, 0xFFu, 0x01u, 0x00u
+    };
+    static constexpr uint8_t kCopy20Sig[]  = {0x48u, 0x85u, 0xC9u, 0x74u, 0x0Eu, 0x8Bu, 0x02u, 0x89u, 0x01u};
+    static constexpr uint8_t kFailedSig[]  = {0x8Bu, 0x09u, 0xE9u, 0x99u, 0x92u, 0xFDu, 0xFFu};
+    static constexpr uint8_t kCopy4Sig[]   = {0x48u, 0x85u, 0xC9u, 0x74u, 0x04u, 0x8Bu, 0x02u, 0x89u, 0x01u, 0xC3u};
+    static constexpr uint8_t kNopSig[]     = {0xC3u};
+    return matches_code_prologue(base, kRvaPedResolve, kResolveSig, sizeof(kResolveSig)) &&
+           matches_code_prologue(base, kRvaLookNewInv, kNewInvSig, sizeof(kNewInvSig)) &&
+           matches_code_prologue(base, kRvaLookAttachPed, kAttachSig, sizeof(kAttachSig)) &&
+           matches_code_prologue(base, kRvaLookFillItem, kFillSig, sizeof(kFillSig)) &&
+           matches_code_prologue(base, kRvaOutfitCollectionRequest, kBuildSig, sizeof(kBuildSig)) &&
+           matches_code_prologue(base, kRvaLookOnBuilt, kBuiltSig, sizeof(kBuiltSig)) &&
+           matches_code_prologue(base, kRvaLookCopy20, kCopy20Sig, sizeof(kCopy20Sig)) &&
+           matches_code_prologue(base, kRvaLookOnFailedFree, kFailedSig, sizeof(kFailedSig)) &&
+           matches_code_prologue(base, kRvaLookCopy4, kCopy4Sig, sizeof(kCopy4Sig)) &&
+           matches_code_prologue(base, kRvaLookDestroyNop, kNopSig, sizeof(kNopSig));
+}
+
+bool seh_metaped_remove_categories(uintptr_t base,
+                                   uintptr_t cped,
+                                   const uint32_t* categories,
+                                   uint32_t count) noexcept {
+    const MetaPedCategorySlice slice{categories, count, 0u};
+#if defined(_MSC_VER)
+    __try {
+#endif
+        const auto fn = reinterpret_cast<void (*)(uintptr_t, const MetaPedCategorySlice*, void*, uint8_t)>(
+            base + kRvaMetaPedRemoveCategories);
+        fn(cped, &slice, nullptr, static_cast<uint8_t>(0x1Du));
+        return true;
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+#endif
+}
+
+int seh_dress_ped_live(uintptr_t base,
+                       uintptr_t cped,
+                       const uint32_t* ref_pairs,
+                       uint32_t pair_count,
+                       int* out_step) noexcept {
+    if (out_step != nullptr) {
+        *out_step = 0;
+    }
+#if defined(_MSC_VER)
+    __try {
+#endif
+        const uintptr_t pool = *reinterpret_cast<const uintptr_t*>(base + kRvaPedPoolPtr);
+        if (pool < 0x10000u) {
+            return 0;
+        }
+        const uintptr_t pool_base = *reinterpret_cast<const uintptr_t*>(pool);
+        const uint32_t stride = *reinterpret_cast<const uint32_t*>(pool + 0x08u);
+        const uintptr_t flags = *reinterpret_cast<const uintptr_t*>(pool + 0x28u);
+        if (pool_base < 0x10000u || stride == 0u || flags < 0x10000u || cped < pool_base) {
+            return 0;
+        }
+        const uint32_t idx = static_cast<uint32_t>((cped - pool_base) / stride) & 0x1FFFFu;
+        const uint32_t ped_handle =
+            (*reinterpret_cast<const uint32_t*>(flags + static_cast<uintptr_t>(idx) * 4u) & 0xFFFE0000u) | idx;
+
+        if (out_step != nullptr) *out_step = 1;
+        uint32_t inv_id = 0xFFFFFFFFu;
+        uint8_t created = 0u;
+        const auto new_inv = reinterpret_cast<uint64_t (*)(uint32_t*, uint8_t*, uint8_t)>(
+            base + kRvaLookNewInv);
+        (void)new_inv(&inv_id, &created, static_cast<uint8_t>(2u));
+        if ((inv_id & 0xFFFFu) == 0xFFFFu) {
+            return 0;
+        }
+
+        const auto free_inv = reinterpret_cast<void (*)(const uint32_t*)>(base + kRvaLookOnFailedFree);
+
+        if (out_step != nullptr) *out_step = 2;
+        const auto attach_ped = reinterpret_cast<uint8_t (*)(uintptr_t, uint32_t)>(base + kRvaLookAttachPed);
+        if (!attach_ped(cped, inv_id)) {
+            free_inv(&inv_id);
+            return 0;
+        }
+
+        if (out_step != nullptr) *out_step = 3;
+        const auto fill_item = reinterpret_cast<uint64_t (*)(
+            uint32_t, uintptr_t, const uint32_t*, uint64_t, uint64_t, uint32_t)>(base + kRvaLookFillItem);
+        if (pair_count == 0u || ref_pairs == nullptr) {
+            (void)fill_item(inv_id, cped, nullptr, 0u, 0u, 0u);
+        } else {
+            for (uint32_t i = 0u; i < pair_count; ++i) {
+                (void)fill_item(inv_id, cped, ref_pairs + static_cast<size_t>(i) * 2u, 0u, 0u, 0u);
+            }
+        }
+
+        if (out_step != nullptr) *out_step = 4;
+        const GameLookBuiltCtx built_ctx{ped_handle, inv_id, 0u, {0u, 0u, 0u}, {0u, 0u}};
+        const uint32_t failed_ctx = inv_id;
+        const GameLookDelegate on_built{
+            &built_ctx,
+            static_cast<uint64_t>(base + kRvaLookOnBuilt),
+            static_cast<uint64_t>(base + kRvaLookCopy20),
+            static_cast<uint64_t>(base + kRvaLookDestroyNop),
+        };
+        const GameLookDelegate on_failed{
+            &failed_ctx,
+            static_cast<uint64_t>(base + kRvaLookOnFailedFree),
+            static_cast<uint64_t>(base + kRvaLookCopy4),
+            static_cast<uint64_t>(base + kRvaLookDestroyNop),
+        };
+        const auto build_fn = reinterpret_cast<uint8_t (*)(
+            uint32_t, uint8_t, const GameLookDelegate*, const GameLookDelegate*)>(
+            base + kRvaOutfitCollectionRequest);
+        if (!build_fn(inv_id, static_cast<uint8_t>(1u), &on_built, &on_failed)) {
+            free_inv(&inv_id);
+            return 0;
+        }
+        if (out_step != nullptr) *out_step = 5;
+        return 1;
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
     }
 #endif
 }
@@ -4019,6 +4213,123 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
     result.request_pending = true;
     (void)ped;
     return result;
+}
+
+bool clear_story_outfit_overrides(const natives::Invoker& inv,
+                                  vise::NativeHandle ped,
+                                  uint32_t char_hash) noexcept {
+    if (!inv.ready() || char_hash == 0u) {
+        return false;
+    }
+    return clear_story_outfit_overrides_for_ped(inv, ped, char_hash);
+}
+
+bool remove_ped_metaped_categories(const natives::Invoker& inv,
+                                   vise::NativeHandle ped,
+                                   const uint32_t* categories,
+                                   size_t count,
+                                   std::string* out_reason) noexcept {
+    assign_diag_reason(out_reason, "");
+    if (!inv.ready() || !ped.valid() || categories == nullptr || count == 0u) {
+        assign_diag_reason(out_reason, "invalid_args");
+        return false;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        assign_diag_reason(out_reason, "no_img_base");
+        return false;
+    }
+    static std::atomic<int> s_remove_ready{0}; // 0 unchecked, 1 ok, -1 bad/faulted
+    int ready = s_remove_ready.load(std::memory_order_acquire);
+    if (ready == 0) {
+        ready = verify_metaped_remove_prologues(base) ? 1 : -1;
+        s_remove_ready.store(ready, std::memory_order_release);
+    }
+    if (ready < 0) {
+        assign_diag_reason(out_reason, "prologue_mismatch");
+        return false;
+    }
+    if (!inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        assign_diag_reason(out_reason, "ped_missing");
+        return false;
+    }
+    const uintptr_t cped = seh_resolve_entity(base, kRvaPedResolve, ped);
+    if (cped < 0x10000u) {
+        assign_diag_reason(out_reason, "ped_resolve_failed");
+        return false;
+    }
+    const uint32_t clamped_count = static_cast<uint32_t>(std::min<size_t>(count, 128u));
+    if (!seh_metaped_remove_categories(base, cped, categories, clamped_count)) {
+        s_remove_ready.store(-1, std::memory_order_release);
+        assign_diag_reason(out_reason, "seh_fault");
+        return false;
+    }
+    return true;
+}
+
+bool dress_ped_live_items(const natives::Invoker& inv,
+                          vise::NativeHandle ped,
+                          const uint32_t* item_hashes,
+                          size_t count,
+                          std::string* out_reason) noexcept {
+    assign_diag_reason(out_reason, "");
+    if (!inv.ready() || !ped.valid()) {
+        assign_diag_reason(out_reason, "invalid_args");
+        return false;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        assign_diag_reason(out_reason, "no_img_base");
+        return false;
+    }
+    static std::atomic<int> s_dress_ready{0}; // 0 unchecked, 1 ok, -1 bad/faulted
+    int ready = s_dress_ready.load(std::memory_order_acquire);
+    if (ready == 0) {
+        ready = verify_live_dress_prologues(base) ? 1 : -1;
+        s_dress_ready.store(ready, std::memory_order_release);
+    }
+    if (ready < 0) {
+        assign_diag_reason(out_reason, "prologue_mismatch");
+        return false;
+    }
+    if (!inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        assign_diag_reason(out_reason, "ped_missing");
+        return false;
+    }
+    const uintptr_t cped = seh_resolve_entity(base, kRvaPedResolve, ped);
+    if (cped < 0x10000u) {
+        assign_diag_reason(out_reason, "ped_resolve_failed");
+        return false;
+    }
+    uint32_t pairs[128u * 2u]{};
+    uint32_t pair_n = 0u;
+    if (item_hashes != nullptr && count > 0u) {
+        const size_t limit = std::min<size_t>(count, 128u);
+        for (size_t i = 0u; i < limit; ++i) {
+            if (item_hashes[i] == 0u) {
+                continue;
+            }
+            pairs[pair_n * 2u] = item_hashes[i];
+            pairs[pair_n * 2u + 1u] = 0u;
+            ++pair_n;
+        }
+    }
+    int step = 0;
+    const int rc = seh_dress_ped_live(base, cped, (pair_n > 0u) ? pairs : nullptr, pair_n, &step);
+    if (rc < 0) {
+        s_dress_ready.store(-1, std::memory_order_release);
+        char buf[48]{};
+        std::snprintf(buf, sizeof(buf), "seh_fault_step_%d", step);
+        assign_diag_reason(out_reason, buf);
+        return false;
+    }
+    if (rc == 0) {
+        char buf[48]{};
+        std::snprintf(buf, sizeof(buf), "failed_step_%d", step);
+        assign_diag_reason(out_reason, buf);
+        return false;
+    }
+    return true;
 }
 
 WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
