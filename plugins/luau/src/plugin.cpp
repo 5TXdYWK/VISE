@@ -42,7 +42,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <mmsystem.h>
 #else
 #include <mutex>
 #endif
@@ -70,6 +69,52 @@ constexpr double max_timer_delay_ms = 86400000.0;
 constexpr double min_timer_interval_ms = 1.0;
 constexpr std::string_view runtime_version = "0.2.0";
 constexpr std::string_view runtime_engine = "luau";
+
+std::filesystem::path utf8_path(std::string_view utf8)
+{
+    std::u8string bytes;
+    bytes.reserve(utf8.size());
+    for (unsigned char ch : utf8)
+        bytes.push_back(static_cast<char8_t>(ch));
+    return std::filesystem::path(bytes);
+}
+
+#if defined(_WIN32)
+// Local copies so mmsystem.h is not included: that header pulls winmm.lib in
+// with a pragma, and vise-luau.asi keeps a KERNEL32-only import table.
+constexpr DWORD kSndAsync = 0x0001u;
+constexpr DWORD kSndNoDefault = 0x0002u;
+constexpr DWORD kSndFilename = 0x00020000u;
+using PlaySoundWFn = BOOL(WINAPI*)(LPCWSTR, HMODULE, DWORD);
+
+PlaySoundWFn play_sound_fn = nullptr;
+
+BOOL WINAPI load_play_sound_once(PINIT_ONCE, PVOID, PVOID*) noexcept
+{
+    const HMODULE mod = ::LoadLibraryW(L"winmm.dll");
+    if (mod != nullptr)
+        play_sound_fn = reinterpret_cast<PlaySoundWFn>(::GetProcAddress(mod, "PlaySoundW"));
+    return TRUE;
+}
+
+PlaySoundWFn play_sound_w() noexcept
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    ::InitOnceExecuteOnce(&once, load_play_sound_once, nullptr, nullptr);
+    return play_sound_fn;
+}
+#endif
+
+void stop_script_audio() noexcept
+{
+#if defined(_WIN32)
+    // Playback lives in WinMM. Stop it before the script goes away so the wav
+    // is not left locked. The module stays loaded: freeing it under SND_ASYNC
+    // would race the player thread.
+    if (const PlaySoundWFn play = play_sound_w())
+        play(nullptr, nullptr, 0u);
+#endif
+}
 
 constexpr std::string_view runtime_platform() noexcept
 {
@@ -2963,6 +3008,7 @@ void Script::unload(UnloadReason reason)
 
     in_tick_event_ = prev_in_tick_event;
     storage_frozen_ = false;
+    stop_script_audio();
 }
 
 void Script::tick(double dt)
@@ -3312,8 +3358,8 @@ int Script::audio_play(lua_State* vm)
         lua_pushboolean(vm, 0);
         return 1;
     }
-    const std::filesystem::path target = std::filesystem::weakly_canonical(
-        root / std::filesystem::path(std::string(path, length)), ec);
+    const std::filesystem::path target =
+        std::filesystem::weakly_canonical(root / utf8_path(std::string_view(path, length)), ec);
     if (ec) {
         lua_pushboolean(vm, 0);
         return 1;
@@ -3324,12 +3370,13 @@ int Script::audio_play(lua_State* vm)
         return 1;
     }
     for (const auto& part : rel) {
-        if (part == std::filesystem::path(L"..")) {
+        if (part == "..") {
             lua_pushboolean(vm, 0);
             return 1;
         }
     }
-    std::string ext = target.extension().string();
+    const std::u8string ext_u8 = target.extension().u8string();
+    std::string ext(reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size());
     for (char& c : ext)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext != ".wav" || !std::filesystem::is_regular_file(target, ec) || ec) {
@@ -3338,8 +3385,9 @@ int Script::audio_play(lua_State* vm)
     }
 
 #if defined(_WIN32)
-    const BOOL played = PlaySoundW(target.c_str(), nullptr,
-                                   SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+    const PlaySoundWFn play = play_sound_w();
+    const BOOL played = play != nullptr &&
+                        play(target.c_str(), nullptr, kSndFilename | kSndAsync | kSndNoDefault);
     lua_pushboolean(vm, played ? 1 : 0);
 #else
     lua_pushboolean(vm, 0);

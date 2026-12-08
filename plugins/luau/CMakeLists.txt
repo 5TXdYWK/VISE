@@ -48,7 +48,6 @@ add_library(vise_luau_plugin SHARED
 target_compile_features(vise_luau_plugin PRIVATE cxx_std_20)
 target_link_libraries(vise_luau_plugin PRIVATE vise_luau_host_api Luau.Compiler Luau.VM)
 if(WIN32)
-    target_link_libraries(vise_luau_plugin PRIVATE winmm)
     set_target_properties(vise_luau_plugin PROPERTIES
         PREFIX ""
         OUTPUT_NAME "vise-luau"

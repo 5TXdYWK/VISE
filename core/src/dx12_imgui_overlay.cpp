@@ -1263,13 +1263,26 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
         // After submission, Signal fails only for a removed/failed device, where
         // releasing the resources is safe.
         hr = copy_queue->Signal(copy_fence.Get(), 1u);
-        if (SUCCEEDED(hr))
+        if (SUCCEEDED(hr) && copy_fence->GetCompletedValue() < 1u) {
             hr = copy_fence->SetEventOnCompletion(1u, copy_event);
-        if (SUCCEEDED(hr) && WaitForSingleObject(copy_event, INFINITE) != WAIT_OBJECT_0)
-            hr = E_FAIL;
+            if (SUCCEEDED(hr) && WaitForSingleObject(copy_event, INFINITE) != WAIT_OBJECT_0)
+                hr = E_FAIL;
+        }
         CloseHandle(copy_event);
-        if (FAILED(hr))
+        if (FAILED(hr)) {
+            // The copy was submitted. A removed device completes the fence with
+            // UINT64_MAX; any other incomplete fence must not have its resources
+            // released while the GPU still reads them.
+            if (copy_fence->GetCompletedValue() < 1u) {
+                resource.Detach();
+                upload.Detach();
+                copy_list.Detach();
+                copy_allocator.Detach();
+                copy_queue.Detach();
+                copy_fence.Detach();
+            }
             return false;
+        }
 
         D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
         D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
