@@ -23,25 +23,33 @@ constexpr std::size_t max_entry_classes = 512u;
 constexpr std::size_t max_save_holders = 16u;
 
 // No address the native reads or writes is zero: each one was found inside
-// the script heap. The check is for GCC: a sanitizer puts a null check in
-// front of memcpy, and the path that check leaves, with the address zero,
-// makes GCC warn about a copy to or from address zero (-Wstringop-overflow).
+// the script heap. GCC and Clang are told so, with a trap for zero: a
+// sanitizer puts a null check in front of memcpy, and the path that check
+// leaves, with the address zero, makes GCC warn about a copy to address zero
+// (-Wstringop-overflow). A trap ends that path without a value, so no zero
+// flows on into later addresses either. The game's build (MSVC) copies as it
+// always did: a bad address faults there and the guard turns the native off.
+inline void* heap_address(uint64_t address) noexcept
+{
+#if defined(__GNUC__)
+    if (address == 0u)
+        __builtin_trap();
+#endif
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+}
+
 template <class T>
 T load(uint64_t address) noexcept
 {
-    T value{};
-    if (address != 0u)
-        std::memcpy(&value, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)),
-                    sizeof(value));
+    T value;
+    std::memcpy(&value, heap_address(address), sizeof(value));
     return value;
 }
 
 template <class T>
 void store(uint64_t address, T value) noexcept
 {
-    if (address != 0u)
-        std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(address)), &value,
-                    sizeof(value));
+    std::memcpy(heap_address(address), &value, sizeof(value));
 }
 
 uint64_t address_of(const void* object) noexcept
