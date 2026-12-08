@@ -1980,7 +1980,10 @@ uint64_t check_address_arg(lua_State* vm, int idx)
 int Script::memory_read(lua_State* vm)
 {
     const uint64_t address = check_address_arg(vm, 1);
-    const double size = luaL_checknumber(vm, 2);
+    // A number and nothing else: the address may be a string, so a string here is far more
+    // likely the two arguments swapped than a size.
+    luaL_checktype(vm, 2, LUA_TNUMBER);
+    const double size = lua_tonumber(vm, 2);
     if (!(size >= 1.0) || size > static_cast<double>(vise::luau::max_memory_read_bytes) ||
         size != std::floor(size)) {
         luaL_argerror(vm, 2, "size must be a whole number from 1 to 4096");
