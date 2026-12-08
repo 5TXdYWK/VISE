@@ -291,6 +291,8 @@ RUNTIME_SLOT_TYPES: dict[str, tuple[int, int]] = {
     "vec3": (2, 3),
     "buf": (1, 1),
     "buffer": (1, 1),
+    "str": (1, 1),
+    "string": (1, 1),
 }
 
 # Natives VISE itself offers (not in profiles/natives.*.json), by name, with the
@@ -306,6 +308,7 @@ VISE_BUILTIN_NATIVES: dict[str, str] = {
 # Same-slot spellings, folded to one form when comparing signatures.
 SIGNATURE_TOKEN_ALIASES: dict[str, str] = {
     "buffer": "buf",
+    "string": "str",
     "handle": "h",
     "vec3": "v3",
     "bool": "b",
@@ -320,6 +323,23 @@ def normalize_signature(sig: str) -> str:
         return ",".join(SIGNATURE_TOKEN_ALIASES.get(t, t) for t in side.split(",")) if side else ""
 
     return fold(args) + "->" + fold(rets)
+
+
+def vise_builtin_signature_matches(expected: str, actual: str) -> bool:
+    """True for `expected` itself, and for `str` in place of any of its `buf` arguments.
+
+    Every `buf` argument of a VISE native is NUL-terminated text. A `str` argument passes
+    the same thing: the runtime copies the Luau string and adds the terminator.
+    """
+    want_args, _, want_rets = normalize_signature(expected).partition("->")
+    got_args, _, got_rets = normalize_signature(actual).partition("->")
+    if want_rets != got_rets:
+        return False
+    want = want_args.split(",") if want_args else []
+    got = got_args.split(",") if got_args else []
+    return len(want) == len(got) and all(
+        g == w or (w == "buf" and g == "str") for w, g in zip(want, got)
+    )
 
 
 def vise_builtin_diagnostic(
@@ -342,7 +362,7 @@ def vise_builtin_diagnostic(
                 f"{', '.join(sorted(VISE_BUILTIN_NATIVES))}.{hint}"
             ),
         )
-    if luau_sig is not None and normalize_signature(luau_sig) != normalize_signature(expected):
+    if luau_sig is not None and not vise_builtin_signature_matches(expected, luau_sig):
         return Diagnostic(
             file=file_label,
             line=line,
@@ -1020,7 +1040,7 @@ def check_runtime_signature_and_arity(
                         message=(
                             f"{call_kind} signature `{luau_sig}` uses unsupported {side_name} "
                             f"token `{tok}` (runtime parse_slot_type accepts only: "
-                            "i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3, "
+                            "i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3, str/string, "
                             "and for arguments buf/buffer)."
                         ),
                     )

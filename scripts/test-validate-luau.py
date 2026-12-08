@@ -74,11 +74,14 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->b", label, words)
             pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "u32->bool", label)
             pcall(vise.native.resolve, "VISE::_SHOW_HINT")
+            -- Text arguments take a Luau string through `str` in place of a `buf`.
+            pcall(vise.native.call, "VISE::_SHOW_HINT", "str,string,f32,u32,u32,u32,u32->i32", "Title", "Body", 5, 0, 0, 0, 0)
+            pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,str->b", label, "Order")
         end)
         """
         diags, _, names_checked = self._validate(src)
         self.assertEqual(diags, [])
-        self.assertEqual(names_checked, 7)
+        self.assertEqual(names_checked, 9)
 
     def test_vise_natives_flag_wrong_signature_and_unknown_name(self) -> None:
         src = """
@@ -87,6 +90,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,i32->", id, text)
             pcall(vise.native.call, "VISE::_SET_PROMPT_TEXT", "i32,buf->", id, text)
             pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,buf->", label, words)
+            pcall(vise.native.call, "VISE::_CLEAR_TEXT_LABEL", "str->b", "Order")
         end)
         """
         diags, _, _ = self._validate(src)
@@ -97,6 +101,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
                 ("vise-native-signature", "VISE::_SET_INTERACTION_PROMPT_TEXT"),
                 ("unknown-native-name", "VISE::_SET_PROMPT_TEXT"),
                 ("vise-native-signature", "VISE::_SET_TEXT_LABEL"),
+                ("vise-native-signature", "VISE::_CLEAR_TEXT_LABEL"),
             ],
         )
         self.assertTrue(all(d.severity == "error" for d in diags))
@@ -717,8 +722,10 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         diags, _, _ = self._validate(bad_src)
         anim_diags = [d for d in diags if d.rule == "anim-hash-string-abi"]
         self.assertEqual(len(anim_diags), 8)
+        # `s` is not a token at all; `str` / `string` are, which leaves the warning above as
+        # the only thing standing between a string and these hash arguments.
         self.assertEqual(
-            len([d for d in diags if d.rule == "unsupported-signature-token"]), 10
+            len([d for d in diags if d.rule == "unsupported-signature-token"]), 7
         )
         for d in anim_diags:
             self.assertEqual(d.severity, "warning")
@@ -816,8 +823,9 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         diags, _, _ = self._validate(bad_src)
         rel_diags = [d for d in diags if d.rule == "rel-group-hash-string-abi"]
         self.assertEqual(len(rel_diags), 3)
+        # `s` and `ptr` (twice) are not tokens; `str` and `string` are.
         self.assertEqual(
-            len([d for d in diags if d.rule == "unsupported-signature-token"]), 5
+            len([d for d in diags if d.rule == "unsupported-signature-token"]), 3
         )
         for d in rel_diags:
             self.assertEqual(d.severity, "warning")
@@ -928,7 +936,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         bad_src = """
         vise.on_tick(function()
             pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "ptr->i32", p)
-            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "s,str,string->f64", a, b, c)
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "s,cstr,text->f64", a, b, c)
             pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "i32")
             pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "i32,,u32->", 1, 2)
             vise.native.interface_call(0x100, 2, "h,ptr->i32", ent, p)
@@ -958,6 +966,8 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             local name = buffer.create(16)
             local out = buffer.create(64)
             pcall(vise.native.interface_call, 0x100, 6, "buf,buffer,i32->i32", name, out, 8)
+            pcall(vise.native.interface_call, 0x100, 7, "str,string,i32->str", "one", "two", 8)
+            pcall(vise.native.interface_call, 0x100, 8, "->string")
             return ok, v
         end)
         """
@@ -971,10 +981,11 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS", "h,v3->", ped, 1.0, 2.0)
             vise.native.interface_call(0x200, 4, "h,vec3->v3", ent, 1.0, 2.0, 3.0, 4.0)
             pcall(vise.native.interface_call, 0x200, 5, "->i32", 99)
+            pcall(vise.native.interface_call, 0x200, 6, "str,i32->str", "one")
         end)
         """
         diags, _, _ = self._validate(bad_src)
-        self.assertEqual([d.rule for d in diags], ["native-call-arity-mismatch"] * 4)
+        self.assertEqual([d.rule for d in diags], ["native-call-arity-mismatch"] * 5)
         self.assertTrue(all(d.severity == "error" for d in diags))
         self.assertIn("consumes 3 Lua args", diags[1].message)
         self.assertIn("consumes 3 Lua args", diags[2].message)

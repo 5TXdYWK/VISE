@@ -3,6 +3,7 @@
 #include <vise_luau.h>
 
 #include "../src/directory_watch.hpp"
+#include "../src/guarded_read.hpp"
 #include "../src/input_keys.hpp"
 #include "../src/linux_evdev_input.hpp"
 #include "../src/luau_config.hpp"
@@ -16,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -25,6 +27,9 @@
 #include <vector>
 #if !defined(_WIN32)
 #include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sys/mman.h>
 #endif
 
 namespace {
@@ -2010,6 +2015,179 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(seen.calls == 1u && seen.text == "Hello" && seen.second == 7u);
         host.plugin.stop();
     }
+
+#if defined(_WIN32) || defined(__linux__)
+    // Part 3c: str arguments pass a private NUL-terminated copy of a Luau string; str returns
+    // read the C string a native points at, and answer nil when there is none to read.
+    // (Reading memory that may not be there is implemented for Windows and Linux.)
+    {
+        // Two pages, the second one unreadable, to put a string right at the edge.
+        struct EdgePages {
+            enum : std::size_t { page = 0x1000u };
+            char* first = nullptr;
+            EdgePages() noexcept
+            {
+#if defined(_WIN32)
+                void* mem =
+                    VirtualAlloc(nullptr, 2u * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+                DWORD old = 0;
+                if (mem &&
+                    VirtualProtect(static_cast<char*>(mem) + page, page, PAGE_NOACCESS, &old)) {
+                    first = static_cast<char*>(mem);
+                }
+#else
+                void* mem = mmap(nullptr, 2u * page, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (mem != MAP_FAILED &&
+                    mprotect(static_cast<char*>(mem) + page, page, PROT_NONE) == 0) {
+                    first = static_cast<char*>(mem);
+                }
+#endif
+                if (first)
+                    std::memset(first, 'x', page);
+            }
+            ~EdgePages()
+            {
+                if (!first)
+                    return;
+#if defined(_WIN32)
+                VirtualFree(first, 0, MEM_RELEASE);
+#else
+                munmap(first, 2u * page);
+#endif
+            }
+            EdgePages(const EdgePages&) = delete;
+            EdgePages& operator=(const EdgePages&) = delete;
+        };
+        const auto addr = [](const void* p) noexcept {
+            return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p));
+        };
+        using vise::luau::read_c_string;
+
+        static const char city[] = "Vice City";
+        std::array<char, 64> out{};
+        auto got = read_c_string(addr(city), out.data(), out.size());
+        CHECK(got.ok && got.length == 9u && std::string_view(out.data(), got.length) == city);
+        // More text than room: cut at the room given, still a string.
+        got = read_c_string(addr(city), out.data(), 4u);
+        CHECK(got.ok && got.length == 4u && std::string_view(out.data(), 4u) == "Vice");
+        // No address, addresses nothing is mapped at, no room.
+        CHECK(!read_c_string(0u, out.data(), out.size()).ok);
+        CHECK(!read_c_string(0x1000u, out.data(), out.size()).ok);
+        CHECK(!read_c_string(0xFFFF800000000000ull, out.data(), out.size()).ok);
+        CHECK(!read_c_string(addr(city), out.data(), 0u).ok);
+        CHECK(!read_c_string(addr(city), nullptr, 8u).ok);
+
+        // A string ending on the last readable byte is read whole. Text that runs into the
+        // unreadable page is not a string, unless the room given ends before the page does.
+        EdgePages ends_ok;
+        EdgePages runs_out;
+        CHECK(ends_ok.first != nullptr && runs_out.first != nullptr);
+        char* tail_ok = ends_ok.first + EdgePages::page - 4u;
+        std::memcpy(tail_ok, "abc", 4u);
+        char* tail_bad = runs_out.first + EdgePages::page - 3u;
+        got = read_c_string(addr(tail_ok), out.data(), out.size());
+        CHECK(got.ok && got.length == 3u && std::string_view(out.data(), 3u) == "abc");
+        CHECK(!read_c_string(addr(tail_ok + 4), out.data(), out.size()).ok);
+        CHECK(!read_c_string(addr(tail_bad), out.data(), out.size()).ok);
+        got = read_c_string(addr(tail_bad), out.data(), 3u);
+        CHECK(got.ok && got.length == 3u && std::string_view(out.data(), 3u) == "xxx");
+
+        // Text spanning several readable pages.
+        std::vector<char> pages(3u * EdgePages::page, 'y');
+        pages.back() = '\0';
+        std::vector<char> room(pages.size());
+        got = read_c_string(addr(pages.data()), room.data(), room.size());
+        CHECK(got.ok && got.length == pages.size() - 1u);
+        CHECK(std::equal(room.begin(), room.begin() + static_cast<std::ptrdiff_t>(got.length),
+                         pages.begin()));
+
+#if defined(_WIN32)
+        // A guard page is left alone: reading it would take the guard away from its owner.
+        {
+            void* guard = VirtualAlloc(nullptr, EdgePages::page, MEM_RESERVE | MEM_COMMIT,
+                                       PAGE_READWRITE | PAGE_GUARD);
+            CHECK(guard != nullptr);
+            CHECK(!read_c_string(addr(guard), out.data(), out.size()).ok);
+            MEMORY_BASIC_INFORMATION mbi{};
+            CHECK(VirtualQuery(guard, &mbi, sizeof(mbi)) != 0 && (mbi.Protect & PAGE_GUARD) != 0u);
+            VirtualFree(guard, 0, MEM_RELEASE);
+        }
+#endif
+
+        struct StrNatives {
+            std::vector<std::string> texts;
+            uint64_t second = 0;
+            std::array<uint64_t, 7> give{};
+        } natives;
+        const std::string long_text(5000u, 'x');
+        natives.give = {addr(city),    0u,             0x1000u, addr(long_text.c_str()),
+                        addr(tail_ok), addr(tail_bad), addr("")};
+        auto mock_take = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& s = *static_cast<StrNatives*>(u);
+            auto* text = reinterpret_cast<char*>(static_cast<std::uintptr_t>(ctx.arg_u64(0)));
+            s.texts.emplace_back(text ? text : "<null>");
+            s.second = ctx.arg_u64(1);
+            // The native owns these bytes for the call: writing to them must not reach Luau.
+            if (text && text[0] != '\0')
+                text[0] = '#';
+            return VISE_OK;
+        };
+        auto mock_give = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            const auto& s = *static_cast<const StrNatives*>(u);
+            const auto index = static_cast<std::size_t>(ctx.arg_u64(0));
+            const uint64_t address = index < s.give.size() ? s.give[index] : 0u;
+            return ctx.set_return_u64(address, 0) && ctx.set_return_u64(address, 1)
+                       ? VISE_OK
+                       : VISE_ERR_INVALID_ARG;
+        };
+
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x4444444444444444ULL, mock_take, &natives, "TEST::TAKE_STR") ==
+              VISE_OK);
+        CHECK(reg.register_native(0x5555555555555555ULL, mock_give, &natives, "TEST::GIVE_STR") ==
+              VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            vise.on_tick(function()
+                local text = "Hello"
+                assert(not pcall(vise.native.call, "TEST::TAKE_STR", "str,u32->", 5, 7))
+                assert(not pcall(vise.native.call, "TEST::TAKE_STR", "str,u32->", buffer.create(4), 7))
+                assert(not pcall(vise.native.call, "TEST::TAKE_STR", "str,u32->", nil, 7))
+                assert(not pcall(vise.native.call, "TEST::TAKE_STR", "str,u32->", "a\0b", 7))
+                assert(not pcall(vise.native.call, "TEST::TAKE_STR", "str,u32->", text))
+                vise.native.call("TEST::TAKE_STR", "string,u32->", "", 9)
+                vise.native.call("TEST::TAKE_STR", "str,u32->", text, 7)
+                assert(text == "Hello" and string.byte(text, 1) == 72)
+
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 0) == "Vice City")
+                assert(vise.native.call("TEST::GIVE_STR", "i32->string", 0) == "Vice City")
+                assert(select("#", vise.native.call("TEST::GIVE_STR", "i32->str", 1)) == 1)
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 1) == nil)
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 2) == nil)
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 3) == string.rep("x", 4096))
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 4) == "abc")
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 5) == nil)
+                assert(vise.native.call("TEST::GIVE_STR", "i32->str", 6) == "")
+                local a, b = vise.native.call("TEST::GIVE_STR", "i32->str,str", 0)
+                assert(a == "Vice City" and b == "Vice City")
+                local n, s = vise.native.call("TEST::GIVE_STR", "i32->u64,str", 1)
+                assert(n == "0x0000000000000000" and s == nil)
+                vise.log("native_str_ok")
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "native_str_ok");
+        CHECK(natives.texts.size() == 2u && natives.texts[0].empty() &&
+              natives.texts[1] == "Hello" && natives.second == 7u);
+        host.plugin.stop();
+    }
+#endif
 
     // Part 4: UI window color-stack floor isolates window bg and outer style pushes from pop_color.
     {

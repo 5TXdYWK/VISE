@@ -167,6 +167,35 @@ end
 > - Buffer storage counts toward the **8 MiB** per-script VM allocator quota (`buffer.create` fails when the quota is exhausted).
 > - `buf` counts as one Lua argument in arity checks. `u64` is still valid when you already have a pointer; `buf` is how you own the bytes in Luau.
 
+### Text (`str` / `string`)
+
+`str` and `string` are the same token: one native cell, one Luau value, and unlike `buf` it works on both sides of the arrow.
+
+```luau
+-- Script tick only.
+-- In: a Luau string. The native gets the address of its own NUL-terminated copy.
+vise.native.call("VISE::_SET_TEXT_LABEL", "u32,str->b", vise.joaat("MY_LABEL"), "Open crate")
+
+-- Out: a native that returns a `const char*`. `TEXT_NATIVE` stands for its name or hash.
+local text = vise.native.call(TEXT_NATIVE, "i32->str", 3)
+if text then
+    vise.log("the game says: " .. text)
+end
+```
+
+| Side | Luau value | What the native cell holds |
+| :--- | :--- | :--- |
+| Argument | a string (numbers are not converted) | The address of a private, NUL-terminated copy, valid until the native returns. |
+| Return | a string, or `nil` | Read as a `const char*`. `nil` when the cell is null, is not an address, or points at memory with no readable terminated text. |
+
+> **Gotchas**
+>
+> - Before `str` the only way to pass text was a hand-built buffer (`buffer.create(#text + 1)` plus `buffer.writestring`). That still works and is still what you need for text at an offset inside a struct.
+> - A string with a NUL byte in it is rejected before the native runs (`"str argument must not contain a NUL byte"`): the native would stop reading there.
+> - A returned string is copied at once, so it stays valid after the game frees or reuses its own. At most 4096 bytes are read; longer text is cut there.
+> - A wrong `str` return cannot crash the game: the read is checked, and anything unreadable is `nil`. A wrong `str` **argument** still can, like any wrong argument. Most GTA VI `1.0.2.1` natives that took a name in earlier games take a hash now (`vise.joaat(...)` as `u32`, `vise.mm3_64(...)` as `u64`); the static checker warns about the known ones.
+> - On an unknown platform (not Windows or Linux) every `str` return is `nil`.
+
 ### Hashing: `vise.mm3_64` vs `vise.joaat` vs `vise.joaat_lit`
 
 | Hash Family | Function | Return | Used For |
