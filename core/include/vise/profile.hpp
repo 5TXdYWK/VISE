@@ -107,6 +107,19 @@ struct TextLabelsHook {
     std::vector<LocatorStep> locate;
 };
 
+// A native handler to watch: VISE hooks it (vise::core::NearHook) and writes
+// each call's arguments, and the memory they point to, to vise.log. For
+// reverse engineering only; the call itself is not changed. `prologue` pins the
+// handler's first bytes (8 to 64 of them, and at least move_len); the first
+// `move_len` (5 to 16) must be whole instructions with no RIP-relative operand.
+// `name` is 1 to 128 bytes.
+struct NativeWatchHook {
+    std::string name;
+    uint32_t rva = 0;
+    std::vector<uint8_t> prologue;
+    uint32_t move_len = 0;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -125,6 +138,7 @@ struct Profile {
     std::optional<HudHintHook> hud_hint;
     std::optional<InteractionTextHook> interaction_text;
     std::optional<TextLabelsHook> text_labels;
+    std::vector<NativeWatchHook> native_watch;
 };
 
 enum class ProfileError {

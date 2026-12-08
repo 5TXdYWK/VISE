@@ -128,6 +128,7 @@ bool test_load_sample_profile()
     CHECK(p.text_labels->locate.size() == 7u);
     CHECK(p.text_labels->locate.front().name == "exists");
     CHECK(p.text_labels->locate.back().name == "get_words");
+    CHECK(p.native_watch.empty());
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -476,6 +477,70 @@ bool test_parse_full_optional_fields()
           ProfileError::unknown_field);
     CHECK(with_labels(R"({"locate": []})").error == ProfileError::invalid_field);
     CHECK(with_labels(R"([1])").error == ProfileError::invalid_field);
+
+    // hooks.native_watch: name, rva, 8-64 prologue bytes, move_len 5-16.
+    CHECK(empty_hooks.profile.native_watch.empty());
+    const auto with_watch = [](std::string_view watch_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.3",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"native_watch": )json";
+        json += watch_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    const auto watch = with_watch(
+        R"([{"name": "HUD::A", "rva": "0x044C1670", "prologue": "56 48 83 EC 30 83 79 10 00", "move_len": 5},
+            {"name": "HUD::B", "rva": 4096, "prologue": "56 48 83 EC 30 83 79 10", "move_len": 8}])");
+    CHECK(watch.error == ProfileError::none);
+    CHECK(watch.profile.native_watch.size() == 2u);
+    CHECK(watch.profile.native_watch[0].name == "HUD::A");
+    CHECK(watch.profile.native_watch[0].rva == 0x044C1670u);
+    CHECK(watch.profile.native_watch[0].prologue.size() == 9u);
+    CHECK(watch.profile.native_watch[0].prologue[8] == 0x00u);
+    CHECK(watch.profile.native_watch[0].move_len == 5u);
+    CHECK(watch.profile.native_watch[1].rva == 4096u);
+    CHECK(watch.profile.native_watch[1].move_len == 8u);
+    CHECK(!watch.profile.script_tick.has_value());
+    CHECK(with_watch("[]").error == ProfileError::none);
+
+    const std::string_view good_bytes = "56 48 83 EC 30 83 79 10";
+    const auto one = [&](std::string_view fields) {
+        return with_watch("[{" + std::string(fields) + "}]").error;
+    };
+    const std::string b = "\"prologue\": \"" + std::string(good_bytes) + "\"";
+    CHECK(one(R"("name": "N", "rva": "0x10", "move_len": 4, )" + b) == ProfileError::invalid_field);
+    CHECK(one(R"("name": "N", "rva": "0x10", "move_len": 17, )" + b) == ProfileError::invalid_field);
+    CHECK(one(R"("name": "N", "rva": "0x10", "move_len": 9, )" + b) == ProfileError::invalid_field);
+    CHECK(one(R"("name": "N", "rva": "0x10", "move_len": 5, "prologue": "56 48 83 EC 30")") ==
+          ProfileError::invalid_field);
+    CHECK(one(R"("name": "", "rva": "0x10", "move_len": 5, )" + b) == ProfileError::invalid_field);
+    // Names are 1 to 128 bytes, and the error says so.
+    const std::string name_128(128u, 'N');
+    CHECK(one("\"name\": \"" + name_128 + "\", \"rva\": \"0x10\", \"move_len\": 5, " + b) ==
+          ProfileError::none);
+    const auto long_name =
+        with_watch("[{\"name\": \"" + name_128 + "N\", \"rva\": \"0x10\", \"move_len\": 5, " + b + "}]");
+    CHECK(long_name.error == ProfileError::invalid_field);
+    CHECK(long_name.message.find("1 to 128 bytes") != std::string::npos);
+    CHECK(one(R"("name": "N", "rva": 0, "move_len": 5, )" + b) == ProfileError::invalid_field);
+    CHECK(one(R"("name": "N", "rva": "0x10", "move_len": "5", )" + b) == ProfileError::invalid_field);
+    CHECK(one(R"("rva": "0x10", "move_len": 5, )" + b) == ProfileError::missing_field);
+    CHECK(one(R"("name": "N", "rva": "0x10", )" + b) == ProfileError::missing_field);
+    CHECK(one(R"("name": "N", "rva": "0x10", "move_len": 5, "x": 1, )" + b) ==
+          ProfileError::unknown_field);
+    CHECK(with_watch(R"({"name": "N"})").error == ProfileError::invalid_field);
+    CHECK(with_watch(R"(["N"])").error == ProfileError::invalid_field);
+    CHECK(with_watch(R"([{"name": "A", "rva": "0x10", "move_len": 5, "prologue": "56 48 83 EC 30 83 79 10"},
+                         {"name": "B", "rva": 16, "move_len": 5, "prologue": "56 48 83 EC 30 83 79 10"}])")
+              .error == ProfileError::invalid_field);
     return true;
 }
 

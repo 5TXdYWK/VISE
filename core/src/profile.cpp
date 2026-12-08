@@ -943,7 +943,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
 
         for (const auto& entry : hooks_val->object_val) {
             if (entry.first == "hud_hint" || entry.first == "interaction_text" ||
-                entry.first == "text_labels")
+                entry.first == "text_labels" || entry.first == "native_watch")
                 continue;
             if (entry.first != "script_tick" && entry.first != "script_context") {
                 return make_error(ProfileError::unknown_field,
@@ -1267,6 +1267,75 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                 }
             }
             profile.text_labels = std::move(labels);
+        }
+
+        if (const auto* nw_val = find_member(*hooks_val, "native_watch")) {
+            if (nw_val->kind != JsonValue::Kind::array) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.native_watch' must be an array");
+            }
+            if (nw_val->array_val.size() > 64u) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.native_watch' may list at most 64 natives");
+            }
+            std::set<uint32_t> seen_rvas;
+            for (std::size_t i = 0; i < nw_val->array_val.size(); ++i) {
+                const auto& item = nw_val->array_val[i];
+                const std::string where = "hooks.native_watch[" + std::to_string(i) + "]";
+                if (item.kind != JsonValue::Kind::object) {
+                    return make_error(ProfileError::invalid_field,
+                                      "field '" + where + "' must be an object");
+                }
+                for (const auto& entry : item.object_val) {
+                    if (entry.first != "name" && entry.first != "rva" &&
+                        entry.first != "prologue" && entry.first != "move_len") {
+                        return make_error(ProfileError::unknown_field,
+                                          "unknown field '" + where + "." + entry.first + "'");
+                    }
+                }
+                const auto* name_val = find_member(item, "name");
+                const auto* rva_val = find_member(item, "rva");
+                const auto* prologue_val = find_member(item, "prologue");
+                const auto* move_val = find_member(item, "move_len");
+                if (!name_val || !rva_val || !prologue_val || !move_val) {
+                    return make_error(ProfileError::missing_field,
+                                      "'" + where + "' needs name, rva, prologue and move_len");
+                }
+
+                NativeWatchHook watch{};
+                if (name_val->kind != JsonValue::Kind::string || name_val->str_val.empty() ||
+                    name_val->str_val.size() > 128u) {
+                    return make_error(ProfileError::invalid_field,
+                                      "field '" + where + ".name' must be a string of 1 to 128 bytes");
+                }
+                watch.name = name_val->str_val;
+                if (!parse_nonzero_rva_u32(*rva_val, watch.rva)) {
+                    return make_error(
+                        ProfileError::invalid_field,
+                        "field '" + where +
+                            ".rva' must be a non-zero 32-bit unsigned integer or 0x hex string");
+                }
+                if (!seen_rvas.insert(watch.rva).second) {
+                    return make_error(ProfileError::invalid_field,
+                                      "field '" + where + ".rva' repeats an earlier entry");
+                }
+                if (move_val->kind != JsonValue::Kind::number ||
+                    !parse_positive_u32(move_val->str_val, watch.move_len) ||
+                    watch.move_len < 5u || watch.move_len > 16u) {
+                    return make_error(ProfileError::invalid_field,
+                                      "field '" + where + ".move_len' must be an integer between 5 and 16");
+                }
+                if (prologue_val->kind != JsonValue::Kind::string ||
+                    !parse_hex_byte_sequence(prologue_val->str_val, watch.prologue) ||
+                    watch.prologue.size() < std::max<std::size_t>(8u, watch.move_len) ||
+                    watch.prologue.size() > 64u) {
+                    return make_error(
+                        ProfileError::invalid_field,
+                        "field '" + where +
+                            ".prologue' must be 8 to 64 space-separated hex bytes, at least move_len");
+                }
+                profile.native_watch.push_back(std::move(watch));
+            }
         }
     }
 

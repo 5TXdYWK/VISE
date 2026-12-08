@@ -6,6 +6,7 @@
 #include <vise/interaction_text.hpp>
 #include <vise/inline_hook.hpp>
 #include <vise/native_registry.hpp>
+#include <vise/near_hook.hpp>
 #include <vise/offline_core.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
@@ -1325,6 +1326,457 @@ vise::core::LocatorResult locate_in_game(std::span<const vise::core::LocatorStep
     return std::move(call.result);
 }
 
+// ---------------------------------------------------------------------------
+// Native watch: read-only logging of selected game natives.
+//
+// Each profile "native_watch" entry hooks one native handler with a NearHook.
+// When the game calls it, the detour logs the call's argument slots and a few
+// levels of memory behind each pointer argument, then runs the original
+// handler unchanged. It only reads, through guarded copies of committed,
+// readable pages, and changes nothing the game sees.
+// ---------------------------------------------------------------------------
+
+struct NativeWatchState {
+    std::string name;
+    uint64_t image_base = 0u;
+    uint64_t image_size = 0u;
+    vise::core::NearHook hook;
+    std::atomic<void*> original{nullptr};
+    std::atomic<uint32_t> calls{0u};
+    std::atomic<uint32_t> dumps{0u};
+    std::atomic<uint64_t> last_fingerprint{0u};
+};
+
+std::atomic<uint32_t> g_native_watch_in_flight{0u};
+
+// Full dumps per native; later calls are only counted, as are repeats of the
+// call dumped last.
+constexpr uint32_t kNativeWatchMaxDumps = 24u;
+constexpr std::size_t kNativeWatchMaxLines = 80u;
+constexpr int kNativeWatchMaxDepth = 3;
+
+struct GuardedCopy {
+    const void* src = nullptr;
+    void* dst = nullptr;
+    std::size_t length = 0u;
+};
+
+void guarded_copy_thunk(void* user)
+{
+    auto& copy = *static_cast<GuardedCopy*>(user);
+    std::memcpy(copy.dst, copy.src, copy.length);
+}
+
+bool watch_address_plausible(uint64_t address) noexcept
+{
+    return address >= 0x10000u && address <= 0x00007FFFFFFEFFFFull;
+}
+
+// Committed and readable, with no guard page (touching one would take the
+// guard away from the thread that owns it).
+bool watch_range_readable(uint64_t address, std::size_t length) noexcept
+{
+    constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                               PAGE_EXECUTE_WRITECOPY;
+    const uint64_t end = address + length;
+    if (end < address)
+        return false;
+    uint64_t cursor = address;
+    while (cursor < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(cursor)), &mbi,
+                         sizeof(mbi)) == 0)
+            return false;
+        if (mbi.State != MEM_COMMIT)
+            return false;
+        if ((mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u || (mbi.Protect & readable) == 0u)
+            return false;
+        const uint64_t region_end =
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)) + mbi.RegionSize;
+        if (region_end <= cursor)
+            return false;
+        cursor = region_end;
+    }
+    return true;
+}
+
+// Copies up to `length` bytes from `address`; when the whole range isn't
+// readable, falls back to the bytes before the next page boundary. Returns the
+// number of bytes copied (0 when nothing could be read).
+std::size_t watch_read(uint64_t address, void* out, std::size_t length) noexcept
+{
+    if (length == 0u || !watch_address_plausible(address))
+        return 0u;
+    std::size_t want = length;
+    if (!watch_range_readable(address, want)) {
+        const uint64_t to_page_end = 0x1000u - (address & 0xFFFu);
+        if (to_page_end >= want || !watch_range_readable(address, to_page_end))
+            return 0u;
+        want = static_cast<std::size_t>(to_page_end);
+    }
+    GuardedCopy copy{reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), out, want};
+    return vise::core::invoke_guarded(guarded_copy_thunk, &copy).faulted ? 0u : want;
+}
+
+std::string format_hex_compact(uint64_t value)
+{
+    static constexpr char digits[] = "0123456789ABCDEF";
+    if (value == 0u)
+        return "0";
+    char buf[16];
+    std::size_t n = 0u;
+    while (value != 0u) {
+        buf[n++] = digits[value & 0x0Fu];
+        value >>= 4u;
+    }
+    std::string out = "0x";
+    while (n > 0u)
+        out.push_back(buf[--n]);
+    return out;
+}
+
+bool watch_in_image(const NativeWatchState& w, uint64_t value) noexcept
+{
+    return w.image_size != 0u && value >= w.image_base && value < w.image_base + w.image_size;
+}
+
+std::string format_watch_qword(const NativeWatchState& w, uint64_t value)
+{
+    if (watch_in_image(w, value))
+        return "M+" + format_hex_compact(value - w.image_base);
+    return format_hex_compact(value);
+}
+
+bool watch_text_byte(unsigned char c) noexcept
+{
+    return c >= 0x20u && c < 0x7Fu;
+}
+
+// A run of printable ASCII (one byte or one UTF-16 unit per char) that ends in
+// a terminator or the buffer, at least 4 chars, at least 3 of them letters.
+std::string watch_text_run(const unsigned char* bytes, std::size_t size, std::size_t stride)
+{
+    std::string text;
+    std::size_t letters = 0u;
+    std::size_t i = 0u;
+    for (; i + stride <= size; i += stride) {
+        const unsigned char c = bytes[i];
+        if (!watch_text_byte(c) || (stride == 2u && bytes[i + 1u] != 0u))
+            break;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))
+            ++letters;
+        text.push_back(static_cast<char>(c));
+    }
+    const bool terminated =
+        i + stride > size || (bytes[i] == 0u && (stride == 1u || bytes[i + 1u] == 0u));
+    if (text.size() < 4u || letters < 3u || !terminated)
+        return {};
+    if (text.size() > 96u) {
+        text.resize(96u);
+        text += "...";
+    }
+    return text;
+}
+
+// Text found at `address`: a C string, a UTF-16 string, or a script string
+// with its chars after a 0x28-byte header (count at +8, stride at +0x10).
+std::string describe_watch_text(uint64_t address)
+{
+    unsigned char bytes[0x28u + 0xC0u]{};
+    const std::size_t got = watch_read(address, bytes, sizeof(bytes));
+    if (got == 0u)
+        return {};
+    std::string text = watch_text_run(bytes, std::min<std::size_t>(got, 0xC0u), 1u);
+    if (!text.empty())
+        return "\"" + text + "\"";
+    text = watch_text_run(bytes, std::min<std::size_t>(got, 0xC0u), 2u);
+    if (!text.empty())
+        return "u\"" + text + "\"";
+    if (got > 0x28u) {
+        uint32_t count = 0u;
+        uint32_t stride = 0u;
+        std::memcpy(&count, bytes + 8u, sizeof(count));
+        std::memcpy(&stride, bytes + 0x10u, sizeof(stride));
+        const std::size_t body = got - 0x28u;
+        if (stride == 1u || stride == 2u) {
+            text = watch_text_run(bytes + 0x28u, body, stride);
+            if (!text.empty())
+                return "str(count=" + std::to_string(count) + ",stride=" +
+                       std::to_string(stride) + ")\"" + text + "\"";
+        }
+        text = watch_text_run(bytes + 0x28u, body, 1u);
+        if (!text.empty())
+            return "+0x28\"" + text + "\"";
+    }
+    return {};
+}
+
+struct WatchDump {
+    const NativeWatchState* w = nullptr;
+    std::string out;
+    std::size_t lines = 0u;
+    bool truncated = false;
+};
+
+void watch_emit(WatchDump& d, int depth, const std::string& line)
+{
+    if (d.lines >= kNativeWatchMaxLines) {
+        d.truncated = true;
+        return;
+    }
+    d.out += "\n  ";
+    d.out.append(static_cast<std::size_t>(depth) * 2u, ' ');
+    d.out += line;
+    ++d.lines;
+}
+
+struct WatchNode {
+    uint64_t address = 0u;
+    int depth = 0;
+    std::string path;
+};
+
+// Level by level from `root`, so every field of the object shows before the
+// line budget runs out: one line of qwords per object (16, 8, then 6), with
+// any text found there. Heap pointers are followed down to
+// kNativeWatchMaxDepth; pointers into the game image (type descriptors,
+// vtables) only from the root, and nothing behind them. The deepest level is
+// printed only when it holds text. Paths read as arg0+0x18+0x10: the qword at
+// offset 0x18 of arg0, then offset 0x10 of what it points to.
+void watch_dump_tree(WatchDump& d, uint64_t root, const std::string& root_path)
+{
+    static constexpr std::size_t qwords_at_depth[] = {16u, 8u, 6u};
+    static_assert(sizeof(qwords_at_depth) / sizeof(qwords_at_depth[0]) ==
+                  static_cast<std::size_t>(kNativeWatchMaxDepth));
+
+    std::vector<WatchNode> queue;
+    std::vector<uint64_t> seen;
+    queue.push_back(WatchNode{root, 0, root_path});
+    for (std::size_t head = 0u; head < queue.size(); ++head) {
+        if (d.lines >= kNativeWatchMaxLines) {
+            d.truncated = true;
+            return;
+        }
+        const WatchNode node = queue[head];
+        if (std::find(seen.begin(), seen.end(), node.address) != seen.end())
+            continue;
+        seen.push_back(node.address);
+
+        const std::string text = describe_watch_text(node.address);
+        if (node.depth >= kNativeWatchMaxDepth) {
+            if (!text.empty())
+                watch_emit(d, node.depth,
+                           node.path + " -> " + format_hex_compact(node.address) + " text " + text);
+            continue;
+        }
+
+        const std::size_t want = qwords_at_depth[node.depth];
+        uint64_t q[16]{};
+        const std::size_t got =
+            watch_read(node.address, q, want * sizeof(uint64_t)) / sizeof(uint64_t);
+        std::string line = node.path + " -> " + format_watch_qword(*d.w, node.address) + ":";
+        if (got == 0u) {
+            watch_emit(d, node.depth, line + " unreadable");
+            continue;
+        }
+        for (std::size_t i = 0u; i < got; ++i)
+            line += " " + format_watch_qword(*d.w, q[i]);
+        if (!text.empty())
+            line += "  text " + text;
+        watch_emit(d, node.depth, line);
+
+        if (watch_in_image(*d.w, node.address))
+            continue; // what an image pointer leads to is the game's own data
+        for (std::size_t i = 0u; i < got; ++i) {
+            const uint64_t v = q[i];
+            if (!watch_address_plausible(v) || (v & 7u) != 0u)
+                continue;
+            if (watch_in_image(*d.w, v) && node.depth != 0)
+                continue;
+            if (queue.size() >= 512u)
+                break;
+            queue.push_back(
+                WatchNode{v, node.depth + 1, node.path + "+" + format_hex_compact(i * 8u)});
+        }
+    }
+}
+
+uint64_t watch_fingerprint(const uint64_t* words, std::size_t count) noexcept
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (std::size_t i = 0u; i < count; ++i) {
+        h ^= words[i];
+        h *= 0x100000001B3ull;
+    }
+    return h;
+}
+
+// Logs one call before the original runs. Returns true when it was dumped (so
+// the result is logged too).
+bool native_watch_log_call(NativeWatchState& w, Gta6NativeCallCtx* ctx, uint32_t call_no)
+{
+    if (w.dumps.load(std::memory_order_relaxed) >= kNativeWatchMaxDumps)
+        return false;
+
+    Gta6NativeCallCtx frame{};
+    if (watch_read(reinterpret_cast<uintptr_t>(ctx), &frame, sizeof(frame)) != sizeof(frame))
+        return false;
+    const auto argc = static_cast<std::size_t>(
+        std::clamp<int32_t>(frame.arg_count, 0, static_cast<int32_t>(VISE_NATIVE_MAX_ARGS)));
+    uint64_t args[VISE_NATIVE_MAX_ARGS]{};
+    const std::size_t args_read =
+        argc == 0u ? 0u
+                   : watch_read(reinterpret_cast<uintptr_t>(frame.args), args,
+                                argc * sizeof(uint64_t)) / sizeof(uint64_t);
+
+    // Fingerprint: the argument slots plus the first 0x60 bytes behind the first one.
+    uint64_t print_words[VISE_NATIVE_MAX_ARGS + 12u]{};
+    std::memcpy(print_words, args, args_read * sizeof(uint64_t));
+    if (args_read > 0u)
+        (void)watch_read(args[0], print_words + args_read, 12u * sizeof(uint64_t));
+    const uint64_t print = watch_fingerprint(print_words, args_read + 12u);
+    if (w.last_fingerprint.exchange(print, std::memory_order_relaxed) == print &&
+        w.dumps.load(std::memory_order_relaxed) > 0u)
+        return false;
+    // Take a dump slot only while one is left, so calls on several threads at
+    // once can't go past the limit.
+    uint32_t taken = w.dumps.load(std::memory_order_relaxed);
+    do {
+        if (taken >= kNativeWatchMaxDumps)
+            return false;
+    } while (!w.dumps.compare_exchange_weak(taken, taken + 1u, std::memory_order_relaxed));
+    const uint32_t dump_no = taken + 1u;
+
+    WatchDump d{};
+    d.w = &w;
+    d.out = "native watch: " + w.name + " call #" + std::to_string(call_no) + " (dump " +
+            std::to_string(dump_no) + "/" + std::to_string(kNativeWatchMaxDumps) + ") thread=" +
+            std::to_string(GetCurrentThreadId()) + " argc=" + std::to_string(frame.arg_count) +
+            " args=[";
+    for (std::size_t i = 0u; i < args_read; ++i) {
+        if (i != 0u)
+            d.out += " ";
+        d.out += format_watch_qword(w, args[i]);
+    }
+    d.out += "]";
+    for (std::size_t i = 0u; i < args_read; ++i) {
+        if (!watch_address_plausible(args[i]))
+            continue;
+        watch_dump_tree(d, args[i], "arg" + std::to_string(i));
+    }
+    if (d.truncated)
+        d.out += "\n  (more lines left out)";
+    log_runtime_message(VISE_LOG_INFO, d.out);
+    return true;
+}
+
+void native_watch_log_result(NativeWatchState& w,
+                             Gta6NativeCallCtx* ctx,
+                             uint32_t call_no,
+                             uint64_t rax)
+{
+    Gta6NativeCallCtx frame{};
+    std::string line = "native watch: " + w.name + " call #" + std::to_string(call_no) +
+                       " returned rax=" + format_watch_qword(w, rax);
+    if (watch_read(reinterpret_cast<uintptr_t>(ctx), &frame, sizeof(frame)) == sizeof(frame)) {
+        uint64_t result[2]{};
+        const std::size_t got =
+            watch_read(reinterpret_cast<uintptr_t>(frame.result), result, sizeof(result)) /
+            sizeof(uint64_t);
+        line += " result=[";
+        for (std::size_t i = 0u; i < got; ++i) {
+            if (i != 0u)
+                line += " ";
+            line += format_watch_qword(w, result[i]);
+        }
+        line += "]";
+    }
+    log_runtime_message(VISE_LOG_INFO, line);
+}
+
+// Entered from the NearHook stub as detour(ctx, state). Runs the original
+// handler exactly once whatever the logging does.
+uint64_t native_watch_detour(Gta6NativeCallCtx* ctx, NativeWatchState* w)
+{
+    using HandlerWithRax = uint64_t (*)(Gta6NativeCallCtx*);
+    g_native_watch_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+    const auto original =
+        reinterpret_cast<HandlerWithRax>(w->original.load(std::memory_order_acquire));
+    const uint32_t call_no = w->calls.fetch_add(1u, std::memory_order_relaxed) + 1u;
+
+    bool dumped = false;
+    try {
+        dumped = native_watch_log_call(*w, ctx, call_no);
+    } catch (...) {
+        dumped = false;
+    }
+
+    const uint64_t rax = original != nullptr ? original(ctx) : 0u;
+
+    if (dumped) {
+        try {
+            native_watch_log_result(*w, ctx, call_no, rax);
+        } catch (...) {
+        }
+    }
+    g_native_watch_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+    return rax;
+}
+
+// Keeps vise_core loaded until the game exits. Taken before the first watch
+// goes live: a game thread can be inside a hook's stub or detour at any time,
+// even outside the in-flight count, so the module must never unload after.
+bool pin_vise_core() noexcept
+{
+    HMODULE self = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                              reinterpret_cast<LPCWSTR>(&native_watch_detour), &self) != 0;
+}
+
+// Removes the watches and waits briefly for calls still inside a detour, so
+// their logging is done before shutdown goes on. vise_core is already pinned
+// (see pin_vise_core), so a thread still on its way through never runs
+// unloaded code.
+void remove_native_watches(std::vector<NativeWatchState*>& watches) noexcept
+{
+    if (watches.empty())
+        return;
+    bool all_removed = true;
+    for (auto* state : watches) {
+        const bool removed = state->hook.uninstall();
+        all_removed = all_removed && removed;
+        try {
+            log_runtime_message(VISE_LOG_INFO,
+                                "native watch: " + state->name + " called " +
+                                    std::to_string(state->calls.load(std::memory_order_relaxed)) +
+                                    " times, " +
+                                    std::to_string(state->dumps.load(std::memory_order_relaxed)) +
+                                    " logged" + (removed ? "" : " (hook could not be removed)"));
+        } catch (...) {
+        }
+    }
+    watches.clear();
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (g_native_watch_in_flight.load(std::memory_order_acquire) != 0u &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool drained = g_native_watch_in_flight.load(std::memory_order_acquire) == 0u;
+    if (all_removed && drained)
+        return;
+    log_runtime_message(VISE_LOG_WARN,
+                        std::string_view("native watch: a hook or a call is still in place; "
+                                         "vise_core stays loaded until the game exits"));
+}
+
+// Removes the watches when the worker leaves their scope by any path.
+struct NativeWatchRemoval {
+    std::vector<NativeWatchState*>& watches;
+    ~NativeWatchRemoval() noexcept { remove_native_watches(watches); }
+};
+
 std::string_view log_level_label(vise_log_level_t level) noexcept
 {
     switch (level) {
@@ -2238,6 +2690,66 @@ private:
                 }
             }
 
+            // Read-only watches on game natives the profile names. Each state
+            // is immortal once its hook went live: a game thread may still be
+            // inside the detour after uninstall.
+            std::vector<NativeWatchState*> native_watches;
+            // Reserved first, so recording a live watch never allocates; the
+            // guard removes them if the worker leaves by an exception.
+            native_watches.reserve(matched_profile->native_watch.size());
+            NativeWatchRemoval native_watch_removal{native_watches};
+            bool vise_core_pinned = false;
+            for (const auto& entry : matched_profile->native_watch) {
+                const std::string where = entry.name + " (rva=" + format_hex_u32(entry.rva) + ")";
+                if (entry.rva >= match->identity.image_size ||
+                    entry.prologue.size() >
+                        static_cast<std::size_t>(match->identity.image_size - entry.rva)) {
+                    log(VISE_LOG_WARN, "native watch skipped: " + where + " is outside the image");
+                    continue;
+                }
+                void* watch_target =
+                    reinterpret_cast<void*>(static_cast<uintptr_t>(matched_base + entry.rva));
+                if (!code_bytes_match(watch_target, entry.prologue)) {
+                    log(VISE_LOG_WARN, "native watch skipped: the code of " + where +
+                                           " does not match the profile");
+                    continue;
+                }
+                if (!vise_core_pinned) {
+                    vise_core_pinned = pin_vise_core();
+                    if (!vise_core_pinned) {
+                        log(VISE_LOG_WARN,
+                            "native watches skipped: vise_core could not keep itself loaded "
+                            "until the game exits, which a live hook needs");
+                        break;
+                    }
+                }
+                auto* state = new NativeWatchState();
+                state->name = entry.name;
+                state->image_base = matched_base;
+                state->image_size = match->identity.image_size;
+                std::string watch_error;
+                if (!state->hook.install(watch_target,
+                                         reinterpret_cast<void*>(&native_watch_detour),
+                                         state,
+                                         entry.prologue,
+                                         entry.move_len,
+                                         &watch_error,
+                                         &state->original)) {
+                    log(VISE_LOG_WARN,
+                        "native watch skipped: " + where + " (" + watch_error + ")");
+                    delete state; // never went live, so nothing can reach it
+                    continue;
+                }
+                native_watches.push_back(state);
+            }
+            if (!matched_profile->native_watch.empty()) {
+                log(VISE_LOG_INFO,
+                    "native watch: " + std::to_string(native_watches.size()) + " of " +
+                        std::to_string(matched_profile->native_watch.size()) +
+                        " natives hooked (read-only logging, up to " +
+                        std::to_string(kNativeWatchMaxDumps) + " calls each)");
+            }
+
             uint64_t total_ticks = 0u;
             if (using_script_thread_hook) {
                 std::unique_lock<std::mutex> lock(wait_mutex_);
@@ -2293,6 +2805,8 @@ private:
                         next_tick = now + tick_interval;
                 }
             }
+
+            remove_native_watches(native_watches);
 
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
             if (overlay_installed) {

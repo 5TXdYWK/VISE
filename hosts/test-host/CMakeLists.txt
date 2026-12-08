@@ -107,6 +107,15 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.code_locator COMMAND vise_code_locator_tests)
     set_tests_properties(vise.offline.core.code_locator PROPERTIES TIMEOUT 15)
 
+    add_executable(vise_near_hook_tests near_hook_tests.cpp)
+    target_link_libraries(vise_near_hook_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_near_hook_tests)
+    add_test(NAME vise.offline.core.near_hook COMMAND vise_near_hook_tests)
+    # 50 install/uninstall cycles, each suspending the process's other threads
+    # and waiting for a hooked call: 7-14 s in Debug on 1-2 CPUs, up to 38 s
+    # when other processes keep them busy, so leave room for slow CI runners.
+    set_tests_properties(vise.offline.core.near_hook PROPERTIES TIMEOUT 120)
+
     add_executable(vise_fiber_scheduler_tests fiber_scheduler_tests.cpp)
     target_link_libraries(vise_fiber_scheduler_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_fiber_scheduler_tests)
