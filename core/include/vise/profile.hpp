@@ -43,6 +43,39 @@ struct ScriptContextProbe {
 // The step of hooks.script_context.locate that gives the function.
 inline constexpr std::string_view script_context_locate_step = "function";
 
+// Bytes the game's code must hold at `rva` before VISE relies on it.
+struct CodeCheck {
+    uint32_t rva = 0;
+    std::vector<uint8_t> bytes;
+};
+
+// What VISE::_SHOW_HINT needs to show the game's own hint box (HUD message
+// type 7: the box that explains something new, with a title and a body).
+// VISE builds the message the way the game's _PLAY_HUD_MESSAGE_07 handler
+// does, with its own text in place of a script's localized labels, and posts
+// it under the lock that handler holds. `native_lock`, `vtable` and `vtable2`
+// are data; the rest are functions. `code_checks` pin the game code that uses
+// these addresses: VISE offers the native only when every check matches.
+// Instead of addresses and code checks, `locate` can give code patterns (see
+// vise/code_locator.hpp) with a step named after each address field; VISE then
+// finds the addresses in the running game, and the patterns stand in for the
+// code checks.
+struct HudHintHook {
+    uint32_t native_lock = 0;
+    uint32_t lock = 0;
+    uint32_t unlock = 0;
+    uint32_t message_manager = 0;
+    uint32_t allocate = 0;
+    uint32_t base_init = 0;
+    uint32_t part_init = 0;
+    uint32_t set_string = 0;
+    uint32_t post = 0;
+    uint32_t vtable = 0;
+    uint32_t vtable2 = 0;
+    std::vector<CodeCheck> code_checks;
+    std::vector<LocatorStep> locate;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -58,6 +91,7 @@ struct Profile {
     std::string notes;
     std::optional<ScriptTickHook> script_tick;
     std::optional<ScriptContextProbe> script_context;
+    std::optional<HudHintHook> hud_hint;
 };
 
 enum class ProfileError {

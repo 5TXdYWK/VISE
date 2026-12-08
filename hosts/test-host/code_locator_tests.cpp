@@ -3,6 +3,7 @@
 // patterns laid out in a fake image (with a decoy) and found again.
 
 #include <vise/code_locator.hpp>
+#include <vise/hud_hint.hpp>
 #include <vise/pattern_scanner.hpp>
 #include <vise/profile.hpp>
 
@@ -368,10 +369,13 @@ bool test_profile_locators_find_their_layout()
     const auto loaded = load_profile_file(std::filesystem::path(sample_profile_path));
     CHECK(loaded.error == ProfileError::none);
     CHECK(loaded.profile.script_context.has_value());
+    CHECK(loaded.profile.hud_hint.has_value());
     const std::span<const LocatorStep> context_locator = loaded.profile.script_context->locate;
+    const std::span<const LocatorStep> hint_locator = loaded.profile.hud_hint->locate;
     CHECK(check_locator(context_locator).empty());
+    CHECK(check_locator(hint_locator).empty());
 
-    for (const auto locator : {context_locator}) {
+    for (const auto locator : {context_locator, hint_locator}) {
         Image image(0x80000u, 0x1000u, 0x60000u);
         const auto placed = lay_out(locator, image, 0x2000u, 0x70000u);
         const auto result = locate_code(locator, image.view());
@@ -391,6 +395,40 @@ bool test_profile_locators_find_their_layout()
     const auto context_broken = locate_code(context_locator, context_image.view());
     CHECK(!context_broken.ok);
     CHECK(contains(context_broken.error, "'function' is not in the code"));
+
+    // The hint box's results fill every HudHintHook field.
+    Image image(0x80000u, 0x1000u, 0x60000u);
+    const auto placed = lay_out(hint_locator, image, 0x2000u, 0x70000u);
+    const auto located = locate_code(hint_locator, image.view());
+    HudHintHook hook{};
+    CHECK(hud_hint_from_located(located, hook));
+    CHECK(hook.native_lock == placed.find("native_lock")->second);
+    CHECK(hook.lock == placed.find("lock")->second);
+    CHECK(hook.unlock == placed.find("unlock")->second);
+    CHECK(hook.message_manager == placed.find("message_manager")->second);
+    CHECK(hook.allocate == placed.find("allocate")->second);
+    CHECK(hook.base_init == placed.find("base_init")->second);
+    CHECK(hook.part_init == placed.find("part_init")->second);
+    CHECK(hook.set_string == placed.find("set_string")->second);
+    CHECK(hook.post == placed.find("post")->second);
+    CHECK(hook.vtable == placed.find("vtable")->second);
+    CHECK(hook.vtable2 == placed.find("vtable2")->second);
+    CHECK(hook.code_checks.empty());
+    CHECK(hook.native_lock >= 0x70000u && hook.vtable >= 0x70000u); // data, outside the code
+
+    // One changed byte in code a step relies on: that step fails, by name.
+    const uint32_t post = placed.find("post")->second;
+    image.bytes[post + 1u] = std::byte{0x00};
+    const auto broken = locate_code(hint_locator, image.view());
+    CHECK(!broken.ok);
+    CHECK(contains(broken.error, "'post': the code at"));
+    CHECK(!hud_hint_from_located(broken, hook));
+
+    // A result without every field is refused.
+    LocatorResult partial{};
+    partial.ok = true;
+    partial.found.push_back({"native_lock", 0x10u});
+    CHECK(!hud_hint_from_located(partial, hook));
 
     CHECK(context_locator.size() == 1u);
     CHECK(context_locator[0].name == script_context_locate_step);

@@ -112,6 +112,12 @@ bool test_load_sample_profile()
     CHECK(p.script_context->prologue.empty());
     CHECK(p.script_context->locate.size() == 1u);
     CHECK(p.script_context->locate[0].name == "function");
+    CHECK(p.hud_hint.has_value());
+    CHECK(p.hud_hint->native_lock == 0u);
+    CHECK(p.hud_hint->code_checks.empty());
+    CHECK(p.hud_hint->locate.size() == 18u);
+    CHECK(p.hud_hint->locate.front().name == "builder");
+    CHECK(p.hud_hint->locate.back().name == "set_string");
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -223,6 +229,86 @@ bool test_parse_full_optional_fields()
           ProfileError::unknown_field);
     CHECK(with_context(R"("0x10")").error == ProfileError::invalid_field);
 
+    // hooks.hud_hint: all eleven addresses, and 1 to 16 code checks of 8 to
+    // 256 bytes.
+    CHECK(!empty_hooks.profile.hud_hint.has_value());
+    const auto with_hint = [](std::string_view hint_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.4",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"hud_hint": )json";
+        json += hint_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    const std::string all_addresses =
+        R"("native_lock": "0x10", "lock": "0x20", "unlock": "0x30", "message_manager": "0x40",
+           "allocate": "0x50", "base_init": "0x60", "part_init": "0x70", "set_string": "0x80",
+           "post": "0x90", "vtable": "0xA0", "vtable2": 176)";
+    const std::string one_check = R"([{"rva": "0x20", "bytes": "41 57 41 56 56 57 55 53"}])";
+    const auto hint_of = [&](const std::string& addresses, const std::string& checks) {
+        return with_hint(R"({"addresses": {)" + addresses + R"(}, "code_checks": )" + checks + "}");
+    };
+    const auto good_hint = hint_of(all_addresses, one_check);
+    CHECK(good_hint.error == ProfileError::none);
+    CHECK(good_hint.profile.hud_hint.has_value());
+    CHECK(good_hint.profile.hud_hint->native_lock == 0x10u);
+    CHECK(good_hint.profile.hud_hint->message_manager == 0x40u);
+    CHECK(good_hint.profile.hud_hint->post == 0x90u);
+    CHECK(good_hint.profile.hud_hint->vtable2 == 176u);
+    CHECK(good_hint.profile.hud_hint->code_checks.size() == 1u);
+    CHECK(good_hint.profile.hud_hint->code_checks[0].rva == 0x20u);
+    CHECK(good_hint.profile.hud_hint->code_checks[0].bytes.size() == 8u);
+    CHECK(good_hint.profile.hud_hint->code_checks[0].bytes[7] == 0x53u);
+
+    const std::string no_post =
+        R"("native_lock": "0x10", "lock": "0x20", "unlock": "0x30", "message_manager": "0x40",
+           "allocate": "0x50", "base_init": "0x60", "part_init": "0x70", "set_string": "0x80",
+           "vtable": "0xA0", "vtable2": "0xB0")";
+    CHECK(hint_of(no_post, one_check).error == ProfileError::missing_field);
+    CHECK(hint_of(all_addresses + R"(, "extra": "0x10")", one_check).error ==
+          ProfileError::unknown_field);
+    CHECK(hint_of(no_post + R"(, "post": 0)", one_check).error == ProfileError::invalid_field);
+    CHECK(hint_of(no_post + R"(, "post": "nine")", one_check).error ==
+          ProfileError::invalid_field);
+    CHECK(hint_of(all_addresses, "[]").error == ProfileError::invalid_field);
+    CHECK(hint_of(all_addresses, R"([{"rva": "0x20", "bytes": "41 57 41 56 56 57 55"}])").error ==
+          ProfileError::invalid_field);
+    CHECK(hint_of(all_addresses, R"([{"rva": "0x20"}])").error == ProfileError::missing_field);
+    CHECK(hint_of(all_addresses, R"([{"rva": 0, "bytes": "41 57 41 56 56 57 55 53"}])").error ==
+          ProfileError::invalid_field);
+    CHECK(hint_of(all_addresses,
+                  R"([{"rva": "0x20", "bytes": "41 57 41 56 56 57 55 53", "x": 1}])")
+              .error == ProfileError::unknown_field);
+    CHECK(hint_of(all_addresses, R"(["41 57"])").error == ProfileError::invalid_field);
+    {
+        std::string seventeen = "[";
+        for (int i = 0; i < 17; ++i) {
+            if (i > 0)
+                seventeen += ",";
+            seventeen += R"({"rva": "0x20", "bytes": "41 57 41 56 56 57 55 53"})";
+        }
+        seventeen += "]";
+        CHECK(hint_of(all_addresses, seventeen).error == ProfileError::invalid_field);
+        std::string long_bytes = "00";
+        for (int i = 1; i < 257; ++i)
+            long_bytes += " 00";
+        CHECK(hint_of(all_addresses, R"([{"rva": "0x20", "bytes": ")" + long_bytes + R"("}])").error ==
+              ProfileError::invalid_field);
+    }
+    CHECK(with_hint(R"({"addresses": {}})").error == ProfileError::missing_field);
+    CHECK(with_hint(R"({"code_checks": []})").error == ProfileError::missing_field);
+    CHECK(with_hint(R"({"addresses": {}, "code_checks": [], "x": 1})").error ==
+          ProfileError::unknown_field);
+    CHECK(with_hint(R"([])").error == ProfileError::invalid_field);
+
     // `locate` code patterns (vise/code_locator.hpp) in place of fixed addresses.
     const auto located_context =
         with_context(R"({"locate": [{"name": "function", "scan": "56 48 83 EC ?? 48"}]})");
@@ -271,6 +357,27 @@ bool test_parse_full_optional_fields()
         many += "]}";
         CHECK(with_context(many).error == ProfileError::invalid_field);
     }
+
+    const auto hint_steps = [](std::string_view skip) {
+        std::string steps = R"({"name": "h", "scan": "56 48 83 EC"})";
+        for (const char* field : {"native_lock", "lock", "unlock", "message_manager", "allocate",
+                                  "base_init", "part_init", "set_string", "post", "vtable",
+                                  "vtable2"}) {
+            if (field != skip)
+                steps += std::string(R"(, {"name": ")") + field + R"(", "from": "h", "rel32": 1})";
+        }
+        return steps;
+    };
+    const auto located_hint = with_hint(R"({"locate": [)" + hint_steps("") + "]}");
+    CHECK(located_hint.error == ProfileError::none);
+    CHECK(located_hint.profile.hud_hint.has_value());
+    CHECK(located_hint.profile.hud_hint->locate.size() == 12u);
+    CHECK(located_hint.profile.hud_hint->code_checks.empty());
+    CHECK(located_hint.profile.hud_hint->post == 0u);
+    CHECK(with_hint(R"({"locate": [)" + hint_steps("post") + "]}").error ==
+          ProfileError::missing_field);
+    CHECK(with_hint(R"({"locate": [)" + hint_steps("") + R"(], "code_checks": []})").error ==
+          ProfileError::unknown_field);
     return true;
 }
 

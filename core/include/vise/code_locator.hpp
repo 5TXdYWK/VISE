@@ -21,9 +21,9 @@
 // be reached through rel32.
 //
 // The patterns themselves are build data: profiles carry them as `locate`
-// lists (hooks.script_context.locate; see vise/profile.hpp), so the profile
-// for a new game build can reuse the last build's patterns instead of new
-// fixed addresses.
+// lists (hooks.script_context.locate, hooks.hud_hint.locate; see
+// vise/profile.hpp), so the profile for a new game build can reuse the last
+// build's patterns instead of new fixed addresses.
 
 #include <array>
 #include <cstddef>

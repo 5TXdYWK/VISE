@@ -293,6 +293,65 @@ RUNTIME_SLOT_TYPES: dict[str, tuple[int, int]] = {
     "buffer": (1, 1),
 }
 
+# Natives VISE itself offers (not in profiles/natives.*.json), by name, with the
+# one signature each accepts. Spellings that mean the same slot (buffer, handle,
+# vec3, bool) are accepted for the tokens here.
+VISE_BUILTIN_NATIVES: dict[str, str] = {
+    "VISE::_SHOW_HINT": "buf,buf,f32,u32,u32,u32,u32->i32",
+}
+
+# Same-slot spellings, folded to one form when comparing signatures.
+SIGNATURE_TOKEN_ALIASES: dict[str, str] = {
+    "buffer": "buf",
+    "handle": "h",
+    "vec3": "v3",
+    "bool": "b",
+}
+
+
+def normalize_signature(sig: str) -> str:
+    """Fold whitespace and same-slot token spellings, e.g. 'h, buffer -> bool' -> 'h,buf->b'."""
+    args, _, rets = sig.replace(" ", "").partition("->")
+
+    def fold(side: str) -> str:
+        return ",".join(SIGNATURE_TOKEN_ALIASES.get(t, t) for t in side.split(",")) if side else ""
+
+    return fold(args) + "->" + fold(rets)
+
+
+def vise_builtin_diagnostic(
+    *, file_label: str, line: int, col: int, name: str, luau_sig: Optional[str]
+) -> Optional[Diagnostic]:
+    """An error for an unknown VISE:: name or a VISE native called with the wrong signature."""
+    expected = VISE_BUILTIN_NATIVES.get(name)
+    if expected is None:
+        close = difflib.get_close_matches(name, list(VISE_BUILTIN_NATIVES), n=2, cutoff=0.65)
+        hint = f" Did you mean {', '.join(close)}?" if close else ""
+        return Diagnostic(
+            file=file_label,
+            line=line,
+            column=col,
+            severity="error",
+            rule="unknown-native-name",
+            native=name,
+            message=(
+                f"Unknown VISE native '{name}'. VISE offers "
+                f"{', '.join(sorted(VISE_BUILTIN_NATIVES))}.{hint}"
+            ),
+        )
+    if luau_sig is not None and normalize_signature(luau_sig) != normalize_signature(expected):
+        return Diagnostic(
+            file=file_label,
+            line=line,
+            column=col,
+            severity="error",
+            rule="vise-native-signature",
+            native=name,
+            message=f"{name} takes the signature `{expected}`, not `{luau_sig}`.",
+        )
+    return None
+
+
 # Slot types parse_signature() accepts only on the argument side.
 ARGUMENT_ONLY_SLOT_TYPES: frozenset[str] = frozenset({"buf", "buffer"})
 
@@ -2435,7 +2494,14 @@ def validate_source(
             names_checked += 1
             checked_call_targets.add((m.start("target"), m.end("target")))
             entry = catalog.by_name.get(unquoted)
-            if entry is None:
+            if unquoted.startswith("VISE::"):
+                problem = vise_builtin_diagnostic(
+                    file_label=file_label, line=line, col=col, name=unquoted,
+                    luau_sig=luau_sig if fn == "call" else None,
+                )
+                if problem is not None:
+                    diagnostics.append(problem)
+            elif entry is None:
                 removed = REMOVED_LEGACY_BY_NAME.get(unquoted)
                 if removed is not None:
                     legacy_hash, replacement = removed
@@ -2553,7 +2619,7 @@ def validate_source(
             continue
         name = m.group(2)
         ns = name.split("::", 1)[0]
-        if ns not in catalog.namespaces:
+        if ns not in catalog.namespaces and ns != "VISE":
             continue
 
         line, col = offset_to_line_col(code, start)
@@ -2563,7 +2629,13 @@ def validate_source(
 
         names_checked += 1
         entry = catalog.by_name.get(name)
-        if entry is None:
+        if ns == "VISE":
+            problem = vise_builtin_diagnostic(
+                file_label=file_label, line=line, col=col, name=name, luau_sig=None
+            )
+            if problem is not None:
+                diagnostics.append(problem)
+        elif entry is None:
             removed = REMOVED_LEGACY_BY_NAME.get(name)
             if removed is not None:
                 legacy_hash, replacement = removed
