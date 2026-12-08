@@ -3851,6 +3851,61 @@ bool unload_handlers_tests()
         CHECK(host.logs.unload_failures == 0);
     }
 
+    // Part 4: a script whose handlers have run hears nothing more. Two scripts leave in the
+    // same poll (and later at shutdown); the second one's handler emits an event the first
+    // listens to. During its own cleanup a script still hears events.
+    {
+        const char* listener = R"(
+            vise.events.on("late", function(who)
+                vise.log("LATE_LISTENER:" .. who)
+            end)
+            vise.events.on("own", function()
+                vise.log("a heard own")
+            end)
+            vise.on_unload(function(reason)
+                vise.log("a unload:" .. reason .. ":" .. tostring(vise.events.emit("own")))
+            end)
+        )";
+        const char* emitter = R"(
+            vise.on_unload(function(reason)
+                vise.log("z unload:" .. reason .. ":" .. tostring(vise.events.emit("late", "z")))
+            end)
+        )";
+        TempDir dir("unload-peers");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("a.luau", listener));
+        CHECK(dir.write("z.luau", emitter));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.infos.empty());
+
+        CHECK(std::filesystem::remove(dir.path / "a.luau"));
+        CHECK(std::filesystem::remove(dir.path / "z.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(!has_info(host.logs, "LATE_LISTENER:z"));
+        CHECK(host.logs.infos.size() == 3u);
+        CHECK(host.logs.infos[0] == "a heard own");
+        CHECK(host.logs.infos[1] == "a unload:removed:1");
+        CHECK(host.logs.infos[2] == "z unload:removed:0");
+
+        CHECK(dir.write("a.luau", listener));
+        CHECK(dir.write("z.luau", emitter));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.infos.size() == 3u);
+        host.plugin.stop();
+        CHECK(!has_info(host.logs, "LATE_LISTENER:z"));
+        CHECK(host.logs.infos.size() == 6u);
+        CHECK(host.logs.infos[4] == "a unload:shutdown:1");
+        CHECK(host.logs.infos[5] == "z unload:shutdown:0");
+        CHECK(host.logs.unload_failures == 0 && host.logs.event_failures == 0);
+    }
+
     return true;
 }
 

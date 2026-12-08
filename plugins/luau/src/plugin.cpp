@@ -2732,6 +2732,12 @@ void Script::unload(UnloadReason reason)
     }
     unload_handler_count_ = 0;
 
+    // The cleanup is done, but the VM lives until every script leaving in this pass has
+    // unloaded. Stop listening now, so an event a later script emits from its own handler
+    // cannot restart work here that nothing would clean up.
+    if (event_bus_)
+        event_bus_->unsubscribe_owner(this);
+
     in_tick_event_ = prev_in_tick_event;
     storage_frozen_ = false;
 }

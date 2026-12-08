@@ -414,6 +414,7 @@ end)
 - Register at any time, up to eight handlers per script; they run newest first, so a handler can rely on what earlier ones still hold.
 - A handler cannot `WAIT`. An error in one handler is logged as `Luau unload failed` and the rest still run.
 - An edit that fails to load runs no handlers at all: the running version keeps going untouched.
+- A script still hears `vise.events` while its own handlers run. Once they are done it hears nothing more, so another script's cleanup cannot wake it up again.
 - On `"reload"` the new version has already initialized and owns the storage file, so `vise.storage.set` / `remove` / `clear` return `false` inside the handler. Write values to `vise.storage` as they change if the next version should read them.
 
 ---
