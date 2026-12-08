@@ -48,7 +48,9 @@ Known display limits from the handbook, kept rather than faked:
   override installs only when all of them match. Radio adds 2/2 symbols (station parser and reader)
   plus the radio vtable check. Phone adds 14/14 symbols (two binding handlers, the field and grid-clear
   handlers, the localized-text handler, the grid writer and notify implementations, lock/unlock); its
-  five hooks install only after all fourteen match.
+  five hooks install only after all fourteen match. Pause adds 7/7 symbols: the six parser/attach/
+  send/route entries and `pause.is_panel`. The six core entries are required; a missing
+  `pause.is_panel` falls back to the known container vtables instead of disabling the surface.
 - **Constructors.** Read from the executable: every implemented type constructor takes only the record
   (`rcx`) and stores its own type immediate before calling the shared base constructor. Fields and
   offsets were confirmed against the script fillers and the code constructors for 0, 1, 3, 4, 6, 7, 8,
@@ -299,6 +301,33 @@ can use our heading and button words.
   non-zero handle, even when the tracking map no longer has it (a hot reload clears the map), so an
   orphaned page can still be closed; it returns `UNAVAILABLE` only when the alert manager is gone.
 
+## Pause rows
+
+`pause.row_add(label)` adds up to four rows to the pause list. The list's layout source is edited
+before the parser, and the attached widget tree is walked to map our copies.
+
+- **Parser match.** The element is a `Children` with six row children followed by the hidden
+  `rage__fwuiStackPanel`. The source nodes do **not** carry a reliable child-count at a fixed offset,
+  so the check counts children by walking `+0x48`/`+0x30` (and the parser's array form `+0x50`/`+0x58`
+  when the `+0x1A` array flag is set). It accepts 6..10 children, requires the five rows before
+  Settings and the Settings row itself to have at least three children, and accepts a trailing stack
+  panel with at most four. This tolerates the stack-panel type/child-count and an extra trailing
+  child. The detour also matches nested parse calls, so a pause list below the layout root is found
+  on this build. When the parser sees a 6..9-child candidate it logs
+  `game ui pause parser: element=... children=N [i class=... type=... n=...]`; a match logs
+  `game ui pause parser: pause list matched ...`, and attach keeps logging
+  `our rows went into <k> sources of the pause list since the last attach` (k should be 1).
+- **Attach walk.** Only a panel is allowed to expose children at `+0x16C`/`+0x170`; a text/leaf
+  widget has arbitrary data there. The walk calls the title's own `pause.is_panel` (`0x593240`,
+  entry bytes `56 57 48 83 EC 28 48 8D 7C 24 24 48 89 CE 48 89 F9`) and returns for every node it
+  rejects. If `pause.is_panel` cannot be byte-verified, the walk falls back to the known container
+  vtables (screen `0x061A1AC0`, panel `0x0631AD00`, row `0x06310470`, grid `0x063100A0`,
+  `0x061A0F90`, `0x061A7660`) and skips unknown nodes. `find_text_with_hash` and `set_text_hashes`
+  use the same gate, so the Settings-label search never reads a leaf's `+0x16C`/`+0x170`.
+- **Faults.** A walk fault logs `game ui pause rows: widget walk faulted; keeping the surface on
+  and skipping this attach` and leaves `pause_ready` set. One bad node no longer turns the whole
+  pause surface off; the next open retries.
+
 ## Phone
 
 Phone surfaces are being landed in milestones. M0 (wallpaper) and M1 (one grid app) are live; the
@@ -343,6 +372,12 @@ one 8-byte field into the object the phone's script already registered and tells
 - **Errors.** `NOT_SUPPORTED` when the phone symbols or the home object are absent; the wanted key is
   kept for the next open. `UNAVAILABLE` off the script thread or after a fault. No barrier is needed:
   the value is a raw 64-bit picture key, not a heap reference.
+- **Diagnostics.** `phone.wallpaper_set` logs
+  `game ui phone: wallpaper write key=0x... home=... ok|failed` (or `home=(null) queued`);
+  `picture_load` logs `game ui picture: decoded first=#RRGGBBAA checksum=0x...` so a blank or white
+  decode is visible; the asset override logs
+  `game ui asset override: asset=0x... picture=0x... size=WxH` once per changed asset, so a run
+  shows whether the home asks our key at all. These are user-call/open-time lines, not per-frame.
 
 The name-table path (`0x149E24948`, lookup `0x1459D44B0`, binding `+0x4C8` handle) is documented in
 the handbook but is not used: the registration hook yields the live object pointer directly, which
@@ -355,11 +390,24 @@ The second milestone adds one icon of ours to the home grid. It allocates, so it
 the phone's own fill window**.
 
 - **Window.** The grid list is `home+0x28` (storage at `list+8`, count `list+0x10`, changes
-  `list+0x14`; storage room at `storage+0xC`, elements from `storage+0x28`). A `NearHook` (first 13
-  bytes) on `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` (handler `0x044CC860`) sees `&home+0x28` and opens the
-  window. A `NearHook` (first 14 bytes) on `_CREATE_LOCALIZED_TEXT` (handler `0x037589B0`) sees
-  `(0, 0xA7853678, 0)` — the "N Notifications" card text the script creates immediately after the
-  grid — and closes it. Nothing is allocated at any other time.
+  `list+0x14`; storage length at `storage+0x8`, room at `storage+0xC`, elements from `storage+0x28`).
+  A `NearHook` (first 13 bytes) on `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` (handler `0x044CC860`) sees
+  `&home+0x28` and opens the window. A `NearHook` (first 14 bytes) on `_CREATE_LOCALIZED_TEXT`
+  (handler `0x037589B0`) sees the `0xA7853678` card text the script creates immediately after the
+  grid and closes it; the hash is accepted in any of the three arguments. Nothing is allocated at
+  any other time. Re-registering the same home object no longer closes a fill window that already
+  opened (only a new home resets tracking), so an open that registers after the clear still lands.
+- **Grid length.** The stock grid's storage length equals its used count (14 slots in room 16), not
+  its capacity. Appending must only require `count < room`; the old `count < length` test refused
+  every append to a filled grid, so the app stayed tracked but never landed. The append also grows
+  `storage+0x8` to `max(length, count+1)` before the wrapper allocation, so the parked item stays in
+  the collector's scanned range.
+- **Diagnostics.** The fill logs `grid clear field=... home=...` (and a near-home mismatch when the
+  clear is on another field), `fill end args=...`, one `text during fill args=...` line per distinct
+  call while the window is open, `app add id=... home=... pending`, `app add id=... landed`, and
+  `app add id=... write failed at <step>` (step names: `grid read`, `grid full`, `item alloc`,
+  `item park`, `array length`, `wrapper alloc`, `live item read`, `item fields`, `wrapper fields`,
+  `wrapper store`, `field notify`, `count write`, `append notify`).
 - **Write.** `new` is `0x1407CD470` (`new(out, class)`, whole prologue checked). The wrapper class
   comes from `list.storage[count-1]` and must have type `0x3300F2B0`; its item class must have type
   `0x5E564F80`. The item is allocated first and parked in `storage[count]` with the array store
@@ -373,7 +421,8 @@ the phone's own fill window**.
   and changes +1, then `_EVENTS_UI_NOTIFY_ARRAY_APPENDED(&home+0x28)`. The four field notifies use
   `0x141517F10`; append uses `0x1444D1310`; all under the scripts' UI lock.
 - **Bounds.** The list is not grown: `count < room` (the title's grid is 14 in room 16) and room is at
-  most 64. `new_array` `0x140AEB590` is byte-checked but not called. `_REGISTER_TYPE` is not called
+  most 64; the storage length is raised with the count, never used as a second capacity bound.
+  `new_array` `0x140AEB590` is byte-checked but not called. `_REGISTER_TYPE` is not called
   (the script registers the type and fields at each open), and no GC handle is made (the notify makes
   its own). At most 8 apps of ours are tracked.
 - **API.** `phone.app_add(name, label?, icon?)` returns a stable synthetic id (`0x4C415001..`) and

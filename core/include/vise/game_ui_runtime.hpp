@@ -90,6 +90,8 @@ struct GameUiGame {
     void (*pause_attach)(void* node, void* root, uint8_t first) = nullptr;
     void (*pause_send)(void* widget, void* message) = nullptr;
     int (*pause_route)(void* router, void* event) = nullptr;
+    // The title's own panel test: returns the widget when it can hold children.
+    void* (*pause_is_panel)(void* node) = nullptr;
 
     // Settings rows: the native rows builder (byte-checked before use).
     int (*settings_section_count)(void* rows, uint32_t* count) = nullptr;

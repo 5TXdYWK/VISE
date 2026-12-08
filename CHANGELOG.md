@@ -30,6 +30,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   pointers, the slot's broadcast category and metadata class id are checked before the write; a
   mismatch is `NOT_SUPPORTED`.
   Registry and parsing details are in `docs/game-ui-native-bridge.md`.
+- **Game UI phone app never reached the grid, and the pause walk faulted on leaf widgets:** the phone
+  append required `count < storage length`, but the stock grid's length equals its used count (14 in
+  room 16), so every append to the real grid was refused; the append now uses `count < room` and grows
+  the storage length with the count, and re-registering the same home no longer closes an open fill
+  window. The phone fill now logs the grid clear/field, fill end, app
+  pending/landed and the exact failing write step. The pause attach walk reads `+0x16C`/`+0x170` only
+  after the title's own `pause.is_panel` (`0x593240`, entry bytes byte-checked) accepts a node, with
+  the known container vtables as fallback; a walk fault keeps `pause_ready` and logs instead of
+  disabling the surface. The pause parser now counts source children by walking `+0x48`/`+0x30` (and
+  the `+0x50`/`+0x58` array form) instead of trusting `+0x60`, accepts 6..10 children with a trailing
+  stack panel, and logs each 6..9-child candidate shape. New `picture_load`/asset-override/wallpaper
+  diagnostics print the first decoded pixel, checksum, asset key and override size. Test host covers
+  the length-equals-count append and the walk-shaped pause source.
 
 ---
 

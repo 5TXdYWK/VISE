@@ -3114,7 +3114,7 @@ private:
                 "game ui address table: hud verified=" + std::to_string(game_ui_hud_verified) +
                     " missing=" + std::to_string(game_ui_hud_missing) + "; pause verified=" +
                     std::to_string(g_game_ui.status_pause_verified) + " of " +
-                    std::to_string(6u) + "; settings verified=" +
+                    std::to_string(7u) + "; settings verified=" +
                     std::to_string(g_game_ui.status_settings_verified) + " of " +
                     std::to_string(7u) +
                     " (no game call is made until every required byte matches); ready=" +

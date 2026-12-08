@@ -1284,19 +1284,20 @@ bool test_pause_parser_detour()
 
     alignas(8) std::array<uint8_t, 0x68> source{};
     std::array<std::array<uint8_t, 0x68>, 7> children{};
-    const auto put32 = [](void* base, std::size_t offset, uint32_t v) {
-        std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(v));
-    };
+    // Each row/stack child needs at least three leaf children; the shape check
+    // counts them by walking +0x48/+0x30, not a fixed count offset.
+    std::array<std::array<std::array<uint8_t, 0x40>, 3>, 7> leaves{};
     const auto putptr = [](void* base, std::size_t offset, void* v) {
         std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(v));
     };
     for (std::size_t i = 0; i + 1u < children.size(); ++i) {
         putptr(children[i].data(), 0x30u, children[i + 1u].data());
     }
-    for (std::size_t i = 0; i < 6u; ++i)
-        put32(children[i].data(), 0x60u, 4u);
-    put32(children[6].data(), 0x60u, 3u);
-    put32(source.data(), 0x60u, 7u);
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        putptr(children[i].data(), 0x48u, leaves[i][0].data());
+        for (std::size_t j = 0; j + 1u < leaves[i].size(); ++j)
+            putptr(leaves[i][j].data(), 0x30u, leaves[i][j + 1u].data());
+    }
     putptr(source.data(), 0x48u, children[0].data());
 
     game_ui_pause_hook_install(
@@ -1340,7 +1341,9 @@ bool test_phone_app_grid()
     *reinterpret_cast<void**>(list + 8u) = array;
     *reinterpret_cast<uint32_t*>(list + 0x10u) = 2u;
     *reinterpret_cast<uint32_t*>(list + 0x14u) = 1u;
-    *reinterpret_cast<uint32_t*>(array + 0x8u) = 16u;
+    // The stock grid's array length equals its used count (the real grid is
+    // 14 in room 16); an append must grow it, not refuse on count == length.
+    *reinterpret_cast<uint32_t*>(array + 0x8u) = 2u;
     *reinterpret_cast<uint32_t*>(array + 0xCu) = 16u;
     *reinterpret_cast<uint32_t*>(array + 0x10u) = 8u;
     *reinterpret_cast<uint32_t*>(array + 0x14u) = 1u;
@@ -1377,6 +1380,7 @@ bool test_phone_app_grid()
 
     CHECK(*reinterpret_cast<uint32_t*>(list + 0x10u) == 3u);
     CHECK(*reinterpret_cast<uint32_t*>(list + 0x14u) == 2u);
+    CHECK(*reinterpret_cast<uint32_t*>(array + 0x8u) == 3u);
     auto* const wrapper = *reinterpret_cast<uint8_t**>(array + 0x28u + 2u * 8u);
     CHECK(wrapper != nullptr);
     CHECK(*reinterpret_cast<void**>(wrapper) == wrapper_class);
