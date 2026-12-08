@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -30,6 +31,77 @@
 #include <vector>
 
 namespace vise_menu {
+
+// Vehicle Cannon launch pose. Spawn is always in front of the ped along the
+// gameplay-camera yaw, never on the camera ray between an over-the-shoulder
+// camera and the ped's back.
+struct VehicleCannonLaunch {
+    vise::Vec3 spawn_pos{};
+    vise::Vec3 launch_dir{};
+    float heading_rad = 0.0f;
+};
+
+[[nodiscard]] inline VehicleCannonLaunch compute_vehicle_cannon_launch(
+    vise::Vec3 ped_pos, vise::Vec3 cam_pos, vise::Vec3 cam_rot_rad) noexcept {
+    constexpr float kAheadOfPed = 8.0f;
+    constexpr float kPastPedOnCamRay = 7.5f;
+    constexpr float kLift = 0.6f;
+
+    const float yaw = std::isfinite(cam_rot_rad.z) ? cam_rot_rad.z : 0.0f;
+    const float hx = -std::sin(yaw);
+    const float hy = std::cos(yaw);
+
+    const float cx = std::cos(std::isfinite(cam_rot_rad.x) ? cam_rot_rad.x : 0.0f);
+    vise::Vec3 aim{
+        hx * cx,
+        hy * cx,
+        std::sin(std::isfinite(cam_rot_rad.x) ? cam_rot_rad.x : 0.0f),
+    };
+    const float aim_len = std::sqrt(aim.x * aim.x + aim.y * aim.y + aim.z * aim.z);
+    if (aim_len > 1.0e-4f) {
+        aim.x /= aim_len;
+        aim.y /= aim_len;
+        aim.z /= aim_len;
+    } else {
+        aim = {hx, hy, 0.0f};
+    }
+    // A downward aim drives the shell into the ped. Keep the horizontal launch.
+    if (aim.z < 0.0f) {
+        aim.z = 0.0f;
+        const float hlen = std::sqrt(aim.x * aim.x + aim.y * aim.y);
+        if (hlen > 1.0e-4f) {
+            aim.x /= hlen;
+            aim.y /= hlen;
+        } else {
+            aim = {hx, hy, 0.0f};
+        }
+    }
+
+    const float cam_dx = ped_pos.x - cam_pos.x;
+    const float cam_dy = ped_pos.y - cam_pos.y;
+    const float cam_dist = std::sqrt(cam_dx * cam_dx + cam_dy * cam_dy);
+    const float travel = cam_dist + kPastPedOnCamRay;
+    const vise::Vec3 on_ray{
+        cam_pos.x + aim.x * travel,
+        cam_pos.y + aim.y * travel,
+        cam_pos.z + aim.z * travel,
+    };
+    const float ahead = (on_ray.x - ped_pos.x) * hx + (on_ray.y - ped_pos.y) * hy;
+
+    VehicleCannonLaunch out{};
+    if (std::isfinite(cam_dist) && ahead >= kAheadOfPed) {
+        out.spawn_pos = {on_ray.x, on_ray.y, std::max(on_ray.z, ped_pos.z + kLift)};
+    } else {
+        out.spawn_pos = {
+            ped_pos.x + hx * kAheadOfPed,
+            ped_pos.y + hy * kAheadOfPed,
+            ped_pos.z + kLift,
+        };
+    }
+    out.launch_dir = aim;
+    out.heading_rad = std::atan2(-hx, hy);
+    return out;
+}
 
 inline constexpr float kMinSafeTimeScale     = 0.05f; // Never pass 0.0f (locks g_TimeScaleLocked @ 0x098F8278)
 inline constexpr float kMaxSafeTimeScale     = 1.0f;
@@ -546,6 +618,30 @@ public:
     void set_vehicle_cannon_model_index(int idx);
     [[nodiscard]] int vehicle_cannon_model_index() const;
 
+    // True when a 16-byte script guid is safe to pass to DOES_ENTITY_EXIST.
+    // All-ones lanes are the unsettled-entity sentinel: 0x00437490 treats them
+    // as a live key and 0x00437501 jumps to 0xFFFFFFFFFFFFFFFF.
+    [[nodiscard]] static bool entity_guid_callable(vise::NativeHandle h) noexcept {
+        if (h.lo == 0u && h.hi == 0u) {
+            return false;
+        }
+        if (h.lo == ~0ull || h.hi == ~0ull) {
+            return false;
+        }
+        const uint32_t lanes[4] = {
+            static_cast<uint32_t>(h.lo),
+            static_cast<uint32_t>(h.lo >> 32u),
+            static_cast<uint32_t>(h.hi),
+            static_cast<uint32_t>(h.hi >> 32u),
+        };
+        for (uint32_t lane : lanes) {
+            if (lane == 0xFFFFFFFFu) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Carry / Telekinesis Hold & Throw (verified 1.0.2.1 entity physics).
     void carry_pickup_nearest_npc();
     void carry_pickup_nearest_vehicle();
@@ -936,6 +1032,7 @@ private:
     enum class CannonVehiclePhase {
         Idle,
         WaitingModel,
+        WaitingSettle,
         WaitingPoolResult,
     };
 
@@ -948,6 +1045,7 @@ private:
         scarlett::VehiclePoolSnapshot pool_before{};
         double elapsed_sec = 0.0;
         double poll_timer_sec = 0.0;
+        double settle_sec = 0.0;
     };
 
     // Internal helpers (thread-safe enqueue + logging/toast).

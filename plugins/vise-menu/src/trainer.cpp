@@ -3144,22 +3144,19 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
             std::clamp(wst.vehicle_cannon_model_idx, 0, static_cast<int>(kCannonModels.size()) - 1));
         const uint64_t mhash = kCannonModels[idx];
         const auto ped_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+        const auto cam_pos = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_COORD);
         const auto cam_rot = inv_.call<vise::Vec3>(natives::hash::GET_GAMEPLAY_CAM_ROT, static_cast<int32_t>(2));
-        if (finite_vec3(ped_pos) && finite_vec3(cam_rot) &&
+        if (finite_vec3(ped_pos) && finite_vec3(cam_pos) && finite_vec3(cam_rot) &&
             inv_.call<bool>(natives::hash::IS_MODEL_VALID, mhash)) {
-            const auto fwd = cam_rot_rad_to_forward(cam_rot);
-            const vise::Vec3 spawn_pos{
-                ped_pos.x + fwd.x * 6.0f,
-                ped_pos.y + fwd.y * 6.0f,
-                ped_pos.z + 1.1f + std::max(0.0f, fwd.z * 2.0f),
-            };
+            const VehicleCannonLaunch pose = compute_vehicle_cannon_launch(ped_pos, cam_pos, cam_rot);
             pending_cannon_veh_ = {};
             pending_cannon_veh_.phase = CannonVehiclePhase::WaitingModel;
             pending_cannon_veh_.model_hash = mhash;
-            pending_cannon_veh_.spawn_pos = spawn_pos;
-            pending_cannon_veh_.launch_dir = fwd;
-            pending_cannon_veh_.spawn_heading = cam_rot.z;
+            pending_cannon_veh_.spawn_pos = pose.spawn_pos;
+            pending_cannon_veh_.launch_dir = pose.launch_dir;
+            pending_cannon_veh_.spawn_heading = pose.heading_rad;
             inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
+            inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, pose.spawn_pos);
             special_ammo_cooldown_ = 0.45;
         }
     }
@@ -13216,8 +13213,19 @@ void Trainer::advance_cannon_vehicle(vise::NativeHandle ped, double dt) {
             finish_cannon();
             return;
         }
-        pending_cannon_veh_.phase = CannonVehiclePhase::WaitingPoolResult;
+        // The pool slot flips before the script object exists. DOES_ENTITY_EXIST
+        // (handler 0x03C07510) then jumps through 0xFFFFFFFFFFFFFFFF at 0x00437501.
+        // Wait until the create has had time to publish a real guid.
+        pending_cannon_veh_.phase = CannonVehiclePhase::WaitingSettle;
+        pending_cannon_veh_.settle_sec = pending_cannon_veh_.elapsed_sec;
         return;
+    }
+
+    if (pending_cannon_veh_.phase == CannonVehiclePhase::WaitingSettle) {
+        if ((pending_cannon_veh_.elapsed_sec - pending_cannon_veh_.settle_sec) < 0.40) {
+            return;
+        }
+        pending_cannon_veh_.phase = CannonVehiclePhase::WaitingPoolResult;
     }
 
     if (pending_cannon_veh_.phase == CannonVehiclePhase::WaitingPoolResult) {
@@ -13232,21 +13240,26 @@ void Trainer::advance_cannon_vehicle(vise::NativeHandle ped, double dt) {
         if (match == 0) {
             return;
         }
-        if (found.valid()) {
-            const vise::Vec3 launch_vel{
-                pending_cannon_veh_.launch_dir.x * 65.0f,
-                pending_cannon_veh_.launch_dir.y * 65.0f,
-                pending_cannon_veh_.launch_dir.z * 65.0f + 4.0f,
-            };
-            inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, found, launch_vel);
-            cannon_vehicles_.push_back(found);
-            while (cannon_vehicles_.size() > 6u) {
-                const auto oldest = cannon_vehicles_.front();
-                cannon_vehicles_.pop_front();
-                if (oldest.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, oldest)) {
-                    inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, oldest, true, true);
-                    inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, oldest);
-                }
+        if (!entity_guid_callable(found) ||
+            !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, found)) {
+            return;
+        }
+        const vise::Vec3 launch_vel{
+            pending_cannon_veh_.launch_dir.x * 65.0f,
+            pending_cannon_veh_.launch_dir.y * 65.0f,
+            pending_cannon_veh_.launch_dir.z * 65.0f + 4.0f,
+        };
+        inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
+        inv_.call<void>(natives::hash::SET_ENTITY_HEADING, found, pending_cannon_veh_.spawn_heading);
+        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, found, launch_vel);
+        cannon_vehicles_.push_back(found);
+        while (cannon_vehicles_.size() > 6u) {
+            const auto oldest = cannon_vehicles_.front();
+            cannon_vehicles_.pop_front();
+            if (entity_guid_callable(oldest) &&
+                inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, oldest)) {
+                inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, oldest, true, true);
+                inv_.call<void>(natives::hash::DELETE_ENTITY_DEFERRED, oldest);
             }
         }
         finish_cannon();

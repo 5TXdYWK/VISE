@@ -54,6 +54,9 @@ inline constexpr uint64_t IS_PED_READY_TO_RENDER               = 0x273014C35F437
 
 // Entity
 inline constexpr uint64_t DOES_ENTITY_EXIST                  = 0xD1F0E9882BD42914ULL; // (Entity) -> b (2 -> 1)
+// Handler 0x03C07510 copies the 16-byte guid and calls 0x00437490.
+// 0x00437501 is `jmp r8` where r8 = [[resolved+0]+8]. A guid that resolves
+// before the script object is built loads r8 = 0xFFFFFFFFFFFFFFFF and faults.
 inline constexpr uint64_t DELETE_ENTITY                      = 0x42E65B68B32C7387ULL; // (AlignedHandle*) -> void (1 -> 0, zeroes 16B!)
 inline constexpr uint64_t DELETE_ENTITY_DEFERRED             = 0x18DF83E9A16B15F6ULL; // (Entity) -> void (2 -> 0)
 inline constexpr uint64_t IS_ENTITY_A_PED                    = 0xD225B15A307E896EULL; // (Entity) -> b (2 -> 1)
@@ -84,7 +87,13 @@ inline constexpr uint64_t FREEZE_ENTITY_POSITION             = 0x294E68AB8261048
 inline constexpr uint64_t GET_ENTITY_SPEED                   = 0x5ACC207E04945AEFULL; // (Entity) -> f32 (2 -> 1)
 inline constexpr uint64_t GET_ENTITY_SPEED_VECTOR            = 0x95BE623A0D24F67EULL; // (Entity, b) -> Vec3 (3 -> 2)
 inline constexpr uint64_t GET_ENTITY_FORWARD_VECTOR          = 0xA44F6468DBED263FULL; // (Entity) -> Vec3 (2 -> 2)
-inline constexpr uint64_t SET_ENTITY_VELOCITY                = 0x91692E90E3664484ULL; // (Entity, Vec3) -> void (4 -> 0)
+inline constexpr uint64_t SET_ENTITY_VELOCITY                = 0x91692E90E3664484ULL; // (Entity, Vec3) -> void (4 -> 0, packed 16B velocity)
+inline constexpr uint32_t kDoesEntityExistArgCells           = 2u; // 16-byte entity guid
+inline constexpr uint32_t kDoesEntityExistRetCells           = 1u;
+inline constexpr uint32_t kSetEntityVelocityArgCells         = 4u; // guid (2) + packed Vec3 (2)
+inline constexpr uint32_t kSetEntityVelocityRetCells         = 0u;
+inline constexpr uint32_t kSetEntityHeadingArgCells          = 3u; // guid (2) + f32 radians
+inline constexpr uint32_t kSetEntityHeadingRetCells          = 0u;
 inline constexpr uint64_t GET_ENTITY_VELOCITY                = 0x27306B56B7FA2D4EULL; // (Entity, i32) -> Vec3 (3 -> 2)
 inline constexpr uint64_t GET_ENTITY_MODEL                   = 0x6DEF2C9A2589560CULL; // (Entity) -> u64 (2 -> 1)
 inline constexpr uint64_t ATTACH_ENTITY_TO_ENTITY            = 0x54F86920946442C7ULL; // (Entity, Entity, i32 bone, Vec3 pos, Vec3 rotRad, b, b, b, b, i32 rotOrder) -> void (14 -> 0, RADIANS!)

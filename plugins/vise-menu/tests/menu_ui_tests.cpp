@@ -10823,6 +10823,56 @@ void test_milestone15_persistence_io_and_longarm_sync() {
     }
 }
 
+void test_vehicle_cannon_spawn_and_abi() {
+    CHECK(natives::hash::DOES_ENTITY_EXIST == 0xD1F0E9882BD42914ULL);
+    CHECK(natives::hash::kDoesEntityExistArgCells == 2u);
+    CHECK(natives::hash::kDoesEntityExistRetCells == 1u);
+    CHECK(natives::hash::SET_ENTITY_VELOCITY == 0x91692E90E3664484ULL);
+    CHECK(natives::hash::kSetEntityVelocityArgCells == 4u);
+    CHECK(natives::hash::kSetEntityVelocityRetCells == 0u);
+    CHECK(natives::hash::SET_ENTITY_HEADING == 0xBA3B9AE430D463F9ULL);
+    CHECK(natives::hash::kSetEntityHeadingArgCells == 3u);
+    CHECK(natives::hash::GET_GAMEPLAY_CAM_ROT == 0xA7D6A859FDAD2D4AULL);
+
+    const vise::NativeHandle poisoned{~0ull, ~0ull};
+    const vise::NativeHandle lane{~0u, 0x11ULL};
+    const vise::NativeHandle empty{};
+    const vise::NativeHandle live{0x100ULL, 0x200ULL};
+    CHECK(!Trainer::entity_guid_callable(poisoned));
+    CHECK(!Trainer::entity_guid_callable(lane));
+    CHECK(!Trainer::entity_guid_callable(empty));
+    CHECK(Trainer::entity_guid_callable(live));
+
+    // Over-the-shoulder camera sits behind the ped and looks +Y.
+    // cam + forward * 4 would land on the ped's back (y=0). The cannon must
+    // clear the ped by at least 8m along that same forward.
+    const vise::Vec3 ped{0.0f, 0.0f, 10.0f};
+    const vise::Vec3 cam{0.0f, -4.0f, 12.0f};
+    const vise::Vec3 rot{0.0f, 0.0f, 0.0f};
+    const VehicleCannonLaunch pose = compute_vehicle_cannon_launch(ped, cam, rot);
+    CHECK(pose.spawn_pos.y >= 8.0f - 0.05f);
+    CHECK(std::fabs(pose.spawn_pos.x) < 0.05f);
+    CHECK(pose.spawn_pos.z >= ped.z + 0.6f - 0.01f);
+    CHECK(pose.launch_dir.y > 0.9f);
+    CHECK(pose.launch_dir.z >= 0.0f);
+    CHECK(std::fabs(pose.heading_rad) < 0.01f);
+
+    // Short camera ray (the old cam_pos + cam_fwd * small_dist case) still
+    // has to be pushed in front of the ped rather than left on their back.
+    const vise::Vec3 close_cam{0.0f, -1.5f, 11.0f};
+    const VehicleCannonLaunch close_pose = compute_vehicle_cannon_launch(ped, close_cam, rot);
+    CHECK(close_pose.spawn_pos.y >= 7.5f);
+
+    // Looking down must not aim the launch into the ped.
+    const vise::Vec3 down{-1.2f, 0.0f, 0.0f};
+    const VehicleCannonLaunch down_pose = compute_vehicle_cannon_launch(ped, cam, down);
+    CHECK(down_pose.spawn_pos.y >= 8.0f - 0.05f);
+    CHECK(down_pose.launch_dir.z >= 0.0f);
+    const float h = std::sqrt(down_pose.launch_dir.x * down_pose.launch_dir.x +
+                              down_pose.launch_dir.y * down_pose.launch_dir.y);
+    CHECK(h > 0.9f);
+}
+
 } // namespace
 
 int main() {
@@ -10863,6 +10913,7 @@ int main() {
     test_wave11_carry_telekinesis_footer_hint_and_shutdown_audit();
     test_wave12_wardrobe_lucia_strip_and_retry();
     test_milestone15_persistence_io_and_longarm_sync();
+    test_vehicle_cannon_spawn_and_abi();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);
