@@ -199,7 +199,9 @@ void scan_thunk(void* user)
     auto& scan = *static_cast<Scan*>(user);
     const Heap& heap = scan.heap;
     const uint64_t array_type = address_of(scan.game->array_type);
-    for (uint64_t at = (heap.base + 7u) & ~uint64_t{7u}; heap.holds(at, sh::array_elements);
+    // A holder of saved slots is shorter than an array's header: the scan
+    // goes on as long as one fits, so one at the very end is counted too.
+    for (uint64_t at = (heap.base + 7u) & ~uint64_t{7u}; heap.holds(at, sv::owner_bytes);
          at += 8u) {
         if (load<uint64_t>(at) != array_type) {
             if (!note_save_holder(scan, at, array_type)) {
@@ -208,6 +210,8 @@ void scan_thunk(void* user)
             }
             continue;
         }
+        if (!heap.holds(at, sh::array_elements))
+            continue;
         if (load<uint64_t>(at + sh::array_element_size) != sh::entry_size)
             continue;
         const uint32_t length = load<uint32_t>(at + sh::array_length);
@@ -796,7 +800,12 @@ vise_status_t text_message_add_native(void* user, NativeCallContext& ctx) noexce
     if (ctx.arg_count != text_message_add_native_args)
         return VISE_ERR_INVALID_ARG;
 
-    const auto message = static_cast<uint32_t>(ctx.arg_u64(0));
+    // A hash is 32 bits. A wider value (a call with a 64-bit argument) is not
+    // cut down to the message in its low half.
+    const uint64_t hash = ctx.arg_u64(0);
+    if (hash > std::numeric_limits<uint32_t>::max())
+        return VISE_ERR_INVALID_ARG;
+    const auto message = static_cast<uint32_t>(hash);
     if (!native->thread_ready())
         return VISE_ERR_UNAVAILABLE;
 

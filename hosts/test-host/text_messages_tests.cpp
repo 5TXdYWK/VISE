@@ -149,6 +149,7 @@ struct Fake {
     int lock_depth = 0;              // the current heap's lock, as the thread holds it
     std::vector<uint32_t> at_unlock; // lucia's messages when the lock was given back
     std::vector<uint32_t> saved_at_unlock; // and her saved ones
+    std::vector<uint8_t> cards_at_unlock;  // and the card table
     std::function<void()> during_new_array; // what happens in the heap meanwhile
     uint64_t last_array = 0;
     std::vector<std::byte> stray; // an array outside the heap
@@ -433,6 +434,14 @@ uint8_t card_of(uint64_t slot)
     return g.cards[static_cast<std::size_t>((slot - g.base) >> sh::card_shift)];
 }
 
+// The card of `slot` when the heap's lock was last given back: the collector
+// may run from then on, so a young array has to be marked by that time.
+uint8_t card_at_unlock(uint64_t slot)
+{
+    const auto index = static_cast<std::size_t>((slot - g.base) >> sh::card_shift);
+    return index < g.cards_at_unlock.size() ? g.cards_at_unlock[index] : uint8_t{0};
+}
+
 void* fake_enter_heap(void* scope, int32_t heap)
 {
     g.calls.push_back("enter:" + std::to_string(heap));
@@ -469,6 +478,7 @@ void fake_unlock_heap()
     g.calls.push_back("unlock@" + std::to_string(g.current_heap));
     g.at_unlock = messages_of(lucia);
     g.saved_at_unlock = saved_lucia();
+    g.cards_at_unlock = g.cards;
     --g.lock_depth;
 }
 
@@ -692,8 +702,9 @@ bool test_add_appends_in_a_new_array()
     CHECK(get<uint32_t>(old_items + sh::array_elements + 8u) == m3);
 
     // The list is old and the array young: the card of the list's items field
-    // is marked, and no other.
+    // is marked, and no other, before the lock was given back.
     CHECK(card_of(list + sh::list_items) == 1u);
+    CHECK(card_at_unlock(list + sh::list_items) == 1u);
     CHECK(cards_marked() == 1);
     CHECK(g.faults.empty());
     return true;
@@ -921,6 +932,7 @@ bool test_list_in_another_heap()
     // A young list still gets its card: the barrier does not ask how old the
     // object written to is.
     CHECK(card_of(young_list + sh::list_items) == 1u);
+    CHECK(card_at_unlock(young_list + sh::list_items) == 1u);
     return true;
 }
 
@@ -957,6 +969,7 @@ bool test_list_that_moved_is_found_again()
     CHECK(get<uint64_t>(stale + sh::list_items) == stale_items);
     CHECK(get<uint32_t>(stale + sh::list_size) == 3u);
     CHECK(card_of(moved + sh::list_items) == 1u);
+    CHECK(card_at_unlock(moved + sh::list_items) == 1u);
     CHECK(cards_marked() == 1);
     return true;
 }
@@ -967,13 +980,24 @@ bool test_list_that_changed_meanwhile_is_left()
         reset_fake();
         TextMessagesNative native;
         make_native(native);
-        g.during_new_array = meanwhile;
+        // Lucia's next saved slot, message and state, where it was and where
+        // it is once the heap changed: neither is written to.
+        const uint64_t slot_before = slot_at(g.save, lucia_first + 3);
+        const uint64_t kept_before = get<uint64_t>(slot_before);
+        uint64_t slot_after = 0u;
+        uint64_t kept_after = 0u;
+        g.during_new_array = [&] {
+            meanwhile();
+            slot_after = slot_at(g.save, lucia_first + 3);
+            kept_after = get<uint64_t>(slot_after);
+        };
         const Result result = add(native, m4);
         return refused(result) &&
                g.calls == Calls{"enter:2", "lock@2", "new_array:4@2", "unlock@2", "leave"} &&
                g.current_heap == 4 && g.lock_depth == 0 && cards_marked() == 0 &&
-               messages_of(lucia) == after && !native.disabled.load() &&
-               get<uint32_t>(slot_at(g.save, lucia_first + 3) + sv::slot_message) != m4;
+               messages_of(lucia) == after && !native.disabled.load() && slot_after != 0u &&
+               get<uint64_t>(slot_after) == kept_after &&
+               (slot_after == slot_before || get<uint64_t>(slot_before) == kept_before);
     };
     // The thread is gone.
     CHECK(left_alone([] { put<int32_t>(entry_at(g.entries, 0u) + sh::entry_hash_code, -1); }, {}));
@@ -1122,6 +1146,36 @@ bool test_large_object_flags_are_not_its_size()
     return true;
 }
 
+// A holder of saved slots in the last bytes of the readable heap is seen like
+// any other: with the one the game reads that makes two, and which one the
+// game reads is not known.
+bool test_holder_at_the_end_of_the_heap_counts()
+{
+    const auto add_with_holder_at_end = [](uint64_t readable) {
+        reset_fake();
+        TextMessagesNative native;
+        make_native(native);
+        const uint64_t copy = copy_save();
+        const uint64_t holder = g.next_block;
+        put<uint64_t>(holder, address_of(&save_owner_class));
+        put<int32_t>(holder + sv::owner_version, data_version);
+        put<uint64_t>(holder + sv::owner_slots, copy);
+        g.extent = holder + readable - g.base;
+        return add(native, m4);
+    };
+    // The holder ends where the readable heap ends, or 8 bytes before.
+    CHECK(refused(add_with_holder_at_end(sv::owner_bytes)));
+    CHECK(g.calls.empty() && messages_of(lucia) == Messages{m1, m2, m3} &&
+          slots_filled(g.save) == 4);
+    CHECK(refused(add_with_holder_at_end(sv::owner_bytes + 8u)));
+    CHECK(g.calls.empty());
+    // Its slots field is past the end: it is not read, and the one holder
+    // left is used.
+    CHECK(added(add_with_holder_at_end(sv::owner_bytes - 8u)));
+    CHECK(messages_of(lucia) == Messages{m1, m2, m3, m4});
+    return true;
+}
+
 bool test_save_array_nothing_holds_is_ignored()
 {
     reset_fake();
@@ -1204,6 +1258,12 @@ bool test_argument_and_thread_checks()
     two.push_u64(m4);
     two.push_u64(lucia);
     CHECK(text_message_add_native(&native, two) == VISE_ERR_INVALID_ARG);
+    // A hash wider than 32 bits (a call with a 64-bit argument) is not cut
+    // down to the message in its low half.
+    NativeCallContext wide;
+    wide.push_u64((uint64_t{1} << 32) | m4);
+    CHECK(text_message_add_native(&native, wide) == VISE_ERR_INVALID_ARG);
+    CHECK(untouched());
 
     g.thread_ok = false;
     CHECK(add(native, m4).status == VISE_ERR_UNAVAILABLE);
@@ -1404,6 +1464,7 @@ int main()
         {"list_that_changed_meanwhile_is_left", test_list_that_changed_meanwhile_is_left},
         {"thread_with_no_free_slot_refused", test_thread_with_no_free_slot_refused},
         {"saved_slots_not_as_expected_refused", test_saved_slots_not_as_expected_refused},
+        {"holder_at_the_end_of_the_heap_counts", test_holder_at_the_end_of_the_heap_counts},
         {"save_array_nothing_holds_is_ignored", test_save_array_nothing_holds_is_ignored},
         {"saved_slots_that_moved_are_found_again", test_saved_slots_that_moved_are_found_again},
         {"saved_slots_in_a_block_or_young", test_saved_slots_in_a_block_or_young},
