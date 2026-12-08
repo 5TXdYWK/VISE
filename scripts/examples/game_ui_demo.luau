@@ -11,6 +11,9 @@
 --   scripts/examples/game_ui_demo/click.wav
 
 local GameUI = require("game_ui")
+local okBridge, MenuBridge = pcall(require, "menu_bridge")
+local bridge: any = nil
+local BLIP_STYLES = require("game_ui_styles")
 
 local function log(message: string)
     vise.log("game_ui_demo: " .. message)
@@ -87,9 +90,9 @@ local function close_prompt()
     end
 end
 
-local function clear_demo_pois()
+local function clear_demo_blips()
     for _, id in ipairs(map_ids) do
-        GameUI.map.remove_poi(id)
+        GameUI.map.remove_blip(id)
     end
     map_ids = {}
     map_until = 0.0
@@ -98,7 +101,7 @@ end
 local function close_all()
     close_prompt()
     GameUI.close_all()
-    clear_demo_pois()
+    clear_demo_blips()
     if label_set then
         GameUI.clear_label("INTERACT_OPEN")
         label_set = false
@@ -348,71 +351,45 @@ local function demo_label()
     result("label", ok, err)
 end
 
--- Every blip style hash this demo knows or can name. The game draws only the
--- styles present in its metadata table; the rest create a handle with no icon.
--- The first two are the observed-visible waypoint styles.
-local BLIP_STYLE_TOUR = {
-    "BLIP_STYLE_WAYPOINT",
-    "BLIP_STYLE_PLAYER_WAYPOINT",
-    "BLIP_STYLE_NORTH",
-    "BLIP_STYLE_DEBUG_PINK",
-    "BLIP_STYLE_PLAYER",
-    "BLIP_STYLE_COMPANION",
-    "BLIP_STYLE_SHOP",
-    "BLIP_STYLE_SERVICE",
-    "BLIP_STYLE_ACTIVITY",
-    "BLIP_STYLE_COLLECTIBLE",
-    "BLIP_STYLE_MISSION",
-    "BLIP_STYLE_OBJECTIVE",
-    "BLIP_STYLE_POI",
-    "BLIP_STYLE_AMBIENT",
-    "BLIP_STYLE_CUSTOM",
-    "BLIP_STYLE_DEFAULT",
-    "BLIP_STYLE_PROPERTY",
-    "BLIP_STYLE_VEHICLE",
-    "BLIP_STYLE_HIDEOUT",
-    "BLIP_STYLE_BOUNTY",
-    "BLIP_STYLE_EVENT",
-    "BLIP_STYLE_RADIUS",
-}
-
--- One blip per known style in a line through the player, 25 m apart.
+-- Every blip style hash from the game's own style table (the generated
+-- game_ui_styles module). Laid out in a 25 m grid centered on the player.
 local function demo_map()
     local x, y, z = player_pos()
     if x == nil then
         result("map styles", false, "player position unavailable")
         return
     end
-    clear_demo_pois()
-    local count = #BLIP_STYLE_TOUR
-    for i, style_name in ipairs(BLIP_STYLE_TOUR) do
-        local style = vise.joaat(style_name)
-        local category = string.lower(style_name)
-        local ok, category_err = GameUI.map.category(category, { style = style })
-        if not ok then
-            log("map style " .. style_name .. ": " .. tostring(category_err))
-            continue
-        end
-        local offset = (i - (count + 1) / 2) * 25
-        local id, err = GameUI.map.poi(style_name, { x = x + offset, y = y, z = z },
-            category, { persist = false })
+    clear_demo_blips()
+    local count = #BLIP_STYLES
+    local columns = 40
+    local spacing = 25
+    local rows = math.ceil(count / columns)
+    local failures = 0
+    for i, style in ipairs(BLIP_STYLES) do
+        local column = (i - 1) % columns
+        local row = math.floor((i - 1) / columns)
+        local id = GameUI.map.blip({
+            x = x + (column - (columns - 1) / 2) * spacing,
+            y = y + (row - (rows - 1) / 2) * spacing,
+            z = z,
+        }, { style = style })
         if id == nil then
-            log("map style " .. style_name .. ": " .. tostring(err))
+            failures += 1
         else
             map_ids[#map_ids + 1] = id
         end
     end
     local open_ok, open_err = GameUI.map.open()
-    log(string.format("map tour: %d styles, %d POIs, 25 m apart; open: %s",
-        count, #map_ids, tostring(open_ok)))
+    log(string.format("map tour: %d styles, %d blips, %d failed; open: %s",
+        count, #map_ids, failures, tostring(open_ok)))
     log("map open: " .. tostring(open_err))
     if #map_ids == 0 then
         GameUI.hud.show("toast", "GAMEUI MAP", "Map blips are not available in this build.")
         return
     end
-    map_until = 45.0
+    map_until = 60.0
     GameUI.hud.show("toast", "GAMEUI MAP", string.format(
-        "%d blip styles in a line, 25 m apart, for 45 s.", #map_ids))
+        "%d blip styles, 25 m grid, for 60 s.", #map_ids))
 end
 
 local function demo_image()
@@ -565,6 +542,49 @@ open_main = function()
     end)
 end
 
+if okBridge then
+    -- One flat page in the VISE menu: every action in a single scrollable list,
+    -- no nested titles. Actions run on the script thread from bridge:poll().
+    bridge = MenuBridge.new()
+    local page = bridge:add_menu("game_ui_demo", "GameUI Demo",
+        "Every GameUI action, one level.")
+    page:add_action("caps", "Capabilities", "Log every surface state.", report_capabilities)
+    page:add_action("hint", "Hint box", "The title's own hint box.", demo_hint)
+    page:add_action("ask", "Ask / list page", "The title's list menu.", demo_ask)
+    page:add_action("prompt", "Prompt on player", "An interaction prompt.", demo_prompt)
+    page:add_action("tip", "Notice: tip", "HUD type 4.", function() demo_notice("tip") end)
+    page:add_action("toast", "Notice: toast", "HUD type 11.", function() demo_notice("toast") end)
+    page:add_action("banner", "Notice: banner", "HUD type 0.", function() demo_notice("banner") end)
+    page:add_action("big", "Notice: big", "HUD type 1.", function() demo_notice("big") end)
+    page:add_action("card", "Notice: card", "HUD type 12 with a picture.", function() demo_notice("card") end)
+    page:add_action("choice", "Notice: choice", "HUD type 7 with answers.", function() demo_notice("choice") end)
+    page:add_action("hud", "HUD toast", "The HUD message manager.", demo_hud)
+    page:add_action("group", "Interaction group", "The title's interaction menu.", demo_group)
+    page:add_action("page", "Own page", "The title's alert screen.", demo_page)
+    page:add_action("movie", "Own movie", "A Scaleform movie page.", demo_movie)
+    page:add_action("phone_app", "Phone: app", "Add a grid app.", demo_phone_app)
+    page:add_action("phone_reminder", "Phone: reminder", "Add a reminder.", demo_phone_reminder)
+    page:add_action("phone_message", "Phone: WhatUp message", "Send a message.", demo_phone_message)
+    page:add_action("phone_post", "Phone: feed post", "Add a feed post.", demo_phone_post)
+    page:add_action("phone_wallpaper", "Phone: wallpaper", "Set the wallpaper.", demo_phone_wallpaper)
+    page:add_action("phone_picture", "Phone: picture", "Add a phone picture.", demo_phone_picture)
+    page:add_action("phone_probe", "Phone: probe", "Log every phone call.", demo_phone_probe)
+    page:add_action("pause", "Pause row", "Add a pause-menu row.", demo_pause_row)
+    page:add_action("settings", "Settings section + row", "Add a Settings section and row.", demo_settings)
+    page:add_action("radio_add", "Radio: add station", "Add a station to the wheel.", demo_radio_add)
+    page:add_action("radio_read", "Radio: read current", "Read the current station.", demo_radio_read)
+    page:add_action("map", "Map blips", "Add map POIs near the player.", demo_map)
+    page:add_action("blip", "Minimap blip", "Add a blip at the player.", demo_blip)
+    page:add_action("label", "Text label", "Set INTERACT_OPEN.", demo_label)
+    page:add_action("image", "Overlay image", "Draw the demo icon for 5 s.", demo_image)
+    page:add_action("sound", "Sound", "Play the demo click.", demo_sound)
+    page:add_action("selftest", "Run self-test", "The non-blocking subset.", self_test)
+    page:add_action("close", "Close everything", "Remove the demo's prompts, menu and blips.", close_everything)
+    bridge:sync(true)
+else
+    log("menu_bridge unavailable; F7 logs the capability report")
+end
+
 if type(vise.on_unload) == "function" then
     vise.on_unload(function()
         close_all()
@@ -584,21 +604,25 @@ vise.on_tick(function(_dt: number)
         end
     end
     GameUI.update()
+    if bridge ~= nil then
+        bridge:poll()
+    end
     if image_until > 0.0 then
         image_until = math.max(0.0, image_until - _dt)
     end
     if map_until > 0.0 then
         map_until = math.max(0.0, map_until - _dt)
         if map_until == 0.0 then
-            clear_demo_pois()
+            clear_demo_blips()
             log("map blips cleared")
         end
     end
     if vise.input.just_pressed("F7") then
-        if GameUI.is_menu_open() then
-            GameUI.close_menu()
+        if okBridge then
+            log("GameUI Demo: open VISE Menu (F4) -> Extensions & Custom Menus -> GameUI Demo")
+            GameUI.hint("GAMEUI DEMO", "Use F4 -> Extensions & Custom Menus -> GameUI Demo.")
         else
-            open_main()
+            report_capabilities()
         end
     end
 end)
