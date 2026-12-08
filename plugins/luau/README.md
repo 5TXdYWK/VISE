@@ -178,7 +178,8 @@ Each script can register up to eight handlers. Each interpreter has a
 The input source is capped at 64 KiB. Each script can emit up to 16 log
 messages of 256 bytes per tick and buffer up to 16 messages at init. The
 sandbox exposes safe Luau base helpers (`pcall`, `tostring`, `tonumber`,
-`type`, `assert`, `pairs`, `ipairs`), `math`, `string`, `table`, and `bit32`,
+`type`, `assert`, `pairs`, `ipairs`), `math`, `string`, `table`, `bit32`, and
+`buffer` (for `buf` native arguments),
 with `print`, `os`, `io`, `debug`, `require`, `loadfile`, and `dofile`
 excluded. The safepoint budget applies to interpreted execution.
 

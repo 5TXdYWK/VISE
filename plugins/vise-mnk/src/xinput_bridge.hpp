@@ -21,9 +21,15 @@ namespace vise_mnk {
 // Thread-safe dynamic bridge to VISE's xinput1_4.dll proxy exports.
 class XInputVirtualBridge {
 public:
+#ifdef _WIN32
     using SetVirtualPadFn = void(__cdecl*)(const VirtualGamepad* pad, std::int32_t enabled);
     using HasPhysicalPadFn = std::int32_t(__cdecl*)(std::uint32_t user_index);
     using GetSuppressMaskFn = std::uint32_t(__cdecl*)(void);
+#else
+    using SetVirtualPadFn = void (*)(const VirtualGamepad* pad, std::int32_t enabled);
+    using HasPhysicalPadFn = std::int32_t (*)(std::uint32_t user_index);
+    using GetSuppressMaskFn = std::uint32_t (*)(void);
+#endif
 
     ~XInputVirtualBridge() noexcept {
         detach();
@@ -65,14 +71,22 @@ public:
 
     void set_virtual_pad(const VirtualGamepad* pad, bool enabled) const noexcept {
         std::lock_guard lock(mutex_);
-        if (set_virtual_pad_ != nullptr && is_module_alive_locked()) {
+        if (!is_module_alive_locked()) {
+            attached_.store(false, std::memory_order_release);
+            return;
+        }
+        if (set_virtual_pad_ != nullptr) {
             set_virtual_pad_(pad, enabled ? 1 : 0);
         }
     }
 
     [[nodiscard]] bool has_physical_pad(std::uint32_t user_index = 0u) const noexcept {
         std::lock_guard lock(mutex_);
-        if (has_physical_pad_ == nullptr || !is_module_alive_locked()) {
+        if (!is_module_alive_locked()) {
+            attached_.store(false, std::memory_order_release);
+            return false;
+        }
+        if (has_physical_pad_ == nullptr) {
             return false;
         }
         return has_physical_pad_(user_index) != 0;
@@ -80,7 +94,11 @@ public:
 
     [[nodiscard]] std::uint32_t suppress_mask() const noexcept {
         std::lock_guard lock(mutex_);
-        if (get_suppress_mask_ == nullptr || !is_module_alive_locked()) {
+        if (!is_module_alive_locked()) {
+            attached_.store(false, std::memory_order_release);
+            return 0u;
+        }
+        if (get_suppress_mask_ == nullptr) {
             return 0u;
         }
         return get_suppress_mask_();
@@ -114,7 +132,7 @@ private:
     }
 
     mutable std::mutex mutex_{};
-    std::atomic<bool> attached_{false};
+    mutable std::atomic<bool> attached_{false};
 #ifdef _WIN32
     HMODULE xinput_module_ = nullptr;
 #endif

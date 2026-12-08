@@ -18,6 +18,7 @@ Reads:
   - docs/re-deep/ped-flags-anims-tasks-1.0.2.1.json     (1,116 ePedScriptConfigFlags, 163 eCombatAttributes, 21 eRagdollBlockingFlags, JOAAT32 anims & tasks)
   - docs/re-deep/vehicle-paints-cosmetics-1.0.2.1.json  (86 cosmetic VEHICLE:: natives, g_PaintCatalog 0x0A922F70, CPlateData 8-char plate writer, 21 light groups, 7 anomalies)
   - docs/re-deep/ped-spawning-population-1.0.2.1.json   (81 ped-spawning/group/population natives, 3x traffic cap breakthrough, 16B CPedGroup, eAcquaintanceType 0..5, 4-cell CLEAR_AREA)
+  - docs/re-deep/zones-pathfind-scripts-1.0.2.1.json    (118 zones/PATH/SCRIPT/ANIMSCENE/AUDIO/telemetry natives, g_mapZones, mixed PATH:: heading units, scrVmContext/GtaThread layouts, SYSTEM::SETTIMERA trap)
   - plugins/vise-menu/src/trainer.cpp                   (106 verified 32-bit weapon keys)
   - plugins/vise-menu/src/leonida_landmarks.hpp         (27 verified Leonida landmarks)
   - docs/assets/* (and docs/images/* if present)
@@ -26,7 +27,7 @@ Writes:
   - site/data/natives-index.json               (compact deterministic JSON native + discovery + deep-RE ABI index)
   - site/data/assets-index.json                (compact vehicles, weapons & Leonida map index, < 250 KiB)
   - site/data/ecs-index.json                   (compact ECS component & struct field index, < 350 KiB)
-  - site/data/world-systems.json               (compact Wave-2..6 11-domain deep RE systems index, < 550 KiB)
+  - site/data/world-systems.json               (compact Wave-2..7 12-domain deep RE systems index, < 550 KiB)
   - site/data/meta.json                        (portal summary metadata & verified counts, < 32 KiB)
   - site/assets/*                              (synchronized showcase imagery)
 
@@ -65,7 +66,31 @@ WEATHER_TIME_WATER_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "weather-time-wate
 PED_FLAGS_ANIMS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ped-flags-anims-tasks-1.0.2.1.json"
 VEHICLE_PAINTS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "vehicle-paints-cosmetics-1.0.2.1.json"
 PED_SPAWNING_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "ped-spawning-population-1.0.2.1.json"
+ZONES_PATHFIND_SCRIPTS_RE_PATH = REPO_ROOT / "docs" / "re-deep" / "zones-pathfind-scripts-1.0.2.1.json"
 TRAINER_CPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "trainer.cpp"
+
+WORLD_SYSTEMS_RE_PATHS = (
+    PLAYER_MODS_RE_PATH,
+    EXPLOSIONS_RADIO_RE_PATH,
+    INTERIORS_PROPS_RE_PATH,
+    LAW_PEDS_RE_PATH,
+    CAM_HUD_STREAMING_RE_PATH,
+    VEHICLE_PHYSICS_RE_PATH,
+    INVENTORY_COMBAT_RE_PATH,
+    WEATHER_TIME_WATER_RE_PATH,
+    PED_FLAGS_ANIMS_RE_PATH,
+    VEHICLE_PAINTS_RE_PATH,
+    PED_SPAWNING_RE_PATH,
+    ZONES_PATHFIND_SCRIPTS_RE_PATH,
+)
+DEEP_RE_DATASET_PATHS = (
+    DISCOVERIES_PATH,
+    DISCOVERIES_PASS2_PATH,
+    DISCOVERIES_PASS3_PATH,
+    ASSETS_RE_PATH,
+    ECS_RE_PATH,
+    *WORLD_SYSTEMS_RE_PATHS,
+)
 LANDMARKS_HPP_PATH = REPO_ROOT / "plugins" / "vise-menu" / "src" / "leonida_landmarks.hpp"
 
 SITE_DIR = REPO_ROOT / "site"
@@ -203,8 +228,9 @@ def build_deep_re_notes_map(
     ped_flags_doc: dict[str, Any],
     veh_paints_doc: dict[str, Any],
     ped_spawning_doc: dict[str, Any],
+    zones_pathfind_doc: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
-    """Build a normalized-hash -> deep-RE ABI badge & note map from Wave-3..6 datasets."""
+    """Build a normalized-hash -> deep-RE ABI badge & note map from Wave-3..7 datasets."""
     out: dict[str, dict[str, Any]] = {}
     profile_by_name: dict[str, dict[str, Any]] = {
         str(n["name"]): n for n in natives_doc.get("natives", []) if n.get("name") and n.get("hash")
@@ -331,6 +357,48 @@ def build_deep_re_notes_map(
         "0x5E3FC76785AA9EBC": ("abi_change", "REDUCTION ONLY <=1", False, False),
         "0x1DF591DA54F2AAC0": ("abi_change", "REDUCTION ONLY <=1", False, False),
         "0x20E10293D13ADD21": ("live", "UNCLAMPED 0x..3x", False, False),
+        # Wave-7: Zones, Pathfinding, Script VM & Cutscenes/Audio/Telemetry
+        "0x0DBE8AFEE93E1FA1": ("misnamed", "MISNAMED GC SETTER", True, False),
+        "0xBF3948AADF480964": ("misnamed", "BGSCRIPT MGR", False, False),
+        "0xDDEDEFC91E014B73": ("hazard", "IN RAD · OUT DEG", True, False),
+        "0xA4747B395C86E46E": ("hazard", "DEGREES · ALIGN16", True, False),
+        "0x5A8F016DECD0AD44": ("hazard", "SKIP +0x10/+0x18", True, False),
+        "0xBF48C5826C1F247B": ("hazard", "SKIP +0x18/+0x28", True, False),
+        "0xA0F855F83DB2884B": ("hazard", "SKIP +0x18/+0x28", True, False),
+        "0x37E7EAF72A7ECC79": ("hazard", "PACKED 2D CELL 0", True, False),
+        "0xDB211E0471728D00": ("hazard", "VMOVAPS ALIGN16", True, False),
+        "0x34DBCCABDC3002B3": ("hazard", "RAD · ALIGN16", True, False),
+        "0x9F9D0EB5D053DCA5": ("hazard", "RAD · ALIGN16", True, False),
+        "0x2083D368D7ACC242": ("noop", "NOOP STUB", False, True),
+        "0xA30F4C78C1697E9D": ("abi_change", "JOAAT32 (NOT STR)", False, False),
+        "0xCA4D7C2F8DB34762": ("abi_change", "RETURNS JOAAT32", False, False),
+        "0x27059BE8B91651C9": ("abi_change", "LOCKLESS · 2-CELL", False, False),
+        "0x5ACCC56D14E3983C": ("hazard", "GC OBJ* AT +0x08", True, False),
+        "0x5856A33AB305C4EB": ("hazard", "MANAGED GC STR*", True, False),
+        "0xAFF7A1B9425F81A6": ("abi_change", "JOAAT32 (NOT STR)", False, False),
+        "0x316D9E331851B805": ("hazard", "SKIPPED +0x00 CELL", True, False),
+    }
+
+    wave7_override_hashes = {
+        "0x0DBE8AFEE93E1FA1",
+        "0xBF3948AADF480964",
+        "0xDDEDEFC91E014B73",
+        "0xA4747B395C86E46E",
+        "0x5A8F016DECD0AD44",
+        "0xBF48C5826C1F247B",
+        "0xA0F855F83DB2884B",
+        "0x37E7EAF72A7ECC79",
+        "0xDB211E0471728D00",
+        "0x34DBCCABDC3002B3",
+        "0x9F9D0EB5D053DCA5",
+        "0x2083D368D7ACC242",
+        "0xA30F4C78C1697E9D",
+        "0xCA4D7C2F8DB34762",
+        "0x27059BE8B91651C9",
+        "0x5ACCC56D14E3983C",
+        "0x5856A33AB305C4EB",
+        "0xAFF7A1B9425F81A6",
+        "0x316D9E331851B805",
     }
 
     wave6_override_hashes = {
@@ -377,7 +445,8 @@ def build_deep_re_notes_map(
                 continue
             st = str(entry.get("status") or "live")
             st_u = st.upper()
-            unit = str(entry.get("angle_or_fov_unit") or "")
+            raw_u = str(entry.get("angle_or_fov_unit") or entry.get("unit") or "").strip()
+            unit = "" if raw_u in ("", "—", "-") else raw_u
             args_s = fmt_args(entry)
             ret_s = str(entry.get("return_type") or entry.get("return") or entry.get("ret") or "void")
             note_s = (
@@ -556,6 +625,18 @@ def build_deep_re_notes_map(
             h_raw = str(e.get("hash") or "")
             h_norm = normalize_hex(h_raw) if h_raw and "/" not in h_raw else ""
             register(e, "ped-spawning", sec_key, force_override=(h_norm in wave6_override_hashes))
+
+    # Wave-7: Zones, Pathfinding, Script VM & Cutscenes/Audio/Telemetry
+    for sec_key in (
+        "zones_and_map_areas",
+        "pathfinding_and_streets",
+        "script_threads_and_vm",
+        "cutscenes_audio_telemetry",
+    ):
+        for e in zones_pathfind_doc.get(sec_key, {}).get("natives", []):
+            h_raw = str(e.get("hash") or "")
+            h_norm = normalize_hex(h_raw) if h_raw and "/" not in h_raw else ""
+            register(e, "zones-pathfind-scripts", sec_key, force_override=(h_norm in wave7_override_hashes))
 
     return out
 
@@ -1338,7 +1419,8 @@ def _compact_wave2_native(
         notes_parts.insert(0, pad_str)
     notes = " · ".join(notes_parts[:2]) if notes_parts else ""
     thread_safety = entry.get("thread_safety") or ""
-    unit_str = str(entry.get("angle_or_fov_unit") or "")
+    raw_unit = str(entry.get("angle_or_fov_unit") or entry.get("unit") or "").strip()
+    unit_str = "" if raw_unit in ("", "—", "-") else raw_unit
 
     # Detect ABI warning badge category
     warn = ""
@@ -1453,6 +1535,7 @@ def build_world_systems_payload(
     ped_flags_doc: dict[str, Any],
     veh_paints_doc: dict[str, Any],
     ped_spawning_doc: dict[str, Any],
+    zones_pathfind_doc: dict[str, Any],
 ) -> dict[str, Any]:
     profile_by_name: dict[str, dict[str, Any]] = {
         str(n["name"]): n for n in natives_doc.get("natives", []) if n.get("name") and n.get("hash")
@@ -2832,6 +2915,138 @@ def build_world_systems_payload(
         },
     ]
 
+    # --- 12. Zones, Pathfinding, Script VM & Cutscenes/Audio/Telemetry (Wave-7) ---
+    zps_zones_sec = zones_pathfind_doc.get("zones_and_map_areas", {})
+    zps_path_sec = zones_pathfind_doc.get("pathfinding_and_streets", {})
+    zps_script_sec = zones_pathfind_doc.get("script_threads_and_vm", {})
+    zps_cat_sec = zones_pathfind_doc.get("cutscenes_audio_telemetry", {})
+
+    zps_zone_natives = [_compact_wave2_native(n, "zones") for n in zps_zones_sec.get("natives", [])]
+    zps_path_natives = [_compact_wave2_native(n, "pathfind") for n in zps_path_sec.get("natives", [])]
+    zps_script_natives = [_compact_wave2_native(n, "script_vm") for n in zps_script_sec.get("natives", [])]
+    zps_cat_natives = [_compact_wave2_native(n, "cutscene_audio") for n in zps_cat_sec.get("natives", [])]
+
+    zps_zone_hashes = [
+        {
+            "n": str(zh["name"]),
+            "h": normalize_hex(str(zh["joaat32"])),
+            "k": str(zh.get("kind", "")),
+            "pf": trim_text(str(zh.get("proof", "")), 150),
+        }
+        for zh in zps_zones_sec.get("binary_verified_zone_hashes", [])
+    ]
+
+    zps_layouts: list[dict[str, Any]] = []
+    for lay_key, lay_label in (
+        ("tls_slot0_layout", "TLS slot0 (gs:[0x58]->[0])"),
+        ("scrVmContext_layout", "scrVmContext (VISE hook rcx)"),
+        ("GtaThread_layout", "GtaThread ([scrVmContext+0x08])"),
+    ):
+        lay = zps_script_sec.get(lay_key, {})
+        fields = [
+            {
+                "o": str(f.get("offset", "")),
+                "t": str(f.get("type", "")),
+                "n": str(f.get("name") or f.get("purpose") or ""),
+                "pf": trim_text(str(f.get("proof") or f.get("purpose") or ""), 130),
+            }
+            for f in lay.get("fields", [])
+        ]
+        zps_layouts.append({
+            "n": lay_label,
+            "d": trim_text(str(lay.get("description") or lay.get("base") or ""), 150),
+            "f": fields,
+        })
+    zps_struct_field_count = sum(len(l["f"]) for l in zps_layouts)
+
+    zps_globals: list[dict[str, Any]] = []
+    for gk, gv in zps_zones_sec.get("engine_internals", {}).items():
+        if isinstance(gv, str):
+            zps_globals.append({"c": "Zones", "n": str(gk), "v": trim_text(gv, 140)})
+    for gk, gv in zps_path_sec.get("engine_internals", {}).items():
+        if isinstance(gv, str):
+            zps_globals.append({"c": "Pathfind", "n": str(gk), "v": trim_text(gv, 140)})
+    for gk, gv in zps_script_sec.get("engine_globals", {}).items():
+        if isinstance(gv, str):
+            zps_globals.append({"c": "Script VM", "n": str(gk), "v": trim_text(gv, 140)})
+    for sub_k, sub_v in zps_cat_sec.get("engine_globals", {}).items():
+        if isinstance(sub_v, dict):
+            cat_lbl = sub_k.replace("_", "/").title()
+            for gk, gv in sub_v.items():
+                if isinstance(gv, str):
+                    zps_globals.append({"c": cat_lbl, "n": str(gk), "v": trim_text(gv, 140)})
+
+    zps_removed: list[dict[str, Any]] = []
+    for r in zps_zones_sec.get("summary", {}).get("removed_gtav_natives", []):
+        zps_removed.append({"n": str(r), "rep": "ZONE:: 100% removed -> use MAP::_GET_ALL_ZONES_OF_TYPE_AT_COORD / MISC::_TRY_GET_LOCATION_ZONE_*"})
+    for r in zps_path_sec.get("summary", {}).get("removed_gtav_natives", []):
+        zps_removed.append({"n": str(r), "rep": "Classic PATHFIND:: removed -> use 1.0.2.1 PATH:: equivalents"})
+    for r in zps_script_sec.get("summary", {}).get("removed_gtav_natives", []):
+        zps_removed.append({"n": str(r), "rep": "Classic string SCRIPT::/SYSTEM:: removed -> use JOAAT32 *_WITH_NAME_HASH* & BUILTIN::*"})
+
+    zps_traps: list[dict[str, Any]] = [
+        {
+            "sev": "crash_trap",
+            "title": "SYSTEM::SETTIMERA — Misnamed Upstream GC Handle Setter!",
+            "native": "SYSTEM::SETTIMERA",
+            "hash": "0x0DBE8AFEE93E1FA1",
+            "detail": (
+                "NOT a timer! Identical to BUILTIN::_SET_THIS_SCRIPT_STATE_CALLBACK: writes a managed GC handle slot at [GtaThread+0x2B0] "
+                "under per-arena GC locks. Passing an integer timer crashes or corrupts the GC heap."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING — Mixed Units!",
+            "native": "PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING",
+            "hash": "0xDDEDEFC91E014B73",
+            "detail": (
+                "CRITICAL MIXED-UNIT QUIRK: Input desiredHeading (+0x10) is RADIANS, while *outHeading (+0x20) is DEGREES (atan2f * 57.29578f)! "
+                "GET_SPAWN_COORDS_FOR_VEHICLE_NODE also outputs DEGREES, whereas GET_CLOSEST_VEHICLE_NODE_WITH_HEADING outputs RADIANS."
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "PATH:: Skipped Cells (+0x10/+0x18, +0x18/+0x28) & alignas(16) vmovaps!",
+            "native": "PATH::GET_CLOSEST_ROAD",
+            "hash": "0x5A8F016DECD0AD44",
+            "detail": (
+                "GET_CLOSEST_ROAD skips +0x10/+0x18 (9 cells); GET_RANDOM_VEHICLE_NODE & _GET_RANDOM_WATER_NODE skip +0x18/+0x28 (8 cells). "
+                "Six PATH:: out-vector natives store via aligned vmovaps — pass alignas(16) Vector3* or crash with #GP!"
+            ),
+        },
+        {
+            "sev": "crash_trap",
+            "title": "PATH::_IS_ROAD_NODE_REGION_LOADED — Packed 2D Floats in Cell 0!",
+            "native": "PATH::_IS_ROAD_NODE_REGION_LOADED",
+            "hash": "0x37E7EAF72A7ECC79",
+            "detail": (
+                "Reads vmovss xmm0, [rax] AND vmovss xmm1, [rax+4] from a single 8-byte cell 0 (NOT +0x00 and +0x08). "
+                "Meanwhile GET_APPROX_HEIGHT/FLOOR_FOR_POINT and ADD_NAVMESH_REQUIRED_REGION use unpacked separate cells."
+            ),
+        },
+        {
+            "sev": "abi_note",
+            "title": "SCRIPT:: JOAAT32 Hashes, Lockless 2-Cell IS_THREAD_ACTIVE & GC Arg",
+            "native": "SCRIPT::DOES_SCRIPT_EXIST",
+            "hash": "0xA30F4C78C1697E9D",
+            "detail": (
+                "DOES_SCRIPT_EXIST takes u32 JOAAT32 (not string); GET_NAME_OF_SCRIPT_WITH_THIS_ID returns u32 hash [GtaThread+0x2B8]. "
+                "IS_THREAD_ACTIVE is lockless & 2 cells. START_NEW_SCRIPT_WITH_NAME_HASH takes managed GC obj* at +0x08 (pass 0 from C++)."
+            ),
+        },
+        {
+            "sev": "misnamed_or_event",
+            "title": "AUDIO::_IS_AUDIO_MIX_SCENE_ACTIVE -> g_bgScriptMgr & ZONE::/CUTSCENE:: Removed",
+            "native": "AUDIO::_IS_AUDIO_MIX_SCENE_ACTIVE",
+            "hash": "0xBF3948AADF480964",
+            "detail": (
+                "MISNAMED UPSTREAM: queries g_bgScriptMgr (.data:0x0AAE3B18), not audio mix scenes. "
+                "Classic ZONE:: (0 natives) is replaced by g_mapZones/g_locationZoneTable; CUTSCENE:: is 100% replaced by ANIMSCENE:: (9 natives)."
+            ),
+        },
+    ]
+
     weapon_enum_total = sum(v["count"] for v in weap_enums.values())
     animpostfx_resolved = sum(1 for x in animpostfx if x.get("n"))
     mod_slots_cracked = sum(1 for x in mod_slots if x["cr"])
@@ -2850,6 +3065,9 @@ def build_world_systems_payload(
     ped_flags_anims_natives_count = len(pf_natives) + len(at_natives)
     paints_cosmetics_natives_count = len(pc_natives)
     ped_spawning_natives_count = len(ps_spawn_natives) + len(ps_group_natives) + len(ps_pop_natives)
+    zones_pathfind_scripts_natives_count = (
+        len(zps_zone_natives) + len(zps_path_natives) + len(zps_script_natives) + len(zps_cat_natives)
+    )
     all_world_natives_count = (
         all_wave2_natives_count
         + law_sandbox_natives_count
@@ -2860,6 +3078,7 @@ def build_world_systems_payload(
         + ped_flags_anims_natives_count
         + paints_cosmetics_natives_count
         + ped_spawning_natives_count
+        + zones_pathfind_scripts_natives_count
     )
 
     return {
@@ -2942,7 +3161,15 @@ def build_world_systems_payload(
             "relationship_groups": len(ps_rel_groups),
             "population_globals": len(ps_globals),
             "ped_spawn_enum_entries": ps_enum_entry_total,
-            "deep_re_datasets": 12,
+            "zones_pathfind_scripts_natives": zones_pathfind_scripts_natives_count,
+            "zones_natives": len(zps_zone_natives),
+            "pathfind_natives": len(zps_path_natives),
+            "script_vm_natives": len(zps_script_natives),
+            "cutscene_audio_telemetry_natives": len(zps_cat_natives),
+            "verified_zone_hashes": len(zps_zone_hashes),
+            "script_vm_struct_fields": zps_struct_field_count,
+            "world_systems_datasets": len(WORLD_SYSTEMS_RE_PATHS),
+            "deep_re_datasets": len(DEEP_RE_DATASET_PATHS),
             "wave2_natives": all_wave2_natives_count,
             "wave34_natives": law_sandbox_natives_count + cam_hud_streaming_natives_count,
             "wave45_natives": (
@@ -2952,6 +3179,7 @@ def build_world_systems_payload(
                 + ped_flags_anims_natives_count
             ),
             "wave6_natives": paints_cosmetics_natives_count + ped_spawning_natives_count,
+            "wave7_natives": zones_pathfind_scripts_natives_count,
             "total_world_natives": all_world_natives_count,
         },
         "explosions_audio": {
@@ -3218,6 +3446,31 @@ def build_world_systems_payload(
             "globals": ps_globals,
             "removed_gtav": ps_removed,
         },
+        "zones_pathfind_scripts": {
+            "summary": {
+                "zones_natives": len(zps_zone_natives),
+                "pathfind_natives": len(zps_path_natives),
+                "script_vm_natives": len(zps_script_natives),
+                "cutscene_audio_natives": len(zps_cat_natives),
+                "zone_hashes": len(zps_zone_hashes),
+                "vm_struct_fields": zps_struct_field_count,
+                "globals_count": len(zps_globals),
+                "removed_count": len(zps_removed),
+                "vise_hook_rva": str(zps_script_sec.get("summary", {}).get("vise_hook_rva", "0x03DE2550")),
+                "g_map_zones_va": str(zps_zones_sec.get("engine_internals", {}).get("g_mapZones_items_ptr_va", "0x14A9EC5A8")),
+                "g_pathfind_va": str(zps_path_sec.get("engine_internals", {}).get("g_pathFind_ptr_va", "0x14A9E88C0")),
+                "path_ns_total": int(zps_path_sec.get("summary", {}).get("total_natives_in_namespace", 88)),
+            },
+            "traps": zps_traps,
+            "zone_natives": zps_zone_natives,
+            "path_natives": zps_path_natives,
+            "script_natives": zps_script_natives,
+            "cat_natives": zps_cat_natives,
+            "zone_hashes": zps_zone_hashes,
+            "layouts": zps_layouts,
+            "globals": zps_globals,
+            "removed_gtav": zps_removed,
+        },
     }
 
 
@@ -3278,6 +3531,7 @@ def run_build(check_only: bool) -> int:
         ("ped flags, anims & tasks catalog", PED_FLAGS_ANIMS_RE_PATH),
         ("vehicle paints, plates, lights & cosmetics catalog", VEHICLE_PAINTS_RE_PATH),
         ("ped spawning, groups & population catalog", PED_SPAWNING_RE_PATH),
+        ("zones, pathfinding & script VM catalog", ZONES_PATHFIND_SCRIPTS_RE_PATH),
         ("trainer weapon catalog", TRAINER_CPP_PATH),
         ("Leonida landmarks catalog", LANDMARKS_HPP_PATH),
     ]
@@ -3304,6 +3558,7 @@ def run_build(check_only: bool) -> int:
     ped_flags_doc = json.loads(PED_FLAGS_ANIMS_RE_PATH.read_text(encoding="utf-8"))
     veh_paints_doc = json.loads(VEHICLE_PAINTS_RE_PATH.read_text(encoding="utf-8"))
     ped_spawning_doc = json.loads(PED_SPAWNING_RE_PATH.read_text(encoding="utf-8"))
+    zones_pathfind_doc = json.loads(ZONES_PATHFIND_SCRIPTS_RE_PATH.read_text(encoding="utf-8"))
     trainer_cpp_text = TRAINER_CPP_PATH.read_text(encoding="utf-8")
     landmarks_hpp_text = LANDMARKS_HPP_PATH.read_text(encoding="utf-8")
 
@@ -3317,6 +3572,7 @@ def run_build(check_only: bool) -> int:
         ped_flags_doc,
         veh_paints_doc,
         ped_spawning_doc,
+        zones_pathfind_doc,
     )
     natives_payload = build_index_payload(
         natives_doc,
@@ -3342,6 +3598,7 @@ def run_build(check_only: bool) -> int:
         ped_flags_doc,
         veh_paints_doc,
         ped_spawning_doc,
+        zones_pathfind_doc,
     )
     meta_payload = build_meta_payload(
         natives_payload, assets_payload, ecs_payload, world_payload
@@ -3402,6 +3659,14 @@ def run_build(check_only: bool) -> int:
                     f"Stale asset: {dst.relative_to(REPO_ROOT)} differs from {src.relative_to(REPO_ROOT)}"
                 )
 
+        if ASSETS_OUT_DIR.is_dir():
+            for existing_asset in sorted(ASSETS_OUT_DIR.iterdir()):
+                if existing_asset.is_file() and existing_asset.name not in source_assets:
+                    errors.append(
+                        f"Orphaned asset: {existing_asset.relative_to(REPO_ROOT)} "
+                        "(re-run `python scripts/build-docs-site.py`)"
+                    )
+
         for required in ("index.html", "styles.css", "app.js"):
             req_path = SITE_DIR / required
             if not req_path.is_file():
@@ -3429,6 +3694,7 @@ def run_build(check_only: bool) -> int:
             f"veh={wstats['vehicle_physics_natives']}, inv={wstats['inventory_combat_natives']}, "
             f"wtw={wstats['weather_time_water_natives']}, ped_flags={wstats['ped_flags_anims_natives']}, "
             f"paints={wstats['paints_cosmetics_natives']}, ped_spawn={wstats['ped_spawning_natives']}, "
+            f"zps={wstats['zones_pathfind_scripts_natives']}, "
             f"deep_natives={wstats['total_world_natives']}]; "
             f"sizes: natives={len(natives_bytes) / 1024:.1f} KiB, "
             f"assets={len(assets_bytes) / 1024:.1f} KiB, "
@@ -3445,10 +3711,15 @@ def run_build(check_only: bool) -> int:
         out_path.write_bytes(data_bytes)
 
     ASSETS_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    removed_orphans = 0
+    for existing_asset in sorted(ASSETS_OUT_DIR.iterdir()):
+        if existing_asset.is_file() and existing_asset.name not in source_assets:
+            existing_asset.unlink()
+            removed_orphans += 1
     for name, src in sorted(source_assets.items()):
         dst = ASSETS_OUT_DIR / name
         if not dst.is_file() or sha256_bytes(dst.read_bytes()) != sha256_bytes(src.read_bytes()):
-            shutil.copy2(src, dst)
+            shutil.copyfile(src, dst)
 
     nstats = natives_payload["stats"]
     astats = assets_payload["stats"]
@@ -3484,16 +3755,18 @@ def run_build(check_only: bool) -> int:
         f"vehicles ({wstats['vehicle_physics_natives']}), inv/combat ({wstats['inventory_combat_natives']}), "
         f"weather/clock/water ({wstats['weather_time_water_natives']}), ped-flags/anims ({wstats['ped_flags_anims_natives']}), "
         f"paints/lights ({wstats['paints_cosmetics_natives']}), ped-spawn/pop ({wstats['ped_spawning_natives']}), "
+        f"zones/path/vm ({wstats['zones_pathfind_scripts_natives']}), "
         f"{wstats['total_world_natives']} total deep-disassembled natives [{len(world_bytes) / 1024:.1f} KiB]."
     )
     print(
         f"Built {META_OUT_PATH.relative_to(REPO_ROOT)}: "
         f"unified 1.0.2.1 portal metadata [{len(meta_bytes) / 1024:.1f} KiB]."
     )
+    orphan_note = f" (removed {removed_orphans} orphaned)" if removed_orphans else ""
     print(
         f"Combined site/data/*.json: {total_data_bytes / 1024:.1f} KiB "
         f"(budget: {MAX_TOTAL_DATA_BYTES / 1024:.0f} KiB). "
-        f"Synced {len(source_assets)} showcase assets into {ASSETS_OUT_DIR.relative_to(REPO_ROOT)}/."
+        f"Synced {len(source_assets)} showcase assets into {ASSETS_OUT_DIR.relative_to(REPO_ROOT)}/{orphan_note}."
     )
     return 0
 

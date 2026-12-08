@@ -8,7 +8,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hello-asi/CMakeLists.txt")
     add_subdirectory(hello-asi)
 endif()
 
-if(WIN32 AND VISE_BUILD_MENU_PLUGIN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vise-menu/CMakeLists.txt")
+if(((WIN32 AND VISE_BUILD_MENU_PLUGIN) OR VISE_BUILD_HOSTS OR BUILD_TESTING) AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vise-menu/CMakeLists.txt")
     add_subdirectory(vise-menu)
 endif()
 

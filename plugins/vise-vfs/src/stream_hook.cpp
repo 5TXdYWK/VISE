@@ -987,14 +987,16 @@ void StreamHook::uninstall() noexcept {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
-    if (g_stream_hook.trampoline != nullptr &&
-        g_stream_hook.in_flight.load(std::memory_order_acquire) == 0u) {
+    const bool drained = (g_stream_hook.in_flight.load(std::memory_order_acquire) == 0u);
+    if (g_stream_hook.trampoline != nullptr && drained) {
         (void)VirtualFree(g_stream_hook.trampoline, 0u, MEM_RELEASE);
     }
 
     g_stream_hook.trampoline = nullptr;
     g_stream_hook.patch_addr = nullptr;
-    g_stream_hook.original_register = nullptr;
+    if (drained) {
+        g_stream_hook.original_register = nullptr;
+    }
     g_stream_hook.fn_get_collection = nullptr;
     g_stream_hook.fn_get_module = nullptr;
     g_stream_hook.fn_make_str_index = nullptr;

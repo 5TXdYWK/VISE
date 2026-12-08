@@ -137,6 +137,8 @@
     pcQuery: "",
     psView: "spawn",
     psQuery: "",
+    zpsView: "zones",
+    zpsQuery: "",
   };
 
   const WS_TAB_LABELS = {
@@ -151,6 +153,7 @@
     "ped-flags-anims": "Ped Flags & Anims",
     "paints-cosmetics": "Paints, Plates & Lights",
     "ped-spawning": "Ped Spawning & Population",
+    "zones-pathfind-scripts": "Zones, Pathfind & Script VM",
   };
 
   const els = {
@@ -251,6 +254,7 @@
     badgeWsPf: document.getElementById("badge-ws-pf"),
     badgeWsPc: document.getElementById("badge-ws-pc"),
     badgeWsPs: document.getElementById("badge-ws-ps"),
+    badgeWsZps: document.getElementById("badge-ws-zps"),
 
     wsEaCallouts: document.getElementById("ws-ea-callouts"),
     wsEaSearch: document.getElementById("ws-ea-search"),
@@ -407,6 +411,21 @@
     wsCntPsMeta: document.getElementById("ws-cnt-ps-meta"),
     wsCntPsRem: document.getElementById("ws-cnt-ps-rem"),
 
+    wsZpsCallouts: document.getElementById("ws-zps-callouts"),
+    wsZpsTraps: document.getElementById("ws-zps-traps"),
+    wsZpsSearch: document.getElementById("ws-zps-search"),
+    wsZpsPills: document.getElementById("ws-zps-pills"),
+    wsZpsSummary: document.getElementById("ws-zps-summary"),
+    wsZpsHint: document.getElementById("ws-zps-hint"),
+    wsZpsHead: document.getElementById("ws-zps-head"),
+    wsZpsList: document.getElementById("ws-zps-list"),
+    wsCntZpsZones: document.getElementById("ws-cnt-zps-zones"),
+    wsCntZpsPath: document.getElementById("ws-cnt-zps-path"),
+    wsCntZpsScript: document.getElementById("ws-cnt-zps-script"),
+    wsCntZpsCat: document.getElementById("ws-cnt-zps-cat"),
+    wsCntZpsMeta: document.getElementById("ws-cnt-zps-meta"),
+    wsCntZpsRem: document.getElementById("ws-cnt-zps-rem"),
+
     lightbox: document.getElementById("lightbox"),
     lightboxImg: document.getElementById("lightbox-img"),
     lightboxCaption: document.getElementById("lightbox-caption"),
@@ -529,36 +548,36 @@
 
   /* ---------- Quick Start & Asset Sub-Tabs ---------- */
 
+  function syncTabGroup(tabs, activeTab) {
+    tabs.forEach(function (tab) {
+      const active = tab === activeTab;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.setAttribute("tabindex", active ? "0" : "-1");
+      const panelId = tab.getAttribute("aria-controls");
+      const panel = panelId ? document.getElementById(panelId) : null;
+      if (panel) {
+        panel.classList.toggle("active", active);
+        panel.hidden = !active;
+      }
+    });
+  }
+
   function initTabs() {
-    const qsBtns = document.querySelectorAll(".tab-btn[data-tab]");
+    const qsBtns = Array.from(document.querySelectorAll(".tab-btn[data-tab]"));
     qsBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        const target = btn.getAttribute("data-tab");
-        qsBtns.forEach(function (b) {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll("#quickstart .tab-panel").forEach(function (panel) {
-          panel.classList.toggle("active", panel.id === "panel-" + target);
-        });
+        syncTabGroup(qsBtns, btn);
       });
     });
 
-    const assetBtns = document.querySelectorAll(".tab-btn[data-asset-tab]");
+    const assetBtns = Array.from(document.querySelectorAll(".tab-btn[data-asset-tab]"));
     assetBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
         const target = btn.getAttribute("data-asset-tab");
         if (!target) return;
         assetState.activeTab = target;
-        assetBtns.forEach(function (b) {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll("#assets .tab-panel").forEach(function (panel) {
-          panel.classList.toggle("active", panel.id === "asset-panel-" + target);
-        });
+        syncTabGroup(assetBtns, btn);
         if (target === "map" && assetState.data) {
           requestAnimationFrame(function () {
             resizeLeonidaCanvas();
@@ -568,20 +587,36 @@
       });
     });
 
-    const wsBtns = document.querySelectorAll(".tab-btn[data-ws-tab]");
+    const wsBtns = Array.from(document.querySelectorAll(".tab-btn[data-ws-tab]"));
     wsBtns.forEach(function (btn) {
       btn.addEventListener("click", function () {
         const target = btn.getAttribute("data-ws-tab");
         if (!target) return;
         wsState.activeTab = target;
-        wsBtns.forEach(function (b) {
-          const active = b === btn;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", active ? "true" : "false");
-        });
-        document.querySelectorAll("#world-systems .tab-panel").forEach(function (panel) {
-          panel.classList.toggle("active", panel.id === "ws-panel-" + target);
-        });
+        syncTabGroup(wsBtns, btn);
+      });
+    });
+
+    document.querySelectorAll('[role="tablist"]').forEach(function (tablist) {
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      if (!tabs.length) return;
+      const initial = tabs.find(function (t) {
+        return t.getAttribute("aria-selected") === "true" || t.classList.contains("active");
+      }) || tabs[0];
+      syncTabGroup(tabs, initial);
+
+      tablist.addEventListener("keydown", function (ev) {
+        const idx = tabs.indexOf(ev.target);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+        else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === "Home") nextIdx = 0;
+        else if (ev.key === "End") nextIdx = tabs.length - 1;
+        else return;
+        ev.preventDefault();
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
       });
     });
 
@@ -643,8 +678,32 @@
     }
 
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && els.lightbox && !els.lightbox.classList.contains("hidden")) {
+      if (!els.lightbox || els.lightbox.classList.contains("hidden")) return;
+      if (ev.key === "Escape") {
         closeLightbox();
+        return;
+      }
+      if (ev.key === "Tab") {
+        const focusable = Array.from(
+          els.lightbox.querySelectorAll(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (!focusable.length) {
+          ev.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (ev.shiftKey) {
+          if (document.activeElement === first || !els.lightbox.contains(document.activeElement)) {
+            ev.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !els.lightbox.contains(document.activeElement)) {
+          ev.preventDefault();
+          first.focus();
+        }
       }
     });
   }
@@ -1664,7 +1723,9 @@
     if (els.nativeSearch) els.nativeSearch.value = "";
     if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-      p.classList.toggle("active", p.getAttribute("data-filter") === "all");
+      const active = p.getAttribute("data-filter") === "all";
+      p.classList.toggle("active", active);
+      p.setAttribute("aria-pressed", active ? "true" : "false");
     });
     renderNamespaceSidebar();
     updatePillCounts();
@@ -1682,7 +1743,9 @@
     if (els.nativeSearch) els.nativeSearch.value = item.sym;
     if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-      p.classList.toggle("active", p.getAttribute("data-filter") === "all");
+      const active = p.getAttribute("data-filter") === "all";
+      p.classList.toggle("active", active);
+      p.setAttribute("aria-pressed", active ? "true" : "false");
     });
     renderNamespaceSidebar();
     updatePillCounts();
@@ -1699,15 +1762,11 @@
   function jumpToWorldSystemsTab(tabName) {
     if (!tabName) return;
     wsState.activeTab = tabName;
-    const wsBtns = document.querySelectorAll(".tab-btn[data-ws-tab]");
-    wsBtns.forEach(function (b) {
-      const active = b.getAttribute("data-ws-tab") === tabName;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-selected", active ? "true" : "false");
+    const wsBtns = Array.from(document.querySelectorAll(".tab-btn[data-ws-tab]"));
+    const targetBtn = wsBtns.find(function (b) {
+      return b.getAttribute("data-ws-tab") === tabName;
     });
-    document.querySelectorAll("#world-systems .tab-panel").forEach(function (panel) {
-      panel.classList.toggle("active", panel.id === "ws-panel-" + tabName);
-    });
+    if (targetBtn) syncTabGroup(wsBtns, targetBtn);
     if (els.worldSection) {
       els.worldSection.scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -1790,7 +1849,9 @@
         : "relevance";
 
       document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-        p.classList.toggle("active", p.getAttribute("data-filter") === state.filter);
+        const active = p.getAttribute("data-filter") === state.filter;
+        p.classList.toggle("active", active);
+        p.setAttribute("aria-pressed", active ? "true" : "false");
       });
       if (els.nativeSearch) els.nativeSearch.value = state.query;
       if (els.sortSelect) els.sortSelect.value = state.sort;
@@ -2989,7 +3050,9 @@
         if (!nextFilter) return;
         state.filter = nextFilter;
         els.filterPills.querySelectorAll(".filter-pill").forEach(function (p) {
-          p.classList.toggle("active", p === pill);
+          const active = p === pill;
+          p.classList.toggle("active", active);
+          p.setAttribute("aria-pressed", active ? "true" : "false");
         });
         applyFiltersAndRender(true);
       });
@@ -5313,6 +5376,135 @@
     }).join("");
   }
 
+  function renderWorldZonesPathfindScriptsStatic() {
+    if (!wsState.data || !wsState.data.zones_pathfind_scripts) return;
+    const zps = wsState.data.zones_pathfind_scripts;
+    const s = zps.summary || {};
+    if (els.wsZpsCallouts) {
+      els.wsZpsCallouts.innerHTML =
+        '<div class="ws-callout callout-danger">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">RAGE 9 Script VM &amp; Zones Architecture</span><span class="status-chip chip-high">VISE HOOK ' + escapeHtml(s.vise_hook_rva || "0x03DE2550") + "</span></div>" +
+          "<p>Two-object VM: <code>scrVmContext*</code> (<code>gs:[0x58]-&gt;[0]+0x1478</code>) &rarr; <code>GtaThread*</code> (<code>[+0x08]</code>). Classic <code>ZONE::</code> &amp; <code>CUTSCENE::</code> are 100% removed (replaced by <code>g_mapZones</code> <code>" + escapeHtml(s.g_map_zones_va || "0x14A9EC5A8") + "</code> &amp; <code>ANIMSCENE::</code>).</p>" +
+        "</div>" +
+        '<div class="ws-callout">' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Pathfinding (<code>PATH::</code> ' + formatNumber(s.path_ns_total || 88) + ' Total) &amp; Internals</span><span class="status-chip chip-ped">g_pathFind ' + escapeHtml(s.g_pathfind_va || "0x14A9E88C0") + "</span></div>" +
+          "<p><strong>" + formatNumber(s.zone_hashes || 5) + "</strong> binary-verified zone hashes, <strong>" + formatNumber(s.vm_struct_fields || 36) + "</strong> TLS/VM/<code>GtaThread</code> fields, <strong>" + formatNumber(s.globals_count || 53) + "</strong> engine globals, and mixed radians/degrees <code>PATH::</code> ABI traps.</p>" +
+        "</div>";
+    }
+    if (els.wsZpsTraps) els.wsZpsTraps.innerHTML = renderWsTrapCards(zps.traps);
+  }
+
+  function renderWorldZonesPathfindScripts() {
+    if (!wsState.data || !wsState.data.zones_pathfind_scripts || !els.wsZpsList) return;
+    const zps = wsState.data.zones_pathfind_scripts;
+    const view = wsState.zpsView;
+    const rawQ = wsState.zpsQuery.trim();
+    const q = rawQ.toLowerCase();
+
+    if (view === "zones" || view === "pathfind" || view === "script_vm" || view === "cutscene_audio") {
+      const src = view === "zones"
+        ? (zps.zone_natives || [])
+        : view === "pathfind"
+          ? (zps.path_natives || [])
+          : view === "script_vm"
+            ? (zps.script_natives || [])
+            : (zps.cat_natives || []);
+      const label = view === "zones"
+        ? "Zones &amp; Map Area natives"
+        : view === "pathfind"
+          ? "Pathfinding &amp; Road Node natives"
+          : view === "script_vm"
+            ? "Script Thread, VM &amp; <code>BUILTIN::</code> natives"
+            : "<code>ANIMSCENE::</code>, <code>AUDIO::</code> &amp; Telemetry natives";
+      renderWsNativeSection(
+        els.wsZpsHead, els.wsZpsSummary, els.wsZpsHint, els.wsZpsList,
+        src, rawQ, label,
+        "<code>g_mapZones</code> replaces <code>ZONE::</code> &middot; mixed <code>PATH::</code> heading units &middot; <code>scrVmContext</code>/<code>GtaThread</code> VM layouts &middot; <code>SETTIMERA</code> trap",
+        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Proof</span><span>1-Click Copy</span>"
+      );
+      return;
+    }
+
+    if (view === "internals") {
+      const rows = []
+        .concat((zps.zone_hashes || []).map(function (zh) {
+          return { kind: "ZONE HASH", key: zh.h || "", sym: zh.n || "", detail: (zh.k ? zh.k + " · " : "") + (zh.pf || ""), copy: zh.h || zh.n, badge: "chip-disc-high" };
+        }));
+      (zps.layouts || []).forEach(function (lay) {
+        (lay.f || []).forEach(function (f) {
+          rows.push({
+            kind: lay.n,
+            key: f.o || "",
+            sym: (f.t ? f.t + " " : "") + (f.n || ""),
+            detail: f.pf || lay.d || "",
+            copy: f.o || f.n,
+            badge: "chip-ped",
+          });
+        });
+      });
+      (zps.globals || []).forEach(function (g) {
+        rows.push({
+          kind: "GLOBAL · " + (g.c || ""),
+          key: g.n || "",
+          sym: g.v || "",
+          detail: g.c || "",
+          copy: g.v || g.n,
+          badge: "chip-high",
+        });
+      });
+      const filtered = rows.filter(function (r) {
+        if (!q) return true;
+        return (r.kind + " " + r.key + " " + r.sym + " " + r.detail).toLowerCase().includes(q);
+      });
+      if (els.wsZpsHead) {
+        els.wsZpsHead.className = "asset-table-head ws-struct-cols";
+        els.wsZpsHead.innerHTML = "<span>Hash / Offset / Name</span><span>Symbol / Value</span><span>Category</span><span>Binary Proof &amp; Notes</span><span>1-Click Copy</span>";
+      }
+      if (els.wsZpsSummary) els.wsZpsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Zone Hashes, Script VM Struct Fields &amp; Engine Globals";
+      if (!filtered.length) {
+        els.wsZpsList.innerHTML = '<div class="empty-state"><h3>No matching entries</h3><p>Try searching WORLD, OCEAN, scrVmContext, GtaThread, g_mapZones, or g_pathFind.</p></div>';
+        return;
+      }
+      els.wsZpsList.innerHTML = filtered.map(function (r) {
+        return (
+          '<div class="asset-row ws-struct-cols">' +
+            '<div class="mono-cell"><strong>' + highlightMatch(r.key, rawQ) + "</strong></div>" +
+            '<div class="native-sym">' + highlightMatch(r.sym, rawQ) + "</div>" +
+            '<div><span class="status-chip ' + r.badge + '">' + escapeHtml(r.kind) + "</span></div>" +
+            '<div class="ws-cell-sub">' + escapeHtml(r.detail) + "</div>" +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(r.copy) + '" data-copy-label="value">Copy</button></div>' +
+          "</div>"
+        );
+      }).join("");
+      return;
+    }
+
+    const src = zps.removed_gtav || [];
+    const filtered = src.filter(function (r) {
+      if (!q) return true;
+      return ((r.n || "") + " " + (r.rep || "")).toLowerCase().includes(q);
+    });
+    if (els.wsZpsHead) {
+      els.wsZpsHead.className = "asset-table-head ws-removed-cols";
+      els.wsZpsHead.innerHTML = "<span>Status</span><span>Removed Legacy Native</span><span>1.0.2.1 Replacement</span><span>1-Click Copy</span>";
+    }
+    if (els.wsZpsSummary) els.wsZpsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed legacy ZONE / PATHFIND / SCRIPT natives";
+    if (!filtered.length) {
+      els.wsZpsList.innerHTML = '<div class="empty-state"><h3>No matching removed natives</h3><p>Try clearing your search query.</p></div>';
+      return;
+    }
+    els.wsZpsList.innerHTML = filtered.map(function (r) {
+      return (
+        '<div class="asset-row ws-removed-cols">' +
+          '<div><span class="status-chip chip-contradict">REMOVED</span></div>' +
+          '<div class="native-sym">' + highlightMatch(r.n || "", rawQ) + "</div>" +
+          '<div class="ws-cell-sub">' + escapeHtml(r.rep || "Removed in 1.0.2.1") + "</div>" +
+          '<div class="copy-actions-group"><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(r.n || "") + '" data-copy-label="native name">Copy</button></div>' +
+        "</div>"
+      );
+    }).join("");
+  }
+
   function bindWsSubTabEvents(searchEl, pillsEl, attrName, stateQueryKey, stateViewKey, defaultView, renderFn) {
     let timer = null;
     if (searchEl) {
@@ -5468,6 +5660,7 @@
     bindWsSubTabEvents(els.wsPfSearch, els.wsPfPills, "data-pf-view", "pfQuery", "pfView", "script_flags", renderWorldPedFlagsAnims);
     bindWsSubTabEvents(els.wsPcSearch, els.wsPcPills, "data-pc-view", "pcQuery", "pcView", "natives", renderWorldPaintsCosmetics);
     bindWsSubTabEvents(els.wsPsSearch, els.wsPsPills, "data-ps-view", "psQuery", "psView", "spawn", renderWorldPedSpawning);
+    bindWsSubTabEvents(els.wsZpsSearch, els.wsZpsPills, "data-zps-view", "zpsQuery", "zpsView", "zones", renderWorldZonesPathfindScripts);
 
     if (els.worldSection) {
       els.worldSection.addEventListener("click", function (ev) {
@@ -5504,8 +5697,8 @@
       const totalEnums = (st.explosion_tags || 0) + (st.radio_genres || 0) + (st.weapon_enum_entries || 0);
       const totalTcFx = (st.timecycle_hashes || 0) + (st.animpostfx_stack_hashes || 0);
 
-      if (els.statWsDeep) els.statWsDeep.textContent = formatNumber(st.total_world_natives || 873);
-      if (els.statWsDatasets) els.statWsDatasets.textContent = formatNumber(st.deep_re_datasets || 12);
+      if (els.statWsDeep) els.statWsDeep.textContent = formatNumber(st.total_world_natives || 991);
+      if (els.statWsDatasets) els.statWsDatasets.textContent = formatNumber(st.deep_re_datasets || 17);
       if (els.statWsStars) els.statWsStars.textContent = formatNumber(st.max_wanted_stars || 6);
       if (els.statWsPedFlags) els.statWsPedFlags.textContent = formatNumber(st.ped_script_config_flags || 1116);
       if (els.statWsEnums) els.statWsEnums.textContent = formatNumber(totalEnums);
@@ -5523,6 +5716,7 @@
       if (els.badgeWsPf) els.badgeWsPf.textContent = formatNumber(st.ped_script_config_flags || 1116);
       if (els.badgeWsPc) els.badgeWsPc.textContent = formatNumber(st.paints_cosmetics_natives || 86);
       if (els.badgeWsPs) els.badgeWsPs.textContent = formatNumber(st.ped_spawning_natives || 81);
+      if (els.badgeWsZps) els.badgeWsZps.textContent = formatNumber(st.zones_pathfind_scripts_natives || 118);
 
       if (els.wsCntExp) els.wsCntExp.textContent = formatNumber(st.explosion_tags || 0);
       if (els.wsCntRadio) els.wsCntRadio.textContent = formatNumber(st.radio_genres || 0);
@@ -5626,6 +5820,16 @@
         if (els.wsCntPsMeta) els.wsCntPsMeta.textContent = formatNumber((ps.rel_groups || []).length + (ps.globals || []).length + psEnumCnt);
         if (els.wsCntPsRem) els.wsCntPsRem.textContent = formatNumber((ps.removed_gtav || []).length);
       }
+      if (data.zones_pathfind_scripts) {
+        const zps = data.zones_pathfind_scripts;
+        const zpsFieldCnt = (zps.layouts || []).reduce(function (a, l) { return a + (l.f || []).length; }, 0);
+        if (els.wsCntZpsZones) els.wsCntZpsZones.textContent = formatNumber((zps.zone_natives || []).length);
+        if (els.wsCntZpsPath) els.wsCntZpsPath.textContent = formatNumber((zps.path_natives || []).length);
+        if (els.wsCntZpsScript) els.wsCntZpsScript.textContent = formatNumber((zps.script_natives || []).length);
+        if (els.wsCntZpsCat) els.wsCntZpsCat.textContent = formatNumber((zps.cat_natives || []).length);
+        if (els.wsCntZpsMeta) els.wsCntZpsMeta.textContent = formatNumber((zps.zone_hashes || []).length + zpsFieldCnt + (zps.globals || []).length);
+        if (els.wsCntZpsRem) els.wsCntZpsRem.textContent = formatNumber((zps.removed_gtav || []).length);
+      }
 
       renderWorldExplosionsAudio();
       renderWorldPlayerModsStatic();
@@ -5648,6 +5852,8 @@
       renderWorldPaintsCosmetics();
       renderWorldPedSpawningStatic();
       renderWorldPedSpawning();
+      renderWorldZonesPathfindScriptsStatic();
+      renderWorldZonesPathfindScripts();
     } catch (err) {
       const errHtml = '<div class="empty-state"><h3>Failed to load World &amp; Systems index</h3><p>' + escapeHtml(err.message) + "</p></div>";
       if (els.wsEaList) els.wsEaList.innerHTML = errHtml;
@@ -5661,6 +5867,7 @@
       if (els.wsPfList) els.wsPfList.innerHTML = errHtml;
       if (els.wsPcList) els.wsPcList.innerHTML = errHtml;
       if (els.wsPsList) els.wsPsList.innerHTML = errHtml;
+      if (els.wsZpsList) els.wsZpsList.innerHTML = errHtml;
     }
   }
 

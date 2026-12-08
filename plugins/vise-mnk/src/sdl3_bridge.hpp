@@ -269,6 +269,10 @@ public:
     [[nodiscard]] bool has_physical_pad() noexcept {
         std::lock_guard lock(mutex_);
         if (!is_sdl_ready_locked()) {
+            reset_virtual_pad_handles_locked();
+            if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
+                clear_exports_locked();
+            }
             return false;
         }
         int count = 0;
@@ -292,6 +296,9 @@ public:
         std::lock_guard lock(mutex_);
         if (!is_sdl_ready_locked()) {
             reset_virtual_pad_handles_locked();
+            if (GetModuleHandleW(L"SDL3.dll") != sdl_module_) {
+                clear_exports_locked();
+            }
             return;
         }
 

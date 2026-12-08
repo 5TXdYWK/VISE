@@ -366,6 +366,8 @@ std::string_view trim_ascii(std::string_view text) noexcept
 //   - u64 returns an uppercase "0x%016llX" hex string (100% lossless, consistent with resolve()).
 //   - h / handle spans 2 consecutive 64-bit slots (16-byte raw Lua string, lossless).
 //   - v3 / vec3 spans 2 consecutive 64-bit slots (lo = x|y<<32, hi = z|0<<32; 3 Lua numbers).
+//   - buf / buffer (arguments only) is a non-empty Luau buffer; its slot holds the address of
+//     the buffer's bytes, valid for the duration of the call (game strings, structs, out-arrays).
 enum class NativeSlotType : uint8_t {
     i32,
     u32,
@@ -375,6 +377,7 @@ enum class NativeSlotType : uint8_t {
     u64,
     handle,
     vec3,
+    buffer,
 };
 
 struct ParsedSignature {
@@ -440,6 +443,12 @@ bool parse_slot_type(std::string_view token, NativeSlotType& out, std::size_t& o
         out_lua_values = 3u;
         return true;
     }
+    if (token == "buf" || token == "buffer") {
+        out = NativeSlotType::buffer;
+        out_slots = 1u;
+        out_lua_values = 1u;
+        return true;
+    }
     return false;
 }
 
@@ -500,6 +509,12 @@ bool parse_signature(std::string_view sig, ParsedSignature& out, const char*& er
     if (!parse_type_list(sig.substr(arrow + 2u), out.rets, out.ret_type_count, out.ret_slot_count,
                          out.ret_lua_count, err_msg)) {
         return false;
+    }
+    for (std::size_t i = 0; i < out.ret_type_count; ++i) {
+        if (out.rets[i] == NativeSlotType::buffer) {
+            err_msg = "buf is only allowed as a native argument";
+            return false;
+        }
     }
     return true;
 }
@@ -1261,6 +1276,7 @@ int Script::install_api(lua_State* vm)
     open_library(vm, LUA_STRLIBNAME, luaopen_string);
     open_library(vm, LUA_TABLIBNAME, luaopen_table);
     open_library(vm, LUA_BITLIBNAME, luaopen_bit32);
+    open_library(vm, LUA_BUFFERLIBNAME, luaopen_buffer);
 
     lua_createtable(vm, 0, 16);
     lua_pushcfunction(vm, log, "vise.log");
@@ -1658,6 +1674,17 @@ void pack_native_args(lua_State* vm, const ParsedSignature& sig, int first_arg,
             arg_idx += 3;
             break;
         }
+        case NativeSlotType::buffer: {
+            // The buffer is an argument on the Luau stack, so it stays alive (and Luau's
+            // collector never moves it) until the native returns.
+            std::size_t len = 0;
+            void* bytes = luaL_checkbuffer(vm, arg_idx, &len);
+            if (len == 0u || !bytes)
+                luaL_argerror(vm, arg_idx, "buf argument must not be empty");
+            call.push_u64(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(bytes)));
+            arg_idx += 1;
+            break;
+        }
         }
     }
 }
@@ -1714,6 +1741,10 @@ int push_native_returns(lua_State* vm, const ParsedSignature& sig, const vise::N
             slot += 2u;
             break;
         }
+        case NativeSlotType::buffer:
+            // parse_signature() rejects buf returns.
+            slot += 1u;
+            break;
         }
     }
     return static_cast<int>(sig.ret_lua_count);

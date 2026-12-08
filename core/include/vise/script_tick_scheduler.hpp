@@ -14,6 +14,127 @@ enum class ScriptTickDecision {
     dispatch_fallback,
 };
 
+// Decides which script thread is worth probing once a full rich thread
+// (ped + object + vehicle, and a tick that actually dispatched as rich)
+// has been seen. The script-tick hook is single-threaded under the bridge
+// lock; this type has no atomics and is reset with the bridge.
+//
+// Two stamps, on purpose:
+//   last_seen       — the pinned thread was entered (including ticks that
+//                     were not due). Refreshed so a live thread is not
+//                     treated as gone between dues.
+//   last_qualified  — the pinned thread last dispatched as rich.
+//                     A script_context miss does not refresh either stamp's
+//                     qualification, so a thread that keeps running but no
+//                     longer has a container drops the pin after the window.
+// A due visit of the pinned pointer always probes. If that address was
+// reused by a non-rich script, the pin clears on that visit.
+struct RichThreadPin {
+    using Clock = std::chrono::steady_clock;
+    using TimePoint = Clock::time_point;
+    using Duration = Clock::duration;
+
+    static constexpr int kFallbackIntervals = 3;
+    static constexpr auto kMinFallback = std::chrono::milliseconds(50);
+
+    enum class Gate : uint8_t {
+        skip,     // due, pin held, this is not the pinned thread: do not probe
+        proceed,  // caller applies the normal due / not-due path
+    };
+
+    uintptr_t pinned = 0u;
+    TimePoint last_seen{};
+    TimePoint last_qualified{};
+    bool seen_valid = false;
+    bool qualified_valid = false;
+
+    void reset() noexcept
+    {
+        pinned = 0u;
+        last_seen = TimePoint{};
+        last_qualified = TimePoint{};
+        seen_valid = false;
+        qualified_valid = false;
+    }
+
+    static Duration fallback_window(Duration tick_interval) noexcept
+    {
+        const Duration scaled = tick_interval * kFallbackIntervals;
+        const Duration floor = std::chrono::duration_cast<Duration>(kMinFallback);
+        return (scaled > floor) ? scaled : floor;
+    }
+
+    // `due` is the same predicate the hook uses (`!initialized || now >= next_tick`).
+    Gate observe(TimePoint now, Duration tick_interval, uintptr_t thread, bool due) noexcept
+    {
+        if (pinned != 0u && thread == pinned) {
+            if (!due) {
+                last_seen = now;
+                seen_valid = true;
+                if (qualified_aged(now, tick_interval))
+                    reset();
+            }
+            return Gate::proceed;
+        }
+
+        if (!due || pinned == 0u)
+            return Gate::proceed;
+
+        if (held(now, tick_interval))
+            return Gate::skip;
+
+        reset();
+        return Gate::proceed;
+    }
+
+    // Due tick reached this thread, but TLS or script_context refused it.
+    // Does not refresh the pin. Drops it once the qualify window has elapsed
+    // so later threads in the same burst can be acquired.
+    void note_context_blocked(TimePoint now, Duration tick_interval, uintptr_t thread) noexcept
+    {
+        if (pinned != 0u && thread == pinned && qualified_aged(now, tick_interval))
+            reset();
+    }
+
+    // Result of a real probe of `thread` on a due tick.
+    // `rich` means this call dispatched as a full ped+obj+veh script.
+    void note_probed(TimePoint now, uintptr_t thread, bool rich) noexcept
+    {
+        if (rich && thread != 0u) {
+            pinned = thread;
+            last_seen = now;
+            last_qualified = now;
+            seen_valid = true;
+            qualified_valid = true;
+            return;
+        }
+        if (pinned != 0u && thread == pinned)
+            reset();
+    }
+
+    bool held(TimePoint now, Duration tick_interval) const noexcept
+    {
+        return pinned != 0u && seen_valid && qualified_valid &&
+               !aged(now, last_seen, tick_interval) &&
+               !aged(now, last_qualified, tick_interval);
+    }
+
+private:
+    bool qualified_aged(TimePoint now, Duration tick_interval) const noexcept
+    {
+        if (!qualified_valid)
+            return true;
+        return aged(now, last_qualified, tick_interval);
+    }
+
+    static bool aged(TimePoint now, TimePoint stamp, Duration tick_interval) noexcept
+    {
+        if (now < stamp)
+            return false;
+        return (now - stamp) >= fallback_window(tick_interval);
+    }
+};
+
 constexpr bool is_dispatch_decision(ScriptTickDecision decision) noexcept
 {
     return decision == ScriptTickDecision::dispatch_rich ||
@@ -52,6 +173,7 @@ struct ScriptTickScheduler {
     uint32_t deferred_calls = 0u;
     bool deferring = false;
     bool initialized_clock = false;
+    RichThreadPin rich_pin{};
 
     void reset(Duration interval) noexcept
     {
@@ -62,6 +184,7 @@ struct ScriptTickScheduler {
         deferred_calls = 0u;
         deferring = false;
         initialized_clock = false;
+        rich_pin.reset();
     }
 
     ScriptTickDecision evaluate(TimePoint now,

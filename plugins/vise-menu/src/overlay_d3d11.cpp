@@ -133,33 +133,151 @@ public:
 
     [[nodiscard]] bool poll_buttons(std::int64_t now_ms, std::uint16_t& out_buttons) noexcept {
         out_buttons = 0u;
-        if (!get_state_) {
+        if (get_state_ != nullptr) {
+            XInputStateRaw st{};
+            if (active_slot_ < 4u) {
+                if (get_state_(active_slot_, &st) == ERROR_SUCCESS) {
+                    out_buttons = st.Gamepad.wButtons;
+                    return true;
+                }
+                active_slot_ = 4u;
+                last_scan_ms_ = 0;
+            }
+
+            if (now_ms - last_scan_ms_ >= 500) {
+                last_scan_ms_ = now_ms;
+                for (DWORD slot = 0u; slot < 4u; ++slot) {
+                    if (get_state_(slot, &st) == ERROR_SUCCESS) {
+                        active_slot_ = slot;
+                        out_buttons = st.Gamepad.wButtons;
+                        return true;
+                    }
+                }
+            }
+        }
+        // No XInput answer (missing XInput, or no Xbox slot): borrow a pad the runner
+        // already opened through its own SDL3.dll. Never SDL_OpenGamepad.
+        return poll_sdl3(now_ms, out_buttons);
+    }
+
+    [[nodiscard]] bool poll_sdl3(std::int64_t now_ms, std::uint16_t& out_buttons) noexcept {
+        (void)now_ms;
+        using GetPadsFn = std::uint32_t*(__cdecl*)(int*);
+        using FromIdFn = void*(__cdecl*)(std::uint32_t);
+        using ButtonFn = bool(__cdecl*)(void*, int);
+        using FreeFn = void(__cdecl*)(void*);
+        using LockFn = void(__cdecl*)();
+        using IsVirtFn = bool(__cdecl*)(std::uint32_t);
+
+        struct SdlApi {
+            HMODULE mod = nullptr;
+            GetPadsFn get_pads = nullptr;
+            FromIdFn from_id = nullptr;
+            ButtonFn button = nullptr;
+            FreeFn sdl_free = nullptr;
+            LockFn lock_js = nullptr;
+            LockFn unlock_js = nullptr;
+            IsVirtFn is_virt = nullptr;
+        };
+        static SdlApi api{};
+
+        const HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+        if (sdl == nullptr) {
+            api = {};
+            return false;
+        }
+        if (api.mod != sdl) {
+            api = {};
+            api.mod = sdl;
+            api.get_pads = reinterpret_cast<GetPadsFn>(GetProcAddress(sdl, "SDL_GetGamepads"));
+            api.from_id = reinterpret_cast<FromIdFn>(GetProcAddress(sdl, "SDL_GetGamepadFromID"));
+            api.button = reinterpret_cast<ButtonFn>(GetProcAddress(sdl, "SDL_GetGamepadButton"));
+            api.sdl_free = reinterpret_cast<FreeFn>(GetProcAddress(sdl, "SDL_free"));
+            api.lock_js = reinterpret_cast<LockFn>(GetProcAddress(sdl, "SDL_LockJoysticks"));
+            api.unlock_js = reinterpret_cast<LockFn>(GetProcAddress(sdl, "SDL_UnlockJoysticks"));
+            api.is_virt = reinterpret_cast<IsVirtFn>(GetProcAddress(sdl, "SDL_IsJoystickVirtual"));
+        }
+        if (api.get_pads == nullptr || api.from_id == nullptr || api.button == nullptr ||
+            api.sdl_free == nullptr) {
             return false;
         }
 
-        XInputStateRaw st{};
-        if (active_slot_ < 4u) {
-            if (get_state_(active_slot_, &st) == ERROR_SUCCESS) {
-                out_buttons = st.Gamepad.wButtons;
-                return true;
+        // Joystick lock is optional. Take it only when both ends resolve, and drop it
+        // with RAII before this function returns. SDL mutexes are recursive, so the
+        // SDL calls below may lock again. Do not call out of SDL while it is held.
+        struct JoyLock {
+            LockFn unlock = nullptr;
+            bool held = false;
+            JoyLock() = default;
+            JoyLock(const JoyLock&) = delete;
+            JoyLock& operator=(const JoyLock&) = delete;
+            ~JoyLock() {
+                if (held && unlock != nullptr) {
+                    unlock();
+                }
             }
-            active_slot_ = 4u;
-            last_scan_ms_ = 0;
+        };
+        struct IdsGuard {
+            FreeFn free_fn = nullptr;
+            void* ids = nullptr;
+            IdsGuard() = default;
+            IdsGuard(const IdsGuard&) = delete;
+            IdsGuard& operator=(const IdsGuard&) = delete;
+            ~IdsGuard() {
+                if (free_fn != nullptr && ids != nullptr) {
+                    free_fn(ids);
+                }
+            }
+        };
+
+        JoyLock joy_lock;
+        if (api.lock_js != nullptr && api.unlock_js != nullptr) {
+            api.lock_js();
+            joy_lock.unlock = api.unlock_js;
+            joy_lock.held = true;
         }
 
-        if (now_ms - last_scan_ms_ < 500) {
+        int count = 0;
+        std::uint32_t* ids = api.get_pads(&count);
+        IdsGuard ids_guard;
+        ids_guard.free_fn = api.sdl_free;
+        ids_guard.ids = ids;
+        if (ids == nullptr || count <= 0) {
             return false;
         }
-        last_scan_ms_ = now_ms;
 
-        for (DWORD slot = 0u; slot < 4u; ++slot) {
-            if (get_state_(slot, &st) == ERROR_SUCCESS) {
-                active_slot_ = slot;
-                out_buttons = st.Gamepad.wButtons;
-                return true;
+        // SDL_GamepadButton -> XInput button bit. Snapshot while the joystick lock is held
+        // and the SDL_Gamepad* from this tick is still live. Never cache that pointer.
+        static constexpr struct { int sdl; std::uint16_t xi; } kMap[] = {
+            {0, 0x1000u}, {1, 0x2000u}, {2, 0x4000u}, {3, 0x8000u},
+            {4, 0x0020u}, {6, 0x0010u}, {9, 0x0100u}, {10, 0x0200u},
+            {11, 0x0001u}, {12, 0x0002u}, {13, 0x0004u}, {14, 0x0008u},
+        };
+
+        std::uint16_t bits = 0u;
+        bool found = false;
+        for (int i = 0; i < count; ++i) {
+            const std::uint32_t id = ids[i];
+            if (api.is_virt != nullptr && api.is_virt(id)) {
+                continue;
             }
+            void* pad = api.from_id(id);
+            if (pad == nullptr) {
+                continue;
+            }
+            for (const auto& mapped : kMap) {
+                if (api.button(pad, mapped.sdl)) {
+                    bits = static_cast<std::uint16_t>(bits | mapped.xi);
+                }
+            }
+            found = true;
+            break;
         }
-        return false;
+        if (!found) {
+            return false;
+        }
+        out_buttons = bits;
+        return true;
     }
 
     void trigger_pulse(WORD left_motor, WORD right_motor, std::int64_t now_ms, std::int64_t duration_ms) noexcept {
@@ -622,8 +740,8 @@ struct InputPoller {
             ui->toggle_open();
         }
 
-        // Poll Xbox Gamepad via dynamically loaded XInput (if enabled in Settings).
-        if (cfg.gamepad_enabled && xinput.available()) {
+        // XInput when a slot answers; otherwise the SDL3 pad the runner already opened.
+        if (cfg.gamepad_enabled) {
             std::uint16_t pad_buttons = 0u;
             if (xinput.poll_buttons(now_ms, pad_buttons)) {
                 const GamepadNavActions pad = gamepad.poll(

@@ -1,14 +1,19 @@
 #include <vise/fiber_scheduler.hpp>
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 
-#ifndef WIN32_LEAN_AND_MEAN
-#  define WIN32_LEAN_AND_MEAN
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#elif defined(__linux__)
+#  include <sys/mman.h>
+#  include <unistd.h>
 #endif
-#ifndef NOMINMAX
-#  define NOMINMAX
-#endif
-#include <windows.h>
 
 #include <algorithm>
 #include <cmath>
@@ -17,9 +22,16 @@
 
 namespace vise::core {
 
+#if defined(__linux__)
+extern "C" {
+static void vise_fiber_linux_trampoline();
+}
+#endif
+
 struct FiberSchedulerBridge {
     static thread_local FiberScheduler::Slot* active_slot;
 
+#if defined(_WIN32)
     static VOID WINAPI trampoline(LPVOID param)
     {
         auto* const slot = static_cast<FiberScheduler::Slot*>(param);
@@ -32,24 +44,162 @@ struct FiberSchedulerBridge {
             SwitchToFiber(slot->scheduler->host_fiber_);
         }
     }
+
+    static bool create_fiber(FiberScheduler::Slot& slot) noexcept
+    {
+        slot.fiber = CreateFiber(0u, &trampoline, &slot);
+        return slot.fiber != nullptr;
+    }
+
+    static void destroy_fiber(FiberScheduler::Slot& slot) noexcept
+    {
+        if (slot.fiber != nullptr) {
+            DeleteFiber(slot.fiber);
+            slot.fiber = nullptr;
+        }
+    }
+
+    static vise_status_t prepare_host(FiberScheduler& scheduler) noexcept
+    {
+        if (IsThreadAFiber() == FALSE) {
+            void* const host = ConvertThreadToFiber(nullptr);
+            if (host == nullptr)
+                return VISE_ERR_INTERNAL;
+            scheduler.host_fiber_ = host;
+            scheduler.host_thread_id_ = static_cast<uint32_t>(GetCurrentThreadId());
+            scheduler.converted_host_thread_ = true;
+        } else {
+            scheduler.host_fiber_ = GetCurrentFiber();
+        }
+        return VISE_OK;
+    }
+
+    static void cleanup_host(FiberScheduler& scheduler) noexcept
+    {
+        if (scheduler.converted_host_thread_ &&
+            static_cast<uint32_t>(GetCurrentThreadId()) == scheduler.host_thread_id_ &&
+            IsThreadAFiber() != FALSE &&
+            GetCurrentFiber() == scheduler.host_fiber_) {
+            ConvertFiberToThread();
+        }
+
+        scheduler.host_fiber_ = nullptr;
+        scheduler.host_thread_id_ = 0;
+        scheduler.converted_host_thread_ = false;
+    }
+
+    static void switch_to_fiber(FiberScheduler& scheduler, FiberScheduler::Slot& slot) noexcept
+    {
+        (void)scheduler;
+        SwitchToFiber(slot.fiber);
+    }
+
+    static void switch_to_host(FiberScheduler::Slot& slot) noexcept
+    {
+        SwitchToFiber(slot.scheduler->host_fiber_);
+    }
+
+#elif defined(__linux__)
+    static constexpr std::size_t kUsableStackBytes = 256u * 1024u;
+
+    static void trampoline()
+    {
+        // Active slot is set by tick() before the initial swapcontext(), avoiding
+        // 64-bit pointer truncation through makecontext() int varargs.
+        auto* const slot = active_slot;
+        slot->entry(slot->user);
+        slot->state = FiberScheduler::SlotState::finished;
+
+        for (;;) {
+            (void)::swapcontext(&slot->context, &slot->scheduler->host_context_);
+        }
+    }
+
+    static bool create_fiber(FiberScheduler::Slot& slot) noexcept
+    {
+        const long raw_page_size = ::sysconf(_SC_PAGESIZE);
+        const std::size_t page_size = (raw_page_size > 0)
+            ? static_cast<std::size_t>(raw_page_size)
+            : static_cast<std::size_t>(4096u);
+        const std::size_t usable_size =
+            ((kUsableStackBytes + page_size - 1u) / page_size) * page_size;
+        const std::size_t total_size = page_size + usable_size;
+
+        void* const base = ::mmap(
+            nullptr, total_size, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED)
+            return false;
+
+        // Place a PROT_NONE guard page at the low end of the downward-growing stack.
+        if (::mprotect(base, page_size, PROT_NONE) != 0) {
+            (void)::munmap(base, total_size);
+            return false;
+        }
+
+        if (::getcontext(&slot.context) != 0) {
+            (void)::munmap(base, total_size);
+            return false;
+        }
+
+        slot.context.uc_stack.ss_sp = static_cast<unsigned char*>(base) + page_size;
+        slot.context.uc_stack.ss_size = usable_size;
+        slot.context.uc_stack.ss_flags = 0;
+        slot.context.uc_link = nullptr;
+        ::makecontext(&slot.context, &vise_fiber_linux_trampoline, 0);
+
+        slot.stack_base = base;
+        slot.stack_mapping_size = total_size;
+        return true;
+    }
+
+    static void destroy_fiber(FiberScheduler::Slot& slot) noexcept
+    {
+        if (slot.stack_base != nullptr) {
+            (void)::munmap(slot.stack_base, slot.stack_mapping_size);
+            slot.stack_base = nullptr;
+            slot.stack_mapping_size = 0;
+        }
+    }
+
+    static vise_status_t prepare_host(FiberScheduler& scheduler) noexcept
+    {
+        (void)scheduler;
+        return VISE_OK;
+    }
+
+    static void cleanup_host(FiberScheduler& scheduler) noexcept
+    {
+        (void)scheduler;
+    }
+
+    static void switch_to_fiber(FiberScheduler& scheduler, FiberScheduler::Slot& slot) noexcept
+    {
+        (void)::swapcontext(&scheduler.host_context_, &slot.context);
+    }
+
+    static void switch_to_host(FiberScheduler::Slot& slot) noexcept
+    {
+        (void)::swapcontext(&slot.context, &slot.scheduler->host_context_);
+    }
+#endif
 };
+
+#if defined(__linux__)
+extern "C" {
+static void vise_fiber_linux_trampoline()
+{
+    FiberSchedulerBridge::trampoline();
+}
+}
+#endif
 
 thread_local FiberScheduler::Slot* FiberSchedulerBridge::active_slot = nullptr;
 
 FiberScheduler::~FiberScheduler()
 {
     clear();
-
-    if (converted_host_thread_ &&
-        static_cast<uint32_t>(GetCurrentThreadId()) == host_thread_id_ &&
-        IsThreadAFiber() != FALSE &&
-        GetCurrentFiber() == host_fiber_) {
-        ConvertFiberToThread();
-    }
-
-    host_fiber_ = nullptr;
-    host_thread_id_ = 0;
-    converted_host_thread_ = false;
+    FiberSchedulerBridge::cleanup_host(*this);
 }
 
 FiberScheduler::Slot* FiberScheduler::find(vise_handle_t handle) noexcept
@@ -65,10 +215,7 @@ FiberScheduler::Slot* FiberScheduler::find(vise_handle_t handle) noexcept
 
 void FiberScheduler::destroy_slot(Slot& slot) noexcept
 {
-    if (slot.fiber != nullptr) {
-        DeleteFiber(slot.fiber);
-        slot.fiber = nullptr;
-    }
+    FiberSchedulerBridge::destroy_fiber(slot);
 
     const auto id = static_cast<uint32_t>(&slot - slots_.data() + 1);
     const auto end = order_.begin() + static_cast<std::ptrdiff_t>(count_);
@@ -108,15 +255,13 @@ vise_status_t FiberScheduler::spawn(FiberEntry entry, void* user,
     if (available == nullptr)
         return VISE_ERR_OUT_OF_MEMORY;
 
-    void* const fiber = CreateFiber(0u, &FiberSchedulerBridge::trampoline, available);
-    if (fiber == nullptr)
+    if (!FiberSchedulerBridge::create_fiber(*available))
         return VISE_ERR_OUT_OF_MEMORY;
 
     const auto id = static_cast<uint32_t>(available - slots_.data() + 1);
     const uint32_t generation = available->generation + 1u;
 
     available->scheduler = this;
-    available->fiber = fiber;
     available->entry = entry;
     available->user = user;
     available->generation = generation;
@@ -152,16 +297,9 @@ vise_status_t FiberScheduler::tick(double dt_seconds) noexcept
     if (!std::isfinite(dt_seconds) || dt_seconds < 0.0)
         return VISE_ERR_INVALID_ARG;
 
-    if (IsThreadAFiber() == FALSE) {
-        void* const host = ConvertThreadToFiber(nullptr);
-        if (host == nullptr)
-            return VISE_ERR_INTERNAL;
-        host_fiber_ = host;
-        host_thread_id_ = static_cast<uint32_t>(GetCurrentThreadId());
-        converted_host_thread_ = true;
-    } else {
-        host_fiber_ = GetCurrentFiber();
-    }
+    const vise_status_t host_status = FiberSchedulerBridge::prepare_host(*this);
+    if (host_status != VISE_OK)
+        return host_status;
 
     ticking_ = true;
 
@@ -190,7 +328,7 @@ vise_status_t FiberScheduler::tick(double dt_seconds) noexcept
         slot->state = SlotState::running;
         Slot* const previous_active = FiberSchedulerBridge::active_slot;
         FiberSchedulerBridge::active_slot = slot;
-        SwitchToFiber(slot->fiber);
+        FiberSchedulerBridge::switch_to_fiber(*this, *slot);
         FiberSchedulerBridge::active_slot = previous_active;
 
         if (slot->state == SlotState::finished || slot->state == SlotState::cancel_requested)
@@ -214,7 +352,7 @@ vise_status_t FiberScheduler::yield_ms(double ms) noexcept
     if (slot->state == SlotState::running)
         slot->state = SlotState::waiting;
 
-    SwitchToFiber(slot->scheduler->host_fiber_);
+    FiberSchedulerBridge::switch_to_host(*slot);
     return VISE_OK;
 }
 

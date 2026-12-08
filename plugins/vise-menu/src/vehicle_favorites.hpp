@@ -1,5 +1,7 @@
 #pragma once
 
+#include "menu_settings.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -159,118 +161,19 @@ namespace detail {
 }
 
 [[nodiscard]] inline bool parse_quoted_at(std::string_view text, size_t& pos, std::string& out) {
-    if (pos >= text.size() || text[pos] != '"') {
-        return false;
-    }
-    ++pos;
-    std::string result;
-    while (pos < text.size()) {
-        const char c = text[pos++];
-        if (c == '\\' && pos < text.size()) {
-            const char next = text[pos++];
-            switch (next) {
-                case 'n': result.push_back('\n'); break;
-                case 'r': result.push_back('\r'); break;
-                case 't': result.push_back('\t'); break;
-                default:  result.push_back(next); break;
-            }
-        } else if (c == '"') {
-            out = std::move(result);
-            return true;
-        } else {
-            result.push_back(c);
-        }
-    }
-    return false;
+    return menu_settings_detail::parse_quoted_string(text, pos, out);
 }
 
 [[nodiscard]] inline bool find_json_string(std::string_view obj, std::string_view key, std::string& out) {
-    std::string needle;
-    needle.reserve(key.size() + 2);
-    needle.push_back('"');
-    needle.append(key);
-    needle.push_back('"');
-    size_t pos = obj.find(needle);
-    if (pos == std::string_view::npos) {
-        return false;
-    }
-    pos = obj.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) {
-        return false;
-    }
-    ++pos;
-    while (pos < obj.size() && std::isspace(static_cast<unsigned char>(obj[pos]))) {
-        ++pos;
-    }
-    return parse_quoted_at(obj, pos, out);
+    return menu_settings_detail::find_json_string(obj, key, out);
 }
 
 [[nodiscard]] inline bool find_json_number(std::string_view obj, std::string_view key, double& out) {
-    std::string needle;
-    needle.reserve(key.size() + 2);
-    needle.push_back('"');
-    needle.append(key);
-    needle.push_back('"');
-    size_t pos = obj.find(needle);
-    if (pos == std::string_view::npos) {
-        return false;
-    }
-    pos = obj.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) {
-        return false;
-    }
-    ++pos;
-    while (pos < obj.size() && std::isspace(static_cast<unsigned char>(obj[pos]))) {
-        ++pos;
-    }
-    if (pos >= obj.size()) {
-        return false;
-    }
-    const std::string tail(obj.substr(pos));
-    char* end_ptr = nullptr;
-    const double v = std::strtod(tail.c_str(), &end_ptr);
-    if (end_ptr == tail.c_str() || !std::isfinite(v)) {
-        return false;
-    }
-    out = v;
-    return true;
+    return menu_settings_detail::find_json_number(obj, key, out);
 }
 
 [[nodiscard]] inline bool find_json_bool(std::string_view obj, std::string_view key, bool& out) {
-    std::string needle;
-    needle.reserve(key.size() + 2);
-    needle.push_back('"');
-    needle.append(key);
-    needle.push_back('"');
-    size_t pos = obj.find(needle);
-    if (pos == std::string_view::npos) {
-        return false;
-    }
-    pos = obj.find(':', pos + needle.size());
-    if (pos == std::string_view::npos) {
-        return false;
-    }
-    ++pos;
-    while (pos < obj.size() && std::isspace(static_cast<unsigned char>(obj[pos]))) {
-        ++pos;
-    }
-    if (pos >= obj.size()) {
-        return false;
-    }
-    if (obj.substr(pos, 4) == "true") {
-        out = true;
-        return true;
-    }
-    if (obj.substr(pos, 5) == "false") {
-        out = false;
-        return true;
-    }
-    double num = 0.0;
-    if (find_json_number(obj, key, num)) {
-        out = (num != 0.0);
-        return true;
-    }
-    return false;
+    return menu_settings_detail::find_json_bool(obj, key, out);
 }
 
 [[nodiscard]] inline char first_alnum_upper(std::string_view s) noexcept {
@@ -572,129 +475,142 @@ public:
     }
 
     bool parse_json(std::string_view text) {
+        std::size_t start = 0u;
+        while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start]))) {
+            ++start;
+        }
+        if (start >= text.size() || text[start] != '{') {
+            return false;
+        }
+        const std::size_t close = menu_settings_detail::find_matching_delim(text, start, '{', '}');
+        if (close == std::string_view::npos) {
+            return false;
+        }
+        const std::string_view root = text.substr(start, close - start + 1u);
+
         std::vector<std::string> parsed_favs;
         std::vector<VehiclePreset> parsed_presets;
         std::vector<RecentVehicleEntry> parsed_recent;
 
         // Parse "favorites": [ ... ]
-        const size_t fav_key = text.find("\"favorites\"");
-        if (fav_key != std::string_view::npos) {
-            const size_t arr_start = text.find('[', fav_key);
-            const size_t arr_end = (arr_start != std::string_view::npos) ? text.find(']', arr_start) : std::string_view::npos;
-            if (arr_start != std::string_view::npos && arr_end != std::string_view::npos && arr_end > arr_start) {
-                size_t pos = arr_start + 1;
-                while (pos < arr_end && parsed_favs.size() < kMaxFavorites) {
-                    const size_t q = text.find('"', pos);
-                    if (q == std::string_view::npos || q >= arr_end) {
-                        break;
-                    }
-                    pos = q;
-                    std::string item;
-                    if (!detail::parse_quoted_at(text, pos, item)) {
-                        break;
-                    }
-                    const std::string key = detail::to_lower_trimmed(item);
-                    if (!key.empty() &&
-                        std::find(parsed_favs.begin(), parsed_favs.end(), key) == parsed_favs.end()) {
-                        parsed_favs.push_back(key);
-                    }
+        std::string_view fav_arr;
+        const bool has_favs = menu_settings_detail::find_json_array(root, "favorites", fav_arr);
+        if (has_favs && fav_arr.size() >= 2u) {
+            std::size_t pos = 1u;
+            const std::size_t end = fav_arr.size() - 1u;
+            while (pos < end && parsed_favs.size() < kMaxFavorites) {
+                while (pos < end &&
+                       (std::isspace(static_cast<unsigned char>(fav_arr[pos])) || fav_arr[pos] == ',')) {
+                    ++pos;
+                }
+                if (pos >= end) {
+                    break;
+                }
+                std::string item;
+                if (!detail::parse_quoted_at(fav_arr, pos, item)) {
+                    break;
+                }
+                const std::string key = detail::to_lower_trimmed(item);
+                if (!key.empty() &&
+                    std::find(parsed_favs.begin(), parsed_favs.end(), key) == parsed_favs.end()) {
+                    parsed_favs.push_back(key);
                 }
             }
         }
 
         // Parse "presets": [ { ... }, ... ]
-        const size_t pre_key = text.find("\"presets\"");
-        if (pre_key != std::string_view::npos) {
-            const size_t arr_start = text.find('[', pre_key);
-            const size_t arr_end = (arr_start != std::string_view::npos) ? text.find(']', arr_start) : std::string_view::npos;
-            if (arr_start != std::string_view::npos && arr_end != std::string_view::npos && arr_end > arr_start) {
-                size_t pos = arr_start + 1;
-                while (pos < arr_end && parsed_presets.size() < kMaxPresets) {
-                    const size_t obj_start = text.find('{', pos);
-                    if (obj_start == std::string_view::npos || obj_start >= arr_end) {
-                        break;
-                    }
-                    const size_t obj_end = text.find('}', obj_start);
-                    if (obj_end == std::string_view::npos || obj_end > arr_end) {
-                        break;
-                    }
-                    const std::string_view obj = text.substr(obj_start, obj_end - obj_start + 1);
-                    pos = obj_end + 1;
+        std::string_view pre_arr;
+        const bool has_presets = menu_settings_detail::find_json_array(root, "presets", pre_arr);
+        if (has_presets && pre_arr.size() >= 2u) {
+            std::size_t pos = 1u;
+            const std::size_t end = pre_arr.size() - 1u;
+            while (pos < end && parsed_presets.size() < kMaxPresets) {
+                while (pos < end &&
+                       (std::isspace(static_cast<unsigned char>(pre_arr[pos])) || pre_arr[pos] == ',')) {
+                    ++pos;
+                }
+                if (pos >= end || pre_arr[pos] != '{') {
+                    break;
+                }
+                const std::size_t obj_close = menu_settings_detail::find_matching_delim(pre_arr, pos, '{', '}');
+                if (obj_close == std::string_view::npos || obj_close > end) {
+                    break;
+                }
+                const std::string_view obj = pre_arr.substr(pos, obj_close - pos + 1u);
+                pos = obj_close + 1u;
 
-                    VehiclePreset pr{};
-                    if (!detail::find_json_string(obj, "model", pr.model)) {
-                        continue;
-                    }
-                    (void)detail::find_json_string(obj, "name", pr.name);
-                    (void)detail::find_json_string(obj, "display_name", pr.display_name);
-                    (void)detail::find_json_bool(obj, "god_mode", pr.god_mode);
-                    (void)detail::find_json_bool(obj, "bulletproof_tyres", pr.bulletproof_tyres);
-                    (void)detail::find_json_bool(obj, "nitrous", pr.nitrous);
-                    double dval = 1.0;
-                    if (detail::find_json_number(obj, "top_speed_mult", dval)) {
-                        pr.top_speed_mult = static_cast<float>(dval);
-                    }
-                    if (detail::find_json_number(obj, "lights_mode", dval)) {
-                        pr.lights_mode = static_cast<int>(dval);
-                    }
-                    (void)detail::find_json_bool(obj, "clean", pr.clean);
-                    pr = sanitize_vehicle_preset(std::move(pr));
-                    if (!pr.model.empty()) {
-                        parsed_presets.push_back(std::move(pr));
-                    }
+                VehiclePreset pr{};
+                if (!detail::find_json_string(obj, "model", pr.model)) {
+                    continue;
+                }
+                (void)detail::find_json_string(obj, "name", pr.name);
+                (void)detail::find_json_string(obj, "display_name", pr.display_name);
+                (void)detail::find_json_bool(obj, "god_mode", pr.god_mode);
+                (void)detail::find_json_bool(obj, "bulletproof_tyres", pr.bulletproof_tyres);
+                (void)detail::find_json_bool(obj, "nitrous", pr.nitrous);
+                double dval = 1.0;
+                if (detail::find_json_number(obj, "top_speed_mult", dval)) {
+                    pr.top_speed_mult = static_cast<float>(dval);
+                }
+                if (detail::find_json_number(obj, "lights_mode", dval)) {
+                    pr.lights_mode = static_cast<int>(dval);
+                }
+                (void)detail::find_json_bool(obj, "clean", pr.clean);
+                pr = sanitize_vehicle_preset(std::move(pr));
+                if (!pr.model.empty()) {
+                    parsed_presets.push_back(std::move(pr));
                 }
             }
         }
 
         // Parse "recent": [ { "model": "...", "display_name": "..." }, ... ]
-        const size_t rec_key = text.find("\"recent\"");
-        if (rec_key != std::string_view::npos) {
-            const size_t arr_start = text.find('[', rec_key);
-            const size_t arr_end = (arr_start != std::string_view::npos) ? text.find(']', arr_start) : std::string_view::npos;
-            if (arr_start != std::string_view::npos && arr_end != std::string_view::npos && arr_end > arr_start) {
-                size_t pos = arr_start + 1;
-                while (pos < arr_end && parsed_recent.size() < kMaxRecentSpawns) {
-                    const size_t obj_start = text.find('{', pos);
-                    if (obj_start == std::string_view::npos || obj_start >= arr_end) {
-                        break;
-                    }
-                    const size_t obj_end = text.find('}', obj_start);
-                    if (obj_end == std::string_view::npos || obj_end > arr_end) {
-                        break;
-                    }
-                    const std::string_view obj = text.substr(obj_start, obj_end - obj_start + 1);
-                    pos = obj_end + 1;
+        std::string_view rec_arr;
+        const bool has_recent = menu_settings_detail::find_json_array(root, "recent", rec_arr);
+        if (has_recent && rec_arr.size() >= 2u) {
+            std::size_t pos = 1u;
+            const std::size_t end = rec_arr.size() - 1u;
+            while (pos < end && parsed_recent.size() < kMaxRecentSpawns) {
+                while (pos < end &&
+                       (std::isspace(static_cast<unsigned char>(rec_arr[pos])) || rec_arr[pos] == ',')) {
+                    ++pos;
+                }
+                if (pos >= end || rec_arr[pos] != '{') {
+                    break;
+                }
+                const std::size_t obj_close = menu_settings_detail::find_matching_delim(rec_arr, pos, '{', '}');
+                if (obj_close == std::string_view::npos || obj_close > end) {
+                    break;
+                }
+                const std::string_view obj = rec_arr.substr(pos, obj_close - pos + 1u);
+                pos = obj_close + 1u;
 
-                    RecentVehicleEntry entry{};
-                    if (!detail::find_json_string(obj, "model", entry.model)) {
-                        continue;
-                    }
-                    entry.model = detail::to_lower_trimmed(entry.model);
-                    if (entry.model.empty()) {
-                        continue;
-                    }
-                    (void)detail::find_json_string(obj, "display_name", entry.display_name);
-                    if (entry.display_name.empty()) {
-                        entry.display_name = entry.model;
-                    }
-                    const bool dup = std::any_of(parsed_recent.begin(), parsed_recent.end(),
-                                                 [&](const RecentVehicleEntry& e) { return e.model == entry.model; });
-                    if (!dup) {
-                        parsed_recent.push_back(std::move(entry));
-                    }
+                RecentVehicleEntry entry{};
+                if (!detail::find_json_string(obj, "model", entry.model)) {
+                    continue;
+                }
+                entry.model = detail::to_lower_trimmed(entry.model);
+                if (entry.model.empty()) {
+                    continue;
+                }
+                (void)detail::find_json_string(obj, "display_name", entry.display_name);
+                if (entry.display_name.empty()) {
+                    entry.display_name = entry.model;
+                }
+                const bool dup = std::any_of(parsed_recent.begin(), parsed_recent.end(),
+                                             [&](const RecentVehicleEntry& e) { return e.model == entry.model; });
+                if (!dup) {
+                    parsed_recent.push_back(std::move(entry));
                 }
             }
         }
 
-        if (fav_key == std::string_view::npos &&
-            pre_key == std::string_view::npos &&
-            rec_key == std::string_view::npos) {
+        if (!has_favs && !has_presets && !has_recent) {
             return false;
         }
 
         favorites_ = std::move(parsed_favs);
         presets_ = std::move(parsed_presets);
-        if (rec_key != std::string_view::npos) {
+        if (has_recent) {
             recent_spawns_ = std::move(parsed_recent);
         }
         return true;
@@ -702,6 +618,9 @@ public:
 
     bool load_from_file(const std::filesystem::path& path) {
         constexpr std::uintmax_t kMaxBytes = 1024u * 1024u;
+        if (!menu_settings_detail::is_safe_settings_path(path)) {
+            return false;
+        }
         std::error_code ec;
         if (!std::filesystem::exists(path, ec)) {
             return false;
@@ -710,7 +629,7 @@ public:
         if (ec || sz > kMaxBytes) {
             return false;
         }
-        std::ifstream ifs(path);
+        std::ifstream ifs(path, std::ios::binary);
         if (!ifs) {
             return false;
         }
@@ -720,16 +639,7 @@ public:
     }
 
     bool save_to_file(const std::filesystem::path& path) const {
-        std::error_code ec;
-        if (path.has_parent_path()) {
-            std::filesystem::create_directories(path.parent_path(), ec);
-        }
-        std::ofstream ofs(path, std::ios::trunc);
-        if (!ofs) {
-            return false;
-        }
-        ofs << serialize_json();
-        return ofs.good();
+        return menu_settings_detail::atomic_write_text_file(path, serialize_json());
     }
 
 private:

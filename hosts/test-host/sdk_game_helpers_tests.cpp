@@ -118,6 +118,11 @@ static_assert(Object::kModelConstructionLift == model_hash64("Prop_Am_CS_Constru
 static_assert(Object::kModelDiggerBatchLod == model_hash64("digger_batchlod"));
 static_assert(Object::kModelBulldozerBatchLod == model_hash64("bulldozer_batchlod"));
 static_assert(Object::kModelDumpBatchLod == model_hash64("dump_batchlod"));
+static_assert(static_cast<int32_t>(DispatchType::Invalid) == 0 && static_cast<int32_t>(DispatchType::PoliceRoadBlock) == 7);
+static_assert(static_cast<int32_t>(DispatchType::OnFoot) == 10 && static_cast<int32_t>(DispatchType::PoliceDogs) == 11);
+static_assert(static_cast<int32_t>(DispatchType::Unknown12) == 12 && static_cast<int32_t>(DispatchType::PolicePlane) == 13);
+static_assert(!Law::is_valid_dispatch_type(-1) && Law::is_valid_dispatch_type(0) && Law::is_valid_dispatch_type(13) && !Law::is_valid_dispatch_type(14));
+static_assert(Path::pack_vec2_cell(1.0f, -2.0f) == (static_cast<uint64_t>(0x3F800000u) | (static_cast<uint64_t>(0xC0000000u) << 32u)));
 static_assert(Object::kModelCraneBatchLod == model_hash64("crane_batchlod"));
 
 static_assert(Graphics::kPostFxNightVision == 0xBA6F5E18u);
@@ -946,6 +951,82 @@ struct MockHostState {
                     dst[i] = static_cast<uint8_t>(0xA0u + i);
             }
             write_return_u64(call_ctx, 1u);
+            break;
+        case LAW::GET_WANTED_SCORE: write_return_u64(call_ctx, 420u); break;
+        case LAW::_GET_NUM_LAW_PURSUERS: write_return_u64(call_ctx, 5u); break;
+        case LAW::_GET_WANTED_INCIDENT_FOR_PED: write_return_u64(call_ctx, 77u); break;
+        case LAW::_GET_EVASION_STATE_FOR_PED: write_return_u64(call_ctx, 3u); break;
+        case LAW::_GET_THREAT_STATE_OF_PED: write_return_u64(call_ctx, 2u); break;
+        case LAW::_GET_TIME_SINCE_LAST_SEEN_BY_LAW: write_return_f32(call_ctx, 12.5f); break;
+        case LAW::NUM_CRIMES_SUPPRESSED: write_return_u64(call_ctx, 4u); break;
+        case LAW::ARE_WITNESSES_ACTIVE:
+        case LAW::IS_LAW_INCIDENT_ACTIVE:
+        case LAW::_REQUEST_POLICE_SPAWN_AT_COORDS:
+        case PATH::_DOES_ROAD_NODE_HAVE_FLAG:
+        case INTERIOR::IS_COLLISION_MARKED_OUTSIDE:
+        case INTERIOR::IS_VALID_INTERIOR:
+        case INTERIOR::IS_INTERIOR_READY:
+        case INTERIOR::IS_INTERIOR_ENTITY_SET_ACTIVE:
+        case INTERIOR::_IS_INTERIOR_ENTITY_SET_DISABLED:
+        case INTERIOR::_IS_INTERIOR_ENTITY_SET_VALID:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::GET_NTH_CLOSEST_VEHICLE_NODE_ID_WITH_HEADING:
+            if (call_ctx->arg_count == 6u) {
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[3])) = kPi * 0.25f;
+                *reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[4])) = 4;
+            }
+            write_return_u64(call_ctx, 0x00040021u);
+            break;
+        case PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING:
+            if (call_ctx->arg_count == 5u) {
+                const auto p_addr = static_cast<std::uintptr_t>(call_ctx->args[3]);
+                if (p_addr == 0u || (p_addr % 16u) != 0u) return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(p_addr) = {15.0f, -25.0f, 3.0f, 0.0f};
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[4])) = 90.0f;
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::_GET_RANDOM_WATER_NODE:
+            if (call_ctx->arg_count == 8u) {
+                if (call_ctx->args[3] != 0u || call_ctx->args[5] != 0u) return VISE_ERR_INVALID_ARG;
+                const auto p_addr = static_cast<std::uintptr_t>(call_ctx->args[6]);
+                if (p_addr == 0u || (p_addr % 16u) != 0u) return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(p_addr) = {-300.0f, 400.0f, 0.0f, 0.0f};
+                *reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[7])) = 0x00050033;
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case PATH::GET_CLOSEST_ROAD:
+            if (call_ctx->arg_count == 9u) {
+                if (call_ctx->args[2] != 0u || call_ctx->args[3] != 0u) return VISE_ERR_INVALID_ARG;
+                const auto s_addr = static_cast<std::uintptr_t>(call_ctx->args[4]);
+                const auto e_addr = static_cast<std::uintptr_t>(call_ctx->args[5]);
+                if (s_addr == 0u || (s_addr % 16u) != 0u || e_addr == 0u || (e_addr % 16u) != 0u) return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(s_addr) = {10.0f, 20.0f, 5.0f, 0.0f};
+                *reinterpret_cast<AlignedVec3*>(e_addr) = {30.0f, 40.0f, 5.0f, 0.0f};
+                *reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[6])) = 2;
+                *reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[7])) = 3;
+                *reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[8])) = 12.5f;
+            }
+            write_return_u64(call_ctx, 1u);
+            break;
+        case INTERIOR::GET_INTERIOR_AT_COORDS: write_return_u64(call_ctx, 2048u); break;
+        case INTERIOR::GET_INTERIOR_AT_COORDS_WITH_TYPE: write_return_u64(call_ctx, 2049u); break;
+        case INTERIOR::_GET_INTERIOR_BY_NAME_HASH: write_return_u64(call_ctx, 2050u); break;
+        case INTERIOR::GET_INTERIOR_FROM_ENTITY: write_return_u64(call_ctx, 2051u); break;
+        case INTERIOR::GET_INTERIOR_FROM_PRIMARY_VIEW: write_return_u64(call_ctx, 2052u); break;
+        case INTERIOR::GET_INTERIOR_FROM_COLLISION: write_return_u64(call_ctx, 2053u); break;
+        case INTERIOR::GET_ROOM_KEY_FROM_ENTITY: write_return_u64(call_ctx, 0xCAFE1234u); break;
+        case INTERIOR::GET_ROOM_KEY_FOR_GAME_VIEWPORT: write_return_u64(call_ctx, 0x12345678u); break;
+        case INTERIOR::GET_INTERIOR_LOCATION_AND_NAMEHASH:
+            if (call_ctx->arg_count == 3u) {
+                const auto p_addr = static_cast<std::uintptr_t>(call_ctx->args[1]);
+                if (p_addr == 0u || (p_addr % 16u) != 0u) return VISE_ERR_INVALID_ARG;
+                *reinterpret_cast<AlignedVec3*>(p_addr) = {100.0f, -200.0f, 30.0f, 0.0f};
+                *reinterpret_cast<uint64_t*>(static_cast<std::uintptr_t>(call_ctx->args[2])) = 0xAABBCCDDEEFF0011ULL;
+            }
+            call_ctx->return_count = 0u;
             break;
         default:
             // Generic test hash used by test_native_invoker
@@ -4106,6 +4187,96 @@ bool test_blips_safe_entity_and_ground_z_helpers()
     return true;
 }
 
+bool test_wave9_law_path_interior_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const NativeInvoker inv(&api);
+    const Law law(inv);
+    const Path path(inv);
+    const Interior interior(inv);
+    const auto ped = mock.ped_handle;
+    const vise::Vec3 probe{100.0f, -350.0f, 10.0f};
+    const float nan_f = std::numeric_limits<float>::quiet_NaN();
+    const float inf_f = std::numeric_limits<float>::infinity();
+
+    // --- Law: wanted score/pursuers, incident dispatch, toggles, dispatch spawn ---
+    CHECK(law.wanted_score(ped) == 420 && mock.calls.back().hash == 0xB7E09B7422A029FEULL && mock.calls.back().arg_count == 2u);
+    CHECK(law.num_law_pursuers(ped) == 5u && mock.calls.back().hash == 0x6CD3654A4EA32D06ULL && mock.calls.back().arg_count == 2u);
+    CHECK(law.wanted_incident_for_ped(ped, 1, true) == 77 && mock.calls.back().arg_count == 4u && mock.calls.back().args[2] == 1u);
+    CHECK(law.evasion_state_for_ped(ped) == 3 && law.threat_state_of_ped(ped) == 2 && approx(law.time_since_last_seen_by_law(ped), 12.5f));
+    CHECK(law.are_witnesses_active(ped) && law.is_law_incident_active(ped, 0, true));
+    CHECK(law.set_dispatch_cops_for_incident(77, false) && mock.calls.back().hash == 0x7042B9CCAD69C9ECULL && mock.calls.back().args[0] == 77u);
+    CHECK(law.set_wanted_suppressed(true) && mock.calls.back().hash == vise::natives::LAW::_SET_WANTED_SUPPRESSED && mock.calls.back().arg_count == 1u);
+    CHECK(law.set_wanted_level_difficulty(ped, 0.75f) && mock.calls.back().arg_count == 3u && mock.calls.back().args[2] == pack_f32(0.75f));
+    const uint32_t crime = joaat32("CRIME_MURDER");
+    CHECK(law.suppress_crime_this_frame(ped, crime, 8, 1, 2) && mock.calls.back().arg_count == 6u && mock.calls.back().args[3] == 8u);
+    CHECK(law.num_crimes_suppressed(ped, crime) == 4 && mock.calls.back().arg_count == 3u);
+    CHECK(law.set_all_law_ignore_ped(ped, true) && mock.calls.back().hash == 0x3DB4761858FD0535ULL && mock.calls.back().arg_count == 3u);
+    CHECK(law.set_all_police_ignore_ped(ped, true) && law.set_ambient_law_ignore_ped(ped, true) && law.set_law_ignore_ped(ped, true));
+    CHECK(law.set_force_law_ignore_ped(ped, true) && law.set_can_law_arrest_ped(ped, false) && law.set_all_peds_ignore_ped_crimes(ped, true));
+    CHECK(law.suppress_witnesses_for_ped(ped, true) && mock.calls.back().hash == 0xB59B3DEC8EFBB72BULL && mock.calls.back().arg_count == 3u);
+    CHECK(law.suppress_witness_reports_for_ped(ped, true) && law.suppress_law_detection_for_ped(ped, true) && law.suppress_law_reactions_to_ped(ped, true));
+    CHECK(law.request_police_spawn_at_coords({10.0f, 20.0f, 3.0f}, {15.0f, 25.0f, 3.0f}, DispatchType::PoliceDogs, ped, 0, true));
+    CHECK(mock.calls.back().hash == vise::natives::LAW::_REQUEST_POLICE_SPAWN_AT_COORDS && mock.calls.back().arg_count == 9u && mock.calls.back().args[4] == 11u);
+
+    // --- Path: mixed rad/deg helpers, alignas(16), skipped cells, packed-2D ---
+    const auto n_rad = path.closest_vehicle_node_rad(probe, 2);
+    CHECK(n_rad && approx(n_rad->heading_rad, kPi * 0.5f) && mock.calls.back().arg_count == 5u && (mock.calls.back().args[2] % 16u) == 0u);
+    const auto n_deg = path.closest_vehicle_node_deg(probe, 2);
+    CHECK(n_deg && approx(n_deg->heading_deg, 90.0f));
+    const auto nth_deg = path.nth_closest_vehicle_node_id_deg(probe, 2, 1);
+    CHECK(nth_deg && nth_deg->node_id == 0x00040021 && nth_deg->num_lanes == 4 && approx(nth_deg->heading_deg, 45.0f) && mock.calls.back().arg_count == 6u);
+    const auto sp_rad = path.spawn_coords_for_vehicle_node_rad(0x00030012, probe);
+    CHECK(sp_rad && approx(sp_rad->heading_rad, kPi) && mock.calls.back().arg_count == 5u && (mock.calls.back().args[3] % 16u) == 0u);
+    const auto side_deg = path.position_by_side_of_road_deg(probe, 180.0f);
+    CHECK(side_deg && approx(side_deg->pos.x, 15.0f) && approx(side_deg->heading_deg, 90.0f));
+    CHECK(mock.calls.back().hash == 0xDDEDEFC91E014B73ULL && mock.calls.back().arg_count == 5u && mock.calls.back().args[2] == pack_f32(deg_to_rad(180.0f)));
+    const auto side_rad = path.position_by_side_of_road_rad(probe, kPi * 0.5f);
+    CHECK(side_rad && approx(side_rad->heading_rad, kPi * 0.5f) && mock.calls.back().args[2] == pack_f32(kPi * 0.5f));
+    const auto rveh = path.random_vehicle_node(probe, 100.0f, true);
+    CHECK(rveh && rveh->node_id == 0x00030012 && mock.calls.back().arg_count == 8u && mock.calls.back().args[3] == 0u && mock.calls.back().args[5] == 0u);
+    const auto rwat = path.random_water_node(probe, 200.0f, false);
+    CHECK(rwat && rwat->node_id == 0x00050033 && mock.calls.back().hash == 0xA0F855F83DB2884BULL && mock.calls.back().arg_count == 8u);
+    const auto road = path.closest_road(probe);
+    CHECK(road && approx(road->start.x, 10.0f) && approx(road->end.y, 40.0f) && road->lanes_a == 2 && road->lanes_b == 3 && approx(road->width, 12.5f));
+    CHECK(mock.calls.back().hash == 0x5A8F016DECD0AD44ULL && mock.calls.back().arg_count == 9u && mock.calls.back().args[2] == 0u && mock.calls.back().args[3] == 0u);
+    CHECK((mock.calls.back().args[4] % 16u) == 0u && (mock.calls.back().args[5] % 16u) == 0u);
+    CHECK(path.is_road_node_region_loaded(-50.5f, 75.25f) && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == Path::pack_vec2_cell(-50.5f, 75.25f));
+    CHECK(path.does_road_node_have_flag(0x00030012, 24) && path.road_node_speed_limit(0x00030012, true).has_value());
+
+    // --- Interior: handle queries, model_hash64 MLO helpers, JOAAT32 entity sets ---
+    CHECK(interior.at_coords(probe) == 2048 && mock.calls.back().arg_count == 2u);
+    CHECK(interior.at_coords_with_type(probe, "v_club_mlo") == 2049 && mock.calls.back().arg_count == 3u && mock.calls.back().args[2] == model_hash64("v_club_mlo"));
+    CHECK(interior.by_name("v_club_mlo") == 2050 && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == model_hash64("v_club_mlo"));
+    const auto loc = interior.location_and_name_hash(2048);
+    CHECK(loc && approx(loc->pos.x, 100.0f) && loc->mlo_name_hash64 == 0xAABBCCDDEEFF0011ULL && (mock.calls.back().args[1] % 16u) == 0u);
+    CHECK(interior.from_entity(ped) == 2051 && interior.from_primary_view() == 2052 && interior.from_collision(probe) == 2053);
+    CHECK(interior.is_collision_marked_outside(probe) && interior.is_valid(2048) && interior.is_ready(2048) && interior.pin_in_memory(2048) && interior.unpin(2048) && interior.set_disabled(2048, true));
+    const uint32_t es_hash = joaat32("club_vip_set");
+    CHECK(interior.activate_entity_set(2048, "club_vip_set", 1, true) && mock.calls.back().hash == 0xEE3128C6E8B2F554ULL && mock.calls.back().arg_count == 4u && mock.calls.back().args[1] == es_hash);
+    CHECK(interior.deactivate_entity_set(2048, "club_vip_set", true) && mock.calls.back().hash == 0xF85AE000CC47E5D3ULL && mock.calls.back().arg_count == 3u && mock.calls.back().args[1] == es_hash);
+    CHECK(interior.is_entity_set_active(2048, "club_vip_set") && interior.is_entity_set_disabled(2048, es_hash) && interior.is_entity_set_valid(2048, es_hash));
+    CHECK(interior.clear_entity_set_disabled(2048, es_hash) && mock.calls.back().hash == 0x7A3440DE25F038B4ULL && mock.calls.back().arg_count == 2u);
+    CHECK(interior.force_room_for_entity(ped, 2048) && mock.calls.back().arg_count == 3u && interior.clear_room_for_entity(ped) && interior.retain_entity(ped, 2048));
+    CHECK(interior.room_key_from_entity(ped) == 0xCAFE1234u && interior.room_key_for_game_viewport() == 0x12345678);
+
+    // --- Invalid / non-finite argument rejection (zero native calls) ---
+    mock.clear();
+    CHECK(law.wanted_score({}) == -1 && law.num_law_pursuers({}) == 0u && law.wanted_incident_for_ped(ped, -1) == -1);
+    CHECK(!law.set_dispatch_cops_for_incident(-1, true) && !law.set_wanted_level_difficulty(ped, -0.1f) && !law.set_wanted_level_difficulty(ped, 1.1f) && !law.set_wanted_level_difficulty(ped, nan_f));
+    CHECK(!law.suppress_crime_this_frame(ped, crime, 9, 0) && !law.suppress_crime_this_frame(ped, crime, 3, 4));
+    CHECK(!law.set_all_law_ignore_ped({}, true) && !law.suppress_witnesses_for_ped({}, true));
+    CHECK(!law.request_police_spawn_at_coords({nan_f, 0.0f, 0.0f}, probe, DispatchType::PolicePlane, ped) && !law.request_police_spawn_at_coords(probe, probe, DispatchType::Invalid, ped));
+    CHECK(!path.closest_vehicle_node_rad({nan_f, 0.0f, 0.0f}) && !path.nth_closest_vehicle_node_id_rad(probe, 0) && !path.spawn_coords_for_vehicle_node_deg(0, probe));
+    CHECK(!path.position_by_side_of_road_rad(probe, nan_f) && !path.position_by_side_of_road_deg(probe, inf_f) && !path.random_vehicle_node(probe, -1.0f) && !path.random_water_node(probe, 0.0f));
+    CHECK(!path.closest_road({0.0f, nan_f, 0.0f}) && !path.is_road_node_region_loaded(nan_f, 1.0f) && !path.does_road_node_have_flag(0x00030012, 25));
+    CHECK(interior.at_coords({nan_f, 0.0f, 0.0f}) == 0 && interior.at_coords_with_type(probe, uint64_t{0u}) == 0 && interior.by_name_hash(0u) == 0);
+    CHECK(!interior.location_and_name_hash(0) && interior.from_entity({}) == 0 && !interior.activate_entity_set(0, es_hash) && !interior.activate_entity_set(2048, uint32_t{0u}) && !interior.force_room_for_entity({}, 2048));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -4151,6 +4322,8 @@ int main()
     if (!test_freecam_and_timescale_helpers())
         return 1;
     if (!test_blips_safe_entity_and_ground_z_helpers())
+        return 1;
+    if (!test_wave9_law_path_interior_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

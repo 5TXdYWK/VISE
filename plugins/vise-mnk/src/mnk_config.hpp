@@ -103,9 +103,15 @@ inline float parse_float(std::string_view raw, float fallback, float min_val, fl
 
     double value = 0.0;
     bool saw_digit = false;
+    bool overflowed = false;
     while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
         saw_digit = true;
-        value = value * 10.0 + static_cast<double>(s[i] - '0');
+        if (!overflowed) {
+            value = value * 10.0 + static_cast<double>(s[i] - '0');
+            if (value > 1e15) {
+                overflowed = true;
+            }
+        }
         ++i;
     }
     if (i < s.size() && s[i] == '.') {
@@ -113,23 +119,31 @@ inline float parse_float(std::string_view raw, float fallback, float min_val, fl
         double frac = 0.1;
         while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
             saw_digit = true;
-            value += static_cast<double>(s[i] - '0') * frac;
-            frac *= 0.1;
+            if (!overflowed && frac > 0.0) {
+                value += static_cast<double>(s[i] - '0') * frac;
+                frac *= 0.1;
+            }
             ++i;
         }
     }
     if (!saw_digit || i != s.size()) {
         return fallback;
     }
+    if (overflowed) {
+        return negative ? min_val : max_val;
+    }
     if (negative) {
         value = -value;
     }
-    return clamp_finite(static_cast<float>(value), fallback, min_val, max_val);
+    const double clamped = std::clamp(value, static_cast<double>(min_val), static_cast<double>(max_val));
+    return clamp_finite(static_cast<float>(clamped), fallback, min_val, max_val);
 }
 
 // Locale-independent fixed 2-decimal formatter (always emits '.' decimal separator).
 inline std::string format_fixed_2(float value) {
-    const double d = std::isfinite(value) ? static_cast<double>(value) : 0.0;
+    const double d = std::isfinite(value)
+        ? std::clamp(static_cast<double>(value), -1e15, 1e15)
+        : 0.0;
     const long long scaled = std::llround(d * 100.0);
     const bool neg = (scaled < 0);
     const unsigned long long abs_scaled = neg
@@ -159,7 +173,16 @@ inline MnkConfig clamp_mnk_config(MnkConfig cfg) noexcept {
 }
 
 inline MnkConfig parse_config_text(std::string_view text) {
+    // Strip leading UTF-8 BOM written by Windows editors (Notepad / PowerShell).
+    if (text.size() >= 3u &&
+        static_cast<unsigned char>(text[0]) == 0xEFu &&
+        static_cast<unsigned char>(text[1]) == 0xBBu &&
+        static_cast<unsigned char>(text[2]) == 0xBFu) {
+        text.remove_prefix(3u);
+    }
+
     MnkConfig cfg{};
+    bool in_target_section = true;
     std::size_t pos = 0u;
     while (pos < text.size()) {
         std::size_t eol = text.find('\n', pos);
@@ -178,7 +201,21 @@ inline MnkConfig parse_config_text(std::string_view text) {
             line = line.substr(0u, semi_pos);
         }
         line = detail::trim_ascii(line);
-        if (line.empty() || line.front() == '[') {
+        if (line.empty()) {
+            continue;
+        }
+        if (line.front() == '[') {
+            const std::size_t close = line.find(']');
+            if (close != std::string_view::npos && detail::trim_ascii(line.substr(close + 1u)).empty()) {
+                const std::string section = detail::to_lower_ascii(
+                    detail::trim_ascii(line.substr(1u, close - 1u)));
+                in_target_section = (section == "vise-mnk" || section == "vise_mnk");
+            } else {
+                in_target_section = false;
+            }
+            continue;
+        }
+        if (!in_target_section) {
             continue;
         }
 
@@ -291,6 +328,20 @@ inline bool save_mnk_config(const std::filesystem::path& path, const MnkConfig& 
 
 inline bool save_config_file(const std::filesystem::path& path, const MnkConfig& cfg) {
     return save_mnk_config(path, cfg);
+}
+
+inline std::filesystem::path resolve_base_dir(const std::filesystem::path& plugin_dir) {
+    std::filesystem::path normalized = plugin_dir;
+    while (normalized.filename().empty() &&
+           normalized.has_parent_path() &&
+           normalized != normalized.parent_path()) {
+        normalized = normalized.parent_path();
+    }
+    const auto leaf = normalized.filename().string();
+    if (detail::to_lower_ascii(leaf) == "plugins" && normalized.has_parent_path()) {
+        return normalized.parent_path();
+    }
+    return normalized;
 }
 
 } // namespace vise_mnk

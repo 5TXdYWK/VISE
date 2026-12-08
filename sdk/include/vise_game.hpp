@@ -74,7 +74,12 @@
  *    _IS_ROAD_NODE_REGION_LOADED, unpacked-f32 GET_APPROX_HEIGHT/FLOOR_FOR_POINT,
  *    and 8-cell skipped-cell-padded GET_RANDOM_VEHICLE_NODE), Camera/Freecam
  *    ergonomic aliases & vise::game::Freecam, plus World::reset_time_scale() /
- *    reset_time_scale_effects() / set_slow_motion().
+ *    reset_time_scale_effects() / set_slow_motion(), and binary-verified
+ *    vise::game::Law (DispatchType 0..13, wanted score/pursuers, per-ped ignore
+ *    & witness suppression), vise::game::Path (explicit *_rad() / *_deg() mixed
+ *    heading helpers, skipped-cell GET_RANDOM_VEHICLE_NODE/GET_CLOSEST_ROAD,
+ *    packed-2D _IS_ROAD_NODE_REGION_LOADED), and vise::game::Interior (handle
+ *    queries, JOAAT32 entity sets, and model_hash64 MLO helpers).
  *  - Wave 10 verified 1.0.2.1 Blip, Safe Entity & Ground-Z ergonomics:
  *    4-byte i32 blip helpers on vise::game::Map (add_blip_for_coords,
  *    add_blip_for_entity, does_blip_exist, safe 4B remove_blip, 3-cell
@@ -5075,6 +5080,325 @@ public:
             return std::nullopt;
         return info;
     }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 DispatchType parEnumData (0xC1FB74DB, 0..13). */
+enum class DispatchType : int32_t {
+    Invalid = 0, PoliceAutomobile = 1, PoliceHelicopter = 2, FireDepartment = 3,
+    SwatAutomobile = 4, AmbulanceDepartment = 5, PoliceRiders = 6,
+    PoliceRoadBlock = 7, SwatHelicopter = 8, PoliceBoat = 9,
+    OnFoot = 10, PoliceDogs = 11, Unknown12 = 12, PolicePlane = 13,
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Law & Wanted Subsystem (`LAW::`, CPedECS_C4A, CIncident).
+ * Notes: Ped queries take 16B Ped scrGuid; PLAYER::SET_DISPATCH_COPS_FOR_PLAYER takes
+ * incidentId (NOT player index); _BLOCK_LAW_RESPONSE_FOR_ENTITY is a no-op stub (omitted). */
+class Law {
+public:
+    using DispatchType = vise::game::DispatchType;
+    static constexpr int32_t kMinDispatchType = 0;
+    static constexpr int32_t kMaxDispatchType = 13;
+    static constexpr int32_t kMaxCrimeSeverityExclusive = 9;
+
+    [[nodiscard]] static constexpr bool is_valid_dispatch_type(int32_t v) noexcept { return v >= kMinDispatchType && v <= kMaxDispatchType; }
+    [[nodiscard]] static constexpr bool is_valid_dispatch_type(DispatchType v) noexcept { return is_valid_dispatch_type(static_cast<int32_t>(v)); }
+
+    Law() noexcept = default;
+    explicit Law(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Law(vise::Host host) noexcept : inv_(host) {}
+    explicit Law(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    [[nodiscard]] int32_t wanted_score(vise::NativeHandle ped) const noexcept
+    { return ped.valid() ? inv_.call<int32_t>(vise::natives::LAW::GET_WANTED_SCORE, ped) : -1; }
+    [[nodiscard]] uint32_t num_law_pursuers(vise::NativeHandle ped) const noexcept
+    { return ped.valid() ? inv_.call<uint32_t>(vise::natives::LAW::_GET_NUM_LAW_PURSUERS, ped) : 0u; }
+    [[nodiscard]] int32_t wanted_incident_for_ped(vise::NativeHandle ped, int32_t slot = 0, bool inc_inactive = false) const noexcept
+    { return (ped.valid() && slot >= 0) ? inv_.call<int32_t>(vise::natives::LAW::_GET_WANTED_INCIDENT_FOR_PED, ped, slot, inc_inactive) : -1; }
+    [[nodiscard]] int32_t evasion_state_for_ped(vise::NativeHandle ped, int32_t slot = 0, bool inc_inactive = false) const noexcept
+    { return (ped.valid() && slot >= 0) ? inv_.call<int32_t>(vise::natives::LAW::_GET_EVASION_STATE_FOR_PED, ped, slot, inc_inactive) : -1; }
+    [[nodiscard]] int32_t threat_state_of_ped(vise::NativeHandle ped) const noexcept
+    { return ped.valid() ? inv_.call<int32_t>(vise::natives::LAW::_GET_THREAT_STATE_OF_PED, ped) : 0; }
+    [[nodiscard]] float time_since_last_seen_by_law(vise::NativeHandle ped, int32_t slot = 0, bool inc_inactive = false) const noexcept
+    { return (ped.valid() && slot >= 0) ? inv_.call<float>(vise::natives::LAW::_GET_TIME_SINCE_LAST_SEEN_BY_LAW, ped, slot, inc_inactive) : -1.0f; }
+    [[nodiscard]] bool are_witnesses_active(vise::NativeHandle ped) const noexcept
+    { return ped.valid() && inv_.call<bool>(vise::natives::LAW::ARE_WITNESSES_ACTIVE, ped); }
+    [[nodiscard]] bool is_law_incident_active(vise::NativeHandle ped, int32_t slot = 0, bool inc_inactive = false) const noexcept
+    { return (ped.valid() && slot >= 0) && inv_.call<bool>(vise::natives::LAW::IS_LAW_INCIDENT_ACTIVE, ped, slot, inc_inactive); }
+
+    /* PLAYER::SET_DISPATCH_COPS_FOR_PLAYER (0x7042B9CCAD69C9EC, 2 cells): takes incidentId. */
+    bool set_dispatch_cops_for_incident(int32_t incident_id, bool enable) const noexcept
+    { return incident_id >= 0 && inv_.invoke_void(vise::natives::PLAYER::SET_DISPATCH_COPS_FOR_PLAYER, incident_id, enable); }
+    bool set_wanted_suppressed(bool suppressed) const noexcept
+    { return inv_.invoke_void(vise::natives::LAW::_SET_WANTED_SUPPRESSED, suppressed); }
+    bool set_wanted_level_difficulty(vise::NativeHandle ped, float difficulty) const noexcept
+    {
+        if (!ped.valid() || !std::isfinite(difficulty) || difficulty < 0.0f || difficulty > 1.0f) return false;
+        return inv_.invoke_void(vise::natives::LAW::_SET_WANTED_LEVEL_DIFFICULTY_FOR_PED, ped, difficulty);
+    }
+    bool suppress_crime_this_frame(vise::NativeHandle ped, uint32_t crime_hash, int32_t max_sev, int32_t min_sev = 0, int32_t flags = 0) const noexcept
+    {
+        if (!ped.valid() || max_sev < 0 || max_sev >= kMaxCrimeSeverityExclusive || min_sev < 0 || min_sev > max_sev) return false;
+        return inv_.invoke_void(vise::natives::LAW::SUPPRESS_CRIME_THIS_FRAME, ped, crime_hash, max_sev, min_sev, flags);
+    }
+    [[nodiscard]] int32_t num_crimes_suppressed(vise::NativeHandle ped, uint32_t crime_hash = 0u) const noexcept
+    { return ped.valid() ? inv_.call<int32_t>(vise::natives::LAW::NUM_CRIMES_SUPPRESSED, ped, crime_hash) : 0; }
+
+    /* Per-ped CPedECS_C4A+0x10 law ignore & witness-suppression toggles (3 cells: Ped, BOOL). */
+    bool set_all_law_ignore_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_ALL_LAW_IGNORE_PED, ped, v); }
+    bool set_all_police_ignore_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_ALL_POLICE_IGNORE_PED, ped, v); }
+    bool set_ambient_law_ignore_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_AMBIENT_LAW_IGNORE_PED, ped, v); }
+    bool set_law_ignore_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_LAW_IGNORE_PED, ped, v); }
+    bool set_force_law_ignore_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_FORCE_LAW_IGNORE_PED, ped, v); }
+    bool set_can_law_arrest_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_CAN_LAW_ARREST_PED, ped, v); }
+    bool set_all_peds_ignore_ped_crimes(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SET_ALL_PEDS_IGNORE_PED_CRIMES, ped, v); }
+    bool suppress_witnesses_for_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SUPPRESS_WITNESSES_FOR_PED, ped, v); }
+    bool suppress_witness_reports_for_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SUPPRESS_WITNESS_REPORTS_FOR_PED, ped, v); }
+    bool suppress_law_detection_for_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SUPPRESS_LAW_DETECTION_FOR_PED, ped, v); }
+    bool suppress_law_reactions_to_ped(vise::NativeHandle ped, bool v) const noexcept { return ped.valid() && inv_.invoke_void(vise::natives::LAW::_SUPPRESS_LAW_REACTIONS_TO_PED, ped, v); }
+
+    /* LAW::_REQUEST_POLICE_SPAWN_AT_COORDS (0x40EE23F48CCDCC65, 9 cells). */
+    bool request_police_spawn_at_coords(vise::Vec3 spawn_pos, vise::Vec3 target_pos, DispatchType dispatch_type,
+                                        vise::NativeHandle target_ped, int32_t incident_slot = 0, bool flag = false) const noexcept
+    {
+        if (!is_finite(spawn_pos) || !is_finite(target_pos) || !is_valid_dispatch_type(dispatch_type) ||
+            dispatch_type == DispatchType::Invalid || !target_ped.valid() || incident_slot < 0) return false;
+        return inv_.call<bool>(vise::natives::LAW::_REQUEST_POLICE_SPAWN_AT_COORDS, spawn_pos, target_pos,
+                               static_cast<uint32_t>(dispatch_type), target_ped, incident_slot, flag);
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Path & Road-Node Subsystem (`PATH::`).
+ * Hides mixed rad/deg heading traps behind *_rad() / *_deg() helpers, enforces alignas(16)
+ * AlignedVec3 for vmovaps stores, pads skipped cells (GET_RANDOM_VEHICLE_NODE / _WATER_NODE
+ * / GET_CLOSEST_ROAD), and packs 2D floats in cell 0 for _IS_ROAD_NODE_REGION_LOADED. */
+class Path {
+public:
+    struct NodeHeadingRad { vise::Vec3 pos{}; float heading_rad = 0.0f; };
+    struct NodeHeadingDeg { vise::Vec3 pos{}; float heading_deg = 0.0f; };
+    struct NodeIdHeadingRad { int32_t node_id = -1; float heading_rad = 0.0f; int32_t num_lanes = 0; };
+    struct NodeIdHeadingDeg { int32_t node_id = -1; float heading_deg = 0.0f; int32_t num_lanes = 0; };
+    struct RandomNode { vise::Vec3 pos{}; int32_t node_id = 0; };
+    struct ClosestRoad { vise::Vec3 start{}; vise::Vec3 end{}; int32_t lanes_a = 0; int32_t lanes_b = 0; float width = 0.0f; };
+    struct StreetInfo { uint32_t street_hash = 0u; uint32_t crossing_hash = 0u; };
+
+    static constexpr int32_t kMaxRoadNodeFlagBit = 24;
+
+    [[nodiscard]] static constexpr uint64_t pack_vec2_cell(float x, float y) noexcept
+    {
+        return static_cast<uint64_t>(std::bit_cast<uint32_t>(x)) |
+               (static_cast<uint64_t>(std::bit_cast<uint32_t>(y)) << 32u);
+    }
+
+    Path() noexcept = default;
+    explicit Path(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Path(vise::Host host) noexcept : inv_(host) {}
+    explicit Path(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (5 cells, alignas(16) outPos, native = RADIANS). */
+    [[nodiscard]] std::optional<NodeHeadingRad> closest_vehicle_node_rad(vise::Vec3 pos, int32_t node_flags = 1) const noexcept
+    {
+        if (!is_finite(pos)) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        float heading_rad = 0.0f;
+        const auto ok = inv_.try_call<bool>(vise::natives::PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING, pos, &out_pos, &heading_rad, node_flags);
+        if (!ok.has_value() || !*ok) return std::nullopt;
+        return NodeHeadingRad{out_pos.to_vec3(), heading_rad};
+    }
+    [[nodiscard]] std::optional<NodeHeadingDeg> closest_vehicle_node_deg(vise::Vec3 pos, int32_t node_flags = 1) const noexcept
+    {
+        const auto r = closest_vehicle_node_rad(pos, node_flags);
+        return r ? std::optional<NodeHeadingDeg>{NodeHeadingDeg{r->pos, rad_to_deg(r->heading_rad)}} : std::nullopt;
+    }
+
+    /* PATH::GET_NTH_CLOSEST_VEHICLE_NODE_ID_WITH_HEADING (6 cells, 1-based, native = RADIANS). */
+    [[nodiscard]] std::optional<NodeIdHeadingRad> nth_closest_vehicle_node_id_rad(vise::Vec3 pos, int32_t nth = 1, int32_t node_flags = 1) const noexcept
+    {
+        if (!is_finite(pos) || nth < 1) return std::nullopt;
+        float heading_rad = 0.0f;
+        int32_t lanes = 0;
+        const auto id = inv_.try_call<int32_t>(vise::natives::PATH::GET_NTH_CLOSEST_VEHICLE_NODE_ID_WITH_HEADING, pos, nth, &heading_rad, &lanes, node_flags);
+        if (!id.has_value() || *id == -1 || (static_cast<uint32_t>(*id) & 0xFFFFu) == 0xFFFFu) return std::nullopt;
+        return NodeIdHeadingRad{*id, heading_rad, lanes};
+    }
+    [[nodiscard]] std::optional<NodeIdHeadingDeg> nth_closest_vehicle_node_id_deg(vise::Vec3 pos, int32_t nth = 1, int32_t node_flags = 1) const noexcept
+    {
+        const auto r = nth_closest_vehicle_node_id_rad(pos, nth, node_flags);
+        return r ? std::optional<NodeIdHeadingDeg>{NodeIdHeadingDeg{r->node_id, rad_to_deg(r->heading_rad), r->num_lanes}} : std::nullopt;
+    }
+
+    /* PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE (5 cells, alignas(16) outPos, native = DEGREES). */
+    [[nodiscard]] std::optional<NodeHeadingDeg> spawn_coords_for_vehicle_node_deg(int32_t node_id, vise::Vec3 towards_pos) const noexcept
+    {
+        if (node_id == 0 || (static_cast<uint32_t>(node_id) & 0xFFFFu) == 0xFFFFu || !is_finite(towards_pos)) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        float heading_deg = 0.0f;
+        if (!inv_.invoke_void(vise::natives::PATH::GET_SPAWN_COORDS_FOR_VEHICLE_NODE, node_id, towards_pos, &out_pos, &heading_deg)) return std::nullopt;
+        return NodeHeadingDeg{out_pos.to_vec3(), heading_deg};
+    }
+    [[nodiscard]] std::optional<NodeHeadingRad> spawn_coords_for_vehicle_node_rad(int32_t node_id, vise::Vec3 towards_pos) const noexcept
+    {
+        const auto r = spawn_coords_for_vehicle_node_deg(node_id, towards_pos);
+        return r ? std::optional<NodeHeadingRad>{NodeHeadingRad{r->pos, deg_to_rad(r->heading_deg)}} : std::nullopt;
+    }
+
+    /* PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING (5 cells, MIXED: RADIANS IN, DEGREES OUT, alignas(16)). */
+    [[nodiscard]] std::optional<NodeHeadingRad> position_by_side_of_road_rad(vise::Vec3 pos, float desired_heading_rad) const noexcept
+    {
+        if (!is_finite(pos) || !std::isfinite(desired_heading_rad)) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        float out_heading_deg = 0.0f;
+        const auto ok = inv_.try_call<bool>(vise::natives::PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING, pos, desired_heading_rad, &out_pos, &out_heading_deg);
+        if (!ok.has_value() || !*ok) return std::nullopt;
+        return NodeHeadingRad{out_pos.to_vec3(), deg_to_rad(out_heading_deg)};
+    }
+    [[nodiscard]] std::optional<NodeHeadingDeg> position_by_side_of_road_deg(vise::Vec3 pos, float desired_heading_deg) const noexcept
+    {
+        if (!is_finite(pos) || !std::isfinite(desired_heading_deg)) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        float out_heading_deg = 0.0f;
+        const auto ok = inv_.try_call<bool>(vise::natives::PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING, pos, deg_to_rad(desired_heading_deg), &out_pos, &out_heading_deg);
+        if (!ok.has_value() || !*ok) return std::nullopt;
+        return NodeHeadingDeg{out_pos.to_vec3(), out_heading_deg};
+    }
+
+    /* 8-cell skipped-cell calls (+0x18 & +0x28 padded 0): GET_RANDOM_VEHICLE_NODE / _WATER_NODE. */
+    [[nodiscard]] std::optional<RandomNode> random_vehicle_node(vise::Vec3 center, float radius, bool avoid_dead_ends = true) const noexcept
+    {
+        if (!is_finite(center) || !std::isfinite(radius) || radius <= 0.0f) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        int32_t node_id = 0;
+        const auto ok = inv_.try_call<bool>(vise::natives::PATH::GET_RANDOM_VEHICLE_NODE, center, radius, uint64_t{0u}, avoid_dead_ends, uint64_t{0u}, &out_pos, &node_id);
+        return (ok.has_value() && *ok) ? std::optional<RandomNode>{RandomNode{out_pos.to_vec3(), node_id}} : std::nullopt;
+    }
+    [[nodiscard]] std::optional<RandomNode> random_water_node(vise::Vec3 center, float radius, bool avoid_dead_ends = true) const noexcept
+    {
+        if (!is_finite(center) || !std::isfinite(radius) || radius <= 0.0f) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        int32_t node_id = 0;
+        const auto ok = inv_.try_call<bool>(vise::natives::PATH::_GET_RANDOM_WATER_NODE, center, radius, uint64_t{0u}, avoid_dead_ends, uint64_t{0u}, &out_pos, &node_id);
+        return (ok.has_value() && *ok) ? std::optional<RandomNode>{RandomNode{out_pos.to_vec3(), node_id}} : std::nullopt;
+    }
+
+    /* 9-cell skipped-cell call (+0x10 & +0x18 padded 0, both Vec3 outs alignas(16)): GET_CLOSEST_ROAD. */
+    [[nodiscard]] std::optional<ClosestRoad> closest_road(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos)) return std::nullopt;
+        alignas(16) AlignedVec3 start{}, end{};
+        int32_t lanes_a = 0, lanes_b = 0;
+        float width = 0.0f;
+        const auto ok = inv_.try_call<bool>(vise::natives::PATH::GET_CLOSEST_ROAD, pos, uint64_t{0u}, uint64_t{0u}, &start, &end, &lanes_a, &lanes_b, &width);
+        return (ok.has_value() && *ok) ? std::optional<ClosestRoad>{ClosestRoad{start.to_vec3(), end.to_vec3(), lanes_a, lanes_b, width}} : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<vise::Vec3> vehicle_node_position(int32_t node_id) const noexcept
+    {
+        if ((static_cast<uint32_t>(node_id) & 0xFFFFu) == 0xFFFFu) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        return inv_.invoke_void(vise::natives::PATH::GET_VEHICLE_NODE_POSITION, node_id, &out_pos) ? std::optional<vise::Vec3>{out_pos.to_vec3()} : std::nullopt;
+    }
+    /* 1-cell PACKED-2D cell-0 call: _IS_ROAD_NODE_REGION_LOADED (lo32=x, hi32=y). */
+    [[nodiscard]] bool is_road_node_region_loaded(float x, float y) const noexcept
+    { return (std::isfinite(x) && std::isfinite(y)) && inv_.call<bool>(vise::natives::PATH::_IS_ROAD_NODE_REGION_LOADED, pack_vec2_cell(x, y)); }
+    [[nodiscard]] bool is_vehicle_node_id_valid(int32_t node_id) const noexcept
+    { return inv_.call<bool>(vise::natives::PATH::IS_VEHICLE_NODE_ID_VALID, node_id); }
+    [[nodiscard]] bool is_point_on_road(vise::Vec3 pos) const noexcept
+    { return is_finite(pos) && inv_.call<bool>(vise::natives::PATH::IS_POINT_ON_ROAD, pos); }
+    [[nodiscard]] std::optional<float> road_node_speed_limit(int32_t node_id, bool in_mph = false) const noexcept
+    {
+        if ((static_cast<uint32_t>(node_id) & 0xFFFFu) == 0xFFFFu) return std::nullopt;
+        const auto s = inv_.try_call<float>(vise::natives::PATH::_GET_ROAD_NODE_SPEED_LIMIT, node_id, in_mph);
+        return (s.has_value() && *s >= 0.0f) ? s : std::nullopt;
+    }
+    [[nodiscard]] bool does_road_node_have_flag(int32_t node_id, int32_t flag_bit) const noexcept
+    {
+        if ((static_cast<uint32_t>(node_id) & 0xFFFFu) == 0xFFFFu || flag_bit < 0 || flag_bit > kMaxRoadNodeFlagBit) return false;
+        return inv_.call<bool>(vise::natives::PATH::_DOES_ROAD_NODE_HAVE_FLAG, node_id, flag_bit);
+    }
+    [[nodiscard]] std::optional<StreetInfo> street_name_at(vise::Vec3 pos) const noexcept
+    {
+        if (!is_finite(pos)) return std::nullopt;
+        uint32_t street = 0u, crossing = 0u;
+        return inv_.invoke_void(vise::natives::PATH::GET_STREET_NAME_AT_COORD, pos, &street, &crossing) ? std::optional<StreetInfo>{StreetInfo{street, crossing}} : std::nullopt;
+    }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Interior / MLO Subsystem (`INTERIOR::`).
+ * MLO names use 64-bit model_hash64 (MM3-64); entity sets & room keys use 32-bit joaat32.
+ * REFRESH_INTERIOR is removed; _CLEAR_FORCED_INTERIOR is a no-op stub (omitted). */
+class Interior {
+public:
+    struct LocationAndNameHash { vise::Vec3 pos{}; uint64_t mlo_name_hash64 = 0u; };
+
+    Interior() noexcept = default;
+    explicit Interior(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Interior(vise::Host host) noexcept : inv_(host) {}
+    explicit Interior(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    [[nodiscard]] int32_t at_coords(vise::Vec3 pos) const noexcept
+    { return is_finite(pos) ? inv_.call<int32_t>(vise::natives::INTERIOR::GET_INTERIOR_AT_COORDS, pos) : 0; }
+    [[nodiscard]] int32_t at_coords_with_type(vise::Vec3 pos, uint64_t mlo_hash64) const noexcept
+    { return (is_finite(pos) && mlo_hash64 != 0u) ? inv_.call<int32_t>(vise::natives::INTERIOR::GET_INTERIOR_AT_COORDS_WITH_TYPE, pos, mlo_hash64) : 0; }
+    [[nodiscard]] int32_t at_coords_with_type(vise::Vec3 pos, std::string_view mlo_name) const noexcept
+    { return at_coords_with_type(pos, model_hash64(mlo_name)); }
+    [[nodiscard]] int32_t by_name_hash(uint64_t mlo_hash64) const noexcept
+    { return mlo_hash64 != 0u ? inv_.call<int32_t>(vise::natives::INTERIOR::_GET_INTERIOR_BY_NAME_HASH, mlo_hash64) : 0; }
+    [[nodiscard]] int32_t by_name(std::string_view mlo_name) const noexcept
+    { return by_name_hash(model_hash64(mlo_name)); }
+    /* Writes 16B pos + 64-bit MM3-64 MLO hash (*outNameHash is 8 bytes!). */
+    [[nodiscard]] std::optional<LocationAndNameHash> location_and_name_hash(int32_t interior_id) const noexcept
+    {
+        if (interior_id <= 0) return std::nullopt;
+        alignas(16) AlignedVec3 out_pos{};
+        uint64_t out_hash64 = 0u;
+        if (!inv_.invoke_void(vise::natives::INTERIOR::GET_INTERIOR_LOCATION_AND_NAMEHASH, interior_id, &out_pos, &out_hash64)) return std::nullopt;
+        return LocationAndNameHash{out_pos.to_vec3(), out_hash64};
+    }
+
+    [[nodiscard]] int32_t from_entity(vise::NativeHandle e) const noexcept { return e.valid() ? inv_.call<int32_t>(vise::natives::INTERIOR::GET_INTERIOR_FROM_ENTITY, e) : 0; }
+    [[nodiscard]] int32_t from_primary_view() const noexcept { return inv_.call<int32_t>(vise::natives::INTERIOR::GET_INTERIOR_FROM_PRIMARY_VIEW); }
+    [[nodiscard]] int32_t from_collision(vise::Vec3 pos) const noexcept { return is_finite(pos) ? inv_.call<int32_t>(vise::natives::INTERIOR::GET_INTERIOR_FROM_COLLISION, pos) : 0; }
+    [[nodiscard]] bool is_collision_marked_outside(vise::Vec3 pos) const noexcept { return is_finite(pos) && inv_.call<bool>(vise::natives::INTERIOR::IS_COLLISION_MARKED_OUTSIDE, pos); }
+    [[nodiscard]] bool is_valid(int32_t id) const noexcept { return id > 0 && inv_.call<bool>(vise::natives::INTERIOR::IS_VALID_INTERIOR, id); }
+    [[nodiscard]] bool is_ready(int32_t id) const noexcept { return id > 0 && inv_.call<bool>(vise::natives::INTERIOR::IS_INTERIOR_READY, id); }
+    bool pin_in_memory(int32_t id) const noexcept { return id > 0 && inv_.invoke_void(vise::natives::INTERIOR::PIN_INTERIOR_IN_MEMORY, id); }
+    bool unpin(int32_t id) const noexcept { return id > 0 && inv_.invoke_void(vise::natives::INTERIOR::UNPIN_INTERIOR, id); }
+    bool set_disabled(int32_t id, bool disable) const noexcept { return id > 0 && inv_.invoke_void(vise::natives::INTERIOR::DISABLE_INTERIOR, id, disable); }
+
+    /* Entity sets (32-bit JOAAT32 hashes). */
+    bool activate_entity_set(int32_t id, uint32_t hash, int32_t p2 = 0, bool p3 = false) const noexcept
+    { return (id > 0 && hash != 0u) && inv_.invoke_void(vise::natives::INTERIOR::ACTIVATE_INTERIOR_ENTITY_SET, id, hash, p2, p3); }
+    bool activate_entity_set(int32_t id, std::string_view name, int32_t p2 = 0, bool p3 = false) const noexcept
+    { return activate_entity_set(id, joaat32(name), p2, p3); }
+    bool deactivate_entity_set(int32_t id, uint32_t hash, bool p2 = false) const noexcept
+    { return (id > 0 && hash != 0u) && inv_.invoke_void(vise::natives::INTERIOR::DEACTIVATE_INTERIOR_ENTITY_SET, id, hash, p2); }
+    bool deactivate_entity_set(int32_t id, std::string_view name, bool p2 = false) const noexcept
+    { return deactivate_entity_set(id, joaat32(name), p2); }
+    [[nodiscard]] bool is_entity_set_active(int32_t id, uint32_t hash) const noexcept
+    { return (id > 0 && hash != 0u) && inv_.call<bool>(vise::natives::INTERIOR::IS_INTERIOR_ENTITY_SET_ACTIVE, id, hash); }
+    [[nodiscard]] bool is_entity_set_active(int32_t id, std::string_view name) const noexcept { return is_entity_set_active(id, joaat32(name)); }
+    [[nodiscard]] bool is_entity_set_disabled(int32_t id, uint32_t hash) const noexcept
+    { return (id > 0 && hash != 0u) && inv_.call<bool>(vise::natives::INTERIOR::_IS_INTERIOR_ENTITY_SET_DISABLED, id, hash); }
+    [[nodiscard]] bool is_entity_set_valid(int32_t id, uint32_t hash) const noexcept
+    { return (id > 0 && hash != 0u) && inv_.call<bool>(vise::natives::INTERIOR::_IS_INTERIOR_ENTITY_SET_VALID, id, hash); }
+    /* SET_INTERIOR_ACTIVE (0x7A3440DE25F038B4): erases hash from disabled entity-set Swiss table. */
+    bool clear_entity_set_disabled(int32_t id, uint32_t hash) const noexcept
+    { return (id > 0 && hash != 0u) && inv_.invoke_void(vise::natives::INTERIOR::SET_INTERIOR_ACTIVE, id, hash); }
+
+    /* Room & entity helpers (FORCE_ROOM_FOR_ENTITY is 3 cells: Entity, interiorId). */
+    bool force_room_for_entity(vise::NativeHandle e, int32_t id) const noexcept { return (e.valid() && id > 0) && inv_.invoke_void(vise::natives::INTERIOR::FORCE_ROOM_FOR_ENTITY, e, id); }
+    bool clear_room_for_entity(vise::NativeHandle e) const noexcept { return e.valid() && inv_.invoke_void(vise::natives::INTERIOR::CLEAR_ROOM_FOR_ENTITY, e); }
+    bool retain_entity(vise::NativeHandle e, int32_t id) const noexcept { return (e.valid() && id > 0) && inv_.invoke_void(vise::natives::INTERIOR::RETAIN_ENTITY_IN_INTERIOR, e, id); }
+    [[nodiscard]] uint32_t room_key_from_entity(vise::NativeHandle e) const noexcept { return e.valid() ? inv_.call<uint32_t>(vise::natives::INTERIOR::GET_ROOM_KEY_FROM_ENTITY, e) : 0u; }
+    [[nodiscard]] int32_t room_key_for_game_viewport() const noexcept { return inv_.call<int32_t>(vise::natives::INTERIOR::GET_ROOM_KEY_FOR_GAME_VIEWPORT); }
 
 private:
     NativeInvoker inv_{};

@@ -106,6 +106,7 @@ end
 | `i64` / `u64` | `1` (8 B) | `1` number or `"0x%016llX"` string | `u64` returns an exact 16-hex-digit string to avoid double truncation |
 | `h` / `handle` | `2` (16 B: `lo`, `hi`) | `1` opaque 16-byte string | GTA VI `1.0.2.1` 128-bit `(lo, hi)` entity handle; validate with `vise.native.handle_valid(h)` |
 | `v3` / `vec3` | `2` (16 B packed) | `3` numbers (`x, y, z`) | Packed `Vector3` (`x, y` in cell 0, `z` in cell 1) |
+| `buf` / `buffer` | `1` (8 B pointer) | `1` non-empty `buffer` | Arguments only. The slot is the address of the buffer's bytes, valid for the call |
 
 ### 16-Byte `(lo, hi)` Entity Handles
 
@@ -134,6 +135,37 @@ pcall(
 ```
 
 > **Critical `1.0.2.1` exception:** `HUD::_SET_NEW_WAYPOINT_AT_COORD` takes **3 unpacked `f32` cells** (`"f32,f32,f32,i32->"`), NOT `"v3,i32->"`.
+
+### Pointer Buffers (`buf` / `buffer`)
+
+`vise.native.call` and `vise.native.interface_call` share one signature parser. `buf` and `buffer` are the same token: one native cell, one Luau value. The cell is the address of a non-empty Luau `buffer`'s bytes (`buffer.create`, then `buffer.writei32` / `buffer.writef32` / `buffer.writestring` for data the native reads, or a zeroed buffer for an out-pointer). The `buffer` library is open in the sandbox. The buffer object stays on the call stack, so the VM does not collect or move those bytes until the native returns.
+
+`WEAPON::SET_AMMO_IN_CLIP` (`0x29A34B68232D56CB`, verified `"h,u64,i32->b"`) takes a `Guid*` as arg2, not a weapon hash. The equipped weapon's inventory GUID is 16 bytes (`WEAPON::_GET_CURRENT_PED_WEAPON_GUID`, `CPedWeaponComponent+0x88`). Passing that GUID through `buf` is accepted by `validate-luau-scripts.py`; `u32` / `i32` there is the `set-ammo-in-clip-guid-ptr-abi` warning.
+
+```luau
+-- Script tick only. `guid` is the 16-byte out-GUID, then the in-pointer for the clip write.
+local guid = buffer.create(16)
+local ok_guid, got = pcall(
+    vise.native.call,
+    "WEAPON::_GET_CURRENT_PED_WEAPON_GUID",
+    "h,buf->b",
+    ped,
+    guid
+)
+if ok_guid and got then
+    pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,buf,i32->b", ped, guid, 30)
+end
+```
+
+`interface_call` uses the same tokens after `type_id` and `method_slot`: `vise.native.interface_call(type_id, slot, "buf,buffer,i32->i32", name, out, 8)`.
+
+> **Gotchas**
+>
+> - Empty buffers are rejected before the native runs (`buffer.create(0)` -> `"buf argument must not be empty"`). A string or other non-buffer is a type error. Both are catchable with `pcall`.
+> - `buf` / `buffer` returns are rejected at signature parse (`"buf is only allowed as a native argument"`). `"->buf"` and `"buf->buffer"` never reach the native. The static checker reports `unsupported-signature-token`.
+> - The pointer is live only for that call. Read results with `buffer.read*` after it returns. Do not store the address.
+> - Buffer storage counts toward the **1 MiB** per-script VM allocator quota (`buffer.create` fails when the quota is exhausted).
+> - `buf` counts as one Lua argument in arity checks. `u64` is still valid when you already have a pointer; `buf` is how you own the bytes in Luau.
 
 ### Hashing: `vise.mm3_64` vs `vise.joaat` vs `vise.joaat_lit`
 

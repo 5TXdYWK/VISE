@@ -1960,6 +1960,51 @@ bool runtime_diagnostics_and_telemetry()
         host.plugin.stop();
     }
 
+    // Part 3b: buf arguments pass the address of a Luau buffer's bytes; buf returns, empty
+    // buffers and non-buffer values are rejected before the native runs.
+    {
+        struct BufSeen {
+            unsigned calls = 0;
+            std::string text;
+            uint64_t second = 0;
+        } seen;
+        auto mock_buf = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& s = *static_cast<BufSeen*>(u);
+            ++s.calls;
+            const auto* bytes =
+                reinterpret_cast<const char*>(static_cast<std::uintptr_t>(ctx.arg_u64(0)));
+            s.text = bytes ? std::string(bytes + 0x28) : std::string();
+            s.second = ctx.arg_u64(1);
+            return VISE_OK;
+        };
+
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x3333333333333333ULL, mock_buf, &seen, "TEST::TAKE_BUF") ==
+              VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            vise.on_tick(function()
+                local text = "Hello"
+                local b = buffer.create(0x28 + #text + 1)
+                buffer.writestring(b, 0x28, text)
+                assert(not pcall(vise.native.call, "TEST::TAKE_BUF", "->buf"))
+                assert(not pcall(vise.native.call, "TEST::TAKE_BUF", "buf,u32->", buffer.create(0), 7))
+                assert(not pcall(vise.native.call, "TEST::TAKE_BUF", "buf,u32->", "Hello", 7))
+                vise.native.call("TEST::TAKE_BUF", "buf,u32->", b, 7)
+                vise.log("native_buf_ok")
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "native_buf_ok");
+        CHECK(seen.calls == 1u && seen.text == "Hello" && seen.second == 7u);
+        host.plugin.stop();
+    }
+
     // Part 4: UI window color-stack floor isolates window bg and outer style pushes from pop_color.
     {
         struct ColorTraceBridge {

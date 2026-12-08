@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -78,10 +79,15 @@ struct vise_menu_ext_v1 {
 
 using vise_menu_get_ext_v1_fn = const vise_menu_ext_v1* (VISE_CALL*)(void);
 
-bool menu_ext_compatible(const vise_menu_ext_v1* ext) noexcept {
+[[maybe_unused]] bool menu_ext_compatible(const vise_menu_ext_v1* ext) noexcept {
     return ext != nullptr &&
            ext->size >= sizeof(vise_menu_ext_v1) &&
-           ext->abi_major == kMenuExtAbiMajor;
+           ext->abi_major == kMenuExtAbiMajor &&
+           ext->register_submenu != nullptr &&
+           ext->unregister_submenu != nullptr &&
+           ext->register_action != nullptr &&
+           ext->register_toggle != nullptr &&
+           ext->unregister_item != nullptr;
 }
 
 constexpr const char* kMenuPageId = "vise_mnk";
@@ -107,7 +113,8 @@ LRESULT CALLBACK raw_input_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 buf,
                 &size,
                 sizeof(RAWINPUTHEADER));
-            if (copied != static_cast<UINT>(-1) && copied >= sizeof(RAWINPUTHEADER)) {
+            if (copied != static_cast<UINT>(-1) &&
+                copied >= offsetof(RAWINPUT, data.mouse) + sizeof(RAWMOUSE)) {
                 const auto* raw = reinterpret_cast<const RAWINPUT*>(buf);
                 if (raw->header.dwType == RIM_TYPEMOUSE) {
                     if ((raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0u) {
@@ -169,15 +176,6 @@ bool get_window_client_screen_rect(HWND hwnd, RECT& out_rect) noexcept {
     return out_rect.right > out_rect.left && out_rect.bottom > out_rect.top;
 }
 #endif
-
-std::filesystem::path resolve_base_dir(const std::filesystem::path& plugin_dir) {
-    const auto leaf = plugin_dir.filename().string();
-    const std::string lower = vise_mnk::detail::to_lower_ascii(leaf);
-    if (lower == "plugins" && plugin_dir.has_parent_path()) {
-        return plugin_dir.parent_path();
-    }
-    return plugin_dir;
-}
 
 struct MnkRuntime {
     const vise_host_api_v1* host = nullptr;
@@ -643,7 +641,12 @@ void start_poll_thread(MnkRuntime& rt) {
         ResetEvent(rt.stop_event);
     }
     rt.poll_running.store(true, std::memory_order_release);
-    rt.poll_thread = std::thread(&poll_thread_main, &rt);
+    try {
+        rt.poll_thread = std::thread(&poll_thread_main, &rt);
+    } catch (...) {
+        rt.poll_running.store(false, std::memory_order_release);
+        throw;
+    }
 }
 
 void stop_poll_thread(MnkRuntime& rt) noexcept {
@@ -707,8 +710,9 @@ void adjust_sensitivity(MnkRuntime& rt, float delta) {
     {
         std::lock_guard lock(rt.config_mutex);
         const float raw = rt.config.sensitivity + delta;
-        rt.config.sensitivity = std::clamp(
+        rt.config.sensitivity = vise_mnk::detail::clamp_finite(
             std::round(raw * 100.0f) / 100.0f,
+            vise_mnk::kSensitivityDefault,
             vise_mnk::kSensitivityMin,
             vise_mnk::kSensitivityMax);
         val = rt.config.sensitivity;
@@ -725,8 +729,9 @@ void adjust_aim_sens_mult(MnkRuntime& rt, float delta) {
     {
         std::lock_guard lock(rt.config_mutex);
         const float raw = rt.config.aim_sens_mult + delta;
-        rt.config.aim_sens_mult = std::clamp(
+        rt.config.aim_sens_mult = vise_mnk::detail::clamp_finite(
             std::round(raw * 100.0f) / 100.0f,
+            vise_mnk::kAimSensMultDefault,
             vise_mnk::kAimSensMultMin,
             vise_mnk::kAimSensMultMax);
         val = rt.config.aim_sens_mult;
@@ -744,8 +749,9 @@ void adjust_deadzone_comp(MnkRuntime& rt, float delta) {
     {
         std::lock_guard lock(rt.config_mutex);
         const float raw = rt.config.deadzone_comp + delta;
-        rt.config.deadzone_comp = std::clamp(
+        rt.config.deadzone_comp = vise_mnk::detail::clamp_finite(
             std::round(raw * 100.0f) / 100.0f,
+            vise_mnk::kDeadzoneCompDefault,
             vise_mnk::kDeadzoneCompMin,
             vise_mnk::kDeadzoneCompMax);
         val = rt.config.deadzone_comp;
@@ -1092,7 +1098,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
 #else
         rt->plugin_dir = std::filesystem::current_path();
 #endif
-        rt->base_dir = resolve_base_dir(rt->plugin_dir);
+        rt->base_dir = vise_mnk::resolve_base_dir(rt->plugin_dir);
         rt->config_path = rt->plugin_dir / "vise-mnk.ini";
 
         bool found_cfg = false;

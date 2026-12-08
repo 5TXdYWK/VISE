@@ -332,8 +332,10 @@ void FiDeviceHook::uninstall() noexcept {
 
     g_hook.loose_device.unbind();
     g_hook.patch_addr = nullptr;
-    g_hook.original_body = nullptr;
-    g_hook.index = nullptr;
+    if (g_hook.in_flight.load(std::memory_order_acquire) == 0u) {
+        g_hook.original_body = nullptr;
+        g_hook.index = nullptr;
+    }
     g_hook.game_base = 0u;
 #endif
 }

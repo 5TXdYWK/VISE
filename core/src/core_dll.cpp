@@ -167,6 +167,8 @@ struct ReadTitleTlsContext {
     uint32_t thread_id = 0xFFFFFFFFu;
 };
 
+bool is_readable_addr(uintptr_t addr, std::size_t bytes) noexcept;
+
 void read_title_tls_thunk(void* user)
 {
     auto& ctx = *static_cast<ReadTitleTlsContext*>(user);
@@ -177,6 +179,17 @@ void read_title_tls_thunk(void* user)
     const uintptr_t slot0 = tls_array[0];
     if (slot0 == 0u)
         return;
+    // On some threads that run game scripts, TLS slot 0 holds a smaller block with no
+    // readable memory at +0x1454. Check before reading instead of letting the guard
+    // catch a fault: a fault costs far more than the check (a host may log a report for
+    // each one), and this runs on every due script tick. A block that passed once is
+    // remembered for its thread; the guard still covers a block freed after that.
+    thread_local uintptr_t readable_slot0 = 0u;
+    if (slot0 != readable_slot0) {
+        if (!is_readable_addr(slot0 + 0x1454u, sizeof(uint32_t)))
+            return;
+        readable_slot0 = slot0;
+    }
     uint32_t tid = 0xFFFFFFFFu;
     std::memcpy(&tid, reinterpret_cast<const void*>(slot0 + 0x1454u), sizeof(tid));
     ctx.thread_id = tid;
@@ -888,69 +901,85 @@ void script_tick_detour(void* script_thread)
                 const bool due =
                     !g_script_bridge.scheduler.initialized_clock ||
                     now >= g_script_bridge.scheduler.next_tick;
+                // While a full rich thread is pinned and still inside the fallback
+                // window, every other thread is one pointer compare and nothing else.
+                const auto thread_key = reinterpret_cast<uintptr_t>(script_thread);
+                const auto pin_gate = g_script_bridge.scheduler.rich_pin.observe(
+                    now, g_script_bridge.scheduler.tick_interval, thread_key, due);
                 // A due tick also waits for a game script that has a resource container
                 // (see script_context_ready). The interpreter's caller (0x03DE1F10) has
                 // already made this script the current one, so the check holds before
                 // orig() runs. Only such scripts reach the scheduler, which still prefers
-                // the rich gameplay script among them.
-                if (due && has_valid_title_thread_tls() && script_context_ready(now)) {
-                    ScriptThreadProbeContext probe{};
-                    probe.script_thread = script_thread;
-                    probe.img_base = g_script_bridge.image_base;
-                    probe.img_size = g_script_bridge.image_size;
-                    probe.want_script_hash = !g_script_bridge.logged_rich_program.load(std::memory_order_relaxed);
-                    const auto probe_report = vise::core::invoke_guarded(probe_script_thread_thunk, &probe);
-                    if (probe_report.faulted) {
-                        g_script_bridge.region_cache.fill(ScriptReadableRegionEntry{});
-                        g_script_bridge.region_cache_cursor = 0u;
-                        g_script_bridge.cached_vtbl = 0u;
-                        g_script_bridge.cached_get_program_fn = 0u;
-                    }
-                    const uint8_t task_flags =
-                        (!probe_report.faulted && probe.vm_state == 1u && probe.program != 0u)
-                            ? lookup_program_task_flags_locked(probe.program, probe.range_count)
-                            : 0u;
+                // the rich gameplay script among them. The pinned thread is always
+                // among those that get checked, so a reused scrThread* cannot stay pinned.
+                if (pin_gate == vise::core::RichThreadPin::Gate::proceed && due) {
+                    if (!has_valid_title_thread_tls() || !script_context_ready(now)) {
+                        g_script_bridge.scheduler.rich_pin.note_context_blocked(
+                            now, g_script_bridge.scheduler.tick_interval, thread_key);
+                    } else {
+                        ScriptThreadProbeContext probe{};
+                        probe.script_thread = script_thread;
+                        probe.img_base = g_script_bridge.image_base;
+                        probe.img_size = g_script_bridge.image_size;
+                        probe.want_script_hash = !g_script_bridge.logged_rich_program.load(std::memory_order_relaxed);
+                        const auto probe_report = vise::core::invoke_guarded(probe_script_thread_thunk, &probe);
+                        if (probe_report.faulted) {
+                            g_script_bridge.region_cache.fill(ScriptReadableRegionEntry{});
+                            g_script_bridge.region_cache_cursor = 0u;
+                            g_script_bridge.cached_vtbl = 0u;
+                            g_script_bridge.cached_get_program_fn = 0u;
+                        }
+                        const uint8_t task_flags =
+                            (!probe_report.faulted && probe.vm_state == 1u && probe.program != 0u)
+                                ? lookup_program_task_flags_locked(probe.program, probe.range_count)
+                                : 0u;
 
-                    const bool vm_running = (!probe_report.faulted && probe.vm_state == 1u);
-                    const bool has_ped = (task_flags & kScriptTaskFlagPed) != 0u;
-                    const bool has_obj = (task_flags & kScriptTaskFlagObject) != 0u;
-                    const bool has_veh = (task_flags & kScriptTaskFlagVehicle) != 0u;
+                        const bool vm_running = (!probe_report.faulted && probe.vm_state == 1u);
+                        const bool has_ped = (task_flags & kScriptTaskFlagPed) != 0u;
+                        const bool has_obj = (task_flags & kScriptTaskFlagObject) != 0u;
+                        const bool has_veh = (task_flags & kScriptTaskFlagVehicle) != 0u;
 
-                    const auto decision = g_script_bridge.scheduler.evaluate(
-                        now, vm_running, has_ped, has_obj, has_veh);
+                        const auto decision = g_script_bridge.scheduler.evaluate(
+                            now, vm_running, has_ped, has_obj, has_veh);
+                        const bool full_rich =
+                            (decision == vise::core::ScriptTickDecision::dispatch_rich) &&
+                            vm_running && has_ped && has_obj && has_veh;
+                        g_script_bridge.scheduler.rich_pin.note_probed(
+                            now, thread_key, full_rich);
 
-                    if (vise::core::is_dispatch_decision(decision)) {
-                        if (vm_running && has_ped && has_veh &&
-                            !g_script_bridge.logged_rich_program.exchange(true, std::memory_order_acq_rel)) {
+                        if (vise::core::is_dispatch_decision(decision)) {
+                            if (vm_running && has_ped && has_veh &&
+                                !g_script_bridge.logged_rich_program.exchange(true, std::memory_order_acq_rel)) {
+                                try {
+                                    log_runtime_info(
+                                        "script-thread bridge locked onto rich scrProgram=" +
+                                        format_hex_u64(static_cast<uint64_t>(probe.program)) +
+                                        " (script_hash=" + format_hex_u32(probe.script_hash) +
+                                        ", ped_task=" + std::string(has_ped ? "true" : "false") +
+                                        ", obj_task=" + std::string(has_obj ? "true" : "false") +
+                                        ", veh_task=" + std::string(has_veh ? "true" : "false") +
+                                        ", ranges=" + std::to_string(probe.range_count) + ")");
+                                } catch (...) {
+                                }
+                            }
+
+                            const double dt_seconds = g_script_bridge.scheduler.commit_dispatch(now);
+
+                            in_vise_tick = true;
                             try {
-                                log_runtime_info(
-                                    "script-thread bridge locked onto rich scrProgram=" +
-                                    format_hex_u64(static_cast<uint64_t>(probe.program)) +
-                                    " (script_hash=" + format_hex_u32(probe.script_hash) +
-                                    ", ped_task=" + std::string(has_ped ? "true" : "false") +
-                                    ", obj_task=" + std::string(has_obj ? "true" : "false") +
-                                    ", veh_task=" + std::string(has_veh ? "true" : "false") +
-                                    ", ranges=" + std::to_string(probe.range_count) + ")");
+                                std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
+                                if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
+                                    (void)g_script_bridge.core->dispatch(dt_seconds);
+                                }
                             } catch (...) {
                             }
+                            in_vise_tick = false;
+
+                            const uint64_t ticks =
+                                g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                            g_tick_count.store(ticks, std::memory_order_relaxed);
+                            report_script_context_window(now);
                         }
-
-                        const double dt_seconds = g_script_bridge.scheduler.commit_dispatch(now);
-
-                        in_vise_tick = true;
-                        try {
-                            std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
-                            if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
-                                (void)g_script_bridge.core->dispatch(dt_seconds);
-                            }
-                        } catch (...) {
-                        }
-                        in_vise_tick = false;
-
-                        const uint64_t ticks =
-                            g_script_bridge.total_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u;
-                        g_tick_count.store(ticks, std::memory_order_relaxed);
-                        report_script_context_window(now);
                     }
                 }
             }
@@ -2223,6 +2252,7 @@ private:
                 {
                     std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                     g_script_bridge.core = nullptr;
+                    g_script_bridge.scheduler.rich_pin.reset();
                 }
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
                 total_ticks = g_script_bridge.total_ticks.load(std::memory_order_relaxed);
@@ -2288,6 +2318,7 @@ private:
             {
                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                 g_script_bridge.core = nullptr;
+                g_script_bridge.scheduler.rich_pin.reset();
             }
             g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
             log(VISE_LOG_ERROR, "unexpected exception in vise_core worker thread");
