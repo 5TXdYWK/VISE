@@ -387,6 +387,35 @@ vise.on_tick(function(_dt: number)
 end)
 ```
 
+### Cleaning Up on Reload (`vise.on_unload`)
+
+Saving a script replaces the running version, and until now nothing told the old version it was going away: whatever it had spawned or switched off stayed that way. Register a cleanup handler with `vise.on_unload` and it runs once, right before the version is released:
+
+```luau
+local spawned: { ViseHandle } = {}
+
+vise.on_unload(function(reason: string)
+    if reason == "shutdown" then
+        return -- not a script tick: natives are unavailable, and the game is closing anyway
+    end
+    for _, entity in spawned do
+        pcall(vise.native.call, "ENTITY::DELETE_ENTITY", "h->", entity)
+    end
+    restore_world_state()
+end)
+```
+
+| `reason` | When | Natives |
+| :--- | :--- | :--- |
+| `"reload"` | A new version of the file initialized and is taking over. | Yes |
+| `"removed"` | The file left the scripts folder. | Yes |
+| `"shutdown"` | The Luau plugin is stopping. | No (`unavailable`) |
+
+- Register at any time, up to eight handlers per script; they run newest first, so a handler can rely on what earlier ones still hold.
+- A handler cannot `WAIT`. An error in one handler is logged as `Luau unload failed` and the rest still run.
+- An edit that fails to load runs no handlers at all: the running version keeps going untouched.
+- On `"reload"` the new version has already initialized and owns the storage file, so `vise.storage.set` / `remove` / `clear` return `false` inside the handler. Write values to `vise.storage` as they change if the next version should read them.
+
 ---
 
 ## 5. Custom Interaction Prompts

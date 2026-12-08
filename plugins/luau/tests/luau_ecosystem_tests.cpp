@@ -46,6 +46,7 @@ struct Logs {
     unsigned ui_failures = 0;
     unsigned event_failures = 0;
     unsigned timer_failures = 0;
+    unsigned unload_failures = 0;
 
     std::string_view last_info() const noexcept
     {
@@ -70,6 +71,8 @@ struct Logs {
                 ++self.event_failures;
             else if (text.starts_with("Luau timer failed"))
                 ++self.timer_failures;
+            else if (text.starts_with("Luau unload failed"))
+                ++self.unload_failures;
         }
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fputc('\n', stdout);
@@ -3634,6 +3637,223 @@ bool directory_watch_unit_tests()
     return true;
 }
 
+bool has_info(const Logs& logs, std::string_view line)
+{
+    return std::find(logs.infos.begin(), logs.infos.end(), line) != logs.infos.end();
+}
+
+// vise.on_unload: cleanup handlers that run when a script is replaced by a reload, removed from
+// the watched folder, or released at plugin shutdown.
+bool unload_handlers_tests()
+{
+    // Part 1: watched folder. Reload, rejected reload, removal and shutdown.
+    {
+        unsigned cleanup_calls = 0;
+        auto mock_cleanup = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            ++(*static_cast<unsigned*>(u));
+            return VISE_OK;
+        };
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x3333333333333333ULL, mock_cleanup, &cleanup_calls,
+                                  "TEST::CLEANUP") == VISE_OK);
+
+        TempDir dir("unload-watch");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("a.luau", R"(
+            assert(not pcall(function() vise.on_unload = nil end))
+            assert(not pcall(vise.on_unload))
+            assert(not pcall(vise.on_unload, "not a function"))
+
+            vise.on_unload(function(reason)
+                vise.log("a_v1 first:" .. reason)
+            end)
+            vise.on_unload(function(reason)
+                vise.native.call("TEST::CLEANUP", "->")
+                local heard = vise.events.emit("bye", "a_v1")
+                vise.log("a_v1 second:" .. reason .. ":" .. tostring(heard))
+            end)
+        )"));
+        CHECK(dir.write("b.luau", R"(
+            vise.events.on("bye", function(who)
+                vise.log("b heard bye from " .. who)
+            end)
+            vise.on_unload(function(reason)
+                local ok, err = pcall(vise.native.call, "TEST::CLEANUP", "->")
+                local unavailable = string.find(tostring(err), "unavailable", 1, true) ~= nil
+                vise.log("b unload:" .. reason .. ":" .. tostring(ok) .. ":" .. tostring(unavailable))
+            end)
+        )"));
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.infos.empty());
+        CHECK(cleanup_calls == 0u);
+
+        // A good reload runs the old version's handlers, newest first, on the script tick (so
+        // natives work), after the new version initialized and before its init logs appear.
+        CHECK(dir.write("a.luau", R"(
+            vise.log("a_v2 init")
+            vise.on_unload(function(reason)
+                vise.log("a_v2 unload:" .. reason)
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.unload_failures == 0 &&
+              host.logs.event_failures == 0);
+        CHECK(cleanup_calls == 1u);
+        CHECK(host.logs.infos.size() == 4u);
+        CHECK(host.logs.infos[0] == "b heard bye from a_v1");
+        CHECK(host.logs.infos[1] == "a_v1 second:reload:1");
+        CHECK(host.logs.infos[2] == "a_v1 first:reload");
+        CHECK(host.logs.infos[3] == "a_v2 init");
+
+        // A rejected reload runs nobody's handlers: not the candidate's, not the running version's.
+        CHECK(dir.write("a.luau", R"(
+            vise.on_unload(function()
+                vise.log("LEAKED_CANDIDATE_UNLOAD")
+            end)
+            local boom
+            boom()
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 1u);
+        CHECK(host.logs.infos.size() == 4u);
+
+        // Deleting the file unloads the running version with "removed".
+        CHECK(std::filesystem::remove(dir.path / "a.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.infos.size() == 5u);
+        CHECK(host.logs.last_info() == "a_v2 unload:removed");
+        CHECK(!has_info(host.logs, "LEAKED_CANDIDATE_UNLOAD"));
+
+        // Shutdown is not a script tick: the handler still runs, natives report unavailable.
+        host.plugin.stop();
+        CHECK(host.logs.infos.size() == 6u);
+        CHECK(host.logs.last_info() == "b unload:shutdown:false:true");
+        CHECK(cleanup_calls == 1u);
+        CHECK(host.logs.unload_failures == 0);
+        host.core.set_native_registry(nullptr);
+    }
+
+    // Part 2: queued source. Late registration, the cap of eight, and failing handlers.
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            vise.on_unload(function(reason)
+                vise.log("q1 oldest:" .. reason)
+            end)
+            vise.on_unload(function()
+                error("cleanup failed")
+            end)
+            vise.on_unload(function()
+                vise.wait(10)
+            end)
+            local registered_late = false
+            vise.on_tick(function()
+                if registered_late then
+                    return
+                end
+                registered_late = true
+                vise.on_unload(function(reason)
+                    vise.log("q1 from tick:" .. reason)
+                end)
+                for _ = 1, 4 do
+                    vise.on_unload(function() end)
+                end
+                assert(not pcall(vise.on_unload, function() end))
+                vise.log("q1 tick ok")
+            end)
+        )") == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "q1 tick ok");
+
+        // A failing handler (an error, or a wait) is reported and the remaining ones still run.
+        CHECK(host.queue(R"(
+            vise.log("q2 init")
+            vise.on_unload(function(reason)
+                local more = pcall(vise.on_unload, function() end)
+                vise.log("q2 unload:" .. reason .. ":" .. tostring(more))
+            end)
+        )") == VISE_OK);
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0);
+        CHECK(host.logs.unload_failures == 2u);
+        CHECK(host.logs.infos.size() == 4u);
+        CHECK(host.logs.infos[1] == "q1 from tick:reload");
+        CHECK(host.logs.infos[2] == "q1 oldest:reload");
+        CHECK(host.logs.infos[3] == "q2 init");
+
+        // Handlers run once: a later tick or a second stop does not run them again.
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.infos.size() == 4u);
+        host.plugin.stop();
+        CHECK(host.logs.infos.size() == 5u);
+        CHECK(host.logs.last_info() == "q2 unload:shutdown:false");
+        CHECK(host.logs.unload_failures == 2u);
+    }
+
+    // Part 3: storage in a watched folder. During a reload the new version already owns the
+    // file, so the old version's handler cannot write; on removal it can.
+    {
+        TempDir dir("unload-storage");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("c.luau", R"(
+            assert(vise.storage.set("score", 1) == true)
+            vise.on_unload(function(reason)
+                local set = vise.storage.set("score", 99)
+                local removed = vise.storage.remove("score")
+                local cleared = vise.storage.clear()
+                vise.log("c_v1 unload:" .. reason .. ":" .. tostring(set) .. tostring(removed)
+                    .. tostring(cleared) .. ":" .. tostring(vise.storage.get("score")))
+            end)
+        )"));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0);
+
+        CHECK(dir.write("c.luau", R"(
+            assert(vise.storage.set("score", 2) == true)
+            vise.on_unload(function(reason)
+                vise.log("c_v2 unload:" .. reason .. ":" .. tostring(vise.storage.set("score", 3)))
+            end)
+            vise.on_tick(function()
+                vise.log("c_v2 score:" .. tostring(vise.storage.get("score")))
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.unload_failures == 0);
+        CHECK(has_info(host.logs, "c_v1 unload:reload:falsefalsefalse:1"));
+        CHECK(host.logs.last_info() == "c_v2 score:2");
+
+        CHECK(std::filesystem::remove(dir.path / "c.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "c_v2 unload:removed:true");
+        std::string stored;
+        CHECK(read_file_text(dir.path / ".data" / "c.json", stored));
+        CHECK(stored.find("\"score\":3") != std::string::npos);
+        host.plugin.stop();
+        CHECK(host.logs.unload_failures == 0);
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -3663,8 +3883,10 @@ int main(int argc, char** argv)
         return list_menu_helpers_tests() ? 0 : 1;
     if (scenario == "directory_watch")
         return directory_watch_unit_tests() ? 0 : 1;
+    if (scenario == "unload")
+        return unload_handlers_tests() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, list_menu_helpers, or directory_watch\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, list_menu_helpers, directory_watch, or unload\n",
         stderr);
     return 2;
 }
