@@ -58,6 +58,10 @@ if(VISE_BUILD_LUAU_PLUGIN OR VISE_BUILD_LUAU_TESTS)
 endif()
 vise_add_subdir(VISE_BUILD_HOSTS   hosts)
 
+if(BUILD_TESTING AND TARGET vise_offline_core)
+    add_subdirectory(tests/fuzz)
+endif()
+
 if(VISE_BUILD_LUAU_PLUGIN)
     if(WIN32)
         add_subdirectory(hosts/offline-demo)

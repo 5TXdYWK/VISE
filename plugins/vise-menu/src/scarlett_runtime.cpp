@@ -70,6 +70,8 @@ constexpr uintptr_t kRvaWeatherFrozen        = 0x0AB461D0u;
 constexpr uintptr_t kRvaPlayerSwitchInProg   = 0x0A9515A0u;
 constexpr uintptr_t kRvaGetCurrentScriptHandler = 0x00A54D90u; // CTheScripts::GetCurrentGtaScriptHandler ([scrThread+0x378])
 constexpr uintptr_t kRvaClockPaused             = 0x092E0031u; // u8 g_clockPaused (0x1492E0031; read by CLOCK::_IS_CLOCK_PAUSED)
+constexpr uintptr_t kRvaPedLockComp             = 0x051CCAF0u; // CPed* -> PedLockComponent* (lock_table = comp + 0x10)
+constexpr uintptr_t kRvaPedLockTableRemove      = 0x019D0A70u; // LockTable::Remove(lock_table, kind, packed_key64)
 constexpr uintptr_t kRvaItemDatabaseBase     = 0x0AB83EC0u;
 constexpr uintptr_t kRvaModItemCatalog       = 0x0AB83EB8u;
 constexpr uintptr_t kRvaModelSlotArray       = 0x076D5C98u;
@@ -1735,6 +1737,137 @@ bool set_clock_paused_safe(const natives::Invoker& inv, bool paused) noexcept {
 
     const uint8_t flag = paused ? 1u : 0u;
     return safe_write(base + kRvaClockPaused, flag);
+}
+
+// ---------------------------------------------------------------------------
+// Ped Script Lock Table Direct Unlock (GTA VI 1.0.2.1 CPed lock table)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using PedLockCompFn = uintptr_t(__fastcall*)(uintptr_t cped);
+using PedLockRemoveFn = void(__fastcall*)(uintptr_t lock_table, int32_t lock_kind, uint64_t packed_key64);
+
+bool verify_ped_lock_prologues(uintptr_t base) noexcept {
+    static constexpr uint8_t kCompSig[16] = {
+        0x41u, 0x56u, 0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x8Bu,
+        0x15u, 0xABu, 0xECu, 0x77u, 0x05u, 0x8Bu, 0x82u, 0x48u
+    };
+    static constexpr uint8_t kRemoveSig[16] = {
+        0x41u, 0x57u, 0x41u, 0x56u, 0x41u, 0x55u, 0x41u, 0x54u,
+        0x56u, 0x57u, 0x55u, 0x53u, 0x48u, 0x83u, 0xECu, 0x48u
+    };
+    return matches_code_prologue(base, kRvaPedLockComp, kCompSig, sizeof(kCompSig)) &&
+           matches_code_prologue(base, kRvaPedLockTableRemove, kRemoveSig, sizeof(kRemoveSig));
+}
+
+void push_unique_tid(uint32_t* tids, size_t& count, size_t cap, uint32_t tid) noexcept {
+    for (size_t i = 0u; i < count; ++i) {
+        if (tids[i] == tid) {
+            return;
+        }
+    }
+    if (count < cap) {
+        tids[count++] = tid;
+    }
+}
+
+bool seh_clear_ped_script_lock(uintptr_t base,
+                               uintptr_t cped_ptr,
+                               int32_t lock_kind,
+                               bool has_owner_tid,
+                               uint32_t owner_tid,
+                               uint32_t cur_tid,
+                               bool drain_all_script_locks) noexcept {
+    __try {
+        if (!is_readable_region(cped_ptr, 0x40u)) {
+            return false;
+        }
+        if (*reinterpret_cast<const uint8_t*>(cped_ptr + 0x30u) != 3u) {
+            return false;
+        }
+        auto comp_fn = reinterpret_cast<PedLockCompFn>(base + kRvaPedLockComp);
+        auto remove_fn = reinterpret_cast<PedLockRemoveFn>(base + kRvaPedLockTableRemove);
+        const uintptr_t comp = comp_fn(cped_ptr);
+        if (!is_canonical_user_ptr(comp)) {
+            return false;
+        }
+        const uintptr_t lock_table = comp + 0x10u;
+
+        uint32_t tids[64]{};
+        size_t tid_count = 0u;
+        if (has_owner_tid) {
+            push_unique_tid(tids, tid_count, 64u, owner_tid);
+        }
+        push_unique_tid(tids, tid_count, 64u, cur_tid);
+        push_unique_tid(tids, tid_count, 64u, 0u);
+
+        if (drain_all_script_locks && lock_kind >= 0 && lock_kind <= 8) {
+            const uintptr_t bucket_addr =
+                lock_table + 8u + (static_cast<uintptr_t>(lock_kind) << 4u);
+            if (is_readable_region(bucket_addr, 16u)) {
+                const uint32_t group_count = *reinterpret_cast<const uint32_t*>(bucket_addr);
+                const uint32_t active_count = *reinterpret_cast<const uint32_t*>(bucket_addr + 4u);
+                const uintptr_t groups_ptr = *reinterpret_cast<const uintptr_t*>(bucket_addr + 8u);
+                if (group_count > 0u && group_count <= 64u && active_count > 0u &&
+                    is_readable_region(groups_ptr, static_cast<size_t>(group_count) * 0x90u)) {
+                    for (uint32_t g = 0u; g < group_count && tid_count < 64u; ++g) {
+                        const uintptr_t group_addr =
+                            groups_ptr + static_cast<uintptr_t>(g) * 0x90u;
+                        const auto* ctrl = reinterpret_cast<const uint8_t*>(group_addr);
+                        for (uint32_t s = 0u; s < 16u && tid_count < 64u; ++s) {
+                            if ((ctrl[s] & 0x80u) != 0u) {
+                                continue;
+                            }
+                            const uintptr_t slot_addr =
+                                group_addr + 0x10u + static_cast<uintptr_t>(s) * 8u;
+                            const uint32_t slot_tid = *reinterpret_cast<const uint32_t*>(slot_addr);
+                            const uint32_t slot_src =
+                                *reinterpret_cast<const uint32_t*>(slot_addr + 4u);
+                            if (slot_src == kPedScriptLockSourceHash) {
+                                push_unique_tid(tids, tid_count, 64u, slot_tid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (size_t i = 0u; i < tid_count; ++i) {
+            remove_fn(lock_table, lock_kind, pack_ped_lock_key(tids[i], kPedScriptLockSourceHash));
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+} // namespace
+
+bool clear_ped_script_lock(vise::NativeHandle ped,
+                           PedLockKind kind,
+                           bool has_owner_tid,
+                           int32_t owner_tid,
+                           int32_t cur_tid,
+                           bool drain_all_script_locks) noexcept {
+    if (!ped.valid()) {
+        return false;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !verify_ped_lock_prologues(base)) {
+        return false;
+    }
+    const uintptr_t ent_ptr = seh_resolve_entity(base, kRvaEntityResolve, ped);
+    if (!is_canonical_user_ptr(ent_ptr)) {
+        return false;
+    }
+    return seh_clear_ped_script_lock(base,
+                                     ent_ptr,
+                                     static_cast<int32_t>(kind),
+                                     has_owner_tid,
+                                     static_cast<uint32_t>(owner_tid),
+                                     static_cast<uint32_t>(cur_tid),
+                                     drain_all_script_locks);
 }
 
 // ---------------------------------------------------------------------------

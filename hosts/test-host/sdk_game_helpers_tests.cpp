@@ -123,6 +123,7 @@ static_assert(static_cast<int32_t>(DispatchType::OnFoot) == 10 && static_cast<in
 static_assert(static_cast<int32_t>(DispatchType::Unknown12) == 12 && static_cast<int32_t>(DispatchType::PolicePlane) == 13);
 static_assert(!Law::is_valid_dispatch_type(-1) && Law::is_valid_dispatch_type(0) && Law::is_valid_dispatch_type(13) && !Law::is_valid_dispatch_type(14));
 static_assert(Path::pack_vec2_cell(1.0f, -2.0f) == (static_cast<uint64_t>(0x3F800000u) | (static_cast<uint64_t>(0xC0000000u) << 32u)));
+static_assert(detail::pack_f32_pair(1.0f, -2.0f) == Path::pack_vec2_cell(1.0f, -2.0f));
 static_assert(Object::kModelCraneBatchLod == model_hash64("crane_batchlod"));
 
 static_assert(Graphics::kPostFxNightVision == 0xBA6F5E18u);
@@ -1092,6 +1093,54 @@ struct MockHostState {
             break;
         case PROPSET::_GET_ENTITIES_FROM_PROP_SET:
             write_return_u64(call_ctx, 12u);
+            break;
+        case ANIMSCENE::_IS_CUTSCENE_PLAYING:
+        case ANIMSCENE::_CAN_CREATE_ANIM_SCENE:
+        case ANIMSCENE::IS_ENTITY_PLAYING_ANIM_SCENE:
+        case ANIMSCENE::_IS_ANIM_SCENE_REGISTERED:
+        case HUD::SET_BLIP_SCALE_2D:
+        case GRAPHICS::ANIMPOSTFX_IS_PRELOADING_BY_STACKHASH:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case ANIMSCENE::CREATE_ANIM_SCENE:
+            write_return_u64(call_ctx, 0x1122334455667788ULL);
+            break;
+        case ANIMSCENE::TAKE_OWNERSHIP_OF_ANIM_SCENE:
+            write_return_u64(call_ctx, 0x2233445566778899ULL);
+            break;
+        case ANIMSCENE::_FIND_SCENE_FOR_ENTITY:
+            write_return_u64(call_ctx, 0x33445566778899AAULL);
+            break;
+        case ANIMSCENE::_SET_BREAKOUT_ARCHETYPE:
+            write_return_u64(call_ctx, 42u);
+            break;
+        case HUD::GET_HUD_SCREEN_POSITION_FROM_WORLD_POSITION:
+            if (call_ctx->arg_count >= 4u) {
+                auto* out_x = reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[2]));
+                auto* out_y = reinterpret_cast<float*>(static_cast<std::uintptr_t>(call_ctx->args[3]));
+                if (out_x) *out_x = 0.42f;
+                if (out_y) *out_y = 0.68f;
+            }
+            write_return_u64(call_ctx, 0u);
+            break;
+        case HUD::_GET_COLOR_FROM_NAME:
+            if (call_ctx->arg_count >= 5u) {
+                auto* out_r = reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[1]));
+                auto* out_g = reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[2]));
+                auto* out_b = reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[3]));
+                auto* out_a = reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(call_ctx->args[4]));
+                if (out_r) *out_r = 255;
+                if (out_g) *out_g = 128;
+                if (out_b) *out_b = 64;
+                if (out_a) *out_a = 200;
+            }
+            call_ctx->return_count = 0u;
+            break;
+        case GRAPHICS::GET_TIMECYCLE_MODIFIER_INDEX:
+            write_return_u64(call_ctx, 9u);
+            break;
+        case GRAPHICS::_ANIMPOSTFX_GET_STACKHASH:
+            write_return_u64(call_ctx, 0xCAFE1234u);
             break;
         default:
             // Generic test hash used by test_native_invoker
@@ -4544,6 +4593,191 @@ bool test_wave10_script_perschar_propset_wrappers()
     return true;
 }
 
+bool test_wave11_animscene_hud_postfx_wrappers()
+{
+    MockHostState mock{};
+    const vise_host_api_v1 api = mock.api();
+    const AnimScene anim_scene(&api);
+    const Hud hud(&api);
+    const PostFx postfx(&api);
+
+    const vise::NativeHandle ent = mock.ped_handle;
+    const vise::NativeHandle guid = mock.thread_guid_handle;
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    const float kInf = std::numeric_limits<float>::infinity();
+
+    // --- 1. AnimScene (`ANIMSCENE::`, 8 binary-verified 1.0.2.1 natives) ---
+    const uint32_t scene_hash = joaat32("script@cutscene@intro_01");
+    const uint32_t arch_hash = joaat32("breakout_stand_idle");
+
+    CHECK(anim_scene.is_cutscene_playing());
+    CHECK(mock.calls.back().hash == 0x5729033625EDA6F2ULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(anim_scene.create("script@cutscene@intro_01", 0xABCDULL, 7u, true, true) == 0x1122334455667788ULL);
+    CHECK(mock.calls.back().hash == 0x6E60C14FB1196778ULL && mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == scene_hash && mock.calls.back().args[1] == 0xABCDULL);
+    CHECK(mock.calls.back().args[2] == 7u && mock.calls.back().args[3] == 1u && mock.calls.back().args[4] == 1u);
+
+    CHECK(anim_scene.can_create("script@cutscene@intro_01"));
+    CHECK(mock.calls.back().hash == 0xEE566962A01B2640ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == scene_hash);
+
+    CHECK(anim_scene.is_entity_playing(ent, 3u, guid));
+    CHECK(mock.calls.back().hash == 0x44F20B4EC549384FULL && mock.calls.back().arg_count == 5u);
+    CHECK(mock.calls.back().args[0] == ent.lo && mock.calls.back().args[1] == ent.hi);
+    CHECK(mock.calls.back().args[2] == 3u && mock.calls.back().args[3] == guid.lo && mock.calls.back().args[4] == guid.hi);
+
+    CHECK(anim_scene.take_ownership(99u) == 0x2233445566778899ULL);
+    CHECK(mock.calls.back().hash == 0x873F10C9063A3585ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 99u);
+
+    CHECK(anim_scene.find_scene_for_entity(ent) == 0x33445566778899AAULL);
+    CHECK(mock.calls.back().hash == 0x9537FF710F2109A1ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == ent.lo && mock.calls.back().args[1] == ent.hi);
+
+    CHECK(anim_scene.is_registered("script@cutscene@intro_01"));
+    CHECK(mock.calls.back().hash == 0x900CAA52D9109732ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == scene_hash);
+
+    CHECK(anim_scene.set_breakout_archetype(ent, "breakout_stand_idle") == 42);
+    CHECK(mock.calls.back().hash == 0x9AA2150E664D5D1CULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ent.lo && mock.calls.back().args[1] == ent.hi && mock.calls.back().args[2] == arch_hash);
+
+    // --- 2. Hud (`HUD::`, 8 binary-verified 1.0.2.1 natives) ---
+    const uint32_t color_hash = joaat32("COLOR_YELLOW");
+
+    CHECK(hud.set_blip_scale(17, 1.5f));
+    CHECK(mock.calls.back().hash == 0x84D05DA82C78BBE9ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 17u && mock.calls.back().args[1] == pack_f32(1.5f));
+
+    CHECK(hud.set_blip_scale_2d(17, 1.25f, 2.0f));
+    CHECK(mock.calls.back().hash == 0xD46FFD61197283D9ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == 17u && mock.calls.back().args[1] == pack_f32(1.25f) && mock.calls.back().args[2] == pack_f32(2.0f));
+
+    CHECK(hud.set_radar_zoom(400));
+    CHECK(mock.calls.back().hash == 0x43ACC5F135472E82ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 400u);
+
+    CHECK(hud.set_radar_zoom_to_distance(250.5f));
+    CHECK(mock.calls.back().hash == 0xF55FE44ED5868091ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pack_f32(250.5f));
+
+    const auto screen_pos = hud.screen_position_from_world({10.0f, -20.0f, 30.0f});
+    CHECK(screen_pos.has_value());
+    CHECK(approx(screen_pos->x, 0.42f) && approx(screen_pos->y, 0.68f) && screen_pos->status == 0);
+    CHECK(mock.calls.back().hash == 0x710EF4BD4C637E9DULL && mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == detail::pack_f32_pair(10.0f, -20.0f));
+    CHECK(mock.calls.back().args[1] == pack_f32(30.0f));
+
+    const auto rgba = hud.color_from_name("COLOR_YELLOW");
+    CHECK(rgba.has_value());
+    CHECK(rgba->r == 255 && rgba->g == 128 && rgba->b == 64 && rgba->a == 200);
+    CHECK(mock.calls.back().hash == 0x05064E36467E22D2ULL && mock.calls.back().arg_count == 5u && mock.calls.back().args[0] == color_hash);
+
+    CHECK(hud.set_ui_state(2));
+    CHECK(mock.calls.back().hash == 0xBCE56FD471D1867CULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 2u);
+
+    CHECK(hud.set_ui_state_colour("COLOR_YELLOW"));
+    CHECK(mock.calls.back().hash == 0x971B9E922E84EFBDULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == color_hash);
+
+    // --- 3. PostFx (`GRAPHICS::` Timecycle & AnimPostFX, 14 binary-verified 1.0.2.1 natives) ---
+    const uint32_t mod_hash = joaat32("tc_vice_sunset");
+    const uint32_t tag_hash = joaat32("tag_camera");
+    const uint32_t fx_hash = joaat32("CamPushInNeutral");
+
+    CHECK(postfx.timecycle_modifier_index() == 9);
+    CHECK(mock.calls.back().hash == 0x6C1D4C2C58FAC6BDULL && mock.calls.back().arg_count == 0u);
+
+    // Unbound PostFx returns -1 for timecycle_modifier_index() without crashing
+    CHECK(PostFx{}.timecycle_modifier_index() == -1);
+
+    // Clamping to [0.0, 1.0]
+    CHECK(postfx.set_atmosphere_timecycle_param("tc_vice_sunset", 2, 1.75f));
+    CHECK(mock.calls.back().hash == 0x547E6D1C1BBD6D88ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == mod_hash && mock.calls.back().args[1] == 2u && mock.calls.back().args[2] == pack_f32(1.0f));
+    CHECK(postfx.set_atmosphere_timecycle_param(mod_hash, 0, -0.5f));
+    CHECK(mock.calls.back().args[2] == pack_f32(0.0f));
+
+    CHECK(postfx.stop_all_by_tag("tag_camera"));
+    CHECK(mock.calls.back().hash == 0xABE54678528B3DD5ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == tag_hash);
+
+    CHECK(postfx.get_stack_hash("CamPushInNeutral") == 0xCAFE1234u);
+    CHECK(mock.calls.back().hash == 0x6E0032647BD3336BULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == fx_hash);
+
+    CHECK(postfx.preload("CamPushInNeutral"));
+    CHECK(mock.calls.back().hash == 0xD4042B270C1FC6CDULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == fx_hash);
+
+    CHECK(postfx.is_preloading("CamPushInNeutral"));
+    CHECK(mock.calls.back().hash == 0x64792738A6157FF8ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == fx_hash);
+
+    CHECK(postfx.release("CamPushInNeutral"));
+    CHECK(mock.calls.back().hash == 0xDF7A164CC7262AF0ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == fx_hash);
+
+    CHECK(postfx.set_strength("CamPushInNeutral", 0.65f));
+    CHECK(mock.calls.back().hash == 0xA4D48DB9354B22D2ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == fx_hash && mock.calls.back().args[1] == pack_f32(0.65f));
+
+    CHECK(postfx.set_transition_params("CamPushInNeutral", 0.25f, 0.5f, 1.0f, 2.0f, 0.75f));
+    CHECK(mock.calls.back().hash == 0x51E810D95B44FFF6ULL && mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == fx_hash);
+    CHECK(mock.calls.back().args[1] == detail::pack_f32_pair(0.25f, 0.5f));
+    CHECK(mock.calls.back().args[2] == detail::pack_f32_pair(1.0f, 2.0f));
+    CHECK(mock.calls.back().args[3] == pack_f32(0.75f));
+
+    CHECK(postfx.set_user_potency("CamPushInNeutral", 1, 0.8f));
+    CHECK(mock.calls.back().hash == 0xE923AD9F068D0F54ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == fx_hash && mock.calls.back().args[1] == 1u && mock.calls.back().args[2] == pack_f32(0.8f));
+
+    CHECK(postfx.set_position("CamPushInNeutral", {100.0f, 200.0f, 5.0f}, 25.0f, true, false, true, false));
+    CHECK(mock.calls.back().hash == 0x8D49840EF45D8215ULL && mock.calls.back().arg_count == 8u);
+    CHECK(mock.calls.back().args[0] == fx_hash);
+    CHECK(mock.calls.back().args[1] == detail::pack_f32_pair(100.0f, 200.0f));
+    CHECK(mock.calls.back().args[2] == pack_f32(5.0f));
+    CHECK(mock.calls.back().args[3] == pack_f32(25.0f));
+    CHECK(mock.calls.back().args[4] == 1u && mock.calls.back().args[5] == 0u && mock.calls.back().args[6] == 1u && mock.calls.back().args[7] == 0u);
+
+    CHECK(postfx.attach_volume("CamPushInNeutral", 55, 2));
+    CHECK(mock.calls.back().hash == 0xBA6669384FF81113ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == fx_hash && mock.calls.back().args[1] == 55u && mock.calls.back().args[2] == 2u);
+
+    CHECK(postfx.set_target_entity("CamPushInNeutral", ent));
+    CHECK(mock.calls.back().hash == 0xE2CCA3D98906D13DULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == fx_hash && mock.calls.back().args[1] == ent.lo && mock.calls.back().args[2] == ent.hi);
+
+    CHECK(postfx.suspend_updates(true));
+    CHECK(mock.calls.back().hash == 0x36A2FD5E51462329ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 1u);
+
+    // --- 4. Invalid-input guards (zero native calls) ---
+    mock.clear();
+    CHECK(anim_scene.create(uint32_t{0u}) == 0u && anim_scene.create("") == 0u);
+    CHECK(!anim_scene.can_create(uint32_t{0u}) && !anim_scene.can_create(""));
+    CHECK(!anim_scene.is_entity_playing({}));
+    CHECK(anim_scene.take_ownership(0u) == 0u);
+    CHECK(anim_scene.find_scene_for_entity({}) == 0u);
+    CHECK(!anim_scene.is_registered(uint32_t{0u}) && !anim_scene.is_registered(""));
+    CHECK(anim_scene.set_breakout_archetype({}, arch_hash) == 0 && anim_scene.set_breakout_archetype(ent, uint32_t{0u}) == 0);
+
+    CHECK(!hud.set_blip_scale(0, 1.0f) && !hud.set_blip_scale(-1, 1.0f) && !hud.set_blip_scale(1, 0.0f) && !hud.set_blip_scale(1, kNan));
+    CHECK(!hud.set_blip_scale_2d(0, 1.0f, 1.0f) && !hud.set_blip_scale_2d(1, 0.0f, 1.0f) && !hud.set_blip_scale_2d(1, 1.0f, -1.0f) && !hud.set_blip_scale_2d(1, kInf, 1.0f));
+    CHECK(!hud.set_radar_zoom(-1));
+    CHECK(!hud.set_radar_zoom_to_distance(-0.1f) && !hud.set_radar_zoom_to_distance(kNan));
+    CHECK(!hud.screen_position_from_world({kNan, 0.0f, 0.0f}).has_value() && !hud.screen_position_from_world({0.0f, kInf, 0.0f}).has_value());
+    CHECK(!hud.color_from_name(uint32_t{0u}).has_value() && !hud.color_from_name("").has_value());
+    CHECK(!hud.set_ui_state(-1));
+    CHECK(!hud.set_ui_state_colour(uint32_t{0u}) && !hud.set_ui_state_colour(""));
+
+    CHECK(!postfx.set_atmosphere_timecycle_param(uint32_t{0u}, 0, 0.5f) && !postfx.set_atmosphere_timecycle_param(mod_hash, -1, 0.5f) && !postfx.set_atmosphere_timecycle_param(mod_hash, 0, kNan));
+    CHECK(!postfx.stop_all_by_tag(uint32_t{0u}) && postfx.get_stack_hash(uint32_t{0u}) == 0u);
+    CHECK(!postfx.preload(uint32_t{0u}) && !postfx.is_preloading(uint32_t{0u}) && !postfx.release(uint32_t{0u}));
+    CHECK(!postfx.set_strength(uint32_t{0u}, 1.0f) && !postfx.set_strength(fx_hash, kNan) && !postfx.set_strength(fx_hash, kInf));
+    CHECK(!postfx.set_transition_params(uint32_t{0u}, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f));
+    CHECK(!postfx.set_transition_params(fx_hash, kNan, 0.0f, 0.0f, 0.0f, 1.0f));
+    CHECK(!postfx.set_transition_params(fx_hash, 0.0f, 0.0f, 0.0f, kInf, 1.0f));
+    CHECK(!postfx.set_transition_params(fx_hash, 0.0f, 0.0f, 0.0f, 0.0f, -0.5f));
+    CHECK(!postfx.set_user_potency(uint32_t{0u}, 0, 1.0f) && !postfx.set_user_potency(fx_hash, -1, 1.0f) && !postfx.set_user_potency(fx_hash, 0, kNan));
+    CHECK(!postfx.set_position(uint32_t{0u}, {0.0f, 0.0f, 0.0f}, 1.0f));
+    CHECK(!postfx.set_position(fx_hash, {kNan, 0.0f, 0.0f}, 1.0f) && !postfx.set_position(fx_hash, {0.0f, 0.0f, 0.0f}, -1.0f) && !postfx.set_position(fx_hash, {0.0f, 0.0f, 0.0f}, kInf));
+    CHECK(!postfx.attach_volume(uint32_t{0u}, 1, 0) && !postfx.attach_volume(fx_hash, 0, 0) && !postfx.attach_volume(fx_hash, 1, -1));
+    CHECK(!postfx.set_target_entity(uint32_t{0u}, ent) && !postfx.set_target_entity(fx_hash, {}));
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -4593,6 +4827,8 @@ int main()
     if (!test_wave9_law_path_interior_wrappers())
         return 1;
     if (!test_wave10_script_perschar_propset_wrappers())
+        return 1;
+    if (!test_wave11_animscene_hud_postfx_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

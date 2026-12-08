@@ -7359,6 +7359,7 @@ type ViseUiApi = {
         rounding: number?
     ) -> (),
     -- Draws screen-space text on the HUD overlay.
+    -- Optional font_id selects a font from load_font; omitted uses the active font.
     draw_text: (
         x: number,
         y: number,
@@ -7366,7 +7367,8 @@ type ViseUiApi = {
         r: number,
         g: number,
         b: number,
-        a: number
+        a: number,
+        font_id: number?
     ) -> (),
     -- Draws a screen-space line on the HUD overlay.
     draw_line: (
@@ -7393,6 +7395,15 @@ type ViseUiApi = {
         b: number,
         a: number
     ) -> boolean,
+    -- Loads a .ttf or .otf under scripts/ at size_px (6..128). Returns a handle, or nil.
+    -- Same path and rounded size returns the same handle. Safe at top level and in UI callbacks.
+    load_font: (path: string, size_px: number) -> number?,
+    -- Pushes a loaded font. False when the handle is not ready yet. Auto-popped if leaked.
+    push_font: (font_id: number) -> boolean,
+    -- Pops one font pushed by this callback. No-op when the stack is empty.
+    pop_font: () -> (),
+    -- Measures text in pixels. font_id nil or 0 uses the active font. 0, 0 when unavailable.
+    measure_text: (text: string, font_id: number?) -> (number, number),
 }
 
 type ViseVersionInfo = {

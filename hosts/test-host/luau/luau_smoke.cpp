@@ -1399,6 +1399,192 @@ bool ui()
         host.core.set_native_registry(nullptr);
     }
 
+    // Custom font sandbox, dedupe, optional draw_text font, and leaked push_font.
+    {
+        struct FontMock {
+            struct Slot {
+                std::string path;
+                float size = 0.0f;
+                uint32_t id = 0;
+            };
+            std::vector<Slot> slots;
+            int push_depth = 0;
+            int push_calls = 0;
+            int pop_calls = 0;
+            std::vector<uint32_t> drawn_fonts;
+            std::vector<std::string> plain_draws;
+
+            vise_luau_ui_bridge_v1 table() noexcept
+            {
+                vise_luau_ui_bridge_v1 b{};
+                b.size = sizeof(b);
+                b.ctx = this;
+                b.load_font = &FontMock::load_font;
+                b.push_font = &FontMock::push_font;
+                b.pop_font = &FontMock::pop_font;
+                b.measure_text = &FontMock::measure_text;
+                b.draw_text = &FontMock::draw_text;
+                b.draw_text_ex = &FontMock::draw_text_ex;
+                return b;
+            }
+
+            static uint32_t VISE_CALL load_font(void* ctx, const char* path, float size_px)
+            {
+                auto& self = *static_cast<FontMock*>(ctx);
+                const float rounded = std::round(size_px * 2.0f) * 0.5f;
+                const std::string key = path != nullptr ? path : "";
+                for (const Slot& slot : self.slots) {
+                    if (slot.path == key && std::fabs(slot.size - rounded) < 0.01f)
+                        return slot.id;
+                }
+                Slot slot;
+                slot.path = key;
+                slot.size = rounded;
+                slot.id = static_cast<uint32_t>(self.slots.size() + 1u);
+                self.slots.push_back(slot);
+                return slot.id;
+            }
+
+            static int VISE_CALL push_font(void* ctx, uint32_t font_id)
+            {
+                auto& self = *static_cast<FontMock*>(ctx);
+                if (font_id == 0u || font_id > self.slots.size())
+                    return 0;
+                ++self.push_calls;
+                ++self.push_depth;
+                return 1;
+            }
+
+            static void VISE_CALL pop_font(void* ctx)
+            {
+                auto& self = *static_cast<FontMock*>(ctx);
+                ++self.pop_calls;
+                if (self.push_depth > 0)
+                    --self.push_depth;
+            }
+
+            static void VISE_CALL measure_text(void* ctx, const char*, uint32_t font_id,
+                                               float* out_w, float* out_h)
+            {
+                (void)ctx;
+                if (out_w != nullptr)
+                    *out_w = font_id == 0u ? 10.0f : 40.0f;
+                if (out_h != nullptr)
+                    *out_h = font_id == 0u ? 13.0f : 22.0f;
+            }
+
+            static void VISE_CALL draw_text(void* ctx, float, float, const char* text, float,
+                                            float, float, float)
+            {
+                static_cast<FontMock*>(ctx)->plain_draws.emplace_back(text != nullptr ? text : "");
+            }
+
+            static void VISE_CALL draw_text_ex(void* ctx, float, float, const char*, float, float,
+                                               float, float, uint32_t font_id)
+            {
+                static_cast<FontMock*>(ctx)->drawn_fonts.push_back(font_id);
+            }
+        };
+
+        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto root = std::filesystem::path(luau_watch_base) /
+                          ("fonts-" + std::to_string(nonce));
+        std::error_code ec;
+        std::filesystem::create_directories(root / "assets", ec);
+        CHECK(!ec);
+        {
+            std::ofstream ttf(root / "assets" / "Demo.ttf", std::ios::binary);
+            ttf << "otf-bytes";
+            std::ofstream png(root / "assets" / "Demo.png", std::ios::binary);
+            png << "png";
+            CHECK(ttf && png);
+        }
+
+        const char* source = R"(
+            local top = vise.ui.load_font("assets/Demo.ttf", 22)
+            local bad_size = vise.ui.load_font("assets/Demo.ttf", 0)
+            local bad_dot = vise.ui.load_font("../Demo.ttf", 22)
+            local bad_abs = vise.ui.load_font("/tmp/nope.ttf", 22)
+            local bad_png = vise.ui.load_font("assets/Demo.png", 22)
+            local bad_miss = vise.ui.load_font("assets/missing.ttf", 22)
+            vise.log("top=" .. tostring(top))
+            vise.ui.on_hud(function()
+                local id = vise.ui.load_font("assets/Demo.ttf", 22)
+                local again = vise.ui.load_font("assets/Demo.ttf", 22.2)
+                local pushed = vise.ui.push_font(id)
+                vise.ui.push_font(id)
+                vise.ui.pop_font()
+                local w, h = vise.ui.measure_text("Hi", id)
+                local w0, h0 = vise.ui.measure_text("Hi")
+                vise.ui.draw_text(3, 4, "Hi", 1, 1, 1, 1, id)
+                vise.ui.draw_text(5, 6, "Def", 1, 1, 1, 1)
+                vise.log("id=" .. tostring(id) .. " again=" .. tostring(again) ..
+                    " push=" .. tostring(pushed) ..
+                    " w=" .. tostring(w) .. " h=" .. tostring(h) ..
+                    " w0=" .. tostring(w0) ..
+                    " bad=" .. tostring(bad_size) .. "," .. tostring(bad_dot) .. "," ..
+                    tostring(bad_abs) .. "," .. tostring(bad_png) .. "," .. tostring(bad_miss))
+            end)
+            vise.ui.on_hud(function()
+                local id = vise.ui.load_font("assets/Demo.ttf", 22)
+                vise.ui.push_font(id)
+                error("font boom")
+            end)
+        )";
+
+        {
+            std::ofstream script(root / "hud.luau", std::ios::binary);
+            script << source;
+            CHECK(!!script);
+        }
+
+        Host early;
+        CHECK(early.start() && early.watch_directory);
+        const auto utf8 = root.u8string();
+        const std::string path(utf8.begin(), utf8.end());
+        CHECK(early.watch_directory(vise::view(path)) == VISE_OK);
+        bool saw_nil = false;
+        for (int i = 0; i < 6 && !saw_nil; ++i) {
+            CHECK(early.core.dispatch(0.3) == VISE_OK);
+            saw_nil = early.logs.last() == "top=nil";
+        }
+        CHECK(saw_nil);
+        early.plugin.stop();
+
+        {
+            std::ofstream script(root / "hud.luau", std::ios::binary);
+            script << source << "\n";
+            CHECK(!!script);
+        }
+
+        Host late;
+        FontMock fonts;
+        CHECK(late.start() && late.watch_directory);
+        CHECK(late.watch_directory(vise::view(path)) == VISE_OK);
+        const auto bridge = fonts.table();
+        CHECK(late.set_ui_bridge(&bridge) == VISE_OK);
+        bool saw_top = false;
+        for (int i = 0; i < 8 && !saw_top; ++i) {
+            CHECK(late.core.dispatch(0.3) == VISE_OK);
+            const auto last = late.logs.last();
+            saw_top = last.starts_with("top=") && last != "top=nil";
+        }
+        CHECK(late.logs.last() == "top=1");
+        const unsigned prior_ui = late.logs.ui_failures;
+        CHECK(late.dispatch_ui(0) == VISE_OK);
+        CHECK(late.logs.ui_failures == prior_ui + 1u);
+        CHECK(late.logs.last().find("id=1 again=1 push=true") != std::string_view::npos);
+        CHECK(late.logs.last().find("w=40 h=22 w0=10") != std::string_view::npos);
+        CHECK(late.logs.last().find("bad=nil,nil,nil,nil,nil") != std::string_view::npos);
+        CHECK(fonts.push_depth == 0);
+        CHECK(fonts.push_calls == fonts.pop_calls);
+        CHECK(fonts.drawn_fonts.size() == 1u && fonts.drawn_fonts[0] == 1u);
+        CHECK(fonts.plain_draws.size() == 1u && fonts.plain_draws[0] == "Def");
+        CHECK(fonts.slots.size() == 1u);
+        late.plugin.stop();
+        std::filesystem::remove_all(root, ec);
+    }
+
     return true;
 }
 

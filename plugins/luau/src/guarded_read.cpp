@@ -17,6 +17,7 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <fcntl.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <unistd.h>
@@ -87,14 +88,17 @@ bool copy_through_pipe(std::uintptr_t cursor, char* out, std::size_t count) noex
     if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0)
         return false;
     // An empty pipe takes a page in one write and gives it back in one read.
+    // Invoke the kernel syscalls directly so ASan's write()/read() interceptors
+    // do not report intentional page-sized probes of caller-supplied addresses.
     ssize_t moved = 0;
     do {
-        moved = write(ends[1], reinterpret_cast<const void*>(cursor), count);
+        moved = static_cast<ssize_t>(
+            syscall(SYS_write, ends[1], reinterpret_cast<const void*>(cursor), count));
     } while (moved < 0 && errno == EINTR);
     bool whole = moved >= 0 && static_cast<std::size_t>(moved) == count;
     if (whole) {
         do {
-            moved = read(ends[0], out, count);
+            moved = static_cast<ssize_t>(syscall(SYS_read, ends[0], out, count));
         } while (moved < 0 && errno == EINTR);
         whole = moved >= 0 && static_cast<std::size_t>(moved) == count;
     }

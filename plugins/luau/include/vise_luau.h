@@ -138,6 +138,28 @@ typedef struct vise_luau_ui_bridge_v1 {
         float g,
         float b,
         float a);
+
+    /* Appended. Hosts older than custom fonts omit these; check
+     * size >= offsetof(field) + sizeof(field) before calling. */
+    uint32_t (VISE_CALL *load_font)(void *ctx, const char *path, float size_px);
+    int (VISE_CALL *push_font)(void *ctx, uint32_t font_id);
+    void (VISE_CALL *pop_font)(void *ctx);
+    void (VISE_CALL *measure_text)(
+        void *ctx,
+        const char *text,
+        uint32_t font_id,
+        float *out_w,
+        float *out_h);
+    void (VISE_CALL *draw_text_ex)(
+        void *ctx,
+        float x,
+        float y,
+        const char *text,
+        float r,
+        float g,
+        float b,
+        float a,
+        uint32_t font_id);
 } vise_luau_ui_bridge_v1;
 
 /* Bind or clear the optional host UI bridge. Passing NULL clears the bridge.

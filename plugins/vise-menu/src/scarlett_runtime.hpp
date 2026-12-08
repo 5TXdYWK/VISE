@@ -207,6 +207,41 @@ enum class ClockPauseRoute : uint8_t {
 [[nodiscard]] bool set_clock_paused_safe(const natives::Invoker& inv, bool paused) noexcept;
 
 // ---------------------------------------------------------------------------
+// Ped Script Lock Table Direct Unlock (GTA VI 1.0.2.1 CPed lock component)
+// On 1.0.2.1, FREEZE_ENTITY_POSITION (kind 0) and SET_ENTITY_COLLISION (kind 2)
+// on CPeds insert per-script-thread tokens (tid, 0x48391B87) into a SwissTable
+// at (0x051CCAF0(cped) + 0x10). Calling the native unlock from a different
+// script thread (or when tid == 0 vs non-zero) misses the key and leaves the
+// ped frozen or collision-disabled permanently. Calling LockTable::Remove
+// (0x019D0A70) directly with the exact packed key removes the entry safely
+// under the game's internal mutex regardless of current script thread.
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t kPedScriptLockSourceHash = 0x48391B87u;
+
+enum class PedLockKind : int32_t {
+    Freeze = 0,
+    Collision = 2,
+};
+
+[[nodiscard]] constexpr uint64_t pack_ped_lock_key(
+    uint32_t thread_id,
+    uint32_t source_hash = kPedScriptLockSourceHash) noexcept {
+    return (static_cast<uint64_t>(source_hash) << 32u) | static_cast<uint64_t>(thread_id);
+}
+
+// Removes script-sourced locks (source_hash = 0x48391B87) for `kind` on `ped`:
+// always tries `owner_tid` (if `has_owner_tid`), `cur_tid`, and `0`, and when
+// `drain_all_script_locks` is true also scans the bucket read-only under SEH
+// and removes every remaining (tid, 0x48391B87) entry via LockTable::Remove.
+// Returns true when the 1.0.2.1 ped lock table was resolved and processed.
+[[nodiscard]] bool clear_ped_script_lock(vise::NativeHandle ped,
+                                         PedLockKind kind,
+                                         bool has_owner_tid,
+                                         int32_t owner_tid,
+                                         int32_t cur_tid,
+                                         bool drain_all_script_locks = true) noexcept;
+
+// ---------------------------------------------------------------------------
 // Vehicle Mod Parts (GTA VI 1.0.2.1 binary-verified slot & item JOAAT32 hashes)
 // ---------------------------------------------------------------------------
 inline constexpr uint32_t kNitrousCategoryHash = 0xCF237743u; // joaat32("BOOST")

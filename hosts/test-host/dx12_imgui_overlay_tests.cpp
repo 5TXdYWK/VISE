@@ -29,6 +29,8 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -302,6 +304,19 @@ struct PluginTestState {
     unsigned cpp_render_callbacks = 0u;
     bool image_drawn = false; // temporary local image smoke test
     bool utf8_image_drawn = false;
+    bool font_available = false;
+    uint32_t font_id = 0;
+    uint32_t font_id_big = 0;
+    bool font_deduped = false;
+    bool font_reject_dot = false;
+    bool font_reject_txt = false;
+    int font_push_frame1 = -1;
+    int font_push_frame2 = -1;
+    float font_w = 0.0f;
+    float font_h = 0.0f;
+    float font_w_big = 0.0f;
+    float font_h_big = 0.0f;
+    bool font_drew = false;
 };
 
 void log_sink(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
@@ -412,16 +427,45 @@ int run()
     overlay.set_status(initial_status);
     overlay.set_core(&core, observe_tab, &state);
     overlay.set_render_callback(&c_render_callback, &state);
-    overlay.set_asset_root(std::filesystem::path(VISE_IMAGE_TEST_ROOT));
-    // Non-ASCII file name: path bytes arrive as UTF-8 and must resolve as such.
-    const std::filesystem::path utf8_asset =
-        std::filesystem::path(VISE_IMAGE_TEST_ROOT) /
-        std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(kUtf8Image)));
+    const auto asset_root = std::filesystem::temp_directory_path() /
+                            L"vise-dx12-font-assets";
     {
         std::error_code ec;
+        std::filesystem::remove_all(asset_root, ec);
+        std::filesystem::create_directories(asset_root / "fonts", ec);
+        if (ec)
+            return fail("could not create the font asset root");
         std::filesystem::copy_file(
             std::filesystem::path(VISE_IMAGE_TEST_ROOT) / "vise-menu-preview.png",
-            utf8_asset, std::filesystem::copy_options::overwrite_existing, ec);
+            asset_root / "vise-menu-preview.png",
+            std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return fail("could not stage the preview image");
+        const wchar_t* font_candidates[] = {
+            L"C:\\Windows\\Fonts\\segoeui.ttf",
+            L"C:\\Windows\\Fonts\\arial.ttf",
+        };
+        for (const wchar_t* candidate : font_candidates) {
+            if (!std::filesystem::is_regular_file(candidate, ec) || ec)
+                continue;
+            std::filesystem::copy_file(candidate, asset_root / "fonts" / "custom.ttf",
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec)
+                break;
+            std::ofstream note(asset_root / "fonts" / "note.txt", std::ios::binary | std::ios::trunc);
+            note << "not a font";
+            state.font_available = !!note;
+            break;
+        }
+    }
+    overlay.set_asset_root(asset_root);
+    // Non-ASCII file name: path bytes arrive as UTF-8 and must resolve as such.
+    const std::filesystem::path utf8_asset =
+        asset_root / std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(kUtf8Image)));
+    {
+        std::error_code ec;
+        std::filesystem::copy_file(asset_root / "vise-menu-preview.png", utf8_asset,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
         if (ec)
             return fail("could not stage the UTF-8 image fixture");
     }
@@ -436,6 +480,37 @@ int run()
         if (state.image_drawn && !state.utf8_image_drawn)
             state.utf8_image_drawn = overlay.draw_image_texture(kUtf8Image, 0.0f, 32.0f,
                                                                 32.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        if (state.font_available) {
+            if (state.font_id == 0u)
+                state.font_id = overlay.load_font("fonts/custom.ttf", 18.0f);
+            if (state.font_id_big == 0u)
+                state.font_id_big = overlay.load_font("fonts/custom.ttf", 36.0f);
+            state.font_deduped = overlay.load_font("fonts/custom.ttf", 18.0f) == state.font_id &&
+                                 state.font_id != 0u;
+            state.font_reject_dot = overlay.load_font("../custom.ttf", 18.0f) == 0u;
+            state.font_reject_txt = overlay.load_font("fonts/note.txt", 18.0f) == 0u;
+            const int pushed = overlay.push_font(state.font_id);
+            if (state.cpp_render_callbacks == 1u)
+                state.font_push_frame1 = pushed;
+            else if (state.cpp_render_callbacks == 2u)
+                state.font_push_frame2 = pushed;
+            if (pushed != 0)
+                overlay.pop_font();
+            float w = 0.0f;
+            float h = 0.0f;
+            float w_big = 0.0f;
+            float h_big = 0.0f;
+            overlay.measure_text("Ag", state.font_id, &w, &h);
+            overlay.measure_text("Ag", state.font_id_big, &w_big, &h_big);
+            if (state.cpp_render_callbacks == 2u) {
+                state.font_w = w;
+                state.font_h = h;
+                state.font_w_big = w_big;
+                state.font_h_big = h_big;
+            }
+            overlay.draw_text_ex(8.0f, 80.0f, "Font", 1.0f, 1.0f, 1.0f, 1.0f, state.font_id);
+            state.font_drew = true;
+        }
     });
 
     // Install via probe_dx12_vtables auto-discovery (does not receive swap_chain
@@ -523,6 +598,16 @@ int run()
                          state.image_drawn ? 1 : 0, state.utf8_image_drawn ? 1 : 0);
             return fail("unexpected counts after visible ImGui frame 1 or draw_image failed");
         }
+        if (state.font_available &&
+            (state.font_id == 0u || !state.font_deduped || !state.font_reject_dot ||
+             !state.font_reject_txt || state.font_push_frame1 != 0)) {
+            std::fprintf(stderr,
+                         "font frame1: id=%u big=%u dedupe=%d dot=%d txt=%d push=%d\n",
+                         state.font_id, state.font_id_big, state.font_deduped ? 1 : 0,
+                         state.font_reject_dot ? 1 : 0, state.font_reject_txt ? 1 : 0,
+                         state.font_push_frame1);
+            return fail("custom font load, dedupe, or rejection failed on frame 1");
+        }
     }
     {
         std::error_code ec;
@@ -556,6 +641,16 @@ int run()
             state.c_render_callbacks != 2u || state.cpp_render_callbacks != 2u ||
             state.observed_offline_ui != 2u || state.frame_logs != 2u) {
             return fail("unexpected counts or dimensions after post-resize ImGui frame 2");
+        }
+        if (state.font_available &&
+            (state.font_push_frame2 != 1 || state.font_w <= 0.0f || state.font_h <= 0.0f ||
+             state.font_w_big <= state.font_w || state.font_h_big <= state.font_h ||
+             !state.font_drew)) {
+            std::fprintf(stderr,
+                         "font frame2: push=%d w=%f h=%f wbig=%f hbig=%f drew=%d\n",
+                         state.font_push_frame2, state.font_w, state.font_h,
+                         state.font_w_big, state.font_h_big, state.font_drew ? 1 : 0);
+            return fail("custom font was not ready on frame 2");
         }
     }
 
@@ -614,6 +709,10 @@ int run()
     if (state.shutdown_logs != 1u || core.ui_count() != 0u)
         return fail("unexpected plugin shutdown state");
 
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(asset_root, ec);
+    }
     std::printf("VISE DX12 ImGui overlay tests (WARP): vtable discovery + ExecuteCommandLists queue capture, "
                 "lazy ImGui init, VK_INSERT/VK_F2 WndProc toggle, ResizeBuffers (640x360 -> 800x450), "
                 "3 rendered ImGui frames, and clean teardown passed\n");
