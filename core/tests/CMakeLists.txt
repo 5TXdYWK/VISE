@@ -18,3 +18,18 @@ endif()
 
 add_test(NAME vise.core.reliability COMMAND vise_core_reliability_tests)
 set_tests_properties(vise.core.reliability PROPERTIES TIMEOUT 15)
+
+add_executable(vise_program_task_cache_tests
+    program_task_cache_tests.cpp
+)
+target_link_libraries(vise_program_task_cache_tests PRIVATE vise::offline_core)
+target_compile_features(vise_program_task_cache_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+    target_compile_options(vise_program_task_cache_tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(vise_program_task_cache_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+add_test(NAME vise.core.program_task_cache COMMAND vise_program_task_cache_tests)
+set_tests_properties(vise.core.program_task_cache PROPERTIES TIMEOUT 15)

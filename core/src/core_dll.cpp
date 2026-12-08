@@ -10,6 +10,7 @@
 #include <vise/offline_core.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
+#include <vise/program_task_cache.hpp>
 #include <vise/script_tick_scheduler.hpp>
 #include <vise/text_labels.hpp>
 #include <vise.hpp>
@@ -83,12 +84,6 @@ using Gta6ScriptInterpFn = void (*)(void*);
 
 std::mutex g_core_dispatch_mutex{};
 
-struct ScriptProgramTaskCacheEntry {
-    uintptr_t program = 0u;
-    uint32_t range_count = 0u;
-    uint8_t flags = 0u;
-};
-
 struct ScriptReadableRegionEntry {
     uintptr_t base = 0u;
     uintptr_t end = 0u;
@@ -108,8 +103,7 @@ struct LiveScriptBridge {
     vise::core::ScriptTickScheduler scheduler{};
     std::atomic<uint64_t> total_ticks{0u};
     std::atomic<bool> logged_rich_program{false};
-    std::array<ScriptProgramTaskCacheEntry, 256> program_cache{};
-    std::size_t program_cache_cursor = 0u;
+    vise::core::ProgramTaskFlagsCache<256u> program_cache{};
     std::array<ScriptReadableRegionEntry, 8> region_cache{};
     std::size_t region_cache_cursor = 0u;
     uintptr_t cached_vtbl = 0u;
@@ -959,23 +953,37 @@ void scan_program_task_flags_thunk(void* user)
 
 uint8_t lookup_program_task_flags_locked(uintptr_t prog, uint32_t range_count) noexcept
 {
-    if (prog == 0u || range_count == 0u)
-        return 0u;
+    return g_script_bridge.program_cache.lookup_or_scan(
+        prog,
+        range_count,
+        [](uintptr_t program, uint32_t ranges) noexcept -> std::optional<uint8_t> {
+            ScanProgramTaskFlagsContext scan_ctx{program, ranges, 0u};
+            const auto report = vise::core::invoke_guarded(scan_program_task_flags_thunk, &scan_ctx);
+            if (report.faulted)
+                return std::nullopt;
+            return scan_ctx.flags;
+        });
+}
 
-    for (const auto& entry : g_script_bridge.program_cache) {
-        if (entry.program == prog)
-            return entry.flags;
+// Waits for any in-flight script_tick_detour() dispatch to exit and acquires
+// dispatch_lock before resetting scheduler.rich_pin. script_tick_detour()
+// mutates rich_pin under dispatch_lock (not g_core_dispatch_mutex); acquiring
+// dispatch_lock outside g_core_dispatch_mutex preserves the lock order used by
+// script_tick_detour().
+void drain_and_reset_script_bridge_rich_pin(std::chrono::milliseconds timeout) noexcept
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+        if (g_script_bridge.in_dispatch.load(std::memory_order_acquire) == 0u &&
+            !g_script_bridge.dispatch_lock.test_and_set(std::memory_order_acquire)) {
+            g_script_bridge.scheduler.rich_pin.reset();
+            g_script_bridge.dispatch_lock.clear(std::memory_order_release);
+            return;
+        }
+        if (std::chrono::steady_clock::now() >= deadline)
+            return;
+        std::this_thread::yield();
     }
-
-    ScanProgramTaskFlagsContext scan_ctx{prog, range_count, 0u};
-    const auto report = vise::core::invoke_guarded(scan_program_task_flags_thunk, &scan_ctx);
-    const uint8_t flags = report.faulted ? 0u : scan_ctx.flags;
-
-    g_script_bridge.program_cache[g_script_bridge.program_cache_cursor] =
-        ScriptProgramTaskCacheEntry{prog, range_count, flags};
-    g_script_bridge.program_cache_cursor =
-        (g_script_bridge.program_cache_cursor + 1u) % g_script_bridge.program_cache.size();
-    return flags;
 }
 
 // Called on the script thread while a tick is due. True when the game script
@@ -2626,8 +2634,7 @@ private:
                 g_script_bridge.scheduler.reset(tick_interval);
                 g_script_bridge.total_ticks.store(0u, std::memory_order_relaxed);
                 g_script_bridge.logged_rich_program.store(false, std::memory_order_relaxed);
-                g_script_bridge.program_cache.fill(ScriptProgramTaskCacheEntry{});
-                g_script_bridge.program_cache_cursor = 0u;
+                g_script_bridge.program_cache.clear();
                 g_script_bridge.region_cache.fill(ScriptReadableRegionEntry{});
                 g_script_bridge.region_cache_cursor = 0u;
                 g_script_bridge.cached_vtbl = 0u;
@@ -2756,17 +2763,11 @@ private:
                 wait_cv_.wait(lock, [this]() { return stop_requested_; });
 
                 g_script_bridge.active.store(false, std::memory_order_release);
-                const auto drain_deadline =
-                    std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-                while (g_script_bridge.in_dispatch.load(std::memory_order_acquire) != 0u &&
-                       std::chrono::steady_clock::now() < drain_deadline) {
-                    std::this_thread::yield();
-                }
+                drain_and_reset_script_bridge_rich_pin(std::chrono::milliseconds(500));
                 (void)script_hook.uninstall();
                 {
                     std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                     g_script_bridge.core = nullptr;
-                    g_script_bridge.scheduler.rich_pin.reset();
                     g_script_bridge.text_labels = nullptr;
                 }
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
@@ -2830,10 +2831,10 @@ private:
             log(VISE_LOG_INFO, "vise_core worker stopped");
         } catch (...) {
             g_script_bridge.active.store(false, std::memory_order_release);
+            drain_and_reset_script_bridge_rich_pin(std::chrono::milliseconds(500));
             {
                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                 g_script_bridge.core = nullptr;
-                g_script_bridge.scheduler.rich_pin.reset();
                 g_script_bridge.text_labels = nullptr;
             }
             g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
