@@ -7541,6 +7541,20 @@ struct TrainerTestAccess {
         return trainer.morphed_temp_peds_.size();
     }
 
+    static void set_fast_run(Trainer& trainer, float mult, bool noclip, bool freecam) {
+        std::lock_guard<std::mutex> lk(trainer.state_mutex_);
+        trainer.self_.fast_run_mult = mult;
+        trainer.self_.noclip = noclip;
+        trainer.camera_.freecam = freecam;
+        if (!freecam) {
+            trainer.freecam_has_state_ = false;
+        }
+    }
+
+    static void apply_self_tick(Trainer& trainer, vise::NativeHandle ped) {
+        trainer.apply_self_tick(ped, 0.016);
+    }
+
     static void poll_quick_hotkeys(Trainer& trainer,
                                    bool foreground,
                                    bool suppressed,
@@ -10875,6 +10889,145 @@ void test_vehicle_cannon_spawn_and_abi() {
 
 } // namespace
 
+void test_fast_run_scripted_multiplier() {
+    using namespace vise_menu;
+    struct CallRec {
+        uint64_t hash = 0u;
+        uint32_t argc = 0u;
+        std::array<uint64_t, 4> args{};
+    };
+    struct Mock {
+        vise::NativeHandle ped{0x3101ULL, 0x4101ULL};
+        vise::NativeHandle veh{0x5101ULL, 0x6101ULL};
+        bool in_vehicle = false;
+        std::vector<CallRec> calls;
+        static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static bool same_h(const vise_native_ctx_v1* nc, vise::NativeHandle h) noexcept {
+            return nc->arg_count >= 2u && nc->args[0] == h.lo && nc->args[1] == h.hi;
+        }
+        static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<Mock*>(ctx);
+            CallRec rec{};
+            rec.hash = hash;
+            rec.argc = nc->arg_count;
+            for (uint32_t i = 0u; i < nc->arg_count && i < rec.args.size(); ++i) {
+                rec.args[i] = nc->args[i];
+            }
+            st->calls.push_back(rec);
+            nc->return_count = 0u;
+            if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                const bool ok = same_h(nc, st->ped) || (st->in_vehicle && same_h(nc, st->veh));
+                nc->returns[0] = ok ? 1u : 0u;
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::GET_VEHICLE_PED_IS_USING) {
+                const vise::NativeHandle h = st->in_vehicle ? st->veh : vise::NativeHandle{};
+                nc->returns[0] = h.lo;
+                nc->returns[1] = h.hi;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                nc->returns[0] = st->ped.lo;
+                nc->returns[1] = st->ped.hi;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::PLAYER_ID) {
+                nc->returns[0] = 0u;
+                nc->return_count = 1u;
+            }
+            return VISE_OK;
+        }
+    };
+
+    auto count = [](const Mock& m, uint64_t hash) {
+        std::size_t n = 0u;
+        for (const auto& c : m.calls) {
+            if (c.hash == hash) ++n;
+        }
+        return n;
+    };
+    auto last_of = [](const Mock& m, uint64_t hash) -> const CallRec* {
+        const CallRec* found = nullptr;
+        for (const auto& c : m.calls) {
+            if (c.hash == hash) found = &c;
+        }
+        return found;
+    };
+
+    Mock mock{};
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &mock;
+    host.log = &Mock::log_fn;
+    host.query_capability = &Mock::query_cap_fn;
+    host.invoke_native = &Mock::invoke_fn;
+
+    Trainer trainer;
+    trainer.attach_host(&host);
+    TrainerTestAccess::set_fast_run(trainer, 3.0f, false, false);
+    TrainerTestAccess::apply_self_tick(trainer, mock.ped);
+
+    const CallRec* set_speed = last_of(mock, natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
+    CHECK(set_speed != nullptr);
+    CHECK(set_speed->argc == 2u);
+    uint32_t bits = 0u;
+    std::memcpy(&bits, &set_speed->args[0], sizeof(bits));
+    float got = 0.0f;
+    std::memcpy(&got, &bits, sizeof(got));
+    CHECK(std::fabs(got - 3.0f) < 0.001f);
+    CHECK(set_speed->args[1] == 1u);
+
+    const CallRec* move = last_of(mock, natives::hash::SET_PED_MOVE_RATE_OVERRIDE);
+    CHECK(move != nullptr);
+    CHECK(move->argc == 3u);
+    CHECK(move->args[0] == mock.ped.lo && move->args[1] == mock.ped.hi);
+    std::memcpy(&bits, &move->args[2], sizeof(bits));
+    std::memcpy(&got, &bits, sizeof(got));
+    CHECK(std::fabs(got - 3.0f) < 0.001f);
+    CHECK(count(mock, natives::hash::SET_ENTITY_VELOCITY) == 0u);
+    CHECK(count(mock, natives::hash::SET_ENTITY_COORDS_NO_OFFSET) == 0u);
+
+    mock.calls.clear();
+    mock.in_vehicle = true;
+    TrainerTestAccess::apply_self_tick(trainer, mock.ped);
+    CHECK(count(mock, natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 0u);
+    CHECK(count(mock, natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 1u);
+    CHECK(count(mock, natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE) >= 1u);
+
+    mock.calls.clear();
+    mock.in_vehicle = false;
+    TrainerTestAccess::set_fast_run(trainer, 2.5f, true, false);
+    TrainerTestAccess::apply_self_tick(trainer, mock.ped);
+    CHECK(count(mock, natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 0u);
+
+    mock.calls.clear();
+    TrainerTestAccess::set_fast_run(trainer, 2.0f, false, false);
+    TrainerTestAccess::apply_self_tick(trainer, mock.ped);
+    CHECK(count(mock, natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 1u);
+
+    mock.calls.clear();
+    TrainerTestAccess::set_fast_run(trainer, 1.0f, false, false);
+    TrainerTestAccess::apply_self_tick(trainer, mock.ped);
+    CHECK(count(mock, natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 1u);
+    CHECK(count(mock, natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 0u);
+    const CallRec* cleared = last_of(mock, natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE);
+    CHECK(cleared != nullptr);
+    CHECK(cleared->argc == 2u);
+    CHECK(cleared->args[0] == mock.ped.lo && cleared->args[1] == mock.ped.hi);
+
+    mock.calls.clear();
+    TrainerTestAccess::set_fast_run(trainer, 3.0f, false, false);
+    TrainerTestAccess::apply_self_tick(trainer, mock.ped);
+    mock.calls.clear();
+    trainer.shutdown_restore();
+    CHECK(count(mock, natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) >= 1u);
+    CHECK(count(mock, natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE) >= 1u);
+    trainer.detach_host();
+}
+
 int main() {
     test_open_close_and_settings();
     test_navigation_wraparound_and_section_headers();
@@ -10914,6 +11067,7 @@ int main() {
     test_wave12_wardrobe_lucia_strip_and_retry();
     test_milestone15_persistence_io_and_longarm_sync();
     test_vehicle_cannon_spawn_and_abi();
+    test_fast_run_scripted_multiplier();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

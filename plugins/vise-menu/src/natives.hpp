@@ -110,7 +110,14 @@ inline constexpr uint64_t GET_PED_CONFIG_FLAG                    = 0x376D4AEC811
 inline constexpr uint64_t SET_PED_CAN_RAGDOLL                    = 0xA95AB1D54ED7C88FULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT = 0x16F545DA2066C11AULL; // (Ped, b) -> void (3 -> 0, inverted CPedECS_C40 flag 194)
 inline constexpr uint64_t SET_PED_GRAVITY                    = 0x495269F5600BB849ULL; // (Ped, b) -> void (3 -> 0)
-inline constexpr uint64_t SET_PED_MOVE_RATE_OVERRIDE         = 0x5AF5C62EF7A407F0ULL; // (Ped, f32) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_MOVE_RATE_OVERRIDE         = 0x5AF5C62EF7A407F0ULL; // (Ped, f32) -> void (3 -> 0). Impl 0x144BE35C0 clamps to [0, 1.15] and latches CPed move component +0x1D1C/+0x1D20.
+inline constexpr uint64_t CLEAR_PED_MOVE_RATE_OVERRIDE       = 0xA61F8F084BE6748AULL; // (Ped) -> void (2 -> 0). Impl 0x144BEE4A0 clears the +0x1D20 latch (does not write the float).
+// Player locomotion scale. NOT SET_RUN_SPRINT_MULTIPLIER (absent in 1.0.2.1).
+// Handler 0x1444C3BE0: cell0 f32, cell1 bool. Impl 0x1444ED960 stores the global at RVA 0x6D31440 and the bool at +4.
+// Consumer 0x140FDC440 multiplies the on-foot move scale when the float is > 0 and the bool is nonzero, then vminss-clamps the product to 4.0.
+// Reset 0x1444F1400 writes -1.0f and bool=1, which the consumer treats as "do not scale".
+inline constexpr uint64_t SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER   = 0x80F03F9F84F9BF26ULL; // (f32, b) -> void (2 -> 0)
+inline constexpr uint64_t RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER = 0x4670BDA1B8A2937BULL; // () -> void (0 -> 0)
 inline constexpr uint64_t RESTORE_PED_STAMINA                = 0x76405DE098A97F2FULL; // (Ped, f32) -> void (3 -> 0)
 inline constexpr uint64_t SET_STAMINA_DEPLETION_MULT         = 0x7A276DB410A5C2DDULL; // (Ped, f32) -> void (3 -> 0)
 inline constexpr uint64_t SET_STAMINA_RECHARGE_MULT          = 0xC5754B5BCBA36066ULL; // (Ped, f32) -> void (3 -> 0)

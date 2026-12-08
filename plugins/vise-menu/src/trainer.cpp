@@ -501,6 +501,7 @@ struct TrainerRuntimeExt {
     int longarm_limit_applied = kMinLongarmCarryLimit;
     vise::NativeHandle proofs_ped{};
     vise::NativeHandle fast_run_ped{};
+    bool fast_run_scripted = false;
     vise::NativeHandle top_speed_veh{};
     vise::NativeHandle burnout_veh{};
     vise::NativeHandle inf_fuel_veh{};
@@ -2191,9 +2192,11 @@ void Trainer::apply_population_tick(double dt) {
 void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     auto& ext = runtime_ext(this);
     SelfState st{};
+    bool freecam = false;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         st = self_;
+        freecam = camera_.freecam || freecam_has_state_;
     }
 
     // God mode: PLAYER::SET_PLAYER_INVINCIBLE (i32 playerIndex, bool) + ENTITY::SET_ENTITY_INVINCIBLE (Ped, bool)
@@ -2318,40 +2321,35 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         prev_invisible_ = false;
     }
 
-    // Fast run multiplier (native move-rate override + smooth sprint assist when W+Shift held)
-    if (st.fast_run_mult > 1.01f) {
-        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
-            inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
+    // Faster run. SET_PED_MOVE_RATE_OVERRIDE is hard-clamped to 1.15 in 1.0.2.1, so it cannot
+    // carry 1.5x-3.0x. PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER is the locomotion
+    // scale (applied while > 0, product clamped to 4.0 by the consumer at 0x140FDC781).
+    // The bool selects the single-multiply path. Move-rate is still written so the anim
+    // latch tracks the request up to the engine cap. No per-frame coord/velocity injection.
+    auto clear_move_rate = [&](vise::NativeHandle who) {
+        if (who.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, who)) {
+            inv_.call<void>(natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE, who);
         }
+    };
+    const bool on_foot = !get_player_vehicle(ped).valid() && !st.noclip && !freecam;
+    if (st.fast_run_mult > 1.01f && on_foot) {
+        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped)) {
+            clear_move_rate(ext.fast_run_ped);
+        }
+        inv_.call<void>(natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, st.fast_run_mult, true);
         inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, st.fast_run_mult);
-        if (!get_player_vehicle(ped).valid() && !st.noclip && is_game_foreground() &&
-            key_down('W') && key_down(VK_SHIFT)) {
-            const auto fwd = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_FORWARD_VECTOR, ped);
-            const float hlen = std::hypot(fwd.x, fwd.y);
-            if (std::isfinite(hlen) && hlen > 0.1f) {
-                const float nx = fwd.x / hlen;
-                const float ny = fwd.y / hlen;
-                const float scale = std::clamp((st.fast_run_mult - 1.0f) * 0.5f, 0.1f, 1.0f);
-                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, false);
-                if (finite_vec3(pos)) {
-                    const float step = 0.28f * scale;
-                    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
-                                    ped, vise::Vec3{pos.x + nx * step, pos.y + ny * step, pos.z},
-                                    false, false, false, 0.0f);
-                    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY,
-                                    ped, vise::Vec3{nx * (10.0f * scale), ny * (10.0f * scale), 0.0f});
-                }
-            }
-        }
+        ext.fast_run_scripted = true;
         ext.fast_run_ped = ped;
         last_fast_run_mult_ = st.fast_run_mult;
-    } else if (last_fast_run_mult_ > 1.01f || ext.fast_run_ped.valid()) {
-        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped) &&
-            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
-            inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
+    } else if (last_fast_run_mult_ > 1.01f || ext.fast_run_ped.valid() || ext.fast_run_scripted) {
+        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped)) {
+            clear_move_rate(ext.fast_run_ped);
         }
-        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, 1.0f);
+        clear_move_rate(ped);
+        if (ext.fast_run_scripted) {
+            inv_.call<void>(natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
+            ext.fast_run_scripted = false;
+        }
         ext.fast_run_ped = {};
         last_fast_run_mult_ = 1.0f;
     }
@@ -6103,8 +6101,12 @@ void Trainer::shutdown_restore() {
                               static_cast<uint32_t>(kMinLongarmCarryLimit));
         (void)inv_.call<bool>(natives::hash::RESET_LONGARM_CARRY_LIMIT, ext.longarm_limit_inv_id);
     }
+    if (ext.fast_run_scripted) {
+        inv_.call<void>(natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
+        ext.fast_run_scripted = false;
+    }
     if (ext.fast_run_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
-        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped, 1.0f);
+        inv_.call<void>(natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped);
     }
     if (ext.burnout_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.burnout_veh)) {
         inv_.call<void>(natives::hash::SET_VEHICLE_BURNOUT, ext.burnout_veh, false);
@@ -6150,7 +6152,11 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, p, 1.0f);
         inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
                         natives::ped_config_flag::DROWNS_IN_WATER, true);
-        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, p, 1.0f);
+        inv_.call<void>(natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE, p);
+        if (ext.fast_run_scripted) {
+            inv_.call<void>(natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
+            ext.fast_run_scripted = false;
+        }
         inv_.call<void>(natives::hash::SET_WANTED_ACTION_IGNORED_FOR_PED, p, false);
         inv_.call<void>(natives::hash::SET_POLICE_IGNORE_PLAYER, p, false);
         inv_.call<void>(natives::hash::SET_EVERYONE_IGNORE_PLAYER, p, false);
