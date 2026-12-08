@@ -37,13 +37,18 @@
       </nav>
 
       <div class="topbar-actions">
-        <button id="theme-toggle" class="icon-btn" type="button" title="Switch between the Vice Dusk and Midnight palettes" aria-label="Toggle color theme">
-          <span class="theme-dot" aria-hidden="true"></span>
-          <span id="theme-label">Vice Dusk</span>
+        <a class="topbar-link topbar-extra" href="https://github.com/letilav0/VISE/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a class="topbar-link topbar-extra" href="https://fluxer.gg/qVj9nZUv" target="_blank" rel="noopener noreferrer">Fluxer</a>
+        <span class="topbar-divider topbar-extra" aria-hidden="true"></span>
+        <button id="theme-toggle" class="theme-switch" type="button" title="Switch between the Vice Dusk and Midnight colour themes">
+          <span class="theme-swatch swatch-dusk" aria-hidden="true"></span>
+          <span class="theme-swatch swatch-midnight" aria-hidden="true"></span>
+          <span class="sr-only">Colour theme: <span id="theme-label">Vice Dusk</span></span>
         </button>
-        <a class="topbar-link topbar-hide-xs" href="https://fluxer.gg/qVj9nZUv" target="_blank" rel="noopener noreferrer">Fluxer</a>
-        <a class="topbar-link topbar-hide-sm" href="https://github.com/letilav0/VISE/releases/latest" target="_blank" rel="noopener noreferrer">Releases</a>
-        <a class="btn btn-secondary btn-sm" href="https://github.com/letilav0/VISE" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-secondary btn-sm topbar-gh" href="https://github.com/letilav0/VISE" target="_blank" rel="noopener noreferrer" aria-label="VISE on GitHub">
+          <svg class="topbar-gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/></svg>
+          <span class="topbar-gh-label">GitHub</span>
+        </a>
       </div>
     </div>
   </header>
