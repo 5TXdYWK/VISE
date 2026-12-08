@@ -2525,11 +2525,15 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         prev_invisible_ = false;
     }
 
-    // Faster run. SET_PED_MOVE_RATE_OVERRIDE is hard-clamped to 1.15 in 1.0.2.1, so it cannot
-    // carry 1.5x-3.0x. PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER is the locomotion
-    // scale (applied while > 0, product clamped to 4.0 by the consumer at 0x140FDC781).
-    // The bool selects the single-multiply path. Move-rate is still written so the anim
-    // latch tracks the request up to the engine cap. No per-frame coord/velocity injection.
+    // Faster run.
+    // 1) PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER(mult, false):
+    //    Disassembly at 0x140FDC766..0x140FDC812 shows bool=true multiplies BEFORE the
+    //    4.0f clamp and skips the post-clamp multiply, whereas bool=false applies
+    //    `vmulss xmm0, xmm3, mult` AFTER all clamps.
+    // 2) Write unclamped move-rate (up to 2.0x) so leg stride animation scales cleanly.
+    // 3) Self-regulating horizontal velocity assist ONLY while actively running/sprinting
+    //    on foot (never idle, ragdoll, falling, or swimming) so root-motion sprint caps
+    //    cannot hold actual ground speed back at ~6.8 m/s.
     auto clear_move_rate = [&](vise::NativeHandle who) {
         if (who.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, who)) {
             (void)scarlett::set_ped_move_rate_unclamped(who, 1.0f, false);
@@ -2541,11 +2545,30 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped)) {
             clear_move_rate(ext.fast_run_ped);
         }
-        inv_.call<void>(natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, st.fast_run_mult, true);
-        // Bypass SET_PED_MOVE_RATE_OVERRIDE's 1.15f native reject guard by writing CPed move
-        // component +0x1D1C/+0x1D20 directly (root-motion locomotion + animation speed).
-        if (!scarlett::set_ped_move_rate_unclamped(ped, st.fast_run_mult, true)) {
+        inv_.call<void>(natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, st.fast_run_mult, false);
+        if (!scarlett::set_ped_move_rate_unclamped(ped, std::min(st.fast_run_mult, 2.0f), true)) {
             inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, std::min(st.fast_run_mult, 1.15f));
+        }
+        const bool sprinting = inv_.call<bool>(natives::hash::IS_PED_SPRINTING, ped);
+        const bool running = sprinting || inv_.call<bool>(natives::hash::IS_PED_RUNNING, ped);
+        if (running &&
+            !inv_.call<bool>(natives::hash::IS_PED_RAGDOLL, ped) &&
+            !inv_.call<bool>(natives::hash::IS_PED_FALLING, ped) &&
+            !inv_.call<bool>(natives::hash::IS_PED_SWIMMING, ped)) {
+            const auto vel = get_entity_root_velocity(inv_, ped);
+            if (finite_vec3(vel) && std::abs(vel.z) < 4.5f) {
+                const float hspeed = std::hypot(vel.x, vel.y);
+                const float target_speed = (sprinting ? 6.8f : 4.2f) * st.fast_run_mult;
+                if (hspeed > 0.75f && hspeed < target_speed) {
+                    const float inv_h = 1.0f / hspeed;
+                    const vise::Vec3 boosted{
+                        vel.x * inv_h * target_speed,
+                        vel.y * inv_h * target_speed,
+                        vel.z,
+                    };
+                    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ped, boosted);
+                }
+            }
         }
         ext.fast_run_scripted = true;
         ext.fast_run_ped = ped;
@@ -7394,6 +7417,15 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "self")            return build_self_page();
     if (menu_id == "self_protagonist") return build_protagonist_page();
     if (menu_id == "self_bodyguards") return build_bodyguards_page();
+    if (menu_id == "bg_spawn_hub")    return build_bodyguard_spawn_hub_page();
+    if (menu_id == "bg_spawn_quick")  return build_bodyguard_spawn_quick_picks_page();
+    if (menu_id == "bg_spawn_all")    return build_bodyguard_spawn_all_page();
+    {
+        std::size_t bg_cat_idx = 0u;
+        if (parse_menu_suffix_index(menu_id, "bg_spawn_cat_", bg_cat_idx)) {
+            return build_bodyguard_spawn_category_page(bg_cat_idx);
+        }
+    }
     if (menu_id == "self_scenarios")  return build_self_scenarios_page();
     if (menu_id == "self_scen_all")   return build_self_scenarios_all_page();
     if (menu_id.rfind("scen_cat_", 0) == 0) return build_self_scenario_category_page(menu_id);
@@ -8035,8 +8067,8 @@ MenuPage Trainer::build_bodyguards_page() {
         "PARTNER"));
 
     p.rows.push_back(make_action(
-        "Spawn Bodyguard (Async)",
-        "Enqueues PED::_CREATE_PED_OUTFIT (13-cell ABI, +0x30 pad=0, radians heading, resId=0) nearby.",
+        "Spawn Random Bodyguard",
+        "Spawns a loaded ped nearby via the crash-free 1.0.2.1 TLS ped task spawner and recruits them into your squad.",
         [this]() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
@@ -8049,38 +8081,19 @@ MenuPage Trainer::build_bodyguards_page() {
                     notify("No loaded ped model available");
                     return;
                 }
-                const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
-                const float hdg_rad = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
-                const float safe_hdg = std::isfinite(hdg_rad) ? hdg_rad : 0.0f;
-                const vise::Vec3 spawn_pos{
-                    pos.x - std::sin(safe_hdg) * 3.0f,
-                    pos.y + std::cos(safe_hdg) * 3.0f,
-                    pos.z,
-                };
-                inv_.call<void>(natives::hash::REQUEST_MODEL, model64);
-                const uint64_t task_handle = inv_.call<uint64_t>(
-                    natives::hash::CREATE_PED_OUTFIT,
-                    model64,
-                    spawn_pos,
-                    safe_hdg,
-                    false,                  // +0x20 bRegisterAsNetworkObject
-                    false,                  // +0x28 bScriptHostPed
-                    uint64_t{0},            // +0x30 MANDATORY unread padding slot
-                    uint64_t{0},            // +0x38 outfitSpec lo
-                    uint64_t{0},            // +0x40 outfitSpec hi
-                    true,                   // +0x48 bApplyGroundHeightOffset
-                    uint64_t{0},            // +0x50 optionalMetaTags (nullptr)
-                    uint64_t{0},            // +0x58 callbackHandle
-                    static_cast<int32_t>(0) // +0x60 scriptResourceId = 0 (NEVER -1!)
-                );
-                if (task_handle != 0u) {
-                    notify("Async bodyguard spawn queued");
-                } else {
-                    notify("Bodyguard spawn requested");
-                }
+                begin_bodyguard_spawn_on_tick(ped, model64, "Bodyguard (" + format_hash64(model64) + ")");
             });
         },
-        "ASYNC"));
+        "SPAWN"));
+
+    {
+        MenuRow any_npc_row = make_submenu(
+            "Spawn Any NPC as Bodyguard",
+            "Pick any of 2,319 named NPCs, SWAT, police, gang members, animals, or custom 0xHash to spawn as your bodyguard.",
+            "bg_spawn_hub");
+        any_npc_row.right_text = std::to_string(ped_catalog::kPedCatalog.size());
+        p.rows.push_back(std::move(any_npc_row));
+    }
 
     p.rows.push_back(make_section("SQUAD MANAGEMENT"));
 
@@ -15418,55 +15431,78 @@ void Trainer::heal_nearby_npc(std::size_t idx) {
     });
 }
 
-void Trainer::spawn_nearby_npc_as_bodyguard(std::size_t idx) {
-    enqueue([this, idx]() {
-        const auto ped = get_player_ped();
-        if (!ped.valid()) {
-            notify("Local player not ready");
-            return;
-        }
-        NearbyPedEntry target{};
-        {
-            std::lock_guard<std::mutex> lk(state_mutex_);
-            if (idx >= nearby_npcs_cache_.size()) {
-                notify("Nearby NPC index out of range - refresh first");
-                return;
-            }
-            target = nearby_npcs_cache_[idx];
-        }
-        if (target.model_hash64 == 0u) {
-            notify("Target NPC model hash unavailable");
-            return;
-        }
-        if (pending_bg_spawn_.phase != BodyguardSpawnPhase::Idle) {
-            notify("Bodyguard spawn already in progress");
-            return;
-        }
-        if (!inv_.call<bool>(natives::hash::IS_MODEL_VALID, target.model_hash64) ||
-            !inv_.call<bool>(natives::hash::IS_MODEL_A_PED, target.model_hash64)) {
-            notify("Model is not a valid ped: " + target.label);
-            return;
-        }
+void Trainer::begin_bodyguard_spawn_on_tick(vise::NativeHandle ped, uint64_t model_hash64,
+                                            const std::string& label, vise::NativeHandle source_outfit_ped) {
+    if (!ped.valid()) {
+        notify("Local player not ready");
+        return;
+    }
+    if (model_hash64 == 0u) {
+        notify("Invalid ped model hash");
+        return;
+    }
+    if (pending_bg_spawn_.phase != BodyguardSpawnPhase::Idle) {
+        notify("Bodyguard spawn already in progress");
+        return;
+    }
+    if (!inv_.call<bool>(natives::hash::IS_MODEL_VALID, model_hash64) ||
+        !inv_.call<bool>(natives::hash::IS_MODEL_A_PED, model_hash64)) {
+        notify("Model is not a valid ped: " + (label.empty() ? format_hash64(model_hash64) : label));
+        return;
+    }
 
-        const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
-        const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
-        const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
+    const auto pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+    const float safe_hdg = std::isfinite(hdg) ? hdg : 0.0f;
 
-        pending_bg_spawn_ = {};
-        pending_bg_spawn_.phase = BodyguardSpawnPhase::WaitingModel;
-        pending_bg_spawn_.model_hash = target.model_hash64;
-        pending_bg_spawn_.label = target.label.empty() ? format_hash64(target.model_hash64) : target.label;
-        pending_bg_spawn_.spawn_heading = safe_hdg;
-        pending_bg_spawn_.spawn_pos = {
-            pos.x - std::sin(safe_hdg) * 2.5f,
-            pos.y + std::cos(safe_hdg) * 2.5f,
-            pos.z,
-        };
-        pending_bg_spawn_.source_outfit_ped = target.handle;
+    pending_bg_spawn_ = {};
+    pending_bg_spawn_.phase = BodyguardSpawnPhase::WaitingModel;
+    pending_bg_spawn_.model_hash = model_hash64;
+    pending_bg_spawn_.label = label.empty() ? format_hash64(model_hash64) : label;
+    pending_bg_spawn_.spawn_heading = safe_hdg;
+    pending_bg_spawn_.spawn_pos = {
+        pos.x - std::sin(safe_hdg) * 2.5f,
+        pos.y + std::cos(safe_hdg) * 2.5f,
+        pos.z,
+    };
+    pending_bg_spawn_.source_outfit_ped = source_outfit_ped;
 
-        inv_.call<void>(natives::hash::REQUEST_MODEL, target.model_hash64);
-        notify("Spawning bodyguard copy: " + pending_bg_spawn_.label + "...");
+    inv_.call<void>(natives::hash::REQUEST_MODEL, model_hash64);
+    notify("Spawning bodyguard: " + pending_bg_spawn_.label + "...");
+}
+
+void Trainer::spawn_bodyguard_by_hash(uint64_t model_hash64, const std::string& label,
+                                      vise::NativeHandle source_outfit_ped) {
+    enqueue([this, model_hash64, label, source_outfit_ped]() {
+        begin_bodyguard_spawn_on_tick(get_player_ped(), model_hash64, label, source_outfit_ped);
     });
+}
+
+void Trainer::spawn_bodyguard_by_name(const std::string& raw_input) {
+    uint64_t hash64 = 0u;
+    std::string label;
+    if (!parse_model_name_or_hash64(raw_input, hash64, label)) {
+        notify("Enter a valid ped model name or 0x... hash64");
+        return;
+    }
+    spawn_bodyguard_by_hash(hash64, label);
+}
+
+void Trainer::spawn_nearby_npc_as_bodyguard(std::size_t idx) {
+    NearbyPedEntry target{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        if (idx >= nearby_npcs_cache_.size()) {
+            notify("Nearby NPC index out of range - refresh first");
+            return;
+        }
+        target = nearby_npcs_cache_[idx];
+    }
+    if (target.model_hash64 == 0u) {
+        notify("Target NPC model hash unavailable");
+        return;
+    }
+    spawn_bodyguard_by_hash(target.model_hash64, target.label, target.handle);
 }
 
 void Trainer::advance_bodyguard_spawn(vise::NativeHandle ped, double dt) {
@@ -15566,8 +15602,203 @@ void Trainer::advance_bodyguard_spawn(vise::NativeHandle ped, double dt) {
         bodyguards_.push_back(TrackedBodyguard{guard_ped, false});
         bodyguard_count_cached_.store(bodyguards_.size(), std::memory_order_release);
 
-        abort_spawn("Spawned bodyguard copy: " + pending_bg_spawn_.label);
+        abort_spawn("Spawned bodyguard: " + pending_bg_spawn_.label);
     }
+}
+
+MenuPage Trainer::build_bodyguard_spawn_hub_page() {
+    const bool show_all = ped_show_all_models();
+    MenuPage p{};
+    p.id = "bg_spawn_hub";
+    p.subtitle = "SPAWN ANY NPC AS BODYGUARD (" + std::to_string(ped_catalog::kPedCatalog.size()) + ")";
+
+    p.rows.push_back(make_section("PICK ANY NPC"));
+    {
+        MenuRow quick_row = make_submenu(
+            "Quick Picks (SWAT, Police & Animals)",
+            "1-click favorites: Police, SWAT, Firefighter, EMT, Alligator, Sharks, Dog & more as bodyguards.",
+            "bg_spawn_quick");
+        quick_row.right_text = std::to_string(kPedQuickPicks.size());
+        p.rows.push_back(std::move(quick_row));
+    }
+    {
+        MenuRow search_all_row = make_submenu(
+            "Search All 2,300+ NPCs (Press /)",
+            "Search all " + std::to_string(ped_catalog::kPedCatalog.size()) +
+                " named GTA VI peds & animals and spawn any as your loyal bodyguard.",
+            "bg_spawn_all");
+        search_all_row.right_text = std::to_string(ped_catalog::kPedCatalog.size());
+        p.rows.push_back(std::move(search_all_row));
+    }
+
+    p.rows.push_back(make_section("NPC CATEGORIES"));
+    for (std::size_t ci = 0u; ci < ped_catalog::kPedCategories.size(); ++ci) {
+        const auto& cat = ped_catalog::kPedCategories[ci];
+        MenuRow cat_row = make_submenu(
+            cat.name,
+            "Browse & search " + std::to_string(cat.count) + " " + cat.name + " models to spawn as bodyguards.",
+            "bg_spawn_cat_" + std::to_string(ci));
+        cat_row.right_text = std::to_string(cat.count);
+        cat_row.on_activate = [this, ci]() {
+            validate_ped_category(ci);
+        };
+        p.rows.push_back(std::move(cat_row));
+    }
+
+    p.rows.push_back(make_section("CUSTOM"));
+    p.rows.push_back(make_text_input(
+        "Custom Name / 0xHash",
+        "Enter any ped model name (MM3-64) or 64-bit 0xHash to spawn as your bodyguard.",
+        "BODYGUARD",
+        [this](const std::string& raw) {
+            spawn_bodyguard_by_name(raw);
+        }));
+    p.rows.push_back(make_toggle(
+        "Show Unshipped / Unavailable Models",
+        "When OFF, hides models that failed live IS_MODEL_A_PED checks.",
+        show_all,
+        [this](bool v) { set_ped_show_all_models(v); }));
+
+    return p;
+}
+
+MenuPage Trainer::build_bodyguard_spawn_quick_picks_page() {
+    MenuPage p{};
+    p.id = "bg_spawn_quick";
+    p.subtitle = "BODYGUARD QUICK PICKS (" + std::to_string(kPedQuickPicks.size()) + ")";
+    p.searchable = true;
+
+    p.rows.push_back(make_search_trigger(
+        "Filter Quick Picks (/ or Ctrl+F)",
+        "Filter curated police, SWAT, responders, and animal bodyguards."));
+
+    p.rows.push_back(make_section("POLICE, SWAT & FIRST RESPONDERS"));
+    for (const auto& pick : kPedQuickPicks) {
+        if (pick.is_animal) {
+            continue;
+        }
+        const uint64_t hash = pick.model_hash64;
+        const std::string model_name = pick.model_name;
+        const std::string display = pick.display_name;
+        p.rows.push_back(make_action(
+            display,
+            "Spawn '" + model_name + "' [" + format_hash64(hash) + "] as bodyguard.",
+            [this, hash, display]() {
+                spawn_bodyguard_by_hash(hash, display);
+            },
+            pick.badge));
+    }
+
+    p.rows.push_back(make_section("ANIMALS & WILDLIFE"));
+    for (const auto& pick : kPedQuickPicks) {
+        if (!pick.is_animal) {
+            continue;
+        }
+        const uint64_t hash = pick.model_hash64;
+        const std::string model_name = pick.model_name;
+        const std::string display = pick.display_name;
+        p.rows.push_back(make_action(
+            display,
+            "Spawn '" + model_name + "' [" + format_hash64(hash) + "] as bodyguard.",
+            [this, hash, display]() {
+                spawn_bodyguard_by_hash(hash, display);
+            },
+            pick.badge));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_bodyguard_spawn_all_page() {
+    bool show_all = false;
+    std::array<uint8_t, ped_catalog::kPedCatalog.size()> valid_cache{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        show_all = ped_show_all_models_;
+        valid_cache = ped_model_valid_cache_;
+    }
+
+    MenuPage p{};
+    p.id = "bg_spawn_all";
+    p.subtitle = "ALL BODYGUARD NPCS (" + std::to_string(ped_catalog::kPedCatalog.size()) + ")  [/ SEARCH]";
+    p.searchable = true;
+    p.rows.reserve(ped_catalog::kPedCatalog.size() + 2u);
+
+    p.rows.push_back(make_search_trigger(
+        "Search All 2,300+ NPCs (/ or Ctrl+F)",
+        "Type any ped or animal name (e.g. swat, cop, gang, gator, dog, lucia) to spawn as bodyguard."));
+
+    for (std::size_t i = 0u; i < ped_catalog::kPedCatalog.size(); ++i) {
+        const uint8_t vst = valid_cache[i];
+        if (!show_all && vst == 2u) {
+            continue;
+        }
+        const auto& entry = ped_catalog::kPedCatalog[i];
+        const uint64_t hash = entry.model_hash64;
+        const std::string name = entry.name;
+        const char* cat_name = (entry.category_idx < ped_catalog::kPedCategories.size())
+                                   ? ped_catalog::kPedCategories[entry.category_idx].name
+                                   : "Ped";
+        std::string badge = (vst == 1u) ? "VALID" : ((vst == 2u) ? "N/A" : cat_name);
+        p.rows.push_back(make_action(
+            name,
+            std::string(cat_name) + " | Enter to spawn as bodyguard [" + format_hash64(hash) + "].",
+            [this, hash, name]() {
+                spawn_bodyguard_by_hash(hash, name);
+            },
+            std::move(badge)));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_bodyguard_spawn_category_page(std::size_t category_idx) {
+    MenuPage p{};
+    p.id = "bg_spawn_cat_" + std::to_string(category_idx);
+    if (category_idx >= ped_catalog::kPedCategories.size()) {
+        p.subtitle = "BODYGUARD CATEGORY";
+        p.rows.push_back(make_action("Invalid category (Press Back)", "Press Back to return.", []() {}));
+        return p;
+    }
+
+    const auto& cat = ped_catalog::kPedCategories[category_idx];
+    const std::size_t first = static_cast<std::size_t>(cat.first_index);
+    const std::size_t end = std::min(first + static_cast<std::size_t>(cat.count),
+                                     ped_catalog::kPedCatalog.size());
+
+    bool show_all = false;
+    std::vector<uint8_t> cat_valid;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        show_all = ped_show_all_models_;
+        cat_valid.assign(ped_model_valid_cache_.begin() + static_cast<std::ptrdiff_t>(first),
+                         ped_model_valid_cache_.begin() + static_cast<std::ptrdiff_t>(end));
+    }
+
+    p.subtitle = std::string(cat.name) + " BODYGUARDS (" + std::to_string(cat.count) + ")  [/ SEARCH]";
+    p.searchable = true;
+    p.rows.reserve(cat.count + 2u);
+
+    p.rows.push_back(make_search_trigger(
+        std::string("Search ") + cat.name + " (/ or Ctrl+F)",
+        "Type to filter " + std::string(cat.name) + " bodyguard models."));
+
+    for (std::size_t i = first; i < end; ++i) {
+        const uint8_t vst = cat_valid[i - first];
+        if (!show_all && vst == 2u) {
+            continue;
+        }
+        const auto& entry = ped_catalog::kPedCatalog[i];
+        const uint64_t hash = entry.model_hash64;
+        const std::string name = entry.name;
+        std::string badge = (vst == 1u) ? "VALID" : ((vst == 2u) ? "N/A" : "SPAWN");
+        p.rows.push_back(make_action(
+            name,
+            "Enter to spawn '" + name + "' as bodyguard [" + format_hash64(hash) + "].",
+            [this, hash, name]() {
+                spawn_bodyguard_by_hash(hash, name);
+            },
+            std::move(badge)));
+    }
+    return p;
 }
 
 void Trainer::delete_nearby_npc(std::size_t idx) {

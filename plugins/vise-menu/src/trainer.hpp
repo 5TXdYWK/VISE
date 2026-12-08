@@ -567,6 +567,11 @@ public:
     void bring_nearby_npc(std::size_t idx);
     void heal_nearby_npc(std::size_t idx);
     void spawn_nearby_npc_as_bodyguard(std::size_t idx);
+    void begin_bodyguard_spawn_on_tick(vise::NativeHandle ped, uint64_t model_hash64,
+                                       const std::string& label, vise::NativeHandle source_outfit_ped = {});
+    void spawn_bodyguard_by_hash(uint64_t model_hash64, const std::string& label,
+                                 vise::NativeHandle source_outfit_ped = {});
+    void spawn_bodyguard_by_name(const std::string& raw_input);
     void delete_nearby_npc(std::size_t idx);
     void refresh_live_ped_models();
     void validate_ped_category(std::size_t category_idx);
@@ -1217,6 +1222,10 @@ private:
     MenuPage build_self_page();
     MenuPage build_protagonist_page();
     MenuPage build_bodyguards_page();
+    MenuPage build_bodyguard_spawn_hub_page();
+    MenuPage build_bodyguard_spawn_quick_picks_page();
+    MenuPage build_bodyguard_spawn_all_page();
+    MenuPage build_bodyguard_spawn_category_page(std::size_t category_idx);
     MenuPage build_wanted_page();
     MenuPage build_vehicle_page();
     MenuPage build_vehicle_mods_page();

@@ -5200,13 +5200,15 @@ void test_round2_zones_vehicle_bodyguards_and_luau() {
 
     const MenuPage bg_page = trainer.build_page("self_bodyguards");
     const MenuRow* recruit_row = find_row(bg_page, "Recruit Partner as Bodyguard");
-    const MenuRow* spawn_bg = find_row(bg_page, "Spawn Bodyguard (Async)");
+    const MenuRow* spawn_bg = find_row(bg_page, "Spawn Random Bodyguard");
+    const MenuRow* any_npc_bg = find_row(bg_page, "Spawn Any NPC as Bodyguard");
     const MenuRow* tp_bg = find_row(bg_page, "Teleport All Bodyguards to Me");
     const MenuRow* heal_bg = find_row(bg_page, "Heal All Bodyguards");
     const MenuRow* form_bg = find_row(bg_page, "Group Formation");
     const MenuRow* dismiss_bg = find_row(bg_page, "Dismiss All Bodyguards");
-    CHECK(recruit_row != nullptr && spawn_bg != nullptr && tp_bg != nullptr &&
-          heal_bg != nullptr && form_bg != nullptr && dismiss_bg != nullptr);
+    CHECK(recruit_row != nullptr && spawn_bg != nullptr && any_npc_bg != nullptr &&
+          any_npc_bg->kind == RowKind::Submenu && any_npc_bg->target_menu == "bg_spawn_hub" &&
+          tp_bg != nullptr && heal_bg != nullptr && form_bg != nullptr && dismiss_bg != nullptr);
 
     mock.calls.clear();
     recruit_row->on_activate();
@@ -5222,12 +5224,8 @@ void test_round2_zones_vehicle_bodyguards_and_luau() {
     CHECK(find_last_call(natives::hash::SET_PED_AS_GROUP_MEMBER) != nullptr);
     CHECK(find_last_call(natives::hash::BUDDY_ADD_PED) != nullptr);
     CHECK(find_last_call(natives::hash::SET_ENABLE_BUDDY_MODE) != nullptr);
-    const auto* c_spawn_ped = find_last_call(natives::hash::CREATE_PED_OUTFIT);
-    CHECK(c_spawn_ped != nullptr && c_spawn_ped->arg_count == 13u);
-    if (c_spawn_ped) {
-        CHECK(c_spawn_ped->args[6] == 0u);  // +0x30 mandatory unread padding slot
-        CHECK(c_spawn_ped->args[12] == 0u); // +0x60 scriptResourceId = 0 (NEVER -1!)
-    }
+    // Must NEVER call the crashing CREATE_PED_OUTFIT path; uses TLS ped task spawner instead.
+    CHECK(find_last_call(natives::hash::CREATE_PED_OUTFIT) == nullptr);
     const auto* c_form = find_last_call(natives::hash::SET_GROUP_FORMATION);
     CHECK(c_form != nullptr && c_form->arg_count == 3u && static_cast<int32_t>(c_form->args[2]) == 2);
 
@@ -11070,7 +11068,8 @@ void test_fast_run_scripted_multiplier() {
     float got = 0.0f;
     std::memcpy(&got, &bits, sizeof(got));
     CHECK(std::fabs(got - 3.0f) < 0.001f);
-    CHECK(set_speed->args[1] == 1u);
+    // Disassembly @ 0x140FDC7DF: bool=false (0) applies the post-clamp multiplier at 0x140FDC80E.
+    CHECK(set_speed->args[1] == 0u);
 
     const CallRec* move = last_of(mock, natives::hash::SET_PED_MOVE_RATE_OVERRIDE);
     CHECK(move != nullptr);
@@ -11081,8 +11080,21 @@ void test_fast_run_scripted_multiplier() {
     // Offline fallback clamps SET_PED_MOVE_RATE_OVERRIDE to 1.15f (1.0.2.1 rejects > 1.15f);
     // live gameplay writes unclamped rate via CPed move component +0x1D1C/+0x1D20.
     CHECK(std::fabs(got - 1.15f) < 0.001f);
+    // Idle ped (not sprinting/running) must NOT receive velocity injection.
     CHECK(count(mock, natives::hash::SET_ENTITY_VELOCITY) == 0u);
     CHECK(count(mock, natives::hash::SET_ENTITY_COORDS_NO_OFFSET) == 0u);
+
+    // Bodyguard spawner hub pages build cleanly and expose all 2,319 peds.
+    const MenuPage bg_hub = trainer.build_page("bg_spawn_hub");
+    CHECK(bg_hub.id == "bg_spawn_hub");
+    CHECK(bg_hub.rows.size() >= ped_catalog::kPedCategories.size() + 3u);
+    const MenuPage bg_quick = trainer.build_page("bg_spawn_quick");
+    CHECK(bg_quick.id == "bg_spawn_quick" && bg_quick.searchable);
+    const MenuPage bg_all = trainer.build_page("bg_spawn_all");
+    CHECK(bg_all.id == "bg_spawn_all" && bg_all.searchable);
+    CHECK(bg_all.rows.size() >= ped_catalog::kPedCatalog.size());
+    const MenuPage bg_cat0 = trainer.build_page("bg_spawn_cat_0");
+    CHECK(bg_cat0.id == "bg_spawn_cat_0" && bg_cat0.searchable);
 
     mock.calls.clear();
     mock.in_vehicle = true;
