@@ -342,17 +342,23 @@ public:
             (void)menu_settings_detail::find_json_bool(obj, "no_reload", p.no_reload);
             (void)menu_settings_detail::find_json_bool(obj, "has_position", p.has_position);
 
+            auto is_valid_u32_number = [](double v) noexcept {
+                return std::isfinite(v) && v >= 0.0 && v <= static_cast<double>(UINT32_MAX);
+            };
             double dval = 0.0;
-            if (menu_settings_detail::find_json_number(obj, "paint_primary_mod_hash", dval) && dval >= 0.0) {
+            if (menu_settings_detail::find_json_number(obj, "paint_primary_mod_hash", dval) &&
+                is_valid_u32_number(dval)) {
                 p.paint_primary_mod_hash = static_cast<uint32_t>(dval);
             }
-            if (menu_settings_detail::find_json_number(obj, "paint_secondary_mod_hash", dval) && dval >= 0.0) {
+            if (menu_settings_detail::find_json_number(obj, "paint_secondary_mod_hash", dval) &&
+                is_valid_u32_number(dval)) {
                 p.paint_secondary_mod_hash = static_cast<uint32_t>(dval);
             }
             if (menu_settings_detail::find_json_number(obj, "fast_run_mult", dval)) {
                 p.fast_run_mult = static_cast<float>(dval);
             }
-            if (menu_settings_detail::find_json_number(obj, "primary_weapon_hash", dval) && dval >= 0.0) {
+            if (menu_settings_detail::find_json_number(obj, "primary_weapon_hash", dval) &&
+                is_valid_u32_number(dval)) {
                 p.primary_weapon_hash = static_cast<uint32_t>(dval);
             }
             if (menu_settings_detail::find_json_number(obj, "pos_x", dval)) {

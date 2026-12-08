@@ -2,18 +2,25 @@
 #include "first_person_controller.hpp"
 #include "input_nav.hpp"
 #include "leonida_landmarks.hpp"
+#include "loadout_presets.hpp"
 #include "luau_script_manager.hpp"
 #include "menu_settings.hpp"
+#include "object_ped_catalog.hpp"
+#include "ped_catalog_data.hpp"
+#include "saved_locations.hpp"
 #include "scarlett_runtime.hpp"
 #include "vehicle_catalog.hpp"
 #include "vehicle_favorites.hpp"
+#include "wardrobe_catalog_data.hpp"
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -521,6 +528,440 @@ void test_first_person_controller() {
     }
 }
 
+void test_loadout_presets() {
+    using namespace vise_menu;
+
+    // Sanitization invariants
+    {
+        LoadoutPreset raw{};
+        raw.name = "  \x01Night\x7F Run  ";
+        raw.vehicle_model = "  BANSHEE  ";
+        raw.plate_text = "  vice-6!@#12345  ";
+        raw.fast_run_mult = 9.0f;
+        raw.has_position = true;
+        raw.pos_x = std::numeric_limits<float>::quiet_NaN();
+        raw.pos_y = 10.0f;
+        raw.pos_z = 20.0f;
+        raw.heading_rad = std::numeric_limits<float>::infinity();
+
+        const LoadoutPreset clean = sanitize_loadout_preset(raw);
+        CHECK(clean.name == "Night Run");
+        CHECK(clean.vehicle_model == "banshee");
+        CHECK(clean.vehicle_display_name == "banshee");
+        CHECK(clean.plate_text == "VICE6123");
+        CHECK(clean.fast_run_mult == 3.0f);
+        CHECK(!clean.has_position && clean.pos_x == 0.0f && clean.heading_rad == 0.0f);
+
+        LoadoutPreset bad_heading{};
+        bad_heading.name = "Beach";
+        bad_heading.has_position = true;
+        bad_heading.pos_x = 12.0f;
+        bad_heading.pos_y = 34.0f;
+        bad_heading.pos_z = 5.0f;
+        bad_heading.heading_rad = std::numeric_limits<float>::quiet_NaN();
+        bad_heading.fast_run_mult = std::numeric_limits<float>::quiet_NaN();
+        const LoadoutPreset clean_h = sanitize_loadout_preset(bad_heading);
+        CHECK(clean_h.has_position && clean_h.heading_rad == 0.0f && clean_h.fast_run_mult == 1.0f);
+    }
+
+    // UB regression: NaN, Infinity, >UINT32_MAX, and negative hash values must be rejected cleanly.
+    {
+        const std::string hostile_json = R"({
+          "version": 1,
+          "loadouts": [
+            {
+              "name": "BadNonFinite",
+              "paint_primary_mod_hash": NaN,
+              "paint_secondary_mod_hash": Infinity,
+              "primary_weapon_hash": -1
+            },
+            {
+              "name": "BadOutOfRange",
+              "paint_primary_mod_hash": 4294967296,
+              "paint_secondary_mod_hash": 1e20,
+              "primary_weapon_hash": -42.5
+            },
+            {
+              "name": "ValidBoundaries",
+              "paint_primary_mod_hash": 4294967295,
+              "paint_secondary_mod_hash": 0,
+              "primary_weapon_hash": 3249783761
+            }
+          ]
+        })";
+
+        LoadoutPresetStore parsed;
+        CHECK(parsed.parse_json(hostile_json));
+        CHECK(parsed.size() == 3u);
+
+        const auto p0 = parsed.find_by_name("BadNonFinite");
+        CHECK(p0.has_value());
+        CHECK(p0->paint_primary_mod_hash == 0u);
+        CHECK(p0->paint_secondary_mod_hash == 0u);
+        CHECK(p0->primary_weapon_hash == 0u);
+
+        const auto p1 = parsed.find_by_name("BadOutOfRange");
+        CHECK(p1.has_value());
+        CHECK(p1->paint_primary_mod_hash == 0u);
+        CHECK(p1->paint_secondary_mod_hash == 0u);
+        CHECK(p1->primary_weapon_hash == 0u);
+
+        const auto p2 = parsed.find_by_name("validboundaries");
+        CHECK(p2.has_value());
+        CHECK(p2->paint_primary_mod_hash == UINT32_MAX);
+        CHECK(p2->paint_secondary_mod_hash == 0u);
+        CHECK(p2->primary_weapon_hash == 3249783761u);
+
+        CHECK(!parsed.parse_json(""));
+        CHECK(!parsed.parse_json("{\"version\": 1}"));
+        CHECK(!parsed.parse_json("{\"loadouts\": [}"));
+    }
+
+    // CRUD, case-insensitive upsert, capacity eviction, and atomic file round-trip.
+    {
+        LoadoutPresetStore store;
+        LoadoutPreset p1{};
+        p1.vehicle_model = "Banshee";
+        p1.vehicle_display_name = "Bravado Banshee";
+        p1.paint_primary_mod_hash = UINT32_MAX;
+        p1.paint_secondary_mod_hash = 0x12345678u;
+        p1.paint_preset_name = "Vice Neon";
+        p1.plate_text = "leonida1";
+        p1.vehicle_god_mode = true;
+        p1.bulletproof_tyres = true;
+        p1.infinite_nitrous = true;
+        p1.god_mode = true;
+        p1.never_wanted = true;
+        p1.super_jump = true;
+        p1.infinite_ammo = true;
+        p1.no_reload = true;
+        p1.fast_run_mult = 2.25f;
+        p1.primary_weapon_hash = 0xAABBCCDDu;
+        p1.has_position = true;
+        p1.pos_x = 123.5f;
+        p1.pos_y = -456.25f;
+        p1.pos_z = 18.75f;
+        p1.heading_rad = 1.25f;
+
+        const LoadoutPreset auto_saved = store.upsert(p1);
+        CHECK(auto_saved.name == "Bravado Banshee #1");
+        CHECK(store.size() == 1u);
+
+        // Case-insensitive update in place.
+        LoadoutPreset updated = auto_saved;
+        updated.name = "bravado banshee #1";
+        updated.plate_text = "vise031";
+        store.upsert(updated);
+        CHECK(store.size() == 1u);
+        CHECK(store.presets()[0].plate_text == "VISE031");
+
+        ScopedTempDir tmp("loadouts");
+        const auto file_path = tmp.path / "loadouts.json";
+        CHECK(store.save_to_file(file_path));
+
+        LoadoutPresetStore reloaded;
+        CHECK(reloaded.load_from_file(file_path));
+        CHECK(reloaded.size() == 1u);
+        const auto& r = reloaded.presets()[0];
+        CHECK(r.name == "bravado banshee #1");
+        CHECK(r.vehicle_model == "banshee");
+        CHECK(r.paint_primary_mod_hash == UINT32_MAX);
+        CHECK(r.paint_secondary_mod_hash == 0x12345678u);
+        CHECK(r.primary_weapon_hash == 0xAABBCCDDu);
+        CHECK(r.plate_text == "VISE031");
+        CHECK(r.vehicle_god_mode && r.bulletproof_tyres && r.infinite_nitrous);
+        CHECK(r.god_mode && r.never_wanted && r.super_jump && r.infinite_ammo && r.no_reload);
+        CHECK(std::fabs(r.fast_run_mult - 2.25f) < 0.02f);
+        CHECK(r.has_position && std::fabs(r.pos_x - 123.5f) < 0.01f && std::fabs(r.pos_y - (-456.25f)) < 0.01f);
+
+        // Path traversal rejected.
+        CHECK(!reloaded.load_from_file(tmp.path / ".." / "loadouts.json"));
+
+        // Removal & max-capacity eviction.
+        std::string removed_name;
+        CHECK(!reloaded.remove_by_index(5u, &removed_name));
+        CHECK(reloaded.remove_by_index(0u, &removed_name) && removed_name == "bravado banshee #1");
+        CHECK(reloaded.empty());
+
+        for (std::size_t i = 0u; i < kMaxLoadoutPresets + 3u; ++i) {
+            LoadoutPreset extra{};
+            extra.name = "Slot " + std::to_string(i);
+            reloaded.upsert(extra);
+        }
+        CHECK(reloaded.size() == kMaxLoadoutPresets);
+        CHECK(!reloaded.find_by_name("Slot 0").has_value());
+        CHECK(reloaded.find_by_name("Slot " + std::to_string(kMaxLoadoutPresets + 2u)).has_value());
+        CHECK(reloaded.remove_by_name("slot " + std::to_string(kMaxLoadoutPresets + 2u)));
+        CHECK(reloaded.size() == kMaxLoadoutPresets - 1u);
+    }
+}
+
+void test_saved_locations() {
+    using namespace vise_menu;
+
+    // Sanitization & heading normalization
+    {
+        SavedLocation raw{};
+        raw.name = "";
+        raw.zone_name = "";
+        raw.x = 99999.0f;
+        raw.y = -99999.0f;
+        raw.z = std::numeric_limits<float>::quiet_NaN();
+        raw.heading_deg = -90.0f;
+        const SavedLocation clean = sanitize_saved_location(raw);
+        CHECK(clean.zone_name == "Leonida");
+        CHECK(clean.name == "Leonida");
+        CHECK(clean.x == 50000.0f && clean.y == -50000.0f && clean.z == 0.0f);
+        CHECK(std::fabs(clean.heading_deg - 270.0f) < 0.01f);
+
+        SavedLocation wrap{};
+        wrap.name = "Pier";
+        wrap.heading_deg = 450.0f;
+        CHECK(std::fabs(sanitize_saved_location(wrap).heading_deg - 90.0f) < 0.01f);
+        wrap.heading_deg = 360.0f;
+        CHECK(sanitize_saved_location(wrap).heading_deg == 0.0f);
+        wrap.heading_deg = std::numeric_limits<float>::infinity();
+        CHECK(sanitize_saved_location(wrap).heading_deg == 0.0f);
+    }
+
+    // Store CRUD, auto-naming, non-finite rejection, capacity cap, and atomic file round-trip
+    {
+        SavedLocationStore store;
+        SavedLocation bad{};
+        bad.name = "Bad";
+        bad.x = std::numeric_limits<float>::quiet_NaN();
+        CHECK(!store.add_location(bad).has_value());
+        CHECK(!store.add_auto_named(0.0f, std::numeric_limits<float>::infinity(), 0.0f, 0.0f, "Vice").has_value());
+
+        const auto a1 = store.add_auto_named(100.25f, -200.5f, 15.0f, 405.0f, "Vice Beach");
+        const auto a2 = store.add_auto_named(110.0f, -210.0f, 16.0f, -45.0f, "Vice Beach");
+        CHECK(a1.has_value() && a1->name == "Vice Beach #1" && std::fabs(a1->heading_deg - 45.0f) < 0.01f);
+        CHECK(a2.has_value() && a2->name == "Vice Beach #2" && std::fabs(a2->heading_deg - 315.0f) < 0.01f);
+        CHECK(store.size() == 2u);
+
+        ScopedTempDir tmp("saved_locations");
+        const auto file_path = tmp.path / "saved_locations.json";
+        CHECK(store.save_to_file(file_path));
+
+        SavedLocationStore reloaded;
+        CHECK(reloaded.load_from_file(file_path));
+        CHECK(reloaded.size() == 2u);
+        CHECK(reloaded.locations()[0].name == "Vice Beach #1");
+        CHECK(reloaded.locations()[0].zone_name == "Vice Beach");
+        CHECK(std::fabs(reloaded.locations()[0].x - 100.25f) < 0.02f);
+        CHECK(std::fabs(reloaded.locations()[1].heading_deg - 315.0f) < 0.02f);
+
+        // Removing slot #1 lets add_auto_named reuse #1.
+        std::string removed;
+        CHECK(!reloaded.remove_at(99u, &removed));
+        CHECK(reloaded.remove_at(0u, &removed) && removed == "Vice Beach #1");
+        const auto reused = reloaded.add_auto_named(1.0f, 2.0f, 3.0f, 0.0f, "Vice Beach");
+        CHECK(reused.has_value() && reused->name == "Vice Beach #1");
+
+        CHECK(reloaded.delete_last(&removed) && removed == "Vice Beach #1");
+        reloaded.clear();
+        CHECK(reloaded.empty() && !reloaded.delete_last());
+
+        // Malformed JSON rejected.
+        CHECK(!reloaded.parse_json("not json"));
+        CHECK(!reloaded.parse_json("{\"locations\": [123]}"));
+
+        // Capacity cap enforced.
+        for (std::size_t i = 0u; i < kMaxSavedLocations; ++i) {
+            CHECK(reloaded.add_auto_named(static_cast<float>(i), 0.0f, 0.0f, 0.0f, "Zone").has_value());
+        }
+        CHECK(reloaded.size() == kMaxSavedLocations);
+        CHECK(!reloaded.add_auto_named(99.0f, 0.0f, 0.0f, 0.0f, "Zone").has_value());
+    }
+}
+
+void test_object_ped_catalog() {
+    using namespace vise_menu;
+
+    // parse_model_name_or_hash64
+    {
+        uint64_t h = 0u;
+        std::string label;
+        CHECK(!parse_model_name_or_hash64("", h, label));
+        CHECK(!parse_model_name_or_hash64("   \t ", h, label));
+        CHECK(!parse_model_name_or_hash64("0x", h, label));
+        CHECK(!parse_model_name_or_hash64("0x0", h, label));
+        CHECK(!parse_model_name_or_hash64("0xZZZZ", h, label));
+        CHECK(!parse_model_name_or_hash64("0x12345678901234567", h, label));
+
+        CHECK(parse_model_name_or_hash64("0xB7431D4F0C0A634F", h, label));
+        CHECK(h == 0xB7431D4F0C0A634FULL && label == "Jason (player_jason)");
+
+        CHECK(parse_model_name_or_hash64("0x2C99CD370F6D3C78", h, label));
+        CHECK(h == 0x2C99CD370F6D3C78ULL && label == "Construction Lift");
+
+        CHECK(parse_model_name_or_hash64("  0X1234ABCD  ", h, label));
+        CHECK(h == 0x1234ABCDULL && label == "0x000000001234ABCD");
+
+        CHECK(parse_model_name_or_hash64("  player_jason  ", h, label));
+        CHECK(h == natives::model_hash64("player_jason") && label == "player_jason");
+    }
+
+    // parse_hash32_or_name
+    {
+        uint32_t h32 = 0u;
+        std::string label;
+        CHECK(!parse_hash32_or_name("", h32, label));
+        CHECK(!parse_hash32_or_name("   ", h32, label));
+        CHECK(!parse_hash32_or_name("0x", h32, label));
+        CHECK(!parse_hash32_or_name("0x0", h32, label));
+        CHECK(!parse_hash32_or_name("0x123456789", h32, label));
+        CHECK(!parse_hash32_or_name("0xGHIJ", h32, label));
+
+        CHECK(parse_hash32_or_name("0x65D316E0", h32, label));
+        CHECK(h32 == 0x65D316E0u && label == "0x65D316E0");
+
+        CHECK(parse_hash32_or_name("  outfits  ", h32, label));
+        CHECK(h32 == natives::joaat32("outfits") && label == "outfits");
+    }
+
+    // evaluate_human_scale_prop_aabb boundary tiers
+    {
+        int tier = -1;
+        float score = 0.0f;
+
+        // Invalid / non-finite / negative dimensions rejected
+        CHECK(!evaluate_human_scale_prop_aabb(std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f, true, tier, score));
+        CHECK(!evaluate_human_scale_prop_aabb(1.0f, std::numeric_limits<float>::infinity(), 1.0f, true, tier, score));
+        CHECK(!evaluate_human_scale_prop_aabb(-0.1f, 1.0f, 1.0f, true, tier, score));
+
+        // Global rejection bounds (< 0.08m or > 14.0m)
+        CHECK(!evaluate_human_scale_prop_aabb(0.079f, 0.05f, 0.05f, true, tier, score));
+        CHECK(!evaluate_human_scale_prop_aabb(14.01f, 1.0f, 1.0f, true, tier, score));
+
+        // CModelInfo fallback tighter bounds [0.25m, 12.0m]
+        CHECK(!evaluate_human_scale_prop_aabb(0.24f, 0.20f, 0.20f, false, tier, score));
+        CHECK(!evaluate_human_scale_prop_aabb(12.01f, 1.0f, 1.0f, false, tier, score));
+        CHECK(evaluate_human_scale_prop_aabb(0.24f, 0.20f, 0.20f, true, tier, score) && tier == 2);
+        CHECK(evaluate_human_scale_prop_aabb(12.01f, 1.0f, 1.0f, true, tier, score) && tier == 2);
+
+        // Tier 0: sweet-spot solid human-scale props (max_dim in [0.55, 4.5], min_dim >= 0.12)
+        float peak_score = 0.0f;
+        CHECK(evaluate_human_scale_prop_aabb(1.4f, 1.0f, 1.0f, true, tier, peak_score));
+        CHECK(tier == 0 && std::isfinite(peak_score));
+
+        CHECK(evaluate_human_scale_prop_aabb(0.55f, 0.12f, 0.20f, false, tier, score));
+        CHECK(tier == 0);
+
+        float edge_score = 0.0f;
+        CHECK(evaluate_human_scale_prop_aabb(4.5f, 0.12f, 1.0f, false, tier, edge_score));
+        CHECK(tier == 0 && peak_score > edge_score);
+
+        // Tier 1: max_dim in [0.25, 7.0] outside Tier 0
+        CHECK(evaluate_human_scale_prop_aabb(1.5f, 1.0f, 0.05f, true, tier, score) && tier == 1);  // thin panel
+        CHECK(evaluate_human_scale_prop_aabb(0.40f, 0.30f, 0.25f, false, tier, score) && tier == 1);
+        CHECK(evaluate_human_scale_prop_aabb(7.0f, 1.5f, 1.5f, false, tier, score) && tier == 1);
+
+        // Tier 2: accepted extremes (world [0.08, 0.25) or (7.0, 14.0]; CModelInfo (7.0, 12.0])
+        CHECK(evaluate_human_scale_prop_aabb(0.08f, 0.08f, 0.08f, true, tier, score) && tier == 2);
+        CHECK(evaluate_human_scale_prop_aabb(10.0f, 2.0f, 2.0f, false, tier, score) && tier == 2);
+        CHECK(evaluate_human_scale_prop_aabb(14.0f, 1.0f, 1.0f, true, tier, score) && tier == 2);
+    }
+
+    // Verified static catalog invariants
+    CHECK(kVerifiedPropCatalog.size() == 2u);
+    CHECK(kVerifiedPedCatalog.size() == 6u);
+    CHECK(kWardrobeStripTags.size() == 10u);
+    CHECK(kFacialMoodPresets.size() == 10u);
+    CHECK(kFacialMoodPresets[0].mood_hash == 0u);
+}
+
+void test_wardrobe_and_ped_catalog_data() {
+    using namespace vise_menu;
+
+    // ped_catalog_data invariants
+    {
+        using namespace vise_menu::ped_catalog;
+
+        CHECK(kPedCategories.size() == 9u);
+        CHECK(kPedCatalog.size() == 2319u);
+        CHECK(find_ped_catalog_entry(0u) == nullptr);
+        CHECK(std::string_view(lookup_ped_catalog_name(0u)).empty());
+        CHECK(find_ped_catalog_entry(0x0102030405060708ULL) == nullptr);
+
+        uint32_t expected_first = 0u;
+        for (uint8_t cat_idx = 0u; cat_idx < static_cast<uint8_t>(kPedCategories.size()); ++cat_idx) {
+            const auto& cat = kPedCategories[cat_idx];
+            CHECK(cat.name != nullptr && std::string_view(cat.name).size() > 0u);
+            CHECK(cat.first_index == expected_first);
+            CHECK(cat.count > 0u);
+            for (uint32_t i = cat.first_index; i < cat.first_index + cat.count; ++i) {
+                CHECK(i < kPedCatalog.size());
+                CHECK(kPedCatalog[i].category_idx == cat_idx);
+            }
+            expected_first += cat.count;
+        }
+        CHECK(expected_first == kPedCatalog.size());
+
+        for (const auto& entry : kPedCatalog) {
+            CHECK(entry.name != nullptr && std::string_view(entry.name).size() > 0u);
+            CHECK(entry.model_hash64 != 0u);
+            const auto* found = find_ped_catalog_entry(entry.model_hash64);
+            CHECK(found != nullptr && found->model_hash64 == entry.model_hash64);
+            CHECK(std::string_view(lookup_ped_catalog_name(entry.model_hash64)).size() > 0u);
+        }
+
+        // lookup_known_ped_name falls back to ped_catalog_data for non-protagonist NPCs
+        CHECK(std::string_view(lookup_known_ped_name(kPedCatalog[6].model_hash64)) == kPedCatalog[6].name);
+    }
+
+    // wardrobe_catalog_data invariants
+    {
+        using namespace vise_menu::wardrobe_catalog;
+
+        CHECK(kWardrobeCategories.size() == 43u);
+        CHECK(kWardrobeItems.size() == 6311u);
+        CHECK(find_wardrobe_item(0u) == nullptr);
+        CHECK(find_wardrobe_item(0xDEADBEEFu) == nullptr);
+
+        for (const auto& cat : kWardrobeCategories) {
+            CHECK(cat.name != nullptr && std::string_view(cat.name).size() > 0u);
+            CHECK(cat.group <= 1u);
+        }
+
+        bool saw_variant_item = false;
+        bool saw_unnamed_item = false;
+        for (const auto& item : kWardrobeItems) {
+            CHECK(item.item_hash != 0u);
+            CHECK(item.category_idx < kWardrobeCategories.size());
+            CHECK(item.name_idx < kWardrobeStrings.size());
+            CHECK(item.variant_idx < kWardrobeStrings.size());
+            CHECK(item.gender <= 2u);
+
+            const auto* found = find_wardrobe_item(item.item_hash);
+            CHECK(found != nullptr && found->item_hash == item.item_hash);
+
+            if (!saw_variant_item && item.variant_idx != 0u) {
+                const std::string lbl = format_wardrobe_item_label(item);
+                CHECK(!lbl.empty() && lbl.find(" (") != std::string::npos);
+                saw_variant_item = true;
+            }
+            if (!saw_unnamed_item && item.name_idx == 0u) {
+                const std::string lbl = format_wardrobe_item_label(item);
+                CHECK(lbl.rfind("Item 0x", 0u) == 0u || lbl.rfind("Outfit 0x", 0u) == 0u);
+                saw_unnamed_item = true;
+            }
+        }
+        CHECK(saw_variant_item);
+        CHECK(saw_unnamed_item);
+
+        // Gender matching logic
+        const WardrobeCatalogItem unisex{1u, 0u, 0u, 0u, 0u};
+        const WardrobeCatalogItem male{2u, 0u, 0u, 0u, 1u};
+        const WardrobeCatalogItem female{3u, 0u, 0u, 0u, 2u};
+        CHECK(item_matches_gender(unisex, true, false) && item_matches_gender(unisex, false, false));
+        CHECK(item_matches_gender(male, true, false) && !item_matches_gender(male, false, false));
+        CHECK(item_matches_gender(male, false, true));
+        CHECK(!item_matches_gender(female, true, false) && item_matches_gender(female, false, false));
+        CHECK(item_matches_gender(female, true, true));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -533,11 +974,15 @@ int main() {
     test_explosion_catalog();
     test_clock_pause_route();
     test_first_person_controller();
+    test_loadout_presets();
+    test_saved_locations();
+    test_object_ped_catalog();
+    test_wardrobe_and_ped_catalog_data();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (9/9 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (13/13 suites)\n");
     return EXIT_SUCCESS;
 }

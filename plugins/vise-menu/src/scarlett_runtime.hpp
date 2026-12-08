@@ -413,17 +413,8 @@ inline constexpr std::array<const char*, 6> kPlatePresets = {{
 // SEH-guarded walk of CModelInfo (0x076D5C98..0x076D5CC0, (info+0x52 & 2) != 0 and not ped/veh).
 [[nodiscard]] std::vector<LiveModelEntry> enumerate_loaded_object_models(size_t max_entries = 512u) noexcept;
 
-// Pure AABB human-scale prop evaluator (credit: MIT joeplenty/menyoo-dx12).
-// Rejects giant building/terrain shells (max_dim > 14.0m) and microscopic markers (max_dim < 0.08m).
-// For CModelInfo-only entries (from_world_pool == false), restricts to [0.25m, 12.0m].
-// Returns true iff accepted; assigns out_tier (0 = sweet-spot solid 0.55..4.5m prop, 1 = medium, 2 = large)
-// and out_score (higher is preferred within the same tier).
-[[nodiscard]] bool evaluate_human_scale_prop_aabb(float dx,
-                                                  float dy,
-                                                  float dz,
-                                                  bool from_world_pool,
-                                                  int& out_tier,
-                                                  float& out_score) noexcept;
+// Re-export pure AABB human-scale prop evaluator from object_ped_catalog.hpp.
+using ::vise_menu::evaluate_human_scale_prop_aabb;
 
 // SEH-guarded human-scale prop enumerator (credit: MIT joeplenty/menyoo-dx12).
 // Scans live world CObject instances in g_ObjectPool (0x0ABBE2E8, active draw_handler != 0,
