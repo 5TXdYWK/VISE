@@ -1003,6 +1003,20 @@ private:
         double poll_timer_sec = 0.0;
     };
 
+    enum class OutfitStripPhase {
+        Idle,
+        WaitingRequest,
+    };
+
+    struct PendingOutfitStrip {
+        OutfitStripPhase phase = OutfitStripPhase::Idle;
+        uint32_t collection = kInvalidOutfitCollection;
+        vise::NativeHandle ped{};
+        uint64_t request_lo = 0u;
+        uint32_t request_hi = 0u;
+        double elapsed_sec = 0.0;
+    };
+
     enum class WardrobeOpPhase {
         Idle,
         WaitingGiveSubmit,
@@ -1102,6 +1116,8 @@ private:
     void advance_object_spawn(vise::NativeHandle ped, double dt);
     void advance_ped_morph(vise::NativeHandle ped, double dt);
     void advance_wardrobe_op(vise::NativeHandle ped, double dt);
+    void advance_outfit_strip(vise::NativeHandle ped, double dt);
+    void release_pending_outfit_strip();
     void advance_cannon_vehicle(vise::NativeHandle ped, double dt);
     void prune_invalid_spawned_objects();
     void sync_spawned_objects_cache();
@@ -1414,6 +1430,7 @@ private:
     AsyncPedMorph pending_ped_morph_{};
     AsyncBodyguardSpawn pending_bg_spawn_{};
     AsyncWardrobeOp pending_wardrobe_op_{};
+    PendingOutfitStrip pending_outfit_strip_{};
     AsyncCannonVehicle pending_cannon_veh_{};
     std::vector<TrackedBookmarkBlip> bookmark_blips_;
     std::vector<TrackedVehicleBlip> spawned_vehicle_blips_;

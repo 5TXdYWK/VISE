@@ -541,15 +541,22 @@ enum class WardrobeEquipStatus : int {
                                                  bool clear_story_overrides = true) noexcept;
 
 // Live outfit-collection strip (Lucia, Jason, and morphed NPCs). Copies the ped into a
-// temporary collection, removes items whose 1.0.2.1 MetaPed category / COutfitItem tag
-// matches the menu slot, applies the collection, and always releases the handle.
+// collection, removes matching MetaPed items, then commits an outfit request
+// (FILL_OUTFIT_COLLECTION_WITH_FILTER -> collection+0x7C/+0x7D). The collection is
+// LEFT LIVE when `request_pending` is set. Caller must poll HAS_OUTFIT_REQUEST_LOADED,
+// APPLY_OUTFIT_REQUEST_TO_PED, then RELEASE_OUTFIT_COLLECTION. Releasing on the same
+// tick as the commit cancels the request (0x027724C0 zeroes +0x7C).
 struct OutfitSlotStripResult {
     bool ped_is_protag = false;
     bool collection_ready = false;
     bool applied = false;
+    bool request_pending = false;
     bool knocked_props = false;
     uint32_t inspected = 0u;
     uint32_t removed = 0u;
+    uint32_t collection = 0xFFFFFFFFu;
+    uint64_t request_lo = 0u;
+    uint32_t request_hi = 0u;
     uint32_t distinct_slot_count = 0u;
     uint32_t distinct_slots[8]{};
 };

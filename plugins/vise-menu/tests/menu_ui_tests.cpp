@@ -10326,6 +10326,16 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
         uint32_t ped_preset_outfit = 0x11223344u;
         bool remove_tag_returns_true = false;
         int force_apply_coll_calls = 0;
+        int fill_calls = 0;
+        int appearance_calls = 0;
+        int has_loaded_polls = 0;
+        int apply_request_calls = 0;
+        int release_coll_calls = 0;
+        uint64_t apply_req_lo = 0u;
+        uint32_t apply_req_hi = 0u;
+        uint32_t apply_coll = 0u;
+        bool apply_saw_ped = false;
+        bool fill_filters_empty = false;
         int remove_tag_calls = 0;
         uint32_t last_remove_tag = 0u;
         bool saw_tanktops_tag = false;
@@ -10477,6 +10487,47 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
             set_ret0(1u);
             return VISE_OK;
         }
+        if (hash == natives::hash::FILL_OUTFIT_COLLECTION_WITH_FILTER) {
+            ++m->fill_calls;
+            m->fill_filters_empty = false;
+            if (argc >= 6u && args[1] != 0u && args[2] != 0u && args[3] == 0u && args[4] == 0u && args[5] == 0u) {
+                const auto* src = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(args[1]));
+                const auto* app = reinterpret_cast<const uint32_t*>(static_cast<uintptr_t>(args[2]));
+                m->fill_filters_empty = src[2] == 0u && app[2] == 0u;
+                m->apply_coll = static_cast<uint32_t>(args[0]);
+            }
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::GET_APPEARANCE_OF_OUTFIT_COLLECTION) {
+            ++m->appearance_calls;
+            if (nc) {
+                nc->returns[0] = 0x1111222233334444ULL;
+                nc->returns[1] = 0x55u;
+                nc->return_count = 2u;
+            }
+            return VISE_OK;
+        }
+        if (hash == natives::hash::HAS_OUTFIT_REQUEST_LOADED) {
+            ++m->has_loaded_polls;
+            set_ret0(m->has_loaded_polls >= 2 ? 1u : 0u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::APPLY_OUTFIT_REQUEST_TO_PED) {
+            ++m->apply_request_calls;
+            if (argc >= 5u) {
+                const auto ped = m->player_is_npc ? m->npc_ped : m->lucia_ped;
+                m->apply_saw_ped = args[0] == ped.lo && args[1] == ped.hi && args[4] == 0u;
+                m->apply_req_lo = args[2];
+                m->apply_req_hi = static_cast<uint32_t>(args[3]);
+            }
+            set_ret0(1u);
+            return VISE_OK;
+        }
+        if (hash == natives::hash::RELEASE_OUTFIT_COLLECTION) {
+            ++m->release_coll_calls;
+            return VISE_OK;
+        }
         if (hash == natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED) {
             set_ret0(static_cast<uint64_t>(static_cast<int64_t>(-1)));
             return VISE_OK;
@@ -10551,9 +10602,23 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     CHECK(mock.remove_tag_calls == 7);
 
     mock.remove_tag_returns_true = true;
+    mock.release_coll_calls = 0;
     trainer.remove_wardrobe_tag(natives::joaat32("eyewear"), "Glasses / Eyewear");
     trainer.on_script_tick(0.016);
-    CHECK(mock.force_apply_coll_calls == 1);
+    CHECK(mock.force_apply_coll_calls == 0);
+    CHECK(mock.fill_calls == 1);
+    CHECK(mock.fill_filters_empty);
+    CHECK(mock.appearance_calls == 1);
+    CHECK(mock.apply_request_calls == 0);
+    CHECK(mock.release_coll_calls == 0);
+    CHECK(mock.has_loaded_polls == 1);
+    trainer.on_script_tick(0.016);
+    CHECK(mock.apply_request_calls == 1);
+    CHECK(mock.apply_saw_ped);
+    CHECK(mock.apply_req_lo == 0x1111222233334444ULL);
+    CHECK(mock.apply_req_hi == 0x55u);
+    CHECK(mock.release_coll_calls == 1);
+    CHECK(mock.force_apply_coll_calls == 0);
 
     // 4b. Morphed NPC: resolve must stay 0 even though GET_PLAYER_CHARACTER_HASH is Lucia,
     //     and stripping must not touch PersChar / player swap.
@@ -10566,13 +10631,37 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     mock.force_despawn_calls = 0;
     mock.change_player_calls = 0;
     mock.force_apply_coll_calls = 0;
+    mock.fill_calls = 0;
+    mock.apply_request_calls = 0;
+    mock.release_coll_calls = 0;
+    mock.has_loaded_polls = 0;
+    mock.apply_saw_ped = false;
     const int tags_before_shirt = mock.remove_tag_calls;
     trainer.remove_wardrobe_tag(natives::joaat32("shirts_full"), "Shirt / Top");
     trainer.on_script_tick(0.016);
     CHECK(mock.perschar_set_outfit_calls == 0);
     CHECK(mock.force_despawn_calls == 0);
     CHECK(mock.change_player_calls == 0);
-    CHECK(mock.force_apply_coll_calls == 1);
+    CHECK(mock.force_apply_coll_calls == 0);
+    CHECK(mock.fill_calls == 1);
+    CHECK(mock.release_coll_calls == 0);
+    trainer.on_script_tick(0.016);
+    CHECK(mock.apply_request_calls == 1);
+    CHECK(mock.apply_saw_ped);
+    CHECK(mock.perschar_set_outfit_calls == 0);
+    CHECK(mock.force_despawn_calls == 0);
+    CHECK(mock.change_player_calls == 0);
+    CHECK(mock.release_coll_calls == 1);
+    mock.has_loaded_polls = 0;
+    mock.release_coll_calls = 0;
+    mock.apply_request_calls = 0;
+    trainer.remove_wardrobe_tag(natives::joaat32("shirts_full"), "Shirt / Top");
+    trainer.on_script_tick(0.016);
+    CHECK(mock.release_coll_calls == 0);
+    CHECK(mock.apply_request_calls == 0);
+    trainer.shutdown_restore();
+    CHECK(mock.release_coll_calls == 1);
+    CHECK(mock.apply_request_calls == 0);
     // Shirt strip must hit the MetaPed categories (shirts / tanktops / basetops) via
     // REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG (coll, tag) exactly once each, then one apply.
     CHECK(mock.remove_tag_calls - tags_before_shirt == 21);

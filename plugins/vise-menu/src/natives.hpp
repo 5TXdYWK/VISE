@@ -188,6 +188,18 @@ inline constexpr uint64_t COPY_PED_OUTFIT_TO_COLLECTION      = 0xB50C7619AE6B870
 inline constexpr uint64_t COPY_APPEARANCE_OF_PED_TO_COLL     = 0xC4A66B60B1AB2291ULL; // (Ped, u32 coll) -> b (3 -> 1)
 inline constexpr uint64_t FORCE_APPLY_OUTFIT_FROM_COLL       = 0x445E49C55E96BD9EULL; // (u32 coll, u64 pairOr0, Ped, u32 flags0) -> b (5 -> 1)
 inline constexpr uint64_t FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL= 0xE8D8030504D180D3ULL; // (u32 coll, u64 pair0, Ped, u64 ov1, u64 ov2, u32 flags0) -> b (7 -> 1)
+// 0x02772770 returns true (r14b=1 at 0x02773137) without calling 0x027743B0.
+// That helper is what sets collection+0x7C and, via 0x02773C10, collection+0x7D.
+// GET_APPEARANCE (0x02778AA0) only copies the 12-byte request when BOTH bytes are 1;
+// otherwise it returns a global default. RELEASE (0x01AD8A70 -> 0x027724C0) zeroes +0x7C
+// and drops the request. Do not FORCE_APPLY + RELEASE on the same tick for a strip.
+inline constexpr uint64_t GET_APPEARANCE_OF_OUTFIT_COLLECTION= 0xAFA09F8BEEEE7FB7ULL; // (u32 coll) -> OutfitRequest12 (u64,u32) (1 -> 2)
+inline constexpr uint64_t HAS_OUTFIT_REQUEST_LOADED          = 0xFCB8DFE9665755DBULL; // (OutfitRequest12 u64,u32) -> b (2 -> 1)
+inline constexpr uint64_t RELEASE_OUTFIT_REQUEST             = 0x73D9CF64D8561193ULL; // (OutfitRequest12 u64,u32) -> void (2 -> 0)
+inline constexpr uint64_t APPLY_OUTFIT_REQUEST_TO_PED        = 0x33E80177B03DA5B6ULL; // (Ped, OutfitRequest12 u64,u32, b) -> b (5 -> 1)
+// Empty filter structs: each is { u64 ptr, u32 count }. count at +0x8 MUST be 0 or 0x03EB4230 bails.
+// flag=0, cancellationToken=0, taskType=0. Synchronous commit calls 0x02773C10 -> 0x027743B0.
+inline constexpr uint64_t FILL_OUTFIT_COLLECTION_WITH_FILTER = 0xA490361132B4E30AULL; // (u32 coll, ptr, ptr, b, u64 token, i32 task) -> u64 (6 -> 1)
 inline constexpr uint64_t GET_DEFAULT_OUTFIT_COLL_PERSCHAR   = 0x9FB536C1F4096ED3ULL; // (u32 persChar, u32 subKey, u32* outCtxNonNull) -> u32 coll (3 -> 1)
 inline constexpr uint64_t RELEASE_OUTFIT_COLLECTION          = 0x8D7FC24751107432ULL; // (u32 coll) -> void (1 -> 0)
 inline constexpr uint64_t INSERT_OUTFIT_COLLECTION_ITEM      = 0x702229C7017811F7ULL; // (u32 coll, u64 packedPair[lo32=itemOrKit!=0, hi32=var]) -> b (2 -> 1)

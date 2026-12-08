@@ -3799,6 +3799,94 @@ bool read_collection_pairs(uint32_t coll, CollectionView& out) noexcept {
     return item_count == 0u || pairs >= 0x10000u;
 }
 
+// Pool entry is the object 0x02772490 returns. +0x7C/+0x7D arm the 12-byte request
+// copied by GET_APPEARANCE (0x02778AA0). +0x7B is only the slot-ready flag.
+enum class AppearanceArm : uint8_t { NoPool, NotArmed, Armed };
+
+AppearanceArm read_collection_appearance(uint32_t coll, uint64_t& lo, uint32_t& hi) noexcept {
+    lo = 0u;
+    hi = 0u;
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !natives::is_valid_outfit_collection(coll)) {
+        return AppearanceArm::NoPool;
+    }
+    uint32_t pool_count = 0u;
+    if (!safe_read(base + kRvaOutfitCollectionPool + 0x4u, pool_count)) {
+        return AppearanceArm::NoPool;
+    }
+    const uint32_t index = coll & 0xFFFFu;
+    const uint32_t generation = coll >> 16;
+    if (pool_count == 0u || pool_count > 4096u || index >= pool_count) {
+        return AppearanceArm::NoPool;
+    }
+    const uintptr_t entry = base + kRvaOutfitCollectionPool + 0x8u + static_cast<uintptr_t>(index) * 0x80u;
+    uint16_t gen = 0u;
+    if (!safe_read(entry + 0x78u, gen) || gen != static_cast<uint16_t>(generation)) {
+        return AppearanceArm::NoPool;
+    }
+    uint8_t armed_c = 0u;
+    uint8_t armed_d = 0u;
+    if (!safe_read(entry + 0x7Cu, armed_c) || !safe_read(entry + 0x7Du, armed_d) ||
+        armed_c != 1u || armed_d != 1u) {
+        return AppearanceArm::NotArmed;
+    }
+    uint32_t hi32 = 0u;
+    if (!safe_read(entry, lo) || !safe_read(entry + 0x8u, hi32)) {
+        return AppearanceArm::NotArmed;
+    }
+    hi = hi32;
+    if (lo == 0u && hi == 0u) {
+        return AppearanceArm::NotArmed;
+    }
+    return AppearanceArm::Armed;
+}
+
+struct FilterCount {
+    uint64_t ptr = 0u;
+    uint32_t count = 0u;
+    uint32_t pad = 0u;
+};
+static_assert(offsetof(FilterCount, count) == 8u, "FILL reads the filter count at +0x8");
+
+bool commit_collection_request(const natives::Invoker& inv, uint32_t coll,
+                               uint64_t& lo, uint32_t& hi) noexcept {
+    lo = 0u;
+    hi = 0u;
+    FilterCount sources{};
+    FilterCount appearances{};
+    (void)inv.call<uint64_t>(
+        natives::hash::FILL_OUTFIT_COLLECTION_WITH_FILTER,
+        coll,
+        &sources,
+        &appearances,
+        false,
+        uint64_t{0},
+        int32_t{0});
+
+    vise::NativeCall nc{};
+    nc.push_u32(coll);
+    const bool native_ok = inv.call_raw(natives::hash::GET_APPEARANCE_OF_OUTFIT_COLLECTION, nc);
+
+    const AppearanceArm arm = read_collection_appearance(coll, lo, hi);
+    if (arm == AppearanceArm::NotArmed) {
+        // +0x7C/+0x7D clear: GET_APPEARANCE returns the global default, not this collection.
+        lo = 0u;
+        hi = 0u;
+        return false;
+    }
+    if (arm == AppearanceArm::Armed) {
+        return true;
+    }
+    if (!native_ok) {
+        return false;
+    }
+    lo = nc.return_u64(0);
+    if (nc.ctx.return_count >= 2u) {
+        hi = static_cast<uint32_t>(nc.return_u64(1));
+    }
+    return lo != 0u || hi != 0u;
+}
+
 } // namespace
 
 OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
@@ -3877,12 +3965,25 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
     }
 
     result.removed = item_removed + tag_removed;
-    if (result.removed > 0u) {
-        result.applied = inv.call<bool>(
-            natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL,
-            coll, uint64_t{0}, ped, uint64_t{0}, uint64_t{0}, uint32_t{0});
+    if (result.removed == 0u) {
+        inv.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
+        return result;
     }
-    inv.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
+
+    uint64_t req_lo = 0u;
+    uint32_t req_hi = 0u;
+    if (!commit_collection_request(inv, coll, req_lo, req_hi)) {
+        inv.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
+        return result;
+    }
+
+    // Keep `coll` alive. RELEASE_OUTFIT_COLLECTION -> 0x027724C0 clears +0x7C and
+    // frees the request before HAS_OUTFIT_REQUEST_LOADED / APPLY can run.
+    result.collection = coll;
+    result.request_lo = req_lo;
+    result.request_hi = req_hi;
+    result.request_pending = true;
+    (void)ped;
     return result;
 }
 

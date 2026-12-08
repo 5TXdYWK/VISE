@@ -1086,6 +1086,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     }
 
     const auto ped = get_player_ped();
+    advance_outfit_strip(ped, dt);
     if (!ped.valid()) {
         if (pending_spawn_.phase != SpawnPhase::Idle) {
             pending_spawn_.elapsed_sec += dt;
@@ -5802,6 +5803,7 @@ void Trainer::shutdown_restore() {
         pending_obj_spawn_ = {};
         pending_ped_morph_ = {};
         pending_wardrobe_op_ = {};
+        pending_outfit_strip_ = {};
         pending_cannon_veh_ = {};
         original_protagonist_ped_ = {};
         original_protagonist_model_hash_ = 0u;
@@ -5996,6 +5998,7 @@ void Trainer::shutdown_restore() {
     original_protagonist_perschar_hash_ = 0u;
     original_protagonist_hidden_ = false;
     pending_wardrobe_op_ = {};
+    release_pending_outfit_strip();
 
     if (pending_obj_spawn_.phase != ObjectSpawnPhase::Idle && pending_obj_spawn_.model_hash != 0u) {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_obj_spawn_.model_hash);
@@ -15111,6 +15114,48 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
     });
 }
 
+void Trainer::release_pending_outfit_strip() {
+    if (natives::is_valid_outfit_collection(pending_outfit_strip_.collection) && inv_.ready()) {
+        inv_.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, pending_outfit_strip_.collection);
+    }
+    pending_outfit_strip_ = {};
+}
+
+void Trainer::advance_outfit_strip(vise::NativeHandle ped, double dt) {
+    if (pending_outfit_strip_.phase != OutfitStripPhase::WaitingRequest) {
+        return;
+    }
+    pending_outfit_strip_.elapsed_sec += dt;
+    vise::NativeHandle target = pending_outfit_strip_.ped.valid() ? pending_outfit_strip_.ped : ped;
+    const bool ped_ok = target.valid() &&
+        inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target);
+    const bool timed_out = pending_outfit_strip_.elapsed_sec > 8.0;
+    if (!ped_ok || timed_out) {
+        log(VISE_LOG_WARN, timed_out
+            ? "[wardrobe] outfit request timed out; collection released"
+            : "[wardrobe] outfit request dropped; ped gone");
+        release_pending_outfit_strip();
+        return;
+    }
+    const bool loaded = inv_.call<bool>(
+        natives::hash::HAS_OUTFIT_REQUEST_LOADED,
+        pending_outfit_strip_.request_lo,
+        pending_outfit_strip_.request_hi);
+    if (!loaded) {
+        return;
+    }
+    const bool applied = inv_.call<bool>(
+        natives::hash::APPLY_OUTFIT_REQUEST_TO_PED,
+        target,
+        pending_outfit_strip_.request_lo,
+        pending_outfit_strip_.request_hi,
+        false);
+    log(VISE_LOG_INFO, applied
+        ? "[wardrobe] outfit request applied"
+        : "[wardrobe] outfit request loaded but apply returned 0");
+    release_pending_outfit_strip();
+}
+
 void Trainer::advance_wardrobe_op(vise::NativeHandle ped, double dt) {
     if (pending_wardrobe_op_.phase == WardrobeOpPhase::Idle) {
         return;
@@ -15510,18 +15555,30 @@ void Trainer::remove_wardrobe_tag(uint32_t tag_hash, const std::string& label) {
         char diag[320]{};
         std::snprintf(
             diag, sizeof(diag),
-            "[wardrobe] ped_is_protag=%d inspected=%u removed=%u unequipped=%zu slots=%s knocked=%d applied=%d",
+            "[wardrobe] ped_is_protag=%d inspected=%u removed=%u unequipped=%zu slots=%s knocked=%d applied=%d req=%d",
             stripped.ped_is_protag ? 1 : 0,
             stripped.inspected,
             stripped.removed,
             unequipped,
             slot_buf,
             stripped.knocked_props ? 1 : 0,
-            stripped.applied ? 1 : 0);
+            stripped.applied ? 1 : 0,
+            stripped.request_pending ? 1 : 0);
+        if (stripped.request_pending) {
+            release_pending_outfit_strip();
+            pending_outfit_strip_.phase = OutfitStripPhase::WaitingRequest;
+            pending_outfit_strip_.collection = stripped.collection;
+            pending_outfit_strip_.ped = ped;
+            pending_outfit_strip_.request_lo = stripped.request_lo;
+            pending_outfit_strip_.request_hi = stripped.request_hi;
+            pending_outfit_strip_.elapsed_sec = 0.0;
+        }
         log(VISE_LOG_INFO, diag);
 
         const size_t n = unequipped + static_cast<size_t>(stripped.removed);
-        if (n > 0u) {
+        if (stripped.removed > 0u && !stripped.request_pending && unequipped == 0u && !stripped.knocked_props) {
+            notify("Outfit request not armed for " + resolved);
+        } else if (n > 0u) {
             notify("Stripped " + resolved + " (" + std::to_string(n) + (n == 1u ? " item)" : " items)"));
         } else if (stripped.knocked_props) {
             notify("Stripped " + resolved);
