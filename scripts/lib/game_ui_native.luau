@@ -646,7 +646,9 @@ local function build(g: NativeTable): any
         end
         local key, why = picture_key(g, opts.icon)
         if why ~= nil then
-            return false, why
+            -- No picture path in this build: still add the station, without an
+            -- icon, so the entry is usable.
+            key = nil
         end
         local id, err = call(g.radio.station_add, opts.name, key)
         if id == false or id == nil then
