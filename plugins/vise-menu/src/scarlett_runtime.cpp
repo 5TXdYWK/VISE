@@ -1,4 +1,5 @@
 #include "scarlett_runtime.hpp"
+#include "carry_spawner_logic.hpp"
 #include "first_person_controller.hpp"
 #include "ped_catalog_data.hpp"
 #include "wardrobe_catalog_data.hpp"
@@ -2768,19 +2769,6 @@ uint32_t find_script_task_token_diag(uintptr_t base,
         return 0u;
     }
 
-    struct TokenCacheEntry {
-        uintptr_t prog = 0u;
-        uint64_t hash = 0u;
-        uint32_t token = 0u;
-    };
-    static std::array<TokenCacheEntry, 16> s_cache{};
-    static size_t s_next_slot = 0u;
-    for (const auto& c : s_cache) {
-        if (c.prog == prog && c.hash == type_hash && c.token != 0u) {
-            return c.token;
-        }
-    }
-
     uintptr_t tab = 0u;
     uint32_t count = 0u;
     if (!safe_read(prog + 0x148u, tab) || tab < 0x10000u ||
@@ -2788,6 +2776,11 @@ uint32_t find_script_task_token_diag(uintptr_t base,
         return 0u;
     }
     out_ranges = count;
+
+    static vise_menu::ScriptTaskTokenCache<16u> s_cache{};
+    if (const uint32_t cached = s_cache.lookup(prog, tab, count, type_hash); cached != 0u) {
+        return cached;
+    }
 
     constexpr uint32_t kRecStride = 136u;
     constexpr uint32_t kBatchCount = 64u;
@@ -2824,8 +2817,7 @@ uint32_t find_script_task_token_diag(uintptr_t base,
                 std::memcpy(&h, buf.data() + static_cast<size_t>(t) * kRecStride + 0x10u, sizeof(h));
                 if (h == type_hash) {
                     const uint32_t found = first + t;
-                    s_cache[s_next_slot] = {prog, type_hash, found};
-                    s_next_slot = (s_next_slot + 1u) % s_cache.size();
+                    s_cache.insert(prog, tab, count, type_hash, found);
                     return found;
                 }
             }

@@ -1,3 +1,4 @@
+#include "carry_spawner_logic.hpp"
 #include "explosion_catalog.hpp"
 #include "first_person_controller.hpp"
 #include "input_nav.hpp"
@@ -1098,6 +1099,130 @@ void test_wardrobe_logic() {
     CHECK(!wardrobe_category_matches_strip_tag(natives::joaat32("unknown_slot"), 8u));
 }
 
+void test_carry_smoothing_and_sanitization() {
+    using namespace vise_menu;
+
+    const double qnan = std::numeric_limits<double>::quiet_NaN();
+    const double pinf = std::numeric_limits<double>::infinity();
+    const double ninf = -std::numeric_limits<double>::infinity();
+    const float  fnan = std::numeric_limits<float>::quiet_NaN();
+    const float  finf = std::numeric_limits<float>::infinity();
+
+    CHECK(sanitize_carry_dt(qnan) == 0.0);
+    CHECK(sanitize_carry_dt(pinf) == 0.0);
+    CHECK(sanitize_carry_dt(ninf) == 0.0);
+    CHECK(sanitize_carry_dt(-0.5) == 0.0);
+    CHECK(sanitize_carry_dt(0.0) == 0.0);
+    CHECK(std::fabs(sanitize_carry_dt(0.016) - 0.016) < 1e-12);
+    CHECK(std::fabs(sanitize_carry_dt(5.0) - kMaxCarrySmoothDt) < 1e-12);
+
+    // Initial snap when has_pos is false.
+    vise::Vec3 hold{0.0f, 0.0f, 0.0f};
+    bool has_pos = false;
+    const vise::Vec3 target1{10.0f, 20.0f, 30.0f};
+    CHECK(step_carry_hold_position(hold, has_pos, target1, 0.016));
+    CHECK(has_pos && is_finite_vec3(hold));
+    CHECK(hold.x == 10.0f && hold.y == 20.0f && hold.z == 30.0f);
+
+    // Smooth step with normal dt moves strictly toward target2.
+    const vise::Vec3 target2{20.0f, 20.0f, 30.0f};
+    CHECK(step_carry_hold_position(hold, has_pos, target2, 0.016));
+    CHECK(is_finite_vec3(hold));
+    CHECK(hold.x > 10.0f && hold.x < 20.0f);
+
+    // NaN dt must not propagate NaN into hold_pos.
+    const vise::Vec3 target3{42.0f, -15.0f, 7.5f};
+    CHECK(step_carry_hold_position(hold, has_pos, target3, qnan));
+    CHECK(is_finite_vec3(hold));
+    CHECK(hold.x == 42.0f && hold.y == -15.0f && hold.z == 7.5f);
+
+    // +Inf, -Inf, and negative dt snap cleanly without producing non-finite coords.
+    const vise::Vec3 target4{1.0f, 2.0f, 3.0f};
+    CHECK(step_carry_hold_position(hold, has_pos, target4, pinf));
+    CHECK(is_finite_vec3(hold) && hold.x == 1.0f);
+    const vise::Vec3 target5{4.0f, 5.0f, 6.0f};
+    CHECK(step_carry_hold_position(hold, has_pos, target5, ninf));
+    CHECK(is_finite_vec3(hold) && hold.x == 4.0f);
+    const vise::Vec3 target6{7.0f, 8.0f, 9.0f};
+    CHECK(step_carry_hold_position(hold, has_pos, target6, -1.0));
+    CHECK(is_finite_vec3(hold) && hold.x == 7.0f);
+
+    // Large finite dt clamps to 0.1s.
+    hold = {0.0f, 0.0f, 0.0f};
+    has_pos = true;
+    CHECK(step_carry_hold_position(hold, has_pos, vise::Vec3{10.0f, 0.0f, 0.0f}, 5.0));
+    const float expected_x = 10.0f * (1.0f - std::exp(-kCarrySmoothRate * static_cast<float>(kMaxCarrySmoothDt)));
+    CHECK(is_finite_vec3(hold) && std::fabs(hold.x - expected_x) < 1e-4f);
+
+    // Corrupted hold_pos recovers cleanly to finite target.
+    hold = {fnan, finf, -finf};
+    has_pos = true;
+    CHECK(step_carry_hold_position(hold, has_pos, target1, 0.016));
+    CHECK(is_finite_vec3(hold) && hold.x == 10.0f && hold.y == 20.0f && hold.z == 30.0f);
+
+    // Non-finite target_pos is rejected without corrupting existing hold_pos.
+    CHECK(!step_carry_hold_position(hold, has_pos, vise::Vec3{fnan, 0.0f, 0.0f}, 0.016));
+    CHECK(is_finite_vec3(hold) && hold.x == 10.0f);
+    CHECK(!step_carry_hold_position(hold, has_pos, vise::Vec3{0.0f, finf, 0.0f}, 0.016));
+    CHECK(is_finite_vec3(hold) && hold.y == 20.0f);
+
+    // Extreme coordinate delta that overflows float subtraction falls back cleanly.
+    const float fmax = std::numeric_limits<float>::max();
+    hold = {-fmax, 0.0f, 0.0f};
+    has_pos = true;
+    CHECK(step_carry_hold_position(hold, has_pos, vise::Vec3{fmax, 1.0f, 2.0f}, 0.016));
+    CHECK(is_finite_vec3(hold) && hold.x == fmax);
+}
+
+void test_script_task_token_cache() {
+    using namespace vise_menu;
+
+    ScriptTaskTokenCache<4u> cache;
+    constexpr std::uintptr_t kProgA = 0x100000u;
+    constexpr std::uintptr_t kProgB = 0x200000u;
+    constexpr std::uintptr_t kTab1  = 0x500000u;
+    constexpr std::uintptr_t kTab2  = 0x600000u;
+    constexpr std::uint64_t  kHash1 = 0x1111222233334444ull;
+    constexpr std::uint64_t  kHash2 = 0x5555666677778888ull;
+
+    CHECK(cache.lookup(kProgA, kTab1, 4u, kHash1) == 0u);
+
+    // Zero / invalid keys or token are ignored.
+    cache.insert(0u, kTab1, 4u, kHash1, 10u);
+    cache.insert(kProgA, 0u, 4u, kHash1, 10u);
+    cache.insert(kProgA, kTab1, 0u, kHash1, 10u);
+    cache.insert(kProgA, kTab1, 4u, 0u, 10u);
+    cache.insert(kProgA, kTab1, 4u, kHash1, 0u);
+    CHECK(cache.lookup(kProgA, kTab1, 4u, kHash1) == 0u);
+
+    // Exact match hits.
+    cache.insert(kProgA, kTab1, 4u, kHash1, 42u);
+    CHECK(cache.lookup(kProgA, kTab1, 4u, kHash1) == 42u);
+
+    // Mismatch on prog, tab, range_count, or hash must miss.
+    CHECK(cache.lookup(kProgB, kTab1, 4u, kHash1) == 0u);
+    CHECK(cache.lookup(kProgA, kTab2, 4u, kHash1) == 0u);
+    CHECK(cache.lookup(kProgA, kTab1, 5u, kHash1) == 0u);
+    CHECK(cache.lookup(kProgA, kTab1, 4u, kHash2) == 0u);
+
+    // Reused scrProgram* address with new tab or range_count updates in place.
+    cache.insert(kProgA, kTab2, 6u, kHash1, 99u);
+    CHECK(cache.lookup(kProgA, kTab1, 4u, kHash1) == 0u);
+    CHECK(cache.lookup(kProgA, kTab2, 6u, kHash1) == 99u);
+
+    // Ring buffer wrap-around evicts oldest slot cleanly.
+    cache.insert(kProgB, kTab1, 2u, kHash1, 101u);
+    cache.insert(kProgB, kTab1, 2u, kHash2, 102u);
+    cache.insert(0x300000u, kTab1, 3u, kHash1, 103u);
+    cache.insert(0x400000u, kTab1, 3u, kHash1, 104u); // evicts slot 0 (kProgA, kHash1)
+    CHECK(cache.lookup(kProgA, kTab2, 6u, kHash1) == 0u);
+    CHECK(cache.lookup(kProgB, kTab1, 2u, kHash1) == 101u);
+    CHECK(cache.lookup(0x400000u, kTab1, 3u, kHash1) == 104u);
+
+    cache.clear();
+    CHECK(cache.lookup(0x400000u, kTab1, 3u, kHash1) == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -1115,11 +1240,13 @@ int main() {
     test_object_ped_catalog();
     test_wardrobe_and_ped_catalog_data();
     test_wardrobe_logic();
+    test_carry_smoothing_and_sanitization();
+    test_script_task_token_cache();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (14/14 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (16/16 suites)\n");
     return EXIT_SUCCESS;
 }

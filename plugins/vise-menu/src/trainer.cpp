@@ -1,5 +1,6 @@
 #include "trainer.hpp"
 
+#include "carry_spawner_logic.hpp"
 #include "leonida_landmarks.hpp"
 #include "vehicle_catalog.hpp"
 
@@ -1099,15 +1100,22 @@ void Trainer::on_script_tick(double dt_seconds) {
     const auto ped = get_player_ped();
     advance_outfit_strip(ped, dt);
     if (!ped.valid()) {
-        if (pending_spawn_.phase != SpawnPhase::Idle) {
-            pending_spawn_.elapsed_sec += dt;
-            if (pending_spawn_.elapsed_sec > 8.0) {
-                if (pending_spawn_.model_hash != 0u) {
-                    inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_spawn_.model_hash);
+        const double safe_dt = (std::isfinite(dt) && dt > 0.0) ? dt : 0.0;
+        auto expire_pending = [&](auto& pending, auto idle_phase) {
+            if (pending.phase != idle_phase) {
+                pending.elapsed_sec += safe_dt;
+                if (pending.elapsed_sec > 8.0) {
+                    if (pending.model_hash != 0u) {
+                        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending.model_hash);
+                    }
+                    pending = {};
                 }
-                pending_spawn_ = {};
             }
-        }
+        };
+        expire_pending(pending_spawn_, SpawnPhase::Idle);
+        expire_pending(pending_obj_spawn_, ObjectSpawnPhase::Idle);
+        expire_pending(pending_ped_morph_, PedMorphPhase::Idle);
+        expire_pending(pending_bg_spawn_, BodyguardSpawnPhase::Idle);
         std::lock_guard<std::mutex> hlk(hud_mutex_);
         hud_.natives_ready = true;
         hud_.in_vehicle = false;
@@ -3583,15 +3591,10 @@ void Trainer::apply_carry_tick(vise::NativeHandle ped, double dt) {
         cam_pos.z + fwd.z * hold_dist,
     };
 
-    const float clamped_dt = static_cast<float>(std::clamp(dt, 0.0, 0.1));
-    if (!carry_rt_.has_pos || !finite_vec3(carry_rt_.hold_pos) || clamped_dt <= 0.0f) {
-        carry_rt_.hold_pos = target_pos;
-        carry_rt_.has_pos = true;
-    } else {
-        const float alpha = 1.0f - std::exp(-18.0f * clamped_dt);
-        carry_rt_.hold_pos.x += (target_pos.x - carry_rt_.hold_pos.x) * alpha;
-        carry_rt_.hold_pos.y += (target_pos.y - carry_rt_.hold_pos.y) * alpha;
-        carry_rt_.hold_pos.z += (target_pos.z - carry_rt_.hold_pos.z) * alpha;
+    const double safe_dt = std::isfinite(dt) ? std::clamp(dt, 0.0, 0.1) : 0.0;
+    if (!step_carry_hold_position(carry_rt_.hold_pos, carry_rt_.has_pos, target_pos, safe_dt) ||
+        !finite_vec3(carry_rt_.hold_pos)) {
+        return;
     }
 
     inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, carry_rt_.entity, true);
@@ -3632,11 +3635,6 @@ void Trainer::carry_pickup_nearest_vehicle() {
 }
 
 void Trainer::carry_drop_gently() {
-    {
-        std::lock_guard<std::mutex> lk(state_mutex_);
-        carry_.active = false;
-        carry_.is_vehicle = false;
-    }
     enqueue([this]() {
         const auto ped = get_player_ped();
         if (carry_rt_.active) {
