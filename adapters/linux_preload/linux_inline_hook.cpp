@@ -300,7 +300,8 @@ LinuxInlineHook::LinuxInlineHook(LinuxInlineHook&& other) noexcept
       trampoline_map_size_(other.trampoline_map_size_),
       original_bytes_(other.original_bytes_),
       patch_len_(other.patch_len_),
-      original_prot_(other.original_prot_),
+      original_page_prots_(other.original_page_prots_),
+      protected_page_count_(other.protected_page_count_),
       used_near_relay_(other.used_near_relay_),
       installed_(other.installed_)
 {
@@ -309,7 +310,8 @@ LinuxInlineHook::LinuxInlineHook(LinuxInlineHook&& other) noexcept
     other.trampoline_map_size_ = 0u;
     other.original_bytes_.fill(0);
     other.patch_len_ = 0u;
-    other.original_prot_ = 0;
+    other.original_page_prots_.fill(0);
+    other.protected_page_count_ = 0u;
     other.used_near_relay_ = false;
     other.installed_ = false;
 }
@@ -323,7 +325,8 @@ LinuxInlineHook& LinuxInlineHook::operator=(LinuxInlineHook&& other) noexcept
         trampoline_map_size_ = other.trampoline_map_size_;
         original_bytes_ = other.original_bytes_;
         patch_len_ = other.patch_len_;
-        original_prot_ = other.original_prot_;
+        original_page_prots_ = other.original_page_prots_;
+        protected_page_count_ = other.protected_page_count_;
         used_near_relay_ = other.used_near_relay_;
         installed_ = other.installed_;
 
@@ -332,7 +335,8 @@ LinuxInlineHook& LinuxInlineHook::operator=(LinuxInlineHook&& other) noexcept
         other.trampoline_map_size_ = 0u;
         other.original_bytes_.fill(0);
         other.patch_len_ = 0u;
-        other.original_prot_ = 0;
+        other.original_page_prots_.fill(0);
+        other.protected_page_count_ = 0u;
         other.used_near_relay_ = false;
         other.installed_ = false;
     }
@@ -465,10 +469,24 @@ bool LinuxInlineHook::install(void* target,
     const uint64_t target_page_start = align_down_u64(target_addr, page_size);
     const uint64_t target_page_end = align_up_u64(target_addr + patch_len, page_size);
     const auto target_protect_len = static_cast<std::size_t>(target_page_end - target_page_start);
+    const std::size_t page_count = target_protect_len / page_size;
+    if (page_count == 0u || page_count > original_page_prots_.size()) {
+        if (out_trampoline != nullptr)
+            out_trampoline->store(nullptr, std::memory_order_release);
+        (void)munmap(tramp, page_size);
+        set_error(out_error, "linux inline hook target patch spans unsupported page count");
+        return false;
+    }
+
+    std::array<int, 2> page_prots{};
+    for (std::size_t i = 0u; i < page_count; ++i) {
+        const uint64_t page_addr = target_page_start + static_cast<uint64_t>(i) * page_size;
+        page_prots[i] = query_original_prot(maps, page_addr);
+    }
+
     void* target_page_ptr =
         reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_page_start));
 
-    const int orig_prot = query_original_prot(maps, target_addr);
     // Prefer RWX briefly so sibling threads executing nearby code on the same page
     // do not fault during memcpy; fall back to strict W^X (RW -> memcpy -> RX) on
     // hardened/SELinux kernels that deny PROT_WRITE | PROT_EXEC transitions.
@@ -485,7 +503,11 @@ bool LinuxInlineHook::install(void* target,
     std::memcpy(original_bytes_.data(), target_bytes, patch_len);
     std::memcpy(target, patch_bytes.data(), patch_len);
 
-    (void)mprotect(target_page_ptr, target_protect_len, orig_prot);
+    for (std::size_t i = 0u; i < page_count; ++i) {
+        const uint64_t page_addr = target_page_start + static_cast<uint64_t>(i) * page_size;
+        void* page_ptr = reinterpret_cast<void*>(static_cast<std::uintptr_t>(page_addr));
+        (void)mprotect(page_ptr, page_size, page_prots[i]);
+    }
     __builtin___clear_cache(static_cast<char*>(target),
                             static_cast<char*>(target) + patch_len);
 
@@ -493,7 +515,8 @@ bool LinuxInlineHook::install(void* target,
     trampoline_ = tramp;
     trampoline_map_size_ = page_size;
     patch_len_ = patch_len;
-    original_prot_ = orig_prot;
+    original_page_prots_ = page_prots;
+    protected_page_count_ = page_count;
     used_near_relay_ = near_relay;
     installed_ = true;
     return true;
@@ -515,6 +538,7 @@ bool LinuxInlineHook::uninstall() noexcept
     const uint64_t target_page_start = align_down_u64(target_addr, page_size);
     const uint64_t target_page_end = align_up_u64(target_addr + patch_len_, page_size);
     const auto target_protect_len = static_cast<std::size_t>(target_page_end - target_page_start);
+    const std::size_t page_count = target_protect_len / page_size;
     void* target_page_ptr =
         reinterpret_cast<void*>(static_cast<std::uintptr_t>(target_page_start));
 
@@ -524,8 +548,15 @@ bool LinuxInlineHook::uninstall() noexcept
     }
 
     std::memcpy(target_, original_bytes_.data(), patch_len_);
-    const int restore_prot = (original_prot_ != 0) ? original_prot_ : (PROT_READ | PROT_EXEC);
-    (void)mprotect(target_page_ptr, target_protect_len, restore_prot);
+    for (std::size_t i = 0u; i < page_count; ++i) {
+        const uint64_t page_addr = target_page_start + static_cast<uint64_t>(i) * page_size;
+        void* page_ptr = reinterpret_cast<void*>(static_cast<std::uintptr_t>(page_addr));
+        const int restore_prot =
+            (i < protected_page_count_ && original_page_prots_[i] != 0)
+                ? original_page_prots_[i]
+                : (PROT_READ | PROT_EXEC);
+        (void)mprotect(page_ptr, page_size, restore_prot);
+    }
     __builtin___clear_cache(static_cast<char*>(target_),
                             static_cast<char*>(target_) + patch_len_);
 
@@ -537,7 +568,8 @@ bool LinuxInlineHook::uninstall() noexcept
     trampoline_map_size_ = 0u;
     original_bytes_.fill(0);
     patch_len_ = 0u;
-    original_prot_ = 0;
+    original_page_prots_.fill(0);
+    protected_page_count_ = 0u;
     used_near_relay_ = false;
     installed_ = false;
     return true;

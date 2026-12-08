@@ -14,6 +14,7 @@
 #include <span>
 
 #if defined(__linux__)
+#  include <vise/fault_guard.hpp>
 #  include <cerrno>
 #  include <sys/uio.h>
 #  include <unistd.h>
@@ -163,9 +164,32 @@ bool linux_safe_read_memory(uint64_t address,
 
     ssize_t bytes_read = -1;
     do {
+        errno = 0;
         bytes_read = process_vm_readv(getpid(), &local_iov, 1, &remote_iov, 1, 0);
     } while (bytes_read < 0 && errno == EINTR);
-    return bytes_read == static_cast<ssize_t>(length);
+    if (bytes_read == static_cast<ssize_t>(length))
+        return true;
+
+    // Flatpak, Steam pressure-vessel, and Docker seccomp profiles often deny
+    // process_vm_readv with EPERM or ENOSYS; keep EFAULT/short reads as false.
+    if (bytes_read != -1 || (errno != EPERM && errno != ENOSYS))
+        return false;
+
+    struct GuardedCopyCtx {
+        uint64_t src;
+        std::byte* dst;
+        std::size_t len;
+    } ctx{address, out, length};
+
+    const auto report = vise::core::invoke_guarded(
+        [](void* raw) {
+            const auto& c = *static_cast<const GuardedCopyCtx*>(raw);
+            std::memcpy(c.dst,
+                        reinterpret_cast<const void*>(static_cast<std::uintptr_t>(c.src)),
+                        c.len);
+        },
+        &ctx);
+    return !report.faulted;
 }
 #endif
 
