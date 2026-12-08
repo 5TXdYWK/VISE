@@ -36,14 +36,21 @@ DirectoryWatch::DirectoryWatch(std::filesystem::path directory, std::size_t max_
 {
 }
 
-std::optional<DirectoryWatch::Sources> DirectoryWatch::read_sources() const
+const DirectoryWatch::Names& DirectoryWatch::oversized() const noexcept
+{
+    static const Names none;
+    return observed_ ? observed_->oversized : none;
+}
+
+std::optional<DirectoryWatch::Snapshot> DirectoryWatch::read_snapshot() const
 {
     std::error_code error;
     if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory_, error)) || error)
         return std::nullopt;
 
     std::filesystem::directory_iterator it(directory_, error), end;
-    Sources sources;
+    Snapshot snapshot;
+    Sources& sources = snapshot.sources;
     std::size_t scanned = 0;
     const std::size_t directory_limit = std::max(min_directory_limit, max_scripts_ * 4u);
     std::vector<char> contents(max_source_bytes_ + 1u);
@@ -65,8 +72,10 @@ std::optional<DirectoryWatch::Sources> DirectoryWatch::read_sources() const
         file.read(contents.data(), static_cast<std::streamsize>(contents.size()));
         if (file.bad())
             return std::nullopt;
-        if (!file.eof() || file.gcount() > static_cast<std::streamsize>(max_source_bytes_))
+        if (!file.eof() || file.gcount() > static_cast<std::streamsize>(max_source_bytes_)) {
+            snapshot.oversized.insert(path.filename().u8string());
             continue;
+        }
         if (sources.size() == max_scripts_)
             return std::nullopt;
 
@@ -75,7 +84,7 @@ std::optional<DirectoryWatch::Sources> DirectoryWatch::read_sources() const
     }
     if (error)
         return std::nullopt;
-    return sources;
+    return snapshot;
 }
 
 const DirectoryWatch::Sources* DirectoryWatch::poll(double seconds)
@@ -86,7 +95,7 @@ const DirectoryWatch::Sources* DirectoryWatch::poll(double seconds)
         return nullptr;
     until_poll_ = poll_seconds;
 
-    auto next = read_sources();
+    auto next = read_snapshot();
     unavailable_ = !next;
     if (!next) {
         observed_.reset();
@@ -101,7 +110,7 @@ const DirectoryWatch::Sources* DirectoryWatch::poll(double seconds)
     if (!std::exchange(pending_, false))
         return nullptr;
 
-    return &*observed_;
+    return &observed_->sources;
 }
 
 } // namespace vise::luau

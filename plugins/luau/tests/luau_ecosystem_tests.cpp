@@ -40,6 +40,7 @@ using vise::offline::Core;
 
 struct Logs {
     std::vector<std::string> infos;
+    std::vector<std::string> warns;
     std::vector<std::string> errors;
     unsigned reload_failures = 0;
     unsigned tick_failures = 0;
@@ -58,6 +59,8 @@ struct Logs {
         const auto text = vise::view(message);
         if (level == VISE_LOG_INFO) {
             self.infos.emplace_back(text);
+        } else if (level == VISE_LOG_WARN) {
+            self.warns.emplace_back(text);
         } else if (level == VISE_LOG_ERROR) {
             self.errors.emplace_back(text);
             if (text.starts_with("Luau reload rejected"))
@@ -2108,6 +2111,12 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "good_v1");
 
+        // The skipped file is named once, with the limit and what to do about it.
+        CHECK(host.logs.warns.size() == 1u);
+        CHECK(host.logs.warns[0] ==
+              "Luau script not loaded: huge.luau is over the 65536-byte source limit "
+              "(raise max_source_bytes in vise.ini or move code into require() modules)");
+
         // Hot-reloading good.luau still works while huge.luau remains oversized.
         CHECK(dir.write("good.luau", R"(
             vise.on_tick(function()
@@ -2118,6 +2127,7 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.core.dispatch(0.25) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "good_v2");
+        CHECK(host.logs.warns.size() == 1u); // still oversized: not reported again
 
         // Fixing huge.luau to a valid size loads it alongside good.luau.
         CHECK(dir.write("huge.luau", R"(
@@ -2129,6 +2139,97 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.core.dispatch(0.25) == VISE_OK);
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "huge_fixed");
+        CHECK(host.logs.warns.size() == 1u);
+
+        // A running script that grows past the limit keeps its last working version, like a
+        // script with a syntax error does, and the warning says so.
+        CHECK(dir.write("huge.luau", std::string(VISE_LUAU_MAX_SOURCE_BYTES + 1, 'x')));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "huge_fixed");
+        CHECK(host.logs.warns.size() == 2u);
+        CHECK(host.logs.warns[1] ==
+              "Luau script not reloaded: huge.luau is over the 65536-byte source limit; "
+              "its last working version keeps running "
+              "(raise max_source_bytes in vise.ini or move code into require() modules)");
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "huge_fixed");
+        CHECK(host.logs.warns.size() == 2u);
+
+        // Back under the limit with new code: it reloads as usual.
+        CHECK(dir.write("huge.luau", R"(
+            vise.on_tick(function()
+                vise.log("huge_v3")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "huge_v3");
+
+        // Deleting an oversized file retires the version that was kept for it.
+        CHECK(dir.write("huge.luau", std::string(VISE_LUAU_MAX_SOURCE_BYTES + 1, 'x')));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "huge_v3");
+        CHECK(host.logs.warns.size() == 3u);
+        CHECK(std::filesystem::remove(dir.path / "huge.luau"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "good_v2");
+        CHECK(host.logs.warns.size() == 3u);
+        host.plugin.stop();
+    }
+
+    // Part 6: a kept oversized script never pushes the folder past max_scripts. When a new
+    // script needs its slot, the kept version is retired, and the warning says that instead.
+    {
+        TempDir dir("watch-oversized-cap");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("vise.ini", "[vise]\nmax_scripts = 2\nmax_source_bytes = 4096\n"));
+        CHECK(dir.write("a.luau", R"(
+            vise.on_tick(function()
+                vise.log("a")
+            end)
+        )"));
+        CHECK(dir.write("b.luau", R"(
+            vise.on_tick(function()
+                vise.log("b")
+            end)
+        )"));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "b");
+        CHECK(host.logs.warns.empty());
+
+        CHECK(dir.write("b.luau", std::string(4097u, 'x')));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.last_info() == "b");
+        CHECK(host.logs.warns.size() == 1u);
+        CHECK(host.logs.warns[0].starts_with("Luau script not reloaded: b.luau is over the 4096-byte"));
+
+        CHECK(dir.write("c.luau", R"(
+            vise.on_tick(function()
+                vise.log("c")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "c");
+        CHECK(host.logs.infos[host.logs.infos.size() - 2] == "a");
+        CHECK(host.logs.warns.size() == 2u);
+        CHECK(host.logs.warns[1] ==
+              "Luau script unloaded: b.luau is over the 4096-byte source limit and the folder "
+              "is at its max_scripts limit "
+              "(raise max_source_bytes in vise.ini or move code into require() modules)");
         host.plugin.stop();
     }
 
@@ -3556,7 +3657,22 @@ bool directory_watch_unit_tests()
         CHECK(snapshot != nullptr);
         CHECK(snapshot->size() == 1u);
         CHECK(snapshot->contains(u8"ok.luau"));
+        CHECK(watch.oversized().size() == 1u);
+        CHECK(watch.oversized().contains(u8"too_big.luau"));
         CHECK(watch.poll(0.25) == nullptr);
+
+        // Still oversized at another size: the same snapshot, nothing new to report.
+        CHECK(dir.write("too_big.luau", std::string(vise::luau::min_max_source_bytes + 64u, 'y')));
+        CHECK(watch.poll(0.25) == nullptr);
+        CHECK(watch.poll(0.25) == nullptr);
+
+        // Back under the limit: a new snapshot with the file as a source and nothing oversized.
+        CHECK(dir.write("too_big.luau", "return 2\n"));
+        CHECK(watch.poll(0.25) == nullptr);
+        snapshot = watch.poll(0.25);
+        CHECK(snapshot != nullptr);
+        CHECK(snapshot->size() == 2u);
+        CHECK(watch.oversized().empty());
     }
 
     // 3. Symlinked watch directory must be rejected even with a trailing separator.

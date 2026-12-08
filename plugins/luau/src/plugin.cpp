@@ -2846,8 +2846,22 @@ struct Runtime {
         if (!sources)
             return;
 
-        std::erase_if(watched, [sources](const auto& entry) {
-            return !sources->contains(entry.first);
+        // A file over the source limit is not in `sources`. Treat it like an edit that fails
+        // to load: the version that is running keeps running. The exception is a folder at
+        // its max_scripts limit, where the kept versions give their slots to loadable files.
+        const auto& oversized = directory->oversized();
+        std::size_t kept_count = 0;
+        for (const auto& entry : watched) {
+            if (entry.second.active && oversized.contains(entry.first))
+                ++kept_count;
+        }
+        const bool keep_oversized = sources->size() + kept_count <= directory->max_scripts();
+        report_oversized(oversized, keep_oversized);
+
+        std::erase_if(watched, [&](const auto& entry) {
+            if (sources->contains(entry.first))
+                return false;
+            return !(keep_oversized && entry.second.active && oversized.contains(entry.first));
         });
         for (const auto& [name, source] : *sources) {
             auto& entry = watched[name];
@@ -2875,6 +2889,42 @@ struct Runtime {
         directory->accept();
     }
 
+    // Says once per file why a script over the source limit is not (re)loaded, and once
+    // more if the version kept for it has to be retired.
+    void report_oversized(const vise::luau::DirectoryWatch::Names& oversized, bool keep_oversized)
+    {
+        std::erase_if(oversized_reported, [&oversized](const auto& entry) {
+            return !oversized.contains(entry.first);
+        });
+        for (const auto& name : oversized) {
+            const auto running = watched.find(name);
+            const bool has_version = running != watched.end() && running->second.active;
+            const bool kept = has_version && keep_oversized;
+            const auto reported = oversized_reported.find(name);
+            const bool first_report = reported == oversized_reported.end();
+            if (!first_report && !(reported->second && !kept))
+                continue;
+
+            std::string line = "Luau script ";
+            if (first_report && !has_version)
+                line += "not loaded: ";
+            else if (kept)
+                line += "not reloaded: ";
+            else
+                line += "unloaded: ";
+            line.append(name.begin(), name.end());
+            line += " is over the " + std::to_string(directory->max_source_bytes()) +
+                    "-byte source limit";
+            if (kept)
+                line += "; its last working version keeps running";
+            else if (has_version)
+                line += " and the folder is at its max_scripts limit";
+            line += " (raise max_source_bytes in vise.ini or move code into require() modules)";
+            host.log(VISE_LOG_WARN, line);
+            oversized_reported.insert_or_assign(name, kept);
+        }
+    }
+
     struct WatchedScript {
         std::optional<std::string> loaded_source;
         std::optional<std::string> rejected_source;
@@ -2896,6 +2946,8 @@ struct Runtime {
     std::optional<vise::luau::DirectoryWatch> directory;
     vise::luau::LuauLimits limits;
     std::map<std::u8string, WatchedScript> watched;
+    // Oversized files already reported; the value is whether a running version was kept.
+    std::map<std::u8string, bool> oversized_reported;
 };
 
 int Script::require_module(lua_State* vm)
