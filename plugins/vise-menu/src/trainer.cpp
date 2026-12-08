@@ -10602,8 +10602,12 @@ MenuPage Trainer::build_camera_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
             enqueue([this, v]() {
-                (void)scarlett::set_clock_paused_safe(inv_, v);
-                notify(v ? "World time frozen" : "World time resumed");
+                if (scarlett::set_clock_paused_safe(inv_, v)) {
+                    notify(v ? "World time frozen" : "World time resumed");
+                } else {
+                    log(VISE_LOG_WARN, "set_clock_paused_safe failed for world time freeze toggle");
+                    notify("Freeze time failed (clock global not writable)");
+                }
             });
         }));
 
@@ -10736,8 +10740,12 @@ MenuPage Trainer::build_camera_freecam_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
             enqueue([this, v]() {
-                (void)scarlett::set_clock_paused_safe(inv_, v);
-                notify(v ? "World time frozen" : "World time resumed");
+                if (scarlett::set_clock_paused_safe(inv_, v)) {
+                    notify(v ? "World time frozen" : "World time resumed");
+                } else {
+                    log(VISE_LOG_WARN, "set_clock_paused_safe failed for world time freeze toggle");
+                    notify("Freeze time failed (clock global not writable)");
+                }
             });
         }));
 
@@ -12088,8 +12096,12 @@ MenuPage Trainer::build_time_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
             enqueue([this, v]() {
-                (void)scarlett::set_clock_paused_safe(inv_, v);
-                notify(v ? "Clock paused" : "Clock resumed");
+                if (scarlett::set_clock_paused_safe(inv_, v)) {
+                    notify(v ? "Clock paused" : "Clock resumed");
+                } else {
+                    log(VISE_LOG_WARN, "set_clock_paused_safe failed for camera clock pause toggle");
+                    notify("Clock pause failed (clock global not writable)");
+                }
             });
         }));
 
@@ -15887,6 +15899,9 @@ void Trainer::set_outfit_dirt_level(float level) {
     enqueue([this, clamped]() {
         const auto ped = get_player_ped();
         if (!ped.valid()) return;
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "[vise-menu] outfit dirt level -> %.2f", static_cast<double>(clamped));
+        log(VISE_LOG_INFO, buf);
         if (clamped <= 0.001f) {
             inv_.call<void>(natives::hash::CLEAR_PED_ENV_DIRT, ped);
         }
@@ -15903,6 +15918,9 @@ void Trainer::set_outfit_wetness_level(float level) {
     enqueue([this, clamped]() {
         const auto ped = get_player_ped();
         if (!ped.valid()) return;
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "[vise-menu] outfit wetness level -> %.2f", static_cast<double>(clamped));
+        log(VISE_LOG_INFO, buf);
         if (clamped <= 0.001f) {
             inv_.call<void>(natives::hash::CLEAR_PED_WETNESS, ped);
         } else {
@@ -15921,6 +15939,9 @@ void Trainer::set_hair_wetness_level(float level) {
     enqueue([this, clamped]() {
         const auto ped = get_player_ped();
         if (!ped.valid()) return;
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "[vise-menu] hair wetness level -> %.2f", static_cast<double>(clamped));
+        log(VISE_LOG_INFO, buf);
         inv_.call<void>(natives::hash::SET_PED_HAIR_WETNESS, ped, clamped);
     });
 }
@@ -15934,6 +15955,9 @@ void Trainer::set_ped_sweat_level(float level) {
     enqueue([this, clamped]() {
         const auto ped = get_player_ped();
         if (!ped.valid()) return;
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "[vise-menu] ped sweat level -> %.2f", static_cast<double>(clamped));
+        log(VISE_LOG_INFO, buf);
         if (clamped <= 0.001f) {
             inv_.call<void>(natives::hash::CLEAR_PED_SWEAT, ped);
         } else {
