@@ -1323,6 +1323,146 @@ void test_script_task_token_cache() {
     CHECK(cache.lookup(0x400000u, kTab1, 3u, kHash1) == 0u);
 }
 
+
+void test_fuzzer_ub_and_control_char_regressions() {
+    using namespace vise_menu;
+
+    // 1. MenuSettingsStore: 1e308 in ui/tuning/bookmarks must not trigger float-cast-overflow
+    //    and bookmarks with non-finite/out-of-float-range coordinates must be rejected.
+    {
+        MenuProfileData parsed{};
+        const char* repro1 =
+            "{\"ui\":{\"theme\":1e308,\"width\":1e308},"
+            "\"bookmarks\":[{\"name\":\"X\",\"x\":1e308,\"y\":0,\"z\":0}]}";
+        CHECK(MenuSettingsStore::parse_json(repro1, parsed));
+        CHECK(parsed.ui.theme >= 0 && parsed.ui.theme < static_cast<int>(ThemeId::Count));
+        CHECK(std::isfinite(parsed.ui.width) && parsed.ui.width >= 0.18f && parsed.ui.width <= 0.30f);
+        CHECK(parsed.bookmarks.empty());
+
+        // Extreme positive/negative doubles across ui, tuning, and mixed bookmarks.
+        MenuProfileData parsed2{};
+        const char* repro1b =
+            "{\"ui\":{\"theme\":-1e308,\"pos_x\":1e308,\"pos_y\":-1e308,\"ui_scale\":1e308,"
+            "\"menu_opacity\":1e308,\"toggle_vk\":1e308,\"gamepad_combo\":1e308},"
+            "\"tuning\":{\"fast_run_mult\":1e308,\"boost_speed\":-1e308,\"longarm_carry_limit\":1e308,"
+            "\"noclip_speed\":1e308,\"freecam_speed\":1e308,\"noclip_hotkey_vk\":1e308,"
+            "\"freecam_hotkey_vk\":-1e308,\"waypoint_tp_hotkey_vk\":1e308,"
+            "\"heal_hotkey_vk\":1e308,\"firstperson_hotkey_vk\":1e308},"
+            "\"bookmarks\":["
+            "{\"name\":\"BadX\",\"x\":1e308,\"y\":0,\"z\":0},"
+            "{\"name\":\"BadY\",\"x\":0,\"y\":-1e308,\"z\":0},"
+            "{\"name\":\"BadZ\",\"x\":0,\"y\":0,\"z\":1e308},"
+            "{\"name\":\"Valid\",\"x\":12.5,\"y\":-4.0,\"z\":3.25,\"heading_rad\":1e308}"
+            "]}";
+        CHECK(MenuSettingsStore::parse_json(repro1b, parsed2));
+        CHECK(parsed2.bookmarks.size() == 1u);
+        CHECK(parsed2.bookmarks[0].name == "Valid");
+        CHECK(std::isfinite(parsed2.bookmarks[0].x) && parsed2.bookmarks[0].x == 12.5f);
+        CHECK(std::isfinite(parsed2.bookmarks[0].y) && parsed2.bookmarks[0].y == -4.0f);
+        CHECK(std::isfinite(parsed2.bookmarks[0].z) && parsed2.bookmarks[0].z == 3.25f);
+        CHECK(std::isfinite(parsed2.bookmarks[0].heading_rad) && parsed2.bookmarks[0].heading_rad == 0.0f);
+    }
+
+    // 2. VehicleFavoritesStore: 1e308 in top_speed_mult and lights_mode must not trigger UB.
+    {
+        VehicleFavoritesStore store;
+        const char* repro2 =
+            "{\"presets\":[{\"name\":\"P\",\"model\":\"adder\",\"top_speed_mult\":1e308,\"lights_mode\":1e308}]}";
+        CHECK(store.parse_json(repro2));
+        CHECK(store.presets().size() == 1u);
+        const auto& pr = store.presets()[0];
+        CHECK(pr.name == "P");
+        CHECK(pr.model == "adder");
+        CHECK(std::isfinite(pr.top_speed_mult) && pr.top_speed_mult == 1.0f);
+        CHECK(pr.lights_mode == 0);
+
+        VehicleFavoritesStore reloaded;
+        CHECK(reloaded.parse_json(store.serialize_json()));
+        CHECK(reloaded.presets().size() == 1u);
+        CHECK(reloaded.presets()[0].top_speed_mult == 1.0f);
+        CHECK(reloaded.presets()[0].lights_mode == 0);
+    }
+
+    // 3. VehicleFavoritesStore: control bytes (< 0x20, e.g. NUL) in favorites/presets/recent
+    //    must be stripped during parse_json so serialize_json + parse_json round-trips losslessly.
+    {
+        VehicleFavoritesStore store;
+        const std::string repro3(
+            "{\"favorites\":[\"adder\",\"ZENTORNO\",\" \x00 \"]}",
+            sizeof("{\"favorites\":[\"adder\",\"ZENTORNO\",\" \x00 \"]}") - 1u);
+        CHECK(store.parse_json(repro3));
+        CHECK(store.favorites().size() == 2u);
+        CHECK(store.favorites()[0] == "adder");
+        CHECK(store.favorites()[1] == "zentorno");
+
+        VehicleFavoritesStore reloaded;
+        const std::string serialized = store.serialize_json();
+        CHECK(reloaded.parse_json(serialized));
+        CHECK(reloaded.favorites() == store.favorites());
+
+        // Also verify embedded control chars in preset name/display_name and recent entries.
+        const char repro3b_raw[] =
+            "{\"favorites\":[\" \x01" "adder\x00 \"],"
+            "\"presets\":[{\"name\":\" \x00" "P\x07 \",\"model\":\" \x02" "adder\x00 \",\"display_name\":\"\x00\"}],"
+            "\"recent\":[{\"model\":\"adder\",\"display_name\":\" \x00 \x1f \"}]}";
+        const std::string repro3b(repro3b_raw, sizeof(repro3b_raw) - 1u);
+        VehicleFavoritesStore store2;
+        CHECK(store2.parse_json(repro3b));
+        CHECK(store2.favorites().size() == 1u && store2.favorites()[0] == "adder");
+        CHECK(store2.presets().size() == 1u);
+        CHECK(store2.presets()[0].name == "P");
+        CHECK(store2.presets()[0].model == "adder");
+        CHECK(store2.presets()[0].display_name == "adder");
+        CHECK(store2.recent_spawns().size() == 1u);
+        CHECK(store2.recent_spawns()[0].model == "adder");
+        CHECK(store2.recent_spawns()[0].display_name == "adder");
+
+        VehicleFavoritesStore reloaded2;
+        CHECK(reloaded2.parse_json(store2.serialize_json()));
+        CHECK(reloaded2.favorites() == store2.favorites());
+        CHECK(reloaded2.presets().size() == 1u && reloaded2.presets()[0].name == "P");
+        CHECK(reloaded2.recent_spawns().size() == 1u && reloaded2.recent_spawns()[0].display_name == "adder");
+    }
+
+    // 4. SavedLocationStore: 1e308 coordinates are rejected and 1e308 heading_deg defaults to 0.
+    {
+        SavedLocationStore store;
+        const char* repro4 =
+            "{\"locations\":["
+            "{\"name\":\"Bad\",\"x\":1e308,\"y\":0,\"z\":0},"
+            "{\"name\":\"Good\",\"x\":10.0,\"y\":20.0,\"z\":30.0,\"heading_deg\":1e308}"
+            "]}";
+        CHECK(store.parse_json(repro4));
+        CHECK(store.size() == 1u);
+        CHECK(store.locations()[0].name == "Good");
+        CHECK(std::isfinite(store.locations()[0].x) && store.locations()[0].x == 10.0f);
+        CHECK(std::isfinite(store.locations()[0].heading_deg) && store.locations()[0].heading_deg == 0.0f);
+    }
+
+    // 5. LoadoutPresetStore: 1e308 in float/u32/position fields must not trigger UB.
+    {
+        LoadoutPresetStore store;
+        const char* repro5 =
+            "{\"loadouts\":[{"
+            "\"name\":\"Extreme\",\"vehicle_model\":\"adder\","
+            "\"paint_primary_mod_hash\":1e308,\"paint_secondary_mod_hash\":-5,"
+            "\"primary_weapon_hash\":1e308,\"fast_run_mult\":1e308,"
+            "\"has_position\":true,\"pos_x\":1e308,\"pos_y\":0,\"pos_z\":0,\"heading_rad\":1e308"
+            "}]}";
+        CHECK(store.parse_json(repro5));
+        CHECK(store.size() == 1u);
+        const auto& lp = store.presets()[0];
+        CHECK(lp.name == "Extreme");
+        CHECK(lp.paint_primary_mod_hash == 0u);
+        CHECK(lp.paint_secondary_mod_hash == 0u);
+        CHECK(lp.primary_weapon_hash == 0u);
+        CHECK(std::isfinite(lp.fast_run_mult) && lp.fast_run_mult == 1.0f);
+        CHECK(!lp.has_position);
+        CHECK(std::isfinite(lp.pos_x) && lp.pos_x == 0.0f);
+        CHECK(std::isfinite(lp.heading_rad) && lp.heading_rad == 0.0f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1344,6 +1484,7 @@ int main() {
     test_carry_smoothing_and_sanitization();
     test_replaced_ped_action();
     test_script_task_token_cache();
+    test_fuzzer_ub_and_control_char_regressions();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
