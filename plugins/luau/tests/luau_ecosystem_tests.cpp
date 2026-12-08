@@ -32,7 +32,16 @@
 #include <unistd.h>
 #endif
 #if defined(__linux__)
+#include <cerrno>
+#include <cstddef>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
 #endif
 
 namespace {
@@ -1934,6 +1943,119 @@ bool showcases_smoke()
     return true;
 }
 
+#if defined(__linux__)
+// What a child with process_vm_readv refused reads: memory the parent set up before the fork.
+struct RefusedReadInputs {
+    const char* text = nullptr;         // "Vice City"
+    const char* ends_at_edge = nullptr; // "abc", its terminator on the last readable byte
+    const char* runs_out = nullptr;     // three readable bytes, then an unreadable page
+    const char* pages = nullptr;        // readable pages of text, terminated at the very end
+    std::size_t pages_size = 0;
+    char* room = nullptr;               // pages_size bytes to copy into
+};
+
+constexpr int refusal_not_set_up = 77;
+
+// Runs in a forked child. Makes the kernel refuse process_vm_readv with `refusal`, the way
+// container and Flatpak seccomp profiles do, then expects the guarded reads to behave as
+// they do everywhere else. Returns 0, the number of the first check that failed, or
+// refusal_not_set_up when this system does not allow the filter.
+int guarded_reads_with_vm_read_refused(int refusal, const RefusedReadInputs& in) noexcept
+{
+    sock_filter filter[] = {
+        {static_cast<std::uint16_t>(BPF_LD | BPF_W | BPF_ABS), 0, 0,
+         static_cast<std::uint32_t>(offsetof(seccomp_data, nr))},
+        {static_cast<std::uint16_t>(BPF_JMP | BPF_JEQ | BPF_K), 0, 1,
+         static_cast<std::uint32_t>(__NR_process_vm_readv)},
+        {static_cast<std::uint16_t>(BPF_RET | BPF_K), 0, 0,
+         static_cast<std::uint32_t>(SECCOMP_RET_ERRNO |
+                                    (static_cast<std::uint32_t>(refusal) & SECCOMP_RET_DATA))},
+        {static_cast<std::uint16_t>(BPF_RET | BPF_K), 0, 0,
+         static_cast<std::uint32_t>(SECCOMP_RET_ALLOW)},
+    };
+    sock_fprog program{static_cast<unsigned short>(sizeof(filter) / sizeof(filter[0])), filter};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1ul, 0ul, 0ul, 0ul) != 0 ||
+        prctl(PR_SET_SECCOMP, static_cast<unsigned long>(SECCOMP_MODE_FILTER), &program) != 0) {
+        return refusal_not_set_up;
+    }
+    char probe = 0;
+    const iovec local{&probe, 1u};
+    const iovec remote{const_cast<char*>(in.text), 1u};
+    errno = 0;
+    if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != -1 || errno != refusal)
+        return refusal_not_set_up;
+
+    using vise::luau::read_bytes;
+    using vise::luau::read_c_string;
+    const auto addr = [](const void* p) noexcept {
+        return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p));
+    };
+    int check = 0;
+    const auto failed = [&check](bool held) noexcept {
+        ++check;
+        return !held;
+    };
+    char out[64] = {};
+
+    // 1-2: readable memory is read.
+    if (failed(read_bytes(addr(in.text), out, 4u) && std::memcmp(out, "Vice", 4u) == 0))
+        return check;
+    auto got = read_c_string(addr(in.text), out, sizeof(out));
+    if (failed(got.ok && got.length == 9u && std::memcmp(out, "Vice City", 9u) == 0))
+        return check;
+    // 3-4: an unreadable page is reported, not faulted on.
+    if (failed(!read_bytes(addr(in.runs_out + 3), out, 1u)))
+        return check;
+    if (failed(!read_c_string(addr(in.runs_out + 3), out, sizeof(out)).ok))
+        return check;
+    // 5-9: reads stop exactly at the edge of what is readable.
+    if (failed(read_bytes(addr(in.runs_out), out, 3u) && std::memcmp(out, "xxx", 3u) == 0))
+        return check;
+    if (failed(!read_bytes(addr(in.runs_out), out, 4u)))
+        return check;
+    got = read_c_string(addr(in.ends_at_edge), out, sizeof(out));
+    if (failed(got.ok && got.length == 3u && std::memcmp(out, "abc", 3u) == 0))
+        return check;
+    if (failed(!read_c_string(addr(in.runs_out), out, sizeof(out)).ok))
+        return check;
+    got = read_c_string(addr(in.runs_out), out, 3u);
+    if (failed(got.ok && got.length == 3u && std::memcmp(out, "xxx", 3u) == 0))
+        return check;
+    // 10-11: a read spanning several pages.
+    if (failed(read_bytes(addr(in.pages), in.room, in.pages_size) &&
+               std::memcmp(in.room, in.pages, in.pages_size) == 0)) {
+        return check;
+    }
+    got = read_c_string(addr(in.pages), in.room, in.pages_size);
+    if (failed(got.ok && got.length == in.pages_size - 1u))
+        return check;
+    // 12: an address above where x86-64 user space ends is refused, not faulted on.
+    if (failed(!read_bytes(0x0000800000000000ull, out, 1u)))
+        return check;
+    return 0;
+}
+
+// Runs the checks above in a child of their own (a seccomp filter cannot be taken off again)
+// and returns what they returned, or -1 when the child could not be run or did not exit
+// normally: a read that faulted ends it with a signal.
+int run_with_vm_read_refused(int refusal, const RefusedReadInputs& in) noexcept
+{
+    const pid_t child = fork();
+    if (child < 0)
+        return -1;
+    if (child == 0)
+        _exit(guarded_reads_with_vm_read_refused(refusal, in));
+    int status = 0;
+    pid_t waited = 0;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != child || !WIFEXITED(status))
+        return -1;
+    return WEXITSTATUS(status);
+}
+#endif
+
 bool runtime_diagnostics_and_telemetry()
 {
 #if defined(_WIN32)
@@ -2291,6 +2413,7 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(!read_c_string(0u, out.data(), out.size()).ok);
         CHECK(!read_c_string(0x1000u, out.data(), out.size()).ok);
         CHECK(!read_c_string(0xFFFF800000000000ull, out.data(), out.size()).ok);
+        CHECK(!read_c_string(0x0000800000000000ull, out.data(), out.size()).ok);
         CHECK(!read_c_string(addr(city), out.data(), 0u).ok);
         CHECK(!read_c_string(addr(city), nullptr, 8u).ok);
 
@@ -2318,6 +2441,74 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(std::equal(room.begin(), room.begin() + static_cast<std::ptrdiff_t>(got.length),
                          pages.begin()));
 
+        // read_bytes copies the whole block or reports nothing readable.
+        using vise::luau::read_bytes;
+        std::array<char, 8> block{};
+        CHECK(read_bytes(addr(city), block.data(), 4u) &&
+              std::string_view(block.data(), 4u) == "Vice");
+        CHECK(!read_bytes(0u, block.data(), 4u));
+        CHECK(!read_bytes(0x1000u, block.data(), 4u));
+        CHECK(!read_bytes(0xFFFF800000000000ull, block.data(), 4u));
+        CHECK(!read_bytes(0x0000800000000000ull, block.data(), 4u));
+        CHECK(!read_bytes(addr(city), nullptr, 4u));
+        CHECK(!read_bytes(addr(city), block.data(), 0u));
+        CHECK(read_bytes(addr(tail_bad), block.data(), 3u) &&
+              std::string_view(block.data(), 3u) == "xxx");
+        CHECK(!read_bytes(addr(tail_bad), block.data(), 4u));
+        std::vector<char> copy(pages.size());
+        CHECK(read_bytes(addr(pages.data()), copy.data(), copy.size()) && copy == pages);
+
+#if defined(__linux__)
+        {
+            bool linux_reads_ok = true;
+#if defined(MAP_FIXED_NOREPLACE)
+            // Linux user space reaches above the highest Windows user address. A page up
+            // there, when this kernel and memory layout give one, reads like any other.
+            void* const want =
+                reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x7FFFFFFF0000ull));
+            void* const high = mmap(want, EdgePages::page, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+            if (high == want) {
+                std::memcpy(high, "top", 4u);
+                const bool bytes_ok = read_bytes(addr(high), block.data(), 4u) &&
+                                      std::string_view(block.data(), 3u) == "top";
+                const auto text = read_c_string(addr(high), out.data(), out.size());
+                munmap(high, EdgePages::page);
+                if (!bytes_ok || !text.ok || text.length != 3u) {
+                    std::fprintf(stderr, "a readable page at 0x7fffffff0000 was not read\n");
+                    linux_reads_ok = false;
+                }
+            } else {
+                if (high != MAP_FAILED)
+                    munmap(high, EdgePages::page);
+                std::fprintf(stderr,
+                             "note: no page to be had at 0x7fffffff0000, read not checked\n");
+            }
+#endif
+            // Container and Flatpak seccomp profiles refuse process_vm_readv with EPERM or
+            // ENOSYS. The reads must work there too, and still report unreadable memory
+            // instead of faulting on it.
+            const RefusedReadInputs inputs{city,         tail_ok,      tail_bad,
+                                           pages.data(), pages.size(), copy.data()};
+            for (const int refusal : {EPERM, ENOSYS}) {
+                const int result = run_with_vm_read_refused(refusal, inputs);
+                if (result == refusal_not_set_up) {
+                    std::fprintf(stderr,
+                                 "note: no seccomp filter to be had, reads with "
+                                 "process_vm_readv refused (errno %d) not checked\n",
+                                 refusal);
+                } else if (result != 0) {
+                    std::fprintf(stderr,
+                                 "reads with process_vm_readv refused (errno %d): "
+                                 "check %d failed\n",
+                                 refusal, result);
+                    linux_reads_ok = false;
+                }
+            }
+            CHECK(linux_reads_ok);
+        }
+#endif
+
 #if defined(_WIN32)
         // A guard page is left alone: reading it would take the guard away from its owner.
         {
@@ -2325,6 +2516,7 @@ bool runtime_diagnostics_and_telemetry()
                                        PAGE_READWRITE | PAGE_GUARD);
             CHECK(guard != nullptr);
             CHECK(!read_c_string(addr(guard), out.data(), out.size()).ok);
+            CHECK(!read_bytes(addr(guard), out.data(), 4u));
             MEMORY_BASIC_INFORMATION mbi{};
             CHECK(VirtualQuery(guard, &mbi, sizeof(mbi)) != 0 && (mbi.Protect & PAGE_GUARD) != 0u);
             VirtualFree(guard, 0, MEM_RELEASE);
@@ -2392,6 +2584,37 @@ bool runtime_diagnostics_and_telemetry()
                 assert(a == "Vice City" and b == "Vice City")
                 local n, s = vise.native.call("TEST::GIVE_STR", "i32->u64,str", 1)
                 assert(n == "0x0000000000000000" and s == nil)
+
+                -- vise.memory reads what an address from a native points at, or gives nil.
+                local at = vise.native.call("TEST::GIVE_STR", "i32->u64", 0)
+                local bytes = vise.memory.read(at, 4)
+                assert(buffer.len(bytes) == 4 and buffer.readstring(bytes, 0, 4) == "Vice")
+                assert(buffer.readstring(vise.memory.read(tonumber(at), 9), 0, 9) == "Vice City")
+                assert(vise.memory.read_string(at) == "Vice City")
+                assert(vise.memory.read_string(tonumber(at)) == "Vice City")
+                assert(select("#", vise.memory.read(n, 4)) == 1 and vise.memory.read(n, 4) == nil)
+                assert(vise.memory.read("0x1000", 4) == nil and vise.memory.read(4096, 4) == nil)
+                assert(select("#", vise.memory.read_string(n)) == 1)
+                assert(vise.memory.read_string(n) == nil and vise.memory.read_string("0x1000") == nil)
+                local edge = vise.native.call("TEST::GIVE_STR", "i32->u64", 5)
+                assert(buffer.readstring(vise.memory.read(edge, 3), 0, 3) == "xxx")
+                assert(vise.memory.read(edge, 4) == nil and vise.memory.read_string(edge) == nil)
+                assert(buffer.len(vise.memory.read(vise.native.call("TEST::GIVE_STR", "i32->u64", 3), 4096)) == 4096)
+                -- Text with no terminator in its first 4096 bytes is cut there, like a str return.
+                local long = vise.native.call("TEST::GIVE_STR", "i32->u64", 3)
+                assert(vise.memory.read_string(long) == string.rep("x", 4096))
+                assert(not pcall(vise.memory.read, at, 0))
+                assert(not pcall(vise.memory.read, at, 4097))
+                assert(not pcall(vise.memory.read, at, 1.5))
+                assert(not pcall(vise.memory.read, at, "four"))
+                assert(not pcall(vise.memory.read, at, "4"))
+                assert(not pcall(vise.memory.read, at))
+                assert(not pcall(vise.memory.read, {}, 4))
+                assert(not pcall(vise.memory.read, "nonsense", 4))
+                assert(not pcall(vise.memory.read, -1, 4))
+                assert(not pcall(vise.memory.read_string, {}))
+                assert(not pcall(vise.memory.read_string))
+                assert(not pcall(function() vise.memory.read = nil end))
                 vise.log("native_str_ok")
             end)
         )") == VISE_OK);

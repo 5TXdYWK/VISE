@@ -7198,6 +7198,18 @@ type ViseKeyCode =
     | "-" | "=" | "[" | "]" | ";" | "'" | "," | "." | "/" | "\\" | "`"
     | string
 
+type ViseMemoryApi = {
+    -- Copies `size` bytes (1..4096) at `address` into a new buffer. `address` is the hex string
+    -- a `u64` native return gives ("0x..."), or a number. Returns nil when any of the bytes is
+    -- not readable (a null, unmapped or wrong address): the read is checked and cannot crash
+    -- the game. A stale address whose memory is still mapped reads whatever is there now.
+    read: (address: string | number, size: number) -> buffer?,
+    -- Reads the NUL-terminated text at `address`, or nil when the memory stops being readable
+    -- before the text ends. Text with no NUL in its first 4096 bytes is cut to those bytes.
+    -- The same checked read a `str` native return uses.
+    read_string: (address: string | number) -> string?,
+}
+
 -- Gamepad button names for vise.input.pad_is_down / pad_just_pressed (case-insensitive).
 -- Xbox and PlayStation names for the same position are interchangeable.
 type VisePadButton =
@@ -7407,6 +7419,7 @@ type ViseApi = {
     -- Returns a live snapshot of runtime tick, script, listener, timer, and storage telemetry.
     stats: () -> ViseRuntimeStats,
     native: ViseNativeApi,
+    memory: ViseMemoryApi,
     input: ViseInputApi,
     events: ViseEventsApi,
     timer: ViseTimerApi,

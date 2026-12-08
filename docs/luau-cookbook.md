@@ -187,7 +187,7 @@ end
 | Side | Luau value | What the native cell holds |
 | :--- | :--- | :--- |
 | Argument | a string (numbers are not converted) | The address of a private, NUL-terminated copy, valid until the native returns. |
-| Return | a string, or `nil` | Read as a `const char*`. `nil` when the cell is null, is not an address, or points at memory with no readable terminated text. |
+| Return | a string, or `nil` | Read as a `const char*`. `nil` when the cell is null, is not an address, or points at memory that stops being readable before the text ends. Text with no NUL in its first `4096` bytes is not `nil`: it comes back cut to those `4096` bytes. |
 
 > **Gotchas**
 >
@@ -196,6 +196,39 @@ end
 > - A returned string is copied at once, so it stays valid after the game frees or reuses its own. At most 4096 bytes are read; longer text is cut there.
 > - A wrong `str` return cannot crash the game: the read is checked, and anything unreadable is `nil`. A wrong `str` **argument** still can, like any wrong argument. Most GTA VI `1.0.2.1` natives that took a name in earlier games take a hash now (`vise.joaat(...)` as `u32`, `vise.mm3_64(...)` as `u64`); the static checker warns about the known ones.
 > - On an unknown platform (not Windows or Linux) every `str` return is `nil`.
+
+### Reading What a Native Points At (`vise.memory`)
+
+Some natives do not return a value but the address of one: a record the game keeps, or a list and its length. Ask for that cell as `u64` and read behind it with `vise.memory`.
+
+```luau
+-- Script tick only. `RECORD_NATIVE` stands for the name or hash of a native that returns
+-- a pointer to a record; here the record holds a u32 at +0x08 and a float at +0x0C.
+local at = vise.native.call(RECORD_NATIVE, "u32->u64", key)   -- "0x000001A2B3C4D5E0"
+local bytes = vise.memory.read(at, 16)
+if bytes then
+    local id = buffer.readu32(bytes, 0x08)
+    local scale = buffer.readf32(bytes, 0x0C)
+    vise.log(("record %08X scale %.2f"):format(id, scale))
+end
+
+-- A `const char*` stored inside a record (a pointer field, not a `str` return):
+local name = vise.memory.read_string(at_of_the_text)
+```
+
+| Function | Gives | When it gives `nil` |
+| :--- | :--- | :--- |
+| `vise.memory.read(address, size)` | A new `buffer` with a copy of `size` bytes (`1` to `4096`). | Any of the bytes is not readable. |
+| `vise.memory.read_string(address)` | The NUL-terminated text at `address`. Text with no NUL in its first `4096` bytes comes back cut to those `4096` bytes. | The memory is not readable, or stops being readable before the text ends. |
+
+> **Gotchas**
+>
+> - `address` is the `"0x..."` string a `u64` return gives, or a number (`tonumber(at) + 0x28` for a field; addresses fit a Luau number exactly). A `0x0000000000000000` return reads as `nil`, so one `if` covers "not found".
+> - You get a **copy**. It does not change when the game changes its data, and writing to the buffer changes nothing in the game. There is no write function.
+> - The read is checked: an address with nothing readable behind it (null, unmapped, or simply wrong) gives `nil` instead of crashing the game. That is all it checks. A stale address whose memory is still mapped reads whatever is there now, and a wrong layout reads the wrong bytes, so compare a value you know (an id, a hash) before trusting the rest.
+> - A record the game moves or frees (most are rebuilt when a save loads) must be asked for again; keep the key, not the address.
+> - For a 64-bit field read two halves: `buffer.readu32(bytes, off)` and `buffer.readu32(bytes, off + 4)`.
+> - On an unknown platform (not Windows or Linux) both functions always give `nil`.
 
 ### Hashing: `vise.mm3_64` vs `vise.joaat` vs `vise.joaat_lit`
 

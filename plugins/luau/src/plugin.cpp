@@ -1092,6 +1092,8 @@ private:
     static int native_handle_valid(lua_State*);
     static int native_call(lua_State*);
     static int native_interface_call(lua_State*);
+    static int memory_read(lua_State*);
+    static int memory_read_string(lua_State*);
     static int input_is_key_down(lua_State*);
     static int input_is_down(lua_State*);
     static int input_just_pressed(lua_State*);
@@ -1368,6 +1370,14 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "interface_call");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "native");
+
+    lua_createtable(vm, 0, 2);
+    lua_pushcfunction(vm, memory_read, "vise.memory.read");
+    lua_setfield(vm, -2, "read");
+    lua_pushcfunction(vm, memory_read_string, "vise.memory.read_string");
+    lua_setfield(vm, -2, "read_string");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "memory");
 
     lua_createtable(vm, 0, 3);
     lua_pushcfunction(vm, input_is_key_down, "vise.input.is_key_down");
@@ -1938,6 +1948,67 @@ int Script::native_interface_call(lua_State* vm)
         luaL_errorL(vm, "vise.native.interface_call failed: %s", vise_status_name(status));
 
     return push_native_returns(vm, sig, call);
+}
+
+namespace {
+
+// An address as scripts hold it: the hex string a `u64` return gives, or a number.
+uint64_t check_address_arg(lua_State* vm, int idx)
+{
+    const int type = lua_type(vm, idx);
+    if (type == LUA_TSTRING) {
+        std::size_t len = 0;
+        const char* text = lua_tolstring(vm, idx, &len);
+        uint64_t parsed = 0;
+        if (!parse_u64_string(std::string_view(text, len), parsed))
+            luaL_argerror(vm, idx, "invalid address string");
+        return parsed;
+    }
+    if (type == LUA_TNUMBER) {
+        const double value = lua_tonumber(vm, idx);
+        if (!std::isfinite(value) || value < 0.0 || value >= 18446744073709551616.0 ||
+            value != std::floor(value)) {
+            luaL_argerror(vm, idx, "address out of range");
+        }
+        return static_cast<uint64_t>(value);
+    }
+    luaL_typeerror(vm, idx, "number or string");
+}
+
+} // namespace
+
+int Script::memory_read(lua_State* vm)
+{
+    const uint64_t address = check_address_arg(vm, 1);
+    // A number and nothing else: the address may be a string, so a string here is far more
+    // likely the two arguments swapped than a size.
+    luaL_checktype(vm, 2, LUA_TNUMBER);
+    const double size = lua_tonumber(vm, 2);
+    if (!(size >= 1.0) || size > static_cast<double>(vise::luau::max_memory_read_bytes) ||
+        size != std::floor(size)) {
+        luaL_argerror(vm, 2, "size must be a whole number from 1 to 4096");
+    }
+    // Read into scratch first, so an unreadable address leaves no buffer behind.
+    std::array<char, vise::luau::max_memory_read_bytes> bytes;
+    const auto count = static_cast<std::size_t>(size);
+    if (!vise::luau::read_bytes(address, bytes.data(), count)) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    std::memcpy(lua_newbuffer(vm, count), bytes.data(), count);
+    return 1;
+}
+
+int Script::memory_read_string(lua_State* vm)
+{
+    const uint64_t address = check_address_arg(vm, 1);
+    std::array<char, vise::luau::max_native_string_bytes> text;
+    const vise::luau::CStringRead read = vise::luau::read_c_string(address, text.data(), text.size());
+    if (read.ok)
+        lua_pushlstring(vm, text.data(), read.length);
+    else
+        lua_pushnil(vm);
+    return 1;
 }
 
 int Script::input_is_key_down(lua_State* vm)
