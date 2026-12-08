@@ -2102,6 +2102,22 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(std::equal(room.begin(), room.begin() + static_cast<std::ptrdiff_t>(got.length),
                          pages.begin()));
 
+        // read_bytes copies the whole block or reports nothing readable.
+        using vise::luau::read_bytes;
+        std::array<char, 8> block{};
+        CHECK(read_bytes(addr(city), block.data(), 4u) &&
+              std::string_view(block.data(), 4u) == "Vice");
+        CHECK(!read_bytes(0u, block.data(), 4u));
+        CHECK(!read_bytes(0x1000u, block.data(), 4u));
+        CHECK(!read_bytes(0xFFFF800000000000ull, block.data(), 4u));
+        CHECK(!read_bytes(addr(city), nullptr, 4u));
+        CHECK(!read_bytes(addr(city), block.data(), 0u));
+        CHECK(read_bytes(addr(tail_bad), block.data(), 3u) &&
+              std::string_view(block.data(), 3u) == "xxx");
+        CHECK(!read_bytes(addr(tail_bad), block.data(), 4u));
+        std::vector<char> copy(pages.size());
+        CHECK(read_bytes(addr(pages.data()), copy.data(), copy.size()) && copy == pages);
+
 #if defined(_WIN32)
         // A guard page is left alone: reading it would take the guard away from its owner.
         {
@@ -2109,6 +2125,7 @@ bool runtime_diagnostics_and_telemetry()
                                        PAGE_READWRITE | PAGE_GUARD);
             CHECK(guard != nullptr);
             CHECK(!read_c_string(addr(guard), out.data(), out.size()).ok);
+            CHECK(!read_bytes(addr(guard), out.data(), 4u));
             MEMORY_BASIC_INFORMATION mbi{};
             CHECK(VirtualQuery(guard, &mbi, sizeof(mbi)) != 0 && (mbi.Protect & PAGE_GUARD) != 0u);
             VirtualFree(guard, 0, MEM_RELEASE);
@@ -2176,6 +2193,33 @@ bool runtime_diagnostics_and_telemetry()
                 assert(a == "Vice City" and b == "Vice City")
                 local n, s = vise.native.call("TEST::GIVE_STR", "i32->u64,str", 1)
                 assert(n == "0x0000000000000000" and s == nil)
+
+                -- vise.memory reads what an address from a native points at, or gives nil.
+                local at = vise.native.call("TEST::GIVE_STR", "i32->u64", 0)
+                local bytes = vise.memory.read(at, 4)
+                assert(buffer.len(bytes) == 4 and buffer.readstring(bytes, 0, 4) == "Vice")
+                assert(buffer.readstring(vise.memory.read(tonumber(at), 9), 0, 9) == "Vice City")
+                assert(vise.memory.read_string(at) == "Vice City")
+                assert(vise.memory.read_string(tonumber(at)) == "Vice City")
+                assert(select("#", vise.memory.read(n, 4)) == 1 and vise.memory.read(n, 4) == nil)
+                assert(vise.memory.read("0x1000", 4) == nil and vise.memory.read(4096, 4) == nil)
+                assert(select("#", vise.memory.read_string(n)) == 1)
+                assert(vise.memory.read_string(n) == nil and vise.memory.read_string("0x1000") == nil)
+                local edge = vise.native.call("TEST::GIVE_STR", "i32->u64", 5)
+                assert(buffer.readstring(vise.memory.read(edge, 3), 0, 3) == "xxx")
+                assert(vise.memory.read(edge, 4) == nil and vise.memory.read_string(edge) == nil)
+                assert(buffer.len(vise.memory.read(vise.native.call("TEST::GIVE_STR", "i32->u64", 3), 4096)) == 4096)
+                assert(not pcall(vise.memory.read, at, 0))
+                assert(not pcall(vise.memory.read, at, 4097))
+                assert(not pcall(vise.memory.read, at, 1.5))
+                assert(not pcall(vise.memory.read, at, "four"))
+                assert(not pcall(vise.memory.read, at))
+                assert(not pcall(vise.memory.read, {}, 4))
+                assert(not pcall(vise.memory.read, "nonsense", 4))
+                assert(not pcall(vise.memory.read, -1, 4))
+                assert(not pcall(vise.memory.read_string, {}))
+                assert(not pcall(vise.memory.read_string))
+                assert(not pcall(function() vise.memory.read = nil end))
                 vise.log("native_str_ok")
             end)
         )") == VISE_OK);
