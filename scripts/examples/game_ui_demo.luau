@@ -34,8 +34,18 @@ local function report_capabilities()
         "notice_kinds", "phone_apps", "phone_reminders", "phone_messages", "phone_feed",
         "phone_wallpaper", "phone_pictures", "pause_rows", "settings_rows", "radio_stations",
     }
+    -- The log allows 16 lines and 256 bytes each per tick, so report in chunks
+    -- instead of one line per surface.
+    local line: { string } = {}
     for _, key in ipairs(keys) do
-        log(string.format("capability %-16s %s", key, capability(key)))
+        line[#line + 1] = string.format("%s=%s", key, capability(key))
+        if #line == 7 then
+            log("capability " .. table.concat(line, " "))
+            line = {}
+        end
+    end
+    if #line > 0 then
+        log("capability " .. table.concat(line, " "))
     end
 end
 
