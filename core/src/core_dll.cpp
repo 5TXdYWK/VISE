@@ -2992,7 +2992,11 @@ private:
             // heap. Watch the binding commands that name the home object and
             // the script's own wallpaper notification; the writer runs only
             // inside the grid fill window (M1) under the fault guard.
-            if (g_game_ui.phone_symbols_ok) {
+            // The phone NearHook set leaves the phone and radio UIs broken when
+            // one hook fails (no rollback). Keep them off until the hook set is
+            // proven; the vanilla phone then works normally.
+            constexpr bool enable_phone_hooks = false;
+            if (enable_phone_hooks && g_game_ui.phone_symbols_ok) {
                 constexpr std::array<uint8_t, 18> register_prologue = {
                     0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48,
                     0x89, 0xCE, 0x0F, 0x88, 0x89, 0x00, 0x00, 0x00,
