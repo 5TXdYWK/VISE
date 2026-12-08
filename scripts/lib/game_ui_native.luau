@@ -45,7 +45,7 @@ local states: any = setmetatable({}, { __mode = "k" })
 local function state_for(g: NativeTable): any
     local state = states[g]
     if state == nil then
-        state = { groups = {}, next_id = 0, settings_rows = {}, settings_sections = {} }
+        state = { groups = {}, pages = {}, next_id = 0, settings_rows = {}, settings_sections = {} }
         states[g] = state
     end
     return state
@@ -333,6 +333,16 @@ local function build(g: NativeTable): any
                 end
             end
         end
+        for id, entry in pairs(state.pages) do
+            local slot = call(g.page_poll, entry.handle)
+            if type(slot) == "number" and slot >= 1 then
+                state.pages[id] = nil
+                call(g.page_close, entry.handle)
+                if type(entry.on_button) == "function" then
+                    pcall(entry.on_button, slot)
+                end
+            end
+        end
     end
 
     function provider.close_all()
@@ -345,14 +355,15 @@ local function build(g: NativeTable): any
             end
         end
         state.groups = {}
+        for id, entry in pairs(state.pages) do
+            state.pages[id] = nil
+            pcall(g.page_close, entry.handle)
+        end
     end
 
     function provider.page_show(opts: any): (any, any)
         if type(opts) ~= "table" then
             return nil, "opts is not a table"
-        end
-        if opts.id == nil then
-            return nil, "page needs an id"
         end
         if opts.title ~= nil and type(opts.title) ~= "string" then
             return nil, "title is not a string"
@@ -360,17 +371,43 @@ local function build(g: NativeTable): any
         if opts.body ~= nil and type(opts.body) ~= "string" then
             return nil, "body is not a string"
         end
-        local ok, err = call(g.page, tostring(opts.id), opts.title, opts.body)
-        if ok == false then
+        local labels: { string } = {}
+        if opts.buttons ~= nil then
+            if type(opts.buttons) ~= "table" or #opts.buttons < 1 or #opts.buttons > 5 then
+                return nil, "buttons must be an array of 1 to 5 labels"
+            end
+            for i = 1, #opts.buttons do
+                local row = opts.buttons[i]
+                labels[i] = tostring(if type(row) == "table" then row.text else row)
+            end
+        else
+            labels = { "OK" }
+        end
+        local handle, err = call(
+            g.page,
+            opts.title or "",
+            opts.body or "",
+            labels,
+            opts.priority or 0,
+            opts.background or 0
+        )
+        if handle == false or handle == nil then
             return false, err or "the native bridge refused the page"
         end
         state.next_id += 1
-        return state.next_id, nil
+        local id = state.next_id
+        state.pages[id] = { handle = tostring(handle), on_button = opts.on_button }
+        return id, nil
     end
 
-    -- Native pages are one at a time; the facade id is an adapter token only.
-    function provider.page_close(_id: number): (boolean, string?)
-        local ok, err = call(g.page_close)
+    -- A page closes on its button press; `on_button(slot)` gets 1..5.
+    function provider.page_close(id: number): (boolean, string?)
+        local entry = state.pages[id]
+        if entry == nil then
+            return false, "the page is gone"
+        end
+        state.pages[id] = nil
+        local ok, err = call(g.page_close, entry.handle)
         if ok == false then
             return false, err or "the native bridge refused the page close"
         end

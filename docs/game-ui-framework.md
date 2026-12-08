@@ -243,10 +243,14 @@ GameUI.movie(opts) -> id?, err?
 GameUI.close_movie(id) -> boolean, err?
 ```
 
-Bridge-only. `page` is a page drawn by the title's UI pass; `movie` is a
-Scaleform movie. `page` takes `{ id, title?, movie?, picture?, on_close? }`;
-`movie` takes `{ name, x?, y?, w?, h?, on_close? }`. Both return
-`"native pages not installed"` / `"native movies not installed"` today.
+Bridge-only. `page` is the title's alert screen: heading, literal body, 1..5
+buttons and one of its six backgrounds, drawn by the title. `movie` is a
+Scaleform movie and is not installed yet. `page` takes
+`{ id?, title?, body?, buttons?, priority?, background?, on_button? }`; buttons
+are labels (or `{ text = ... }`), `background` is 1..6 (0 = none), and
+`on_button(slot)` gets the pressed slot 1..5; the page closes on that press.
+`movie` takes `{ name, x?, y?, w?, h?, on_close? }`. `movie` returns
+`"native movies not installed"` today.
 
 ### HUD messages
 

@@ -164,7 +164,16 @@ local function demo_group()
 end
 
 local function demo_page()
-    local id, err = GameUI.page({ id = "game_ui_demo", title = "GAMEUI DEMO", body = "A page of ours." })
+    local id, err = GameUI.page({
+        id = "game_ui_demo",
+        title = "GAMEUI DEMO",
+        body = "A page of ours on the title's alert screen.",
+        buttons = { "Continue", "Close" },
+        background = 6,
+        on_button = function(slot: number)
+            result("page button", true, "slot " .. tostring(slot))
+        end,
+    })
     result("page", id, err)
 end
 

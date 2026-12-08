@@ -47,7 +47,8 @@ the framework exposes.
 | Notice: tip / toast / banner / big / card / choice | HUD message types 4, 11, 0, 1, 12, 7 | native bridge |
 | HUD message | HUD message manager toast | native bridge |
 | Interaction group | the title's interaction menu | native bridge |
-| Own page / own movie | title UI page / Scaleform movie | native bridge |
+| Own page | the title's alert screen: heading, body, buttons, background | native bridge (pages) |
+| Own movie | Scaleform movie page | not installed yet |
 | Phone: app / reminder / message / post / wallpaper / picture | phone surfaces | native bridge |
 | Pause row | a row in the pause menu | native bridge |
 | Settings row | a section + toggle in Settings | native bridge |
@@ -72,7 +73,8 @@ change is needed.
    family, once the native bridge is in.
 5. **Interaction group**, **Pause row**, **Settings row**, **Phone: app**,
    **Radio: station** — the native integrations.
-6. **Own page / own movie** — the Scaleform page.
+6. **Own page** — the alert screen with our heading, body, two buttons and a
+   background; **Own movie** is not installed yet.
 7. **Close everything**.
 
 For a bug report, copy the `game_ui_demo:` lines from
