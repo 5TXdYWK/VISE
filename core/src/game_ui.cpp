@@ -100,10 +100,10 @@ constexpr std::size_t radio_metadata_key_offset = 8u;
 constexpr uint32_t radio_metadata_category_mask = 0x3Cu;
 constexpr uint8_t radio_metadata_class_id = 0x10u;
 constexpr uint32_t picture_store_rva = 0x0AB42E88u;
-// Pictures stay off until the texture insertion and asset override are seen in a
-// live run. Enabling them faulted at boot (0xc0000096) before any script called
-// them, so the gate and override hooks are not installed yet.
-constexpr bool enable_picture_path = false;
+// Pictures are on for the wallpaper path: texture insertion plus the asset
+// override, with the small-element gate hooks deliberately left off. The gate
+// hooks faulted at boot; a screen-sized wallpaper does not need them.
+constexpr bool enable_picture_path = true;
 constexpr uint32_t picture_store_vtable_rva = 0x61CF7C0u;
 
 // Text hook: a reserved hash range ("LARP") and a bounded string map.

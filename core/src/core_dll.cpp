@@ -2792,11 +2792,11 @@ private:
                 game_ui_hud_missing);
 
             // Game UI detours: every entry pattern below is a complete, non-RIP-relative
-            // x86-64 prologue verified for 1.0.2.1. Picture asset override remains gated
-            // off (`enable_picture_path = false`) until its hooks are run-verified.
+            // x86-64 prologue verified for 1.0.2.1.
             vise::core::InlineHook text_lookup_hook{};
             vise::core::InlineHook button_event_hook{};
             vise::core::InlineHook radio_parser_hook{};
+            vise::core::InlineHook asset_override_hook{};
             vise::core::InlineHook pause_parse_hook{};
             vise::core::InlineHook pause_attach_hook{};
             vise::core::InlineHook pause_send_hook{};
@@ -2810,6 +2810,7 @@ private:
             vise::core::NearHook phone_text_hook{};
             bool text_hook_ok = false;
             bool button_hook_ok = false;
+            bool override_ok = false;
             bool radio_ok = false;
             bool phone_ok = false;
             if (g_game_ui.page_symbols_ok) {
@@ -2959,8 +2960,36 @@ private:
             log(VISE_LOG_INFO, std::string("game ui settings rows: ") +
                                    (g_game_ui.settings_ready ? "ready" : "unavailable"));
 
-            vise::core::game_ui_set_override_ready(g_game_ui, false);
-            log(VISE_LOG_INFO, "game ui picture override: unavailable");
+            if (g_game_ui.picture_ready && g_game_ui.picture_override_symbols_ok) {
+                constexpr std::array<uint8_t, 16> asset_prologue = {
+                    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC,
+                    0x58, 0x48, 0x89, 0xCF, 0x4C, 0x89, 0xC1, 0x4D,
+                };
+                std::string hook_error;
+                std::atomic<void*> asset_trampoline{nullptr};
+                const bool asset_ok = asset_override_hook.install(
+                    reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + 0x4037A10u)),
+                    reinterpret_cast<void*>(&vise::core::game_ui_asset_override),
+                    asset_prologue, asset_prologue.size(), &hook_error, &asset_trampoline);
+                if (asset_ok) {
+                    // Asset lookup only. The ready/natural-size gate hooks are
+                    // needed for picture-sized elements; the wallpaper is
+                    // screen-sized, and those hooks faulted at boot.
+                    vise::core::game_ui_override_hook_install(asset_trampoline.load(), nullptr,
+                                                              nullptr);
+                    override_ok = true;
+                    log(VISE_LOG_INFO,
+                        "game ui: picture asset override installed (gate off)");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "game ui: picture asset override not installed: " + hook_error);
+                }
+            }
+            vise::core::game_ui_set_override_ready(g_game_ui, override_ok);
+            log(VISE_LOG_INFO,
+                std::string("game ui picture override: ") +
+                    (g_game_ui.picture_override ? "ready" : "unavailable"));
 
             if (g_game_ui.radio_symbols_ok) {
                 constexpr std::array<uint8_t, 18> radio_prologue = {
