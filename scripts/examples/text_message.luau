@@ -11,8 +11,10 @@
 --
 -- Underneath: VISE::_ADD_TEXT_MESSAGE, offered when the game's profile has
 -- hooks.text_messages (profiles/1.0.2.1.json does), and VISE::_SET_TEXT_LABEL
--- for the words. Nothing is written to the save: after the game loads a save
--- again the message is gone, and its words are the game's again once cleared.
+-- for the words. The message is delivered for good: it goes into the game's
+-- saved messages too, so from the game's next save on it is in the thread
+-- whenever that save is loaded, with the game's own words once the label is
+-- cleared. Try it on a copy of your save.
 
 local MESSAGE = 0xF26D2F0F -- a message's hash in the game's text message tables
 local WORDS = "Meet me at the pier."

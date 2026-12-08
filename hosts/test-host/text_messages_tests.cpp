@@ -1,10 +1,13 @@
 // VISE::_ADD_TEXT_MESSAGE driven with a fake script heap laid out like the
 // game's (arrays, lists, a dictionary of lists, blocks owned by one of three
-// heaps, a card table) and a fake message table: the message ends up at the
+// heaps, objects too big for a block, a card table) and a fake message table
+// with the threads' saved slots: the message ends up at the
 // end of its thread's list in a new array made in the list's own heap with
-// that heap's lock held, the card is marked only for a young array, the lock
-// and the heap are always given back, nothing is written when anything about
-// the heap is not as expected, and the native turns off after a fault.
+// that heap's lock held, the message's saved slot (the next one of the
+// thread's run in the save array the game reads) is filled with it, the card
+// is marked only for a young array, the lock and the heap are always given
+// back, nothing is written when anything about the heap, the list or the
+// saved slots is not as expected, and the native turns off after a fault.
 
 #include <vise/text_messages.hpp>
 
@@ -22,6 +25,7 @@ namespace {
 using namespace vise::core;
 namespace sh = vise::core::script_heap;
 namespace tm = vise::core::text_message_tables;
+namespace sv = vise::core::text_message_save;
 
 #define CHECK(...)                                                                \
     do {                                                                          \
@@ -55,6 +59,8 @@ struct FakeClass {
 const FakeClass entries_class{{}, text_message_entries_type};
 const FakeClass list_class{{}, text_message_list_type};
 const FakeClass items_class{{}, text_message_items_type};
+const FakeClass save_class{{}, text_message_save_type};
+const FakeClass save_owner_class{{}, text_message_save_owner_type};
 const FakeClass other_class{{}, 0x1111111111111111ull};
 
 // What every array starts with.
@@ -71,6 +77,15 @@ constexpr uint64_t block_header = 0x40u;
 constexpr std::size_t heap_object_bytes = 0x3990u;
 constexpr uint32_t dictionary_capacity = 7u;
 constexpr uint32_t table_groups = 4u;
+constexpr int32_t data_version = 4150;
+constexpr uint32_t save_slots = 32u; // every thread's run of slots, one after the other
+constexpr uint32_t thread_room = 8u; // thread records the fake tables have room for
+constexpr int32_t lucia_first = 10;  // lucia's run: slots 10 to 15
+constexpr int32_t lucia_slots = 6;
+constexpr int32_t cal_first = 16; // cal's: 16 and 17
+constexpr int32_t cal_slots = 2;
+constexpr int32_t unstarted_first = 18;
+constexpr int32_t unstarted_slots = 1;
 
 // Threads and messages of the fake game.
 constexpr uint32_t lucia = 0xB5A11D21u;
@@ -86,6 +101,9 @@ constexpr uint32_t c2 = 0x20000002u; // cal's, not delivered
 constexpr uint32_t u1 = 0x30000001u; // unstarted's
 
 enum class Alloc { young, old, null, wrong_length, outside };
+// Where the save array is: as an object too big for a block (what it is in
+// the game), in a block, or in the young part.
+enum class Place { large, block, young };
 
 struct Fake {
     std::vector<std::byte> heap_store;
@@ -106,6 +124,9 @@ struct Fake {
     std::vector<std::byte> root;
     void* tables = nullptr;
     std::vector<std::byte> groups;
+    std::vector<std::byte> threads; // the tables' thread records
+    uint64_t save = 0;              // the saved slots the game reads
+    uint64_t save_owner = 0;        // the object that holds them
 
     std::vector<std::string> calls;
     std::vector<std::string> faults;
@@ -117,6 +138,7 @@ struct Fake {
     bool fault_in_lock = false;
     int lock_depth = 0;              // the current heap's lock, as the thread holds it
     std::vector<uint32_t> at_unlock; // lucia's messages when the lock was given back
+    std::vector<uint32_t> saved_at_unlock; // and her saved ones
     std::function<void()> during_new_array; // what happens in the heap meanwhile
     uint64_t last_array = 0;
     std::vector<std::byte> stray; // an array outside the heap
@@ -145,6 +167,26 @@ uint64_t old_alloc(std::size_t bytes, int heap)
     const uint64_t at = g.old_next[heap];
     g.old_next[heap] += bytes;
     return at;
+}
+
+// An object too big for a block: in a region of its own, behind the header
+// the game gives such objects. The region starts like no block does.
+uint64_t large_alloc(std::size_t bytes, int heap)
+{
+    bytes = (bytes + 7u) & ~std::size_t{7u};
+    const uint64_t region = g.next_block;
+    g.next_block += (0x400u + sh::large_header + bytes + 0xFFFFu) & ~uint64_t{0xFFFFu};
+    const uint64_t header = region + 0x400u;
+    put<uint64_t>(header + sh::large_size, bytes);
+    put<uint64_t>(header + sh::large_owner, address_of(g.heaps[heap]) + sh::large_owner_bias);
+    put<uint64_t>(header + sh::large_distance, sh::large_header);
+    return header + sh::large_header;
+}
+
+// The header in front of an object too big for a block.
+uint64_t large_header_of(uint64_t object)
+{
+    return object - sh::large_header;
 }
 
 uint64_t make_array(uint64_t at, const FakeClass& element_class, uint64_t element_size,
@@ -262,6 +304,113 @@ void add_message(uint32_t message, uint32_t thread)
     }
 }
 
+uint64_t slot_at(uint64_t save, int32_t index)
+{
+    return save + sh::array_elements + sv::slot_size * static_cast<uint64_t>(index);
+}
+
+void set_slot(int32_t index, uint32_t message, uint32_t state = text_message_shown_state)
+{
+    put<uint32_t>(slot_at(g.save, index) + sv::slot_message, message);
+    put<uint32_t>(slot_at(g.save, index) + sv::slot_state, state);
+}
+
+uint64_t make_save(int heap = 2, Place place = Place::large, uint32_t slots = save_slots)
+{
+    const std::size_t bytes = array_bytes(sv::slot_size, slots);
+    const uint64_t at = place == Place::large   ? large_alloc(bytes, heap)
+                        : place == Place::block ? old_alloc(bytes, heap)
+                                                : young_alloc(bytes, heap);
+    return make_array(at, save_class, sv::slot_size, slots, slots);
+}
+
+uint64_t make_save_owner(uint64_t save, int32_t version = data_version)
+{
+    const uint64_t owner = old_alloc(sv::owner_bytes, 2);
+    put<uint64_t>(owner, address_of(&save_owner_class));
+    put<int32_t>(owner + sv::owner_version, version);
+    put<uint64_t>(owner + sv::owner_slots, save);
+    return owner;
+}
+
+// A second save array with the same slots, held by nothing.
+uint64_t copy_save(int heap = 2, Place place = Place::large)
+{
+    const uint64_t copy = make_save(heap, place);
+    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(copy + sh::array_elements)),
+                reinterpret_cast<const void*>(static_cast<uintptr_t>(g.save + sh::array_elements)),
+                sv::slot_size * save_slots);
+    return copy;
+}
+
+// The save array somewhere else: the same slots, and what holds them pointed
+// there. The place it was stays as it is.
+uint64_t move_save(int heap = 2, Place place = Place::large)
+{
+    const uint64_t moved = copy_save(heap, place);
+    put<uint64_t>(g.save_owner + sv::owner_slots, moved);
+    g.save = moved;
+    return moved;
+}
+
+// The thread's record in the fake tables; 0 when it has none.
+uint64_t thread_record(uint32_t thread)
+{
+    const uint64_t root = address_of(g.root.data());
+    const uint16_t count = get<uint16_t>(root + tm::thread_count);
+    for (uint16_t i = 0; i < count; ++i) {
+        const uint64_t entry = address_of(g.threads.data()) + uint64_t{i} * tm::thread_entry_size;
+        if (get<uint32_t>(entry + tm::thread_key) == thread)
+            return entry;
+    }
+    return 0u;
+}
+
+// Gives a thread its run of slots.
+void add_thread_record(uint32_t thread, int32_t first, int32_t count)
+{
+    const uint64_t root = address_of(g.root.data());
+    const uint16_t index = get<uint16_t>(root + tm::thread_count);
+    const uint64_t entry = address_of(g.threads.data()) + uint64_t{index} * tm::thread_entry_size;
+    put<uint32_t>(entry + tm::thread_key, thread);
+    put<uint32_t>(entry + tm::thread_hash, thread);
+    put<int32_t>(entry + tm::thread_first_slot, first);
+    put<int32_t>(entry + tm::thread_slot_count, count);
+    put<uint16_t>(root + tm::thread_count, static_cast<uint16_t>(index + 1u));
+}
+
+// A run's saved messages: its slots up to the first empty one.
+std::vector<uint32_t> saved_in(uint64_t save, int32_t first, int32_t count)
+{
+    std::vector<uint32_t> out;
+    for (int32_t i = 0; i < count; ++i) {
+        const uint32_t message = get<uint32_t>(slot_at(save, first + i) + sv::slot_message);
+        if (message == 0u)
+            break;
+        out.push_back(message);
+    }
+    return out;
+}
+
+std::vector<uint32_t> saved_lucia()
+{
+    return saved_in(g.save, lucia_first, lucia_slots);
+}
+
+std::vector<uint32_t> saved_cal()
+{
+    return saved_in(g.save, cal_first, cal_slots);
+}
+
+// How many slots of the save array hold anything.
+int slots_filled(uint64_t save)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < get<uint32_t>(save + sh::array_length); ++i)
+        n += get<uint64_t>(slot_at(save, static_cast<int32_t>(i))) != 0u ? 1 : 0;
+    return n;
+}
+
 int cards_marked()
 {
     int n = 0;
@@ -310,6 +459,7 @@ void fake_unlock_heap()
 {
     g.calls.push_back("unlock@" + std::to_string(g.current_heap));
     g.at_unlock = messages_of(lucia);
+    g.saved_at_unlock = saved_lucia();
     --g.lock_depth;
 }
 
@@ -417,6 +567,22 @@ void reset_fake()
     add_message(c1, cal);
     add_message(c2, cal);
     add_message(u1, unstarted);
+
+    // The save: each thread's run of slots, and the delivered messages in them.
+    const uint64_t root = address_of(g.root.data());
+    g.threads.assign(thread_room * tm::thread_entry_size, std::byte{0});
+    put<int32_t>(root + tm::version, data_version);
+    put<int32_t>(root + tm::save_slots, static_cast<int32_t>(save_slots));
+    put<uint64_t>(root + tm::thread_data, address_of(g.threads.data()));
+    add_thread_record(lucia, lucia_first, lucia_slots);
+    add_thread_record(cal, cal_first, cal_slots);
+    add_thread_record(unstarted, unstarted_first, unstarted_slots);
+    g.save = make_save();
+    g.save_owner = make_save_owner(g.save);
+    set_slot(lucia_first, m1);
+    set_slot(lucia_first + 1, m2);
+    set_slot(lucia_first + 2, m3);
+    set_slot(cal_first, c1);
 }
 
 void make_native(TextMessagesNative& native)
@@ -470,7 +636,9 @@ using Calls = std::vector<std::string>;
 bool untouched()
 {
     return g.calls.empty() && cards_marked() == 0 && messages_of(lucia) == Messages{m1, m2, m3} &&
-           messages_of(cal) == Messages{c1} && g.current_heap == 4 && g.lock_depth == 0;
+           messages_of(cal) == Messages{c1} && saved_lucia() == Messages{m1, m2, m3} &&
+           saved_cal() == Messages{c1} && slots_filled(g.save) == 4 && g.current_heap == 4 &&
+           g.lock_depth == 0;
 }
 
 bool test_add_appends_in_a_new_array()
@@ -500,6 +668,16 @@ bool test_add_appends_in_a_new_array()
     CHECK(get<uint32_t>(items + sh::array_capacity) == 4u);
     CHECK(get<uint32_t>(list + sh::list_size) == 4u);
 
+    // The message's saved slot is filled too, the next one of the thread's
+    // run, with the state of a message that was read, before the lock was
+    // given back. No other slot changed.
+    CHECK(saved_lucia() == Messages{m1, m2, m3, m4});
+    CHECK(get<uint32_t>(slot_at(g.save, lucia_first + 3) + sv::slot_state) ==
+          text_message_shown_state);
+    CHECK(g.saved_at_unlock == Messages{m1, m2, m3, m4});
+    CHECK(saved_cal() == Messages{c1});
+    CHECK(slots_filled(g.save) == 5);
+
     // The old array is left as it was, for the collector.
     CHECK(get<uint32_t>(old_items + sh::array_length) == 3u);
     CHECK(get<uint32_t>(old_items + sh::array_elements + 8u) == m3);
@@ -522,6 +700,9 @@ bool test_add_twice_grows_twice()
     CHECK(added(add(native, c2)));
     CHECK(messages_of(lucia) == Messages{m1, m2, m3, m4, m5});
     CHECK(messages_of(cal) == Messages{c1, c2});
+    CHECK(saved_lucia() == Messages{m1, m2, m3, m4, m5});
+    CHECK(saved_cal() == Messages{c1, c2});
+    CHECK(slots_filled(g.save) == 7);
     CHECK(g.calls == Calls{"enter:2", "lock@2", "new_array:4@2", "unlock@2", "leave",
                            "enter:2", "lock@2", "new_array:5@2", "unlock@2", "leave",
                            "enter:2", "lock@2", "new_array:2@2", "unlock@2", "leave"});
@@ -700,22 +881,34 @@ bool test_list_in_another_heap()
     reset_fake();
     TextMessagesNative native;
     make_native(native);
-    // An old list that heap 1 owns, and a young one in heap 0.
+    // An old list that heap 1 owns, and a young one in heap 0. The saved slots
+    // are in the list's heap each time (it is that heap's lock that is held):
+    // too big for a block, then young.
     constexpr uint32_t in_one = 0x0000AAA1u;
     constexpr uint32_t in_zero = 0x0000AAA0u;
     constexpr uint32_t one_next = 0x50000001u;
     constexpr uint32_t zero_next = 0x50000002u;
     add_thread(in_one, {c1}, 1, false);
     const uint64_t young_list = add_thread(in_zero, {c1}, 0, true);
+    add_thread_record(in_one, 20, 2);
+    add_thread_record(in_zero, 22, 2);
+    set_slot(20, c1);
+    set_slot(22, c1);
     add_message(one_next, in_one);
     add_message(zero_next, in_zero);
 
+    move_save(1);
     CHECK(added(add(native, one_next)));
+    move_save(0, Place::young);
     CHECK(added(add(native, zero_next)));
     CHECK(g.calls == Calls{"enter:1", "lock@1", "new_array:2@1", "unlock@1", "leave",
                            "enter:0", "lock@0", "new_array:2@0", "unlock@0", "leave"});
     CHECK(messages_of(in_one) == Messages{c1, one_next});
     CHECK(messages_of(in_zero) == Messages{c1, zero_next});
+    CHECK(saved_in(g.save, 20, 2) == Messages{c1, one_next});
+    CHECK(saved_in(g.save, 22, 2) == Messages{c1, zero_next});
+    // Only the lists' fields are marked: a saved slot holds no object.
+    CHECK(cards_marked() == 2);
     // A young list still gets its card: the barrier does not ask how old the
     // object written to is.
     CHECK(card_of(young_list + sh::list_items) == 1u);
@@ -770,7 +963,8 @@ bool test_list_that_changed_meanwhile_is_left()
         return refused(result) &&
                g.calls == Calls{"enter:2", "lock@2", "new_array:4@2", "unlock@2", "leave"} &&
                g.current_heap == 4 && g.lock_depth == 0 && cards_marked() == 0 &&
-               messages_of(lucia) == after && !native.disabled.load();
+               messages_of(lucia) == after && !native.disabled.load() &&
+               get<uint32_t>(slot_at(g.save, lucia_first + 3) + sv::slot_message) != m4;
     };
     // The thread is gone.
     CHECK(left_alone([] { put<int32_t>(entry_at(g.entries, 0u) + sh::entry_hash_code, -1); }, {}));
@@ -784,6 +978,172 @@ bool test_list_that_changed_meanwhile_is_left()
     // It is in another heap now: the array was made for this one.
     CHECK(left_alone([] { set_entry(g.entries, 0u, lucia, make_list({m1, m2, m3}, 1, false)); },
                      {m1, m2, m3}));
+    // Its next saved slot was taken, the saved slots are gone, or they are in
+    // another heap now.
+    CHECK(left_alone([] { set_slot(lucia_first + 3, m5); }, {m1, m2, m3}));
+    CHECK(left_alone([] { put<uint64_t>(g.save_owner, address_of(&other_class)); }, {m1, m2, m3}));
+    CHECK(left_alone([] { move_save(1); }, {m1, m2, m3}));
+    return true;
+}
+
+bool test_thread_with_no_free_slot_refused()
+{
+    reset_fake();
+    TextMessagesNative native;
+    make_native(native);
+    // cal's run is two slots: one more message fits, the one after it does not.
+    constexpr uint32_t c3 = 0x20000003u;
+    add_message(c3, cal);
+    CHECK(added(add(native, c2)));
+    g.calls.clear();
+    CHECK(refused(add(native, c3)));
+    CHECK(g.calls.empty());
+    CHECK(messages_of(cal) == Messages{c1, c2});
+    CHECK(saved_cal() == Messages{c1, c2});
+    CHECK(slots_filled(g.save) == 5);
+    CHECK(!native.disabled.load());
+    return true;
+}
+
+bool test_saved_slots_not_as_expected_refused()
+{
+    // The list is left as it is and the game is not called. `slots` is how
+    // many slots hold something afterwards: what the damage left, no more.
+    const auto refuses = [](const std::function<void()>& damage, int slots) {
+        reset_fake();
+        TextMessagesNative native;
+        make_native(native);
+        damage();
+        const Result result = add(native, m4);
+        return refused(result) && g.calls.empty() && cards_marked() == 0 && g.faults.empty() &&
+               !native.disabled.load() && messages_of(lucia) == Messages{m1, m2, m3} &&
+               slots_filled(g.save) == slots &&
+               get<uint32_t>(slot_at(g.save, lucia_first + 3) + sv::slot_message) != m4;
+    };
+    const auto root = [] { return address_of(g.root.data()); };
+
+    // The thread's next slot holds a message already, or only a state.
+    CHECK(refuses([] { set_slot(lucia_first + 3, m5); }, 5));
+    CHECK(refuses([] { set_slot(lucia_first + 3, 0u, 1u); }, 5));
+    // A later slot of its run is not empty.
+    CHECK(refuses([] { set_slot(lucia_first + 5, m5); }, 5));
+    // The saved messages are not the list's: another message, one fewer.
+    CHECK(refuses([] { set_slot(lucia_first + 1, m5); }, 4));
+    CHECK(refuses([] { set_slot(lucia_first + 2, 0u, 0u); }, 3));
+    // The tables have no record of the thread, two of them, or one that is
+    // not its own.
+    CHECK(refuses([&] { put<uint16_t>(root() + tm::thread_count, uint16_t{0}); }, 4));
+    CHECK(refuses([] { add_thread_record(lucia, 24, 4); }, 4));
+    CHECK(refuses([] { put<uint32_t>(thread_record(lucia) + tm::thread_hash, cal); }, 4));
+    // Its run of slots is empty, starts before the save or ends past it.
+    CHECK(refuses([] { put<int32_t>(thread_record(lucia) + tm::thread_slot_count, 0); }, 4));
+    CHECK(refuses([] { put<int32_t>(thread_record(lucia) + tm::thread_first_slot, -1); }, 4));
+    CHECK(refuses(
+        [] {
+            put<int32_t>(thread_record(lucia) + tm::thread_first_slot,
+                         static_cast<int32_t>(save_slots) - 2);
+        },
+        4));
+    // The tables say the save has another number of slots than the array has.
+    CHECK(refuses([&] { put<int32_t>(root() + tm::save_slots, 31); }, 4));
+    CHECK(refuses([&] { put<int32_t>(root() + tm::save_slots, 0); }, 4));
+    // Nothing holds the save array, what holds it is of another data version,
+    // or it is not an array of saved slots.
+    CHECK(refuses([] { put<uint64_t>(g.save_owner, address_of(&other_class)); }, 4));
+    CHECK(refuses([] { put<int32_t>(g.save_owner + sv::owner_version, data_version + 1); }, 4));
+    CHECK(refuses(
+        [] { put<uint64_t>(g.save + sh::array_element_class, address_of(&other_class)); }, 4));
+    CHECK(refuses([] { put<uint64_t>(g.save + sh::array_element_size, uint64_t{4}); }, 4));
+    CHECK(refuses([] { put<uint64_t>(g.save_owner + sv::owner_slots, address_of(&list_class)); },
+                  4));
+    // Two save arrays that something holds: which one the game reads is not known.
+    CHECK(refuses([] { make_save_owner(copy_save()); }, 4));
+    // The saved slots are in another heap than the list: the lock of the
+    // list's heap does not hold them still.
+    CHECK(refuses([] { move_save(1); }, 4));
+    CHECK(refuses([] { move_save(1, Place::block); }, 4));
+    CHECK(refuses([] { move_save(0, Place::young); }, 4));
+    // The header in front of the save array is not the one the game gives an
+    // object too big for a block: another size, no heap's large-object space,
+    // or a distance that does not lead back to it.
+    const auto header = [] { return large_header_of(g.save); };
+    CHECK(refuses([&] { put<uint64_t>(header() + sh::large_size, uint64_t{0x100}); }, 4));
+    CHECK(refuses(
+        [&] {
+            put<uint64_t>(header() + sh::large_owner,
+                          address_of(g.heaps[2]) + sh::block_owner_bias);
+        },
+        4));
+    CHECK(refuses([&] { put<uint64_t>(header() + sh::large_owner, uint64_t{0}); }, 4));
+    CHECK(refuses([&] { put<uint64_t>(header() + sh::large_distance, uint64_t{0x30}); }, 4));
+    CHECK(refuses([&] { put<uint64_t>(header() + sh::large_distance, uint64_t{0}); }, 4));
+    return true;
+}
+
+bool test_saved_slots_in_a_block_or_young()
+{
+    // The game's save array is too big for a block; one that is not has its
+    // heap in the block's header, or is in a heap's young part.
+    for (const Place place : {Place::block, Place::young}) {
+        reset_fake();
+        TextMessagesNative native;
+        make_native(native);
+        const uint64_t stale = g.save;
+        move_save(2, place);
+        CHECK(added(add(native, m4)));
+        CHECK(saved_lucia() == Messages{m1, m2, m3, m4});
+        CHECK(messages_of(lucia) == Messages{m1, m2, m3, m4});
+        CHECK(slots_filled(stale) == 4);
+        // A slot holds no object: only the list's field has its card.
+        CHECK(cards_marked() == 1);
+    }
+    return true;
+}
+
+bool test_large_object_flags_are_not_its_size()
+{
+    reset_fake();
+    TextMessagesNative native;
+    make_native(native);
+    // The low bits of the size in the header are flags.
+    const uint64_t header = large_header_of(g.save);
+    put<uint64_t>(header + sh::large_size, get<uint64_t>(header + sh::large_size) | 2u);
+    CHECK(added(add(native, m4)));
+    CHECK(saved_lucia() == Messages{m1, m2, m3, m4});
+    return true;
+}
+
+bool test_save_array_nothing_holds_is_ignored()
+{
+    reset_fake();
+    TextMessagesNative native;
+    make_native(native);
+    // What a save loaded again leaves behind until the collector has run:
+    // the same slots, held by nothing.
+    const uint64_t stale = copy_save();
+    CHECK(added(add(native, m4)));
+    CHECK(saved_lucia() == Messages{m1, m2, m3, m4});
+    CHECK(saved_in(stale, lucia_first, lucia_slots) == Messages{m1, m2, m3});
+    CHECK(slots_filled(stale) == 4);
+    return true;
+}
+
+bool test_saved_slots_that_moved_are_found_again()
+{
+    reset_fake();
+    TextMessagesNative native;
+    make_native(native);
+    // A young save array, which making the new array's collection moves into
+    // a block.
+    const uint64_t stale = move_save(2, Place::young);
+    uint64_t moved = 0u;
+    g.during_new_array = [&] { moved = move_save(2, Place::block); };
+    CHECK(added(add(native, m4)));
+    CHECK(moved != 0u && moved != stale);
+    CHECK(saved_in(moved, lucia_first, lucia_slots) == Messages{m1, m2, m3, m4});
+    // The place the slots used to be was not written to.
+    CHECK(saved_in(stale, lucia_first, lucia_slots) == Messages{m1, m2, m3});
+    CHECK(slots_filled(stale) == 4);
     return true;
 }
 
@@ -1033,6 +1393,12 @@ int main()
         {"old_array_marks_no_card", test_old_array_marks_no_card},
         {"list_that_moved_is_found_again", test_list_that_moved_is_found_again},
         {"list_that_changed_meanwhile_is_left", test_list_that_changed_meanwhile_is_left},
+        {"thread_with_no_free_slot_refused", test_thread_with_no_free_slot_refused},
+        {"saved_slots_not_as_expected_refused", test_saved_slots_not_as_expected_refused},
+        {"save_array_nothing_holds_is_ignored", test_save_array_nothing_holds_is_ignored},
+        {"saved_slots_that_moved_are_found_again", test_saved_slots_that_moved_are_found_again},
+        {"saved_slots_in_a_block_or_young", test_saved_slots_in_a_block_or_young},
+        {"large_object_flags_are_not_its_size", test_large_object_flags_are_not_its_size},
         {"no_array_refused", test_no_array_refused},
         {"unexpected_array_turns_the_native_off", test_unexpected_array_turns_the_native_off},
         {"argument_and_thread_checks", test_argument_and_thread_checks},

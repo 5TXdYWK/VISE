@@ -1,26 +1,39 @@
 #pragma once
 
-// VISE::_ADD_TEXT_MESSAGE: show one of the game's text messages in the phone,
-// at the end of the thread it belongs to.
+// VISE::_ADD_TEXT_MESSAGE: deliver one of the game's text messages to the
+// phone, at the end of the thread it belongs to.
 //
-// The messages the phone shows are script state: one list of message hashes
-// per thread, held in a dictionary on the game's script heap. The game builds
-// the lists from the save when it loads one, each exactly as long as it needs
-// to be, so a new message needs a longer list. VISE makes one the way the
-// game's own code would: with the list's heap made the current one and its
-// lock held, it has the script runtime make a new array one longer, copies
-// the list over, adds the message and points the list at the new array (with
-// the card mark the collector needs). The old array is left to the collector.
+// The messages the phone shows are script state, kept twice on the game's
+// script heap: one list of message hashes per thread, held in a dictionary,
+// and the saved form of the same thing, an array of slots (a message and its
+// state) in which every thread has a run of its own. The phone reads the two
+// together, the n-th message of a list with the n-th slot of its thread's
+// run, so a message has to be in both: with a list longer than its saved
+// slots the game crashes when the phone lists the conversations.
 //
-// Nothing is written to the save: the message is there until the game loads a
-// save again. A mod that wants it to stay adds it again after a load.
+// The game builds the lists from the save when it loads one, each exactly as
+// long as it needs to be, so a new message needs a longer list. VISE makes
+// one the way the game's own code would: with the list's heap made the
+// current one and its lock held, it has the script runtime make a new array
+// one longer, copies the list over, adds the message, fills the thread's
+// next saved slot with it (as a message that was read) and points the list
+// at the new array (with the card mark the collector needs). The old array
+// is left to the collector.
+//
+// The message is delivered for good. The slot is part of what the game
+// saves: from the game's next save on the message is in that conversation
+// whenever the save is loaded, like one the game sent itself, and there is
+// no native that takes it out again.
 //
 // What the native refuses (it then changes nothing and returns false):
 //   - a hash that is not a message in the game's tables;
 //   - a thread the player has no messages in yet (it has no list);
 //   - a message the thread already shows;
-//   - any time the lists cannot be told apart for certain (no save loaded, or
-//     more than one dictionary of them in the heap).
+//   - a thread whose saved slots are all taken, or do not hold exactly the
+//     messages of its list;
+//   - any time the lists or the saved slots cannot be told apart for certain
+//     (no save loaded, or more than one dictionary of lists or more than one
+//     holder of saved slots in the heap).
 // Every object is found again on every call, by the type ids the script
 // runtime gives its classes, and checked before anything is written.
 // The addresses come from the profile's hooks.text_messages (see
@@ -64,6 +77,18 @@ inline constexpr uint64_t block_size = 0x4000ull;
 // Block header: the heap that owns the block, plus block_owner_bias.
 inline constexpr std::size_t block_owner = 0x18u;
 inline constexpr uint64_t block_owner_bias = 0x100ull;
+// An object too big for a block has a header of its own in front of it. The
+// 8 bytes before the object say how far back the header starts; the header
+// holds the object's size (the low three bits are flags), the large-object
+// space of the heap that owns it (a part of the heap object) and that
+// distance again.
+inline constexpr uint64_t large_header = 0x28ull; // the shortest such header
+inline constexpr uint64_t large_header_max = 0x100ull;
+inline constexpr std::size_t large_back = 8u;
+inline constexpr std::size_t large_size = 0x08u;
+inline constexpr std::size_t large_owner = 0x10u;
+inline constexpr std::size_t large_distance = 0x20u;
+inline constexpr uint64_t large_owner_bias = 0x10D8ull;
 // Heap object: where its young objects go, and its own index.
 inline constexpr std::size_t heap_young_begin = 0x48u;
 inline constexpr std::size_t heap_young_end = 0x50u;
@@ -99,8 +124,36 @@ inline constexpr uint64_t text_message_items_type = 0x8DE04D5CD9552993ull;   // 
 // A list longer than this is not one of the phone's.
 inline constexpr uint32_t text_message_max_list = 4096u;
 
-// The engine's text message tables: a flat hash map of messages.
+// The saved messages: an array of slots on the script heap, and the object
+// that holds it next to the version of the data it was saved with.
+namespace text_message_save {
+inline constexpr std::size_t slot_size = 8u;
+inline constexpr std::size_t slot_message = 0u; // u32, 0 while the slot is free
+inline constexpr std::size_t slot_state = 4u;   // u32
+inline constexpr std::size_t owner_version = 0x08u; // i32
+inline constexpr std::size_t owner_slots = 0x10u;   // the array of slots
+inline constexpr std::size_t owner_bytes = 0x18u;
+} // namespace text_message_save
+inline constexpr uint64_t text_message_save_type = 0xE9D21738E920CF31ull;       // a saved slot
+inline constexpr uint64_t text_message_save_owner_type = 0x01822F87B44ADA98ull; // what holds them
+// The state of a message that was delivered and read.
+inline constexpr uint32_t text_message_shown_state = 0x00102010u;
+
+// The engine's text message tables: the version of the data, how many slots
+// a save has, the threads and a flat hash map of messages.
 namespace text_message_tables {
+inline constexpr std::size_t version = 0x00u;    // i32
+inline constexpr std::size_t save_slots = 0x04u; // i32, every thread's run together
+inline constexpr int32_t max_save_slots = 0x100000;
+// The thread records, sorted by thread hash.
+inline constexpr std::size_t thread_data = 0x10u;
+inline constexpr std::size_t thread_count = 0x18u; // u16
+inline constexpr std::size_t thread_entry_size = 0x28u;
+inline constexpr std::size_t thread_key = 0x00u;        // the thread's hash
+inline constexpr std::size_t thread_hash = 0x10u;       // and again, in the record itself
+inline constexpr std::size_t thread_first_slot = 0x20u; // i32, where its run of slots starts
+inline constexpr std::size_t thread_slot_count = 0x24u; // i32, how many slots its run has
+// The messages.
 inline constexpr std::size_t groups = 0x20u;      // u32, a power of two
 inline constexpr std::size_t group_data = 0x28u;  // the groups
 inline constexpr uint32_t max_groups = 0x10000u;
