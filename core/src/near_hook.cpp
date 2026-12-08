@@ -4,8 +4,8 @@
 #include <cstring>
 #include <string_view>
 
-#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-#  define VISE_NEAR_HOOK_WIN64 1
+// VISE_NEAR_HOOK_WIN64 comes from near_hook.hpp.
+#if VISE_NEAR_HOOK_WIN64
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -14,8 +14,6 @@
 #  endif
 #  include <windows.h>
 #  include <tlhelp32.h>
-#else
-#  define VISE_NEAR_HOOK_WIN64 0
 #endif
 
 namespace vise::core {

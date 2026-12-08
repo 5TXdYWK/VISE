@@ -7,6 +7,14 @@
 #include <span>
 #include <string>
 
+// NearHook only installs on Windows x64; elsewhere install() fails, and the
+// fields only that build uses are left out.
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+#  define VISE_NEAR_HOOK_WIN64 1
+#else
+#  define VISE_NEAR_HOOK_WIN64 0
+#endif
+
 namespace vise::core {
 
 // Clean-room x64 hook for game functions whose first 14 bytes can't move to a
@@ -62,10 +70,12 @@ public:
 
 private:
     void* target_ = nullptr;
-    void* block_ = nullptr;
     void* trampoline_ = nullptr;
+#if VISE_NEAR_HOOK_WIN64
+    void* block_ = nullptr;
     uint64_t original_word_ = 0;
     uint64_t patched_word_ = 0;
+#endif
     bool installed_ = false;
 };
 
