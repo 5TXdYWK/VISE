@@ -942,7 +942,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             return make_error(ProfileError::invalid_field, "field 'hooks' must be an object");
 
         for (const auto& entry : hooks_val->object_val) {
-            if (entry.first == "hud_hint")
+            if (entry.first == "hud_hint" || entry.first == "interaction_text")
                 continue;
             if (entry.first != "script_tick" && entry.first != "script_context") {
                 return make_error(ProfileError::unknown_field,
@@ -1201,6 +1201,39 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                 hint.code_checks.push_back(std::move(check));
             }
             profile.hud_hint = std::move(hint);
+        }
+
+        if (const auto* it_val = find_member(*hooks_val, "interaction_text")) {
+            if (it_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.interaction_text' must be an object");
+            }
+            for (const auto& entry : it_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.interaction_text." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*it_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.interaction_text' needs locate");
+            }
+            InteractionTextHook text{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.interaction_text.locate",
+                                                          text.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"native_lock", "lock", "unlock", "set_text"}) {
+                if (!locator_has_step(text.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.interaction_text.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.interaction_text = std::move(text);
         }
     }
 

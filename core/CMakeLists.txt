@@ -4,6 +4,7 @@ add_library(vise_offline_core STATIC
     src/fault_guard.cpp
     src/fiber_scheduler.cpp
     src/hud_hint.cpp
+    src/interaction_text.cpp
     src/inline_hook.cpp
     src/native_registry.cpp
     src/offline_core.cpp

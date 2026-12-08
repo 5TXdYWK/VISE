@@ -76,6 +76,21 @@ struct HudHintHook {
     std::vector<LocatorStep> locate;
 };
 
+// What VISE::_SET_INTERACTION_PROMPT_TEXT needs to give a game interaction a
+// prompt with a mod's own words: the lock the game's
+// PLAYER::_SET_PLAYER_ACTION_PROMPT_LABEL_TEXT handler holds (`native_lock`,
+// data; `lock`, `unlock`) and the game function that handler ends in
+// (`set_text`: interaction id and a C string). Given only as code patterns:
+// `locate` (see vise/code_locator.hpp) needs a step named after each field,
+// and VISE fills the fields in from the running game.
+struct InteractionTextHook {
+    uint32_t native_lock = 0;
+    uint32_t lock = 0;
+    uint32_t unlock = 0;
+    uint32_t set_text = 0;
+    std::vector<LocatorStep> locate;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -92,6 +107,7 @@ struct Profile {
     std::optional<ScriptTickHook> script_tick;
     std::optional<ScriptContextProbe> script_context;
     std::optional<HudHintHook> hud_hint;
+    std::optional<InteractionTextHook> interaction_text;
 };
 
 enum class ProfileError {

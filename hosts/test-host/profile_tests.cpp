@@ -118,6 +118,11 @@ bool test_load_sample_profile()
     CHECK(p.hud_hint->locate.size() == 18u);
     CHECK(p.hud_hint->locate.front().name == "builder");
     CHECK(p.hud_hint->locate.back().name == "set_string");
+    CHECK(p.interaction_text.has_value());
+    CHECK(p.interaction_text->set_text == 0u);
+    CHECK(p.interaction_text->locate.size() == 6u);
+    CHECK(p.interaction_text->locate.front().name == "set_text");
+    CHECK(p.interaction_text->locate.back().name == "unlock");
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -378,6 +383,50 @@ bool test_parse_full_optional_fields()
           ProfileError::missing_field);
     CHECK(with_hint(R"({"locate": [)" + hint_steps("") + R"(], "code_checks": []})").error ==
           ProfileError::unknown_field);
+
+    // hooks.interaction_text: code patterns only, a step for each of the four
+    // address fields.
+    CHECK(!empty_hooks.profile.interaction_text.has_value());
+    const auto with_text = [](std::string_view text_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.4",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"interaction_text": )json";
+        json += text_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    const auto text_steps = [](std::string_view skip) {
+        std::string steps = R"({"name": "h", "scan": "56 48 83 EC"})";
+        for (const char* field : {"native_lock", "lock", "unlock", "set_text"}) {
+            if (field != skip)
+                steps += std::string(R"(, {"name": ")") + field + R"(", "from": "h", "rel32": 1})";
+        }
+        return steps;
+    };
+    const auto located_text = with_text(R"({"locate": [)" + text_steps("") + "]}");
+    CHECK(located_text.error == ProfileError::none);
+    CHECK(located_text.profile.interaction_text.has_value());
+    CHECK(located_text.profile.interaction_text->locate.size() == 5u);
+    CHECK(located_text.profile.interaction_text->set_text == 0u);
+    CHECK(!located_text.profile.hud_hint.has_value());
+    for (const char* field : {"native_lock", "lock", "unlock", "set_text"}) {
+        CHECK(with_text(R"({"locate": [)" + text_steps(field) + "]}").error ==
+              ProfileError::missing_field);
+    }
+    CHECK(with_text("{}").error == ProfileError::missing_field);
+    CHECK(with_text(R"({"set_text": "0x10"})").error == ProfileError::unknown_field);
+    CHECK(with_text(R"({"locate": [)" + text_steps("") + R"(], "code_checks": []})").error ==
+          ProfileError::unknown_field);
+    CHECK(with_text(R"({"locate": []})").error == ProfileError::invalid_field);
+    CHECK(with_text(R"([1])").error == ProfileError::invalid_field);
     return true;
 }
 

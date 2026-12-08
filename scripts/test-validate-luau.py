@@ -69,20 +69,21 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         local HINT_NATIVE = "VISE::_SHOW_HINT"
         vise.on_tick(function()
             pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32,u32,u32,u32,u32->i32", title, body, 5, 0, 0, 0, 0)
-            pcall(vise.native.call, "VISE::_SHOW_HINT", "buffer,buffer,f32,u32,u32,u32,u32->i32", title, body, 5, 0, 0, 0, 0)
+            pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,buf->", id, text)
+            pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,buffer->", id, text)
             pcall(vise.native.resolve, "VISE::_SHOW_HINT")
         end)
         """
         diags, _, names_checked = self._validate(src)
         self.assertEqual(diags, [])
-        self.assertEqual(names_checked, 4)
+        self.assertEqual(names_checked, 5)
 
     def test_vise_natives_flag_wrong_signature_and_unknown_name(self) -> None:
         src = """
         local HINT_NATIVE = "VISE::_SHOW_HINTS"
         vise.on_tick(function()
-            pcall(vise.native.call, "VISE::_SHOW_HINT", "buf,buf,f32->i32", title, body, 5)
-            pcall(vise.native.call, "VISE::_SHOW_BOX", "buf->", text)
+            pcall(vise.native.call, "VISE::_SET_INTERACTION_PROMPT_TEXT", "i32,i32->", id, text)
+            pcall(vise.native.call, "VISE::_SET_PROMPT_TEXT", "i32,buf->", id, text)
         end)
         """
         diags, _, _ = self._validate(src)
@@ -90,13 +91,13 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             [(d.rule, d.native) for d in diags],
             [
                 ("unknown-native-name", "VISE::_SHOW_HINTS"),
-                ("vise-native-signature", "VISE::_SHOW_HINT"),
-                ("unknown-native-name", "VISE::_SHOW_BOX"),
+                ("vise-native-signature", "VISE::_SET_INTERACTION_PROMPT_TEXT"),
+                ("unknown-native-name", "VISE::_SET_PROMPT_TEXT"),
             ],
         )
         self.assertTrue(all(d.severity == "error" for d in diags))
         self.assertIn("Did you mean VISE::_SHOW_HINT", diags[0].message)
-        self.assertIn("`buf,buf,f32,u32,u32,u32,u32->i32`", diags[1].message)
+        self.assertIn("`i32,buf->`", diags[1].message)
 
     def test_unknown_64bit_native_hash_is_error(self) -> None:
         src = """

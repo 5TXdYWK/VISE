@@ -46,6 +46,16 @@
         {"name": "title_text", "from": "ctor", "offset": "0xEF", "expect": "4C 8D 76 60 E8 ?? ?? ?? ?? 4C 89 F1 48 89 C2 E8"},
         {"name": "set_string", "from": "title_text", "rel32": "0x10", "expect": "56 57 48 83 EC 28 48 89 CE 48 89 D1 BA FF FF FF FF E8 ?? ?? ?? ?? 48 8B 0E 48 85 C9"}
       ]
+    },
+    "interaction_text": {
+      "locate": [
+        {"name": "set_text", "scan": "41 56 56 57 53 48 83 EC 38 48 89 D3 E8 ?? ?? ?? ?? 48 85 DB 0F 84 ?? ?? ?? ?? 48 89 C6 48 85 C0 0F 84 ?? ?? ?? ??"},
+        {"name": "impl", "scan": "56 48 83 EC 20 89 CE 48 89 D1 E8 ?? ?? ?? ?? 89 F1 48 89 C2 48 83 C4 20 5E E9 ?? ?? ?? ??", "refs": [{"rel32": "0x1A", "to": "set_text"}]},
+        {"name": "handler", "scan": "56 48 83 EC 30 83 79 10 00 48 89 CE 0F 88 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 06 48 8B 0D ?? ?? ?? ?? 48 8B 50 08", "refs": [{"rel32": "0x88", "to": "impl"}]},
+        {"name": "native_lock", "from": "handler", "rel32": "0x15"},
+        {"name": "lock", "from": "handler", "rel32": "0x1A", "expect": "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48"},
+        {"name": "unlock", "from": "handler", "rel32": "0x94", "expect": "48 8B 01 FF 49 10 75 ?? 49 B8 00 00 00 00 FF FF"}
+      ]
     }
   }
 }

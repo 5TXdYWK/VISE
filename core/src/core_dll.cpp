@@ -3,6 +3,7 @@
 #include <vise/core_runtime.h>
 #include <vise/fault_guard.hpp>
 #include <vise/hud_hint.hpp>
+#include <vise/interaction_text.hpp>
 #include <vise/inline_hook.hpp>
 #include <vise/native_registry.hpp>
 #include <vise/offline_core.hpp>
@@ -571,6 +572,54 @@ std::string offer_hud_hint(const vise::core::HudHintHook& hook,
     return {};
 }
 
+// VISE::_SET_INTERACTION_PROMPT_TEXT turns itself off after a fault; this says
+// where.
+void log_interaction_text_fault(const char* step,
+                                const void* target,
+                                const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::interaction_text_native_name) + ": game " +
+                              step + " faulted; prompt text is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state` and registers VISE::_SET_INTERACTION_PROMPT_TEXT. Returns why the
+// native is not offered, or "" when it is. The three functions it calls must
+// lie in executable game code; the lock is data.
+std::string offer_interaction_text(const vise::core::InteractionTextHook& hook,
+                                   uint64_t image_base,
+                                   uint32_t image_size,
+                                   vise::core::InteractionTextNative& state,
+                                   vise::core::NativeRegistry& registry)
+{
+    if (!vise::core::resolve_interaction_text(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    const std::pair<const char*, const void*> functions[] = {
+        {"lock", reinterpret_cast<const void*>(state.game.lock)},
+        {"unlock", reinterpret_cast<const void*>(state.game.unlock)},
+        {"set_text", reinterpret_cast<const void*>(state.game.set_text)},
+    };
+    for (const auto& [name, address] : functions) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(address), image_base,
+                                     image_size)) {
+            state.game = {};
+            return std::string("its ") + name + " address is not executable game code";
+        }
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_interaction_text_fault;
+    if (registry.contains(vise::core::interaction_text_native_hash) ||
+        registry.register_native(vise::core::interaction_text_native_hash,
+                                 &vise::core::interaction_text_native, &state,
+                                 vise::core::interaction_text_native_name) != VISE_OK) {
+        return "it could not be registered";
+    }
+    return {};
+}
 
 vise_status_t live_gta6_native_trampoline(void* user,
                                           vise::core::NativeCallContext& ctx) noexcept
@@ -1634,9 +1683,10 @@ private:
                     " image_size=" + std::to_string(match->identity.image_size) +
                     " coff_timestamp=" + format_hex_u32(match->identity.coff_timestamp));
 
-            // Declared before the registry so it outlives it: VISE::_SHOW_HINT's
-            // registration points here.
+            // Declared before the registry so they outlive it: VISE::_SHOW_HINT's
+            // and VISE::_SET_INTERACTION_PROMPT_TEXT's registrations point here.
             vise::core::HudHintNative hud_hint_state{};
+            vise::core::InteractionTextNative interaction_text_state{};
             vise::core::NativeRegistry native_registry{};
             std::unordered_map<uint64_t, std::string_view> known_native_names;
             std::size_t named_natives = 0u;
@@ -1703,20 +1753,25 @@ private:
             std::optional<vise::core::ScriptContextProbe> script_context_cfg =
                 matched_profile->script_context;
             std::optional<vise::core::HudHintHook> hud_hint_cfg = matched_profile->hud_hint;
+            std::optional<vise::core::InteractionTextHook> interaction_text_cfg =
+                matched_profile->interaction_text;
             const bool locate_context = matched_profile->script_tick.has_value() &&
                                         script_context_cfg.has_value() &&
                                         !script_context_cfg->locate.empty();
             const bool locate_hint = hud_hint_cfg.has_value() && !hud_hint_cfg->locate.empty();
-            if (locate_context || locate_hint) {
+            const bool locate_text = interaction_text_cfg.has_value();
+            if (locate_context || locate_hint || locate_text) {
                 const auto search_start = std::chrono::steady_clock::now();
                 std::string code_problem;
                 const auto code_ranges =
                     game_code_ranges(matched_base, match->identity.image_size, code_problem);
                 vise::core::LocatorResult context_located{};
                 vise::core::LocatorResult hint_located{};
+                vise::core::LocatorResult text_located{};
                 if (code_ranges.empty()) {
                     context_located.error = code_problem;
                     hint_located.error = code_problem;
+                    text_located.error = code_problem;
                 } else {
                     if (locate_context) {
                         context_located = locate_in_game(script_context_cfg->locate, matched_base,
@@ -1724,6 +1779,10 @@ private:
                     }
                     if (locate_hint) {
                         hint_located = locate_in_game(hud_hint_cfg->locate, matched_base,
+                                                      match->identity.image_size, code_ranges);
+                    }
+                    if (locate_text) {
+                        text_located = locate_in_game(interaction_text_cfg->locate, matched_base,
                                                       match->identity.image_size, code_ranges);
                     }
                 }
@@ -1773,6 +1832,21 @@ private:
                         hud_hint_cfg.reset();
                     }
                 }
+                if (locate_text) {
+                    vise::core::InteractionTextHook located_text{};
+                    if (text_located.ok &&
+                        vise::core::interaction_text_from_located(text_located, located_text)) {
+                        interaction_text_cfg = std::move(located_text);
+                    } else {
+                        log(VISE_LOG_WARN, std::string(vise::core::interaction_text_native_name) +
+                                               " not offered: its game code was not found (" +
+                                               (text_located.ok
+                                                    ? std::string("an address has no step")
+                                                    : text_located.error) +
+                                               ")");
+                        interaction_text_cfg.reset();
+                    }
+                }
             }
 
             // VISE::_SHOW_HINT, the game's own hint box: offered only when the
@@ -1793,6 +1867,23 @@ private:
                             ")");
                 } else {
                     log(VISE_LOG_WARN, std::string(vise::core::hud_hint_native_name) +
+                                           " not offered: " + refused);
+                }
+            }
+
+            // VISE::_SET_INTERACTION_PROMPT_TEXT, an interaction prompt with a
+            // mod's own words: offered only when the profile's
+            // hooks.interaction_text code patterns found its game code.
+            if (interaction_text_cfg.has_value()) {
+                const std::string refused =
+                    offer_interaction_text(*interaction_text_cfg, matched_base,
+                                           match->identity.image_size, interaction_text_state,
+                                           native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO, std::string(vise::core::interaction_text_native_name) +
+                                           " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::interaction_text_native_name) +
                                            " not offered: " + refused);
                 }
             }

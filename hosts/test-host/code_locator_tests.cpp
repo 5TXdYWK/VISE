@@ -4,6 +4,7 @@
 
 #include <vise/code_locator.hpp>
 #include <vise/hud_hint.hpp>
+#include <vise/interaction_text.hpp>
 #include <vise/pattern_scanner.hpp>
 #include <vise/profile.hpp>
 
@@ -370,12 +371,15 @@ bool test_profile_locators_find_their_layout()
     CHECK(loaded.error == ProfileError::none);
     CHECK(loaded.profile.script_context.has_value());
     CHECK(loaded.profile.hud_hint.has_value());
+    CHECK(loaded.profile.interaction_text.has_value());
     const std::span<const LocatorStep> context_locator = loaded.profile.script_context->locate;
     const std::span<const LocatorStep> hint_locator = loaded.profile.hud_hint->locate;
+    const std::span<const LocatorStep> text_locator = loaded.profile.interaction_text->locate;
     CHECK(check_locator(context_locator).empty());
     CHECK(check_locator(hint_locator).empty());
+    CHECK(check_locator(text_locator).empty());
 
-    for (const auto locator : {context_locator, hint_locator}) {
+    for (const auto locator : {context_locator, hint_locator, text_locator}) {
         Image image(0x80000u, 0x1000u, 0x60000u);
         const auto placed = lay_out(locator, image, 0x2000u, 0x70000u);
         const auto result = locate_code(locator, image.view());
@@ -429,6 +433,21 @@ bool test_profile_locators_find_their_layout()
     partial.ok = true;
     partial.found.push_back({"native_lock", 0x10u});
     CHECK(!hud_hint_from_located(partial, hook));
+
+    // The interaction text's results fill every InteractionTextHook field.
+    Image text_image(0x80000u, 0x1000u, 0x60000u);
+    const auto text_placed = lay_out(text_locator, text_image, 0x2000u, 0x70000u);
+    const auto text_located = locate_code(text_locator, text_image.view());
+    InteractionTextHook text_hook{};
+    CHECK(interaction_text_from_located(text_located, text_hook));
+    CHECK(text_hook.native_lock == text_placed.find("native_lock")->second);
+    CHECK(text_hook.lock == text_placed.find("lock")->second);
+    CHECK(text_hook.unlock == text_placed.find("unlock")->second);
+    CHECK(text_hook.set_text == text_placed.find("set_text")->second);
+    CHECK(text_hook.native_lock >= 0x70000u); // data, outside the code
+    CHECK(!interaction_text_from_located(partial, text_hook));
+    LocatorResult failed{};
+    CHECK(!interaction_text_from_located(failed, text_hook));
 
     CHECK(context_locator.size() == 1u);
     CHECK(context_locator[0].name == script_context_locate_step);

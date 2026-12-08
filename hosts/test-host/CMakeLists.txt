@@ -88,6 +88,12 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.hud_hint COMMAND vise_hud_hint_tests)
     set_tests_properties(vise.offline.core.hud_hint PROPERTIES TIMEOUT 15)
 
+    add_executable(vise_interaction_text_tests interaction_text_tests.cpp)
+    target_link_libraries(vise_interaction_text_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_interaction_text_tests)
+    add_test(NAME vise.offline.core.interaction_text COMMAND vise_interaction_text_tests)
+    set_tests_properties(vise.offline.core.interaction_text PROPERTIES TIMEOUT 15)
+
     add_executable(vise_code_locator_tests code_locator_tests.cpp)
     target_include_directories(vise_code_locator_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
     target_link_libraries(vise_code_locator_tests PRIVATE vise::offline_core)

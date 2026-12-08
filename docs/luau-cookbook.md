@@ -389,7 +389,40 @@ end)
 
 ---
 
-## 5. Packaging a Luau Mod ZIP for Ignition / VISE
+## 5. Custom Interaction Prompts
+
+The game's own world prompt (the "**Y**  BUY GUMBALL ($1)" kind) can carry your own words, at a world position or on any entity (an object, vehicle or ped), with [`scripts/lib/prompt_helpers.luau`](../scripts/lib/prompt_helpers.luau). Every call goes inside `vise.on_tick`.
+
+```luau
+local Prompt = require("prompt_helpers")
+
+local crate_id: number? = nil
+
+vise.on_tick(function(_dt)
+    if crate_id == nil then
+        -- At a world position:
+        crate_id = Prompt.at(120.5, -440.0, 14.2, "OPEN CRATE")
+        -- Or on an entity (16-byte handle), 1 m above it; it moves with the entity:
+        -- crate_id = Prompt.on(crate_entity, "OPEN CRATE", 0, 0, 1)
+        return
+    end
+    if Prompt.pressed(crate_id) then      -- true once per press of the interact button
+        Prompt.set_text(crate_id, "EMPTY") -- change the words any time ("" = just the button)
+    end
+end)
+```
+
+- `Prompt.at` / `Prompt.on` return the prompt's id, or `nil` and a reason. An id with a second result means the prompt was made but its words were not set: the words come from `VISE::_SET_INTERACTION_PROMPT_TEXT`, which VISE offers when the game's profile has `hooks.interaction_text` (`profiles/1.0.2.1.json` does). Text is UTF-8, at most 255 bytes, no control characters.
+- Call `Prompt.pressed(id)` every tick for each prompt you want presses from.
+- A prompt belongs to the game script VISE was ticking in when you made it and goes when that script ends (for example on a save load): check `Prompt.exists(id)` and make it again if it should stay.
+- Remove your prompts (`Prompt.remove(id)` / `Prompt.remove_all()`) when your mod turns off. VISE has no unload hook, so after a hot reload during development the old prompts stay until the next save load.
+- Underneath: `PLAYER::_REGISTER_STANDALONE_INTERACTION` (plain press definition `0x86466347`), `VISE::_SET_INTERACTION_PROMPT_TEXT`, `PLAYER::_GRANT_INTERACTION`, `PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED`, `PLAYER::_UNREGISTER_STANDALONE_INTERACTION`. With an entity, the register native ignores x, y, z; a zero second vector puts the prompt on the entity, and with the first bool after it `true` that vector is an offset from the entity.
+
+A runnable version is [`scripts/examples/interaction_prompt.luau`](../scripts/examples/interaction_prompt.luau).
+
+---
+
+## 6. Packaging a Luau Mod ZIP for Ignition / VISE
 
 Package your mod so users or launchers (Ignition, CNF-Larp, `vise-manage.py`) can extract it directly into `<runner-bin-dir>/` without overwriting VISE core files or user configs.
 
