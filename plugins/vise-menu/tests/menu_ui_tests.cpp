@@ -10652,6 +10652,12 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     CHECK(mock.force_despawn_calls == 0);
     CHECK(mock.change_player_calls == 0);
     CHECK(mock.release_coll_calls == 1);
+    // Shirt strip must hit the MetaPed categories (shirts / tanktops / basetops) via
+    // REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG (coll, tag) exactly once each, then one apply.
+    CHECK(mock.remove_tag_calls - tags_before_shirt == 21);
+    CHECK(mock.saw_shirts_tag);
+    CHECK(mock.saw_tanktops_tag);
+    CHECK(mock.saw_basetops_tag);
     mock.has_loaded_polls = 0;
     mock.release_coll_calls = 0;
     mock.apply_request_calls = 0;
@@ -10662,12 +10668,6 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     trainer.shutdown_restore();
     CHECK(mock.release_coll_calls == 1);
     CHECK(mock.apply_request_calls == 0);
-    // Shirt strip must hit the MetaPed categories (shirts / tanktops / basetops) via
-    // REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG (coll, tag) exactly once each, then one apply.
-    CHECK(mock.remove_tag_calls - tags_before_shirt == 21);
-    CHECK(mock.saw_shirts_tag);
-    CHECK(mock.saw_tanktops_tag);
-    CHECK(mock.saw_basetops_tag);
     mock.player_is_npc = false;
 
     // 5. Strip page includes Full Outfit / Jumpsuit at the top.
@@ -10927,6 +10927,7 @@ void test_milestone15_persistence_io_and_longarm_sync() {
 }
 
 void test_vehicle_cannon_spawn_and_abi() {
+    using namespace vise_menu;
     CHECK(natives::hash::DOES_ENTITY_EXIST == 0xD1F0E9882BD42914ULL);
     CHECK(natives::hash::kDoesEntityExistArgCells == 2u);
     CHECK(natives::hash::kDoesEntityExistRetCells == 1u);
@@ -11075,7 +11076,9 @@ void test_fast_run_scripted_multiplier() {
     CHECK(move->args[0] == mock.ped.lo && move->args[1] == mock.ped.hi);
     std::memcpy(&bits, &move->args[2], sizeof(bits));
     std::memcpy(&got, &bits, sizeof(got));
-    CHECK(std::fabs(got - 3.0f) < 0.001f);
+    // Offline fallback clamps SET_PED_MOVE_RATE_OVERRIDE to 1.15f (1.0.2.1 rejects > 1.15f);
+    // live gameplay writes unclamped rate via CPed move component +0x1D1C/+0x1D20.
+    CHECK(std::fabs(got - 1.15f) < 0.001f);
     CHECK(count(mock, natives::hash::SET_ENTITY_VELOCITY) == 0u);
     CHECK(count(mock, natives::hash::SET_ENTITY_COORDS_NO_OFFSET) == 0u);
 

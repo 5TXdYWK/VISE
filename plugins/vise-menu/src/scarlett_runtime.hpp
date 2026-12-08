@@ -148,6 +148,13 @@ inline constexpr uint8_t kPlayerResetSuperJump      = 0x08u;
 
 [[nodiscard]] bool apply_player_reset_flags(vise::NativeHandle ped, uint8_t flag_mask) noexcept;
 
+// Writes ped animation/root-motion move rate directly into CPed move component (+0x1D1C float, +0x1D20 latch)
+// via CPedECS getter 0x04D9F7C0, bypassing SET_PED_MOVE_RATE_OVERRIDE's 1.15f reject guard in 1.0.2.1.
+// Passing active=false clears +0x1D20 and resets +0x1D1C to 1.0f.
+[[nodiscard]] bool set_ped_move_rate_unclamped(vise::NativeHandle ped,
+                                               float rate,
+                                               bool active) noexcept;
+
 // ---------------------------------------------------------------------------
 // Protagonist Switcher (GTA VI 1.0.2.1 Jason <-> Lucia PersChar constants)
 // ---------------------------------------------------------------------------

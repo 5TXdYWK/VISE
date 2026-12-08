@@ -81,7 +81,10 @@ constexpr uintptr_t kRvaPresetOutfitGrpPtr   = 0x0AB567C0u;
 // 1.0.2.1: count u32 at +0x04 (RVA 0x78A34D4). Entries at +0x08, stride 0x80.
 // Entry: item count u32 +0x4C, pair ptr +0x50 (stride 8, hash in the first dword),
 // generation u16 +0x78, allocated u8 +0x7A, ready u8 +0x7B (COPY and REMOVE require 1).
-constexpr uintptr_t kRvaOutfitCollectionPool = 0x078A34D0u;
+constexpr uintptr_t kRvaOutfitCollectionPool    = 0x078A34D0u;
+// RequestOutfitCollection(u32 coll, u8 owner=6, const void* done_cb_32B, const void* fail_cb_32B) -> bool
+// Prologue: 41 56 56 57 53 48 81 EC 98 00 00 00 89 CE 48 8D
+constexpr uintptr_t kRvaOutfitCollectionRequest = 0x027993D0u;
 constexpr uint32_t  kPedBodyType0Key         = 0xF6A70676u;
 
 constexpr int64_t kMaxCashBalance = 999999999LL;
@@ -364,6 +367,31 @@ uint32_t seh_submit_vehicle_create(uintptr_t base,
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         *out_status = -1;
         return 0xFFFFFFFFu;
+    }
+#endif
+}
+
+bool seh_request_outfit_collection(uintptr_t base, uint32_t coll) noexcept {
+    // Verify 1.0.2.1 prologue of 0x027993D0 before calling directly.
+    static constexpr uint8_t kExpectedPrologue[12] = {
+        0x41u, 0x56u, 0x56u, 0x57u, 0x53u, 0x48u, 0x81u, 0xECu, 0x98u, 0x00u, 0x00u, 0x00u
+    };
+    uint8_t actual[12]{};
+    if (!safe_read_bytes(base + kRvaOutfitCollectionRequest, actual, sizeof(actual)) ||
+        std::memcmp(actual, kExpectedPrologue, sizeof(actual)) != 0) {
+        return false;
+    }
+    alignas(32) uint8_t zero_done_cb[32]{};
+    alignas(32) uint8_t zero_fail_cb[32]{};
+#if defined(_MSC_VER)
+    __try {
+#endif
+        const auto fn = reinterpret_cast<bool (*)(uint32_t, uint8_t, const void*, const void*)>(
+            base + kRvaOutfitCollectionRequest);
+        return fn(coll, static_cast<uint8_t>(6u), zero_done_cb, zero_fail_cb);
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
     }
 #endif
 }
@@ -1119,7 +1147,15 @@ int find_spawned_vehicle(const natives::Invoker& inv,
         }
 
         const auto guid = seh_entity_to_guid(base, entity_addr);
-        if (!guid.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
+        // Reject unsettled all-ones guid lanes before calling DOES_ENTITY_EXIST
+        // (0x03C07510 jumps through 0xFFFFFFFFFFFFFFFF at 0x00437501 on half-built pool slots).
+        const bool guid_sane = guid.valid() &&
+            guid.lo != ~0ull && guid.hi != ~0ull &&
+            static_cast<uint32_t>(guid.lo) != 0xFFFFFFFFu &&
+            static_cast<uint32_t>(guid.lo >> 32u) != 0xFFFFFFFFu &&
+            static_cast<uint32_t>(guid.hi) != 0xFFFFFFFFu &&
+            static_cast<uint32_t>(guid.hi >> 32u) != 0xFFFFFFFFu;
+        if (!guid_sane || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
             continue;
         }
 
@@ -1171,7 +1207,15 @@ bool find_nearest_empty_vehicle(const natives::Invoker& inv,
         }
 
         const auto guid = seh_entity_to_guid(base, entity_addr);
-        if (!guid.valid() || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
+        // Reject unsettled all-ones guid lanes before calling DOES_ENTITY_EXIST
+        // (0x03C07510 jumps through 0xFFFFFFFFFFFFFFFF at 0x00437501 on half-built pool slots).
+        const bool guid_sane = guid.valid() &&
+            guid.lo != ~0ull && guid.hi != ~0ull &&
+            static_cast<uint32_t>(guid.lo) != 0xFFFFFFFFu &&
+            static_cast<uint32_t>(guid.lo >> 32u) != 0xFFFFFFFFu &&
+            static_cast<uint32_t>(guid.hi) != 0xFFFFFFFFu &&
+            static_cast<uint32_t>(guid.hi >> 32u) != 0xFFFFFFFFu;
+        if (!guid_sane || !inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, guid)) {
             continue;
         }
 
@@ -1393,6 +1437,40 @@ bool apply_player_reset_flags(vise::NativeHandle ped, uint8_t flag_mask) noexcep
         return false;
     }
     return safe_write(player_info + 0x14u, static_cast<uint8_t>(cur | flag_mask));
+}
+
+bool set_ped_move_rate_unclamped(vise::NativeHandle ped,
+                                 float rate,
+                                 bool active) noexcept {
+    if (!ped.valid() || !std::isfinite(rate)) {
+        return false;
+    }
+    constexpr uintptr_t kRvaGetPedMoveComp = 0x04D9F7C0u; // callee of SET_PED_MOVE_RATE_OVERRIDE @ 0x04BE35F7
+    static constexpr uint8_t kExpectedPrologue[12] = {
+        0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du, 0x00u, 0x00u, 0x06u, 0x00u
+    };
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !is_exec_rva(kRvaEntityResolve) || !is_exec_rva(kRvaGetPedMoveComp)) {
+        return false;
+    }
+    uint8_t actual[12]{};
+    if (!safe_read_bytes(base + kRvaGetPedMoveComp, actual, sizeof(actual)) ||
+        std::memcmp(actual, kExpectedPrologue, sizeof(actual)) != 0) {
+        return false;
+    }
+    const uintptr_t ent_ptr = seh_resolve_entity(base, kRvaEntityResolve, ped);
+    uint32_t entity_id = 0u;
+    if (ent_ptr == 0u || !safe_read(ent_ptr + 0x9Cu, entity_id)) {
+        return false;
+    }
+    const uintptr_t move_comp = seh_call_u32_to_ptr(base, kRvaGetPedMoveComp, entity_id);
+    if (move_comp < 0x10000u) {
+        return false;
+    }
+    const float clamped = active ? std::clamp(rate, 0.25f, 4.0f) : 1.0f;
+    const uint8_t latch = active ? 1u : 0u;
+    return safe_write(move_comp + 0x1D1Cu, clamped) &&
+           safe_write(move_comp + 0x1D20u, latch);
 }
 
 // ---------------------------------------------------------------------------
@@ -3852,16 +3930,27 @@ bool commit_collection_request(const natives::Invoker& inv, uint32_t coll,
                                uint64_t& lo, uint32_t& hi) noexcept {
     lo = 0u;
     hi = 0u;
-    FilterCount sources{};
-    FilterCount appearances{};
-    (void)inv.call<uint64_t>(
-        natives::hash::FILL_OUTFIT_COLLECTION_WITH_FILTER,
-        coll,
-        &sources,
-        &appearances,
-        false,
-        uint64_t{0},
-        int32_t{0});
+    const uintptr_t base = game_image_base();
+    if (base != 0u) {
+        // Live 1.0.2.1: call RequestOutfitCollection(coll, owner=6, zero32, zero32) directly.
+        // Calling FILL_OUTFIT_COLLECTION_WITH_FILTER_ASYNC with token=0/taskType=0 registers
+        // a broken script-task completion callback that crashes on the next tick when loaded.
+        if (!seh_request_outfit_collection(base, coll)) {
+            return false;
+        }
+    } else {
+        // Offline unit-test mock path (no live game image).
+        FilterCount sources{};
+        FilterCount appearances{};
+        (void)inv.call<uint64_t>(
+            natives::hash::FILL_OUTFIT_COLLECTION_WITH_FILTER,
+            coll,
+            &sources,
+            &appearances,
+            false,
+            uint64_t{0},
+            int32_t{0});
+    }
 
     vise::NativeCall nc{};
     nc.push_u32(coll);

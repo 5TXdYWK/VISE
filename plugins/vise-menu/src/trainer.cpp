@@ -632,10 +632,12 @@ void restore_entity_noclip_state(const natives::Invoker& inv,
     }
     inv.call<void>(natives::hash::SET_ENTITY_COLLISION, ent, true, true, false);
     inv.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ent, false);
+    inv.call<void>(natives::hash::SET_ENTITY_DYNAMIC, ent, true);
     if (is_ped) {
         inv.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, ent, true);
     } else {
         inv.call<void>(natives::hash::SET_VEHICLE_GRAVITY, ent, true);
+        inv.call<void>(natives::hash::ACTIVATE_PHYSICS, ent);
     }
     const vise::Vec3 wake_vel = safe_lift_from_geometry
                                     ? vise::Vec3{0.0f, 0.0f, -0.05f}
@@ -1155,6 +1157,10 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
         noclip_target_ = {};
         noclip_has_pos_ = false;
         noclip_release_ticks_ = 0;
+        noclip_lock_thread_id_ = 0;
+        noclip_locked_ent_ = {};
+        noclip_locked_is_ped_ = false;
+        noclip_unlock_elapsed_sec_ = 0.0;
         return;
     }
 
@@ -1186,6 +1192,19 @@ void Trainer::stop_noclip_unconditionally(vise::NativeHandle target, vise::Nativ
     for (std::size_t i = 0u; i < count; ++i) {
         const bool is_ped = ped.valid() && handles_equal(candidates[i], ped);
         restore_entity_noclip_state(inv_, candidates[i], is_ped, /*safe_lift_from_geometry=*/true);
+    }
+
+    // On 1.0.2.1 peds, SET_ENTITY_COLLISION/FREEZE locks are keyed by (script_thread_id, 0x48391B87)
+    // via 0x1411712A0 (SCRIPT::GET_ID_OF_THIS_THREAD). Clear pending lock tracking only if the
+    // owning script thread just ran the restore (or no thread id was recorded).
+    const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+    if (noclip_lock_thread_id_ == 0 || cur_tid == 0 || cur_tid == noclip_lock_thread_id_) {
+        noclip_lock_thread_id_ = 0;
+        noclip_locked_ent_ = {};
+        noclip_locked_is_ped_ = false;
+        noclip_unlock_elapsed_sec_ = 0.0;
+    } else {
+        noclip_unlock_elapsed_sec_ = 0.0;
     }
 
     noclip_land_ent_ = tracked.valid() ? tracked : target;
@@ -1270,6 +1289,19 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
             stop_noclip_unconditionally(target, ped);
             prev_noclip_ = false;
             noclip_release_ticks_ = freecam_enabled ? 0 : 3;
+        } else if (noclip_lock_thread_id_ != 0 && noclip_locked_ent_.valid()) {
+            // Wait for the exact script thread that acquired the ped collision lock to run
+            // SET_ENTITY_COLLISION(true) so the Swiss-table lock key (thread_id, 0x48391B87) is removed.
+            noclip_unlock_elapsed_sec_ += std::clamp(dt, 0.0, 0.25);
+            const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+            if (cur_tid == noclip_lock_thread_id_ || noclip_unlock_elapsed_sec_ >= 3.0) {
+                restore_entity_noclip_state(inv_, noclip_locked_ent_, noclip_locked_is_ped_,
+                                            /*safe_lift_from_geometry=*/false);
+                noclip_lock_thread_id_ = 0;
+                noclip_locked_ent_ = {};
+                noclip_locked_is_ped_ = false;
+                noclip_unlock_elapsed_sec_ = 0.0;
+            }
         } else if (noclip_release_ticks_ > 0) {
             if (freecam_enabled) {
                 noclip_release_ticks_ = 0;
@@ -1329,6 +1361,7 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         noclip_has_pos_ = false;
     }
 
+    const bool target_is_ped = ped.valid() && handles_equal(target, ped);
     const bool entering_noclip = !prev_noclip_ || !noclip_has_pos_;
     if (entering_noclip) {
         noclip_pos_ = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
@@ -1338,6 +1371,18 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
         if (ped.valid() && !handles_equal(target, ped)) {
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, ped, true);
         }
+        // Acquire collision-off ONCE (never every tick!). On 1.0.2.1 peds, FREEZE_ENTITY_POSITION
+        // and SET_ENTITY_COLLISION insert per-script-thread lock tokens (thread_id, 0x48391B87);
+        // spamming FREEZE every tick across different threads orphans freeze locks permanently.
+        // On-foot ped noclip holds position via gravity-off + zero velocity + coords (zero freeze lock).
+        if (!target_is_ped) {
+            inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
+        }
+        inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, target, false, false, false);
+        noclip_lock_thread_id_ = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+        noclip_locked_ent_ = target;
+        noclip_locked_is_ped_ = target_is_ped;
+        noclip_unlock_elapsed_sec_ = 0.0;
     } else if (noclip_has_pos_) {
         // Adopt external teleports (bookmarks / waypoint / script) smoothly.
         const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target, true);
@@ -1356,10 +1401,12 @@ void Trainer::apply_noclip_tick(vise::NativeHandle ped, double dt) {
     noclip_target_ = target;
     prev_noclip_ = true;
 
-    // Maintain freeze + standard collision-off every tick (NEVER SET_ENTITY_COMPLETELY_DISABLE_COL,
-    // which corrupts physics state across repeated toggles and crashes when re-enabled near roofs).
-    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target, true);
-    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, target, false, false, false);
+    // Hold gravity off & zero velocity every tick without re-inserting per-thread freeze/collision locks.
+    if (target_is_ped) {
+        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, target, false);
+    } else {
+        inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, target, false);
+    }
     inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, target, vise::Vec3{0.0f, 0.0f, 0.0f});
 
     // Scarlett's GET_GAMEPLAY_CAM_ROT(2) returns Euler angles in RADIANS.
@@ -2329,6 +2376,7 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     // latch tracks the request up to the engine cap. No per-frame coord/velocity injection.
     auto clear_move_rate = [&](vise::NativeHandle who) {
         if (who.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, who)) {
+            (void)scarlett::set_ped_move_rate_unclamped(who, 1.0f, false);
             inv_.call<void>(natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE, who);
         }
     };
@@ -2338,7 +2386,11 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
             clear_move_rate(ext.fast_run_ped);
         }
         inv_.call<void>(natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, st.fast_run_mult, true);
-        inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, st.fast_run_mult);
+        // Bypass SET_PED_MOVE_RATE_OVERRIDE's 1.15f native reject guard by writing CPed move
+        // component +0x1D1C/+0x1D20 directly (root-motion locomotion + animation speed).
+        if (!scarlett::set_ped_move_rate_unclamped(ped, st.fast_run_mult, true)) {
+            inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, std::min(st.fast_run_mult, 1.15f));
+        }
         ext.fast_run_scripted = true;
         ext.fast_run_ped = ped;
         last_fast_run_mult_ = st.fast_run_mult;
@@ -2456,12 +2508,28 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
         prev_low_gravity_ = false;
     }
 
-    // Real engine Super Jump via per-frame CPlayerInfo+0x14 bit 0x08 (PLAYER_RESET_FLAG_SUPER_JUMP_ON).
-    // Resets automatically on the next frame when disabled — never corrupts ped physics or jumping.
+    // Super Jump: set CPlayerInfo+0x14 bit 0x08 AND boost vertical + forward velocity on a genuine
+    // jump rising edge (works on both keyboard Space and controller jump buttons, Jason/Lucia/NPCs).
     if (st.super_jump && !in_veh && !st.noclip) {
         (void)scarlett::apply_player_reset_flags(ped, scarlett::kPlayerResetSuperJump);
+        const auto vel = get_entity_root_velocity(inv_, ped);
+        if (finite_vec3(vel)) {
+            const bool jump_rise = (prev_ped_vel_z_ < 1.2f && vel.z >= 1.8f);
+            const bool space_jump = (space_edge && vel.z >= 0.35f && vel.z < 6.0f);
+            if (super_jump_cooldown_ <= 0.0 && (jump_rise || space_jump)) {
+                const vise::Vec3 boost{
+                    std::clamp(vel.x * 1.35f, -22.0f, 22.0f),
+                    std::clamp(vel.y * 1.35f, -22.0f, 22.0f),
+                    14.5f,
+                };
+                inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ped, boost);
+                super_jump_cooldown_ = 0.65;
+            }
+            prev_ped_vel_z_ = vel.z;
+        }
+    } else {
+        prev_ped_vel_z_ = 0.0f;
     }
-    (void)space_edge;
 }
 
 void Trainer::apply_wanted_tick(vise::NativeHandle ped) {
@@ -3129,8 +3197,7 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
     vise::Vec3 aim_fwd{};
     const bool hit_ok = raycast_from_camera_ex(ignore_ent, 250.0f, impact, hit_ent, &aim_fwd);
 
-    if (wst.vehicle_cannon && pending_cannon_veh_.phase == CannonVehiclePhase::Idle &&
-        scarlett::vehicle_spawner_ready()) {
+    if (wst.vehicle_cannon && scarlett::vehicle_spawner_ready()) {
         constexpr std::array<uint64_t, 6> kCannonModels = {{
             0x81C17FD1616D25F4ULL, // akane
             0x4892BE1F9E76DE37ULL, // banshee
@@ -3148,15 +3215,29 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
         if (finite_vec3(ped_pos) && finite_vec3(cam_pos) && finite_vec3(cam_rot) &&
             inv_.call<bool>(natives::hash::IS_MODEL_VALID, mhash)) {
             const VehicleCannonLaunch pose = compute_vehicle_cannon_launch(ped_pos, cam_pos, cam_rot);
-            pending_cannon_veh_ = {};
-            pending_cannon_veh_.phase = CannonVehiclePhase::WaitingModel;
-            pending_cannon_veh_.model_hash = mhash;
-            pending_cannon_veh_.spawn_pos = pose.spawn_pos;
-            pending_cannon_veh_.launch_dir = pose.launch_dir;
-            pending_cannon_veh_.spawn_heading = pose.heading_rad;
-            inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
+            if (cannon_preloaded_model_ != 0u && cannon_preloaded_model_ != mhash) {
+                inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, cannon_preloaded_model_);
+                cannon_preloaded_model_ = 0u;
+            }
+            if (cannon_preloaded_model_ != mhash) {
+                inv_.call<void>(natives::hash::REQUEST_MODEL, mhash);
+                cannon_preloaded_model_ = mhash;
+            }
             inv_.call<void>(natives::hash::REQUEST_COLLISION_AT_COORD, pose.spawn_pos);
-            special_ammo_cooldown_ = 0.45;
+            if (pending_cannon_veh_.phase == CannonVehiclePhase::Idle) {
+                pending_cannon_veh_ = {};
+                pending_cannon_veh_.phase = CannonVehiclePhase::WaitingModel;
+                pending_cannon_veh_.model_hash = mhash;
+                pending_cannon_veh_.spawn_pos = pose.spawn_pos;
+                pending_cannon_veh_.launch_dir = pose.launch_dir;
+                pending_cannon_veh_.spawn_heading = pose.heading_rad;
+            } else {
+                // Queue latest follow-up shot instead of silently dropping it while a spawn settles.
+                queued_cannon_shot_.valid = true;
+                queued_cannon_shot_.model_hash = mhash;
+                queued_cannon_shot_.pose = pose;
+            }
+            special_ammo_cooldown_ = 0.25;
         }
     }
 
@@ -6015,10 +6096,17 @@ void Trainer::shutdown_restore() {
     }
     pending_bg_spawn_ = {};
 
-    if (pending_cannon_veh_.phase != CannonVehiclePhase::Idle && pending_cannon_veh_.model_hash != 0u) {
+    if (pending_cannon_veh_.phase != CannonVehiclePhase::Idle && pending_cannon_veh_.model_hash != 0u &&
+        pending_cannon_veh_.model_hash != cannon_preloaded_model_) {
         inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_cannon_veh_.model_hash);
     }
+    if (cannon_preloaded_model_ != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, cannon_preloaded_model_);
+        cannon_preloaded_model_ = 0u;
+    }
     pending_cannon_veh_ = {};
+    queued_cannon_shot_ = {};
+    cannon_impulses_.clear();
 
     if (natives::is_valid_outfit_collection(saved_outfit_collection_)) {
         inv_.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, saved_outfit_collection_);
@@ -6109,6 +6197,7 @@ void Trainer::shutdown_restore() {
         ext.fast_run_scripted = false;
     }
     if (ext.fast_run_ped.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.fast_run_ped)) {
+        (void)scarlett::set_ped_move_rate_unclamped(ext.fast_run_ped, 1.0f, false);
         inv_.call<void>(natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE, ext.fast_run_ped);
     }
     if (ext.burnout_veh.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ext.burnout_veh)) {
@@ -6155,6 +6244,7 @@ void Trainer::shutdown_restore() {
         inv_.call<void>(natives::hash::SET_STAMINA_RECHARGE_MULT, p, 1.0f);
         inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, p,
                         natives::ped_config_flag::DROWNS_IN_WATER, true);
+        (void)scarlett::set_ped_move_rate_unclamped(p, 1.0f, false);
         inv_.call<void>(natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE, p);
         if (ext.fast_run_scripted) {
             inv_.call<void>(natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
@@ -13177,24 +13267,72 @@ int Trainer::vehicle_cannon_model_index() const {
 
 void Trainer::advance_cannon_vehicle(vise::NativeHandle ped, double dt) {
     (void)ped;
+    // Keep preloaded cannon model warm while Vehicle Cannon is enabled; release when turned off.
+    bool cannon_enabled = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cannon_enabled = weapon_.vehicle_cannon;
+    }
+    if (!cannon_enabled && pending_cannon_veh_.phase == CannonVehiclePhase::Idle &&
+        cannon_preloaded_model_ != 0u) {
+        inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, cannon_preloaded_model_);
+        cannon_preloaded_model_ = 0u;
+        queued_cannon_shot_ = {};
+    }
+
+    // Re-apply physics wake + forward launch across the first few ticks after spawn so newly
+    // created mid-air vehicles never settle frozen/asleep in mid-air.
+    for (auto it = cannon_impulses_.begin(); it != cannon_impulses_.end();) {
+        if (it->ticks_left <= 0 || !entity_guid_callable(it->veh) ||
+            !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, it->veh)) {
+            it = cannon_impulses_.erase(it);
+            continue;
+        }
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, it->veh, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_DYNAMIC, it->veh, true);
+        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, it->veh, true);
+        inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, it->veh, true);
+        inv_.call<void>(natives::hash::ACTIVATE_PHYSICS, it->veh);
+        inv_.call<void>(natives::hash::SET_ENTITY_HEADING, it->veh, it->heading_rad);
+        inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, it->veh, 60.0f, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, it->veh, it->velocity);
+        --it->ticks_left;
+        if (it->ticks_left <= 0) {
+            it = cannon_impulses_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     if (pending_cannon_veh_.phase == CannonVehiclePhase::Idle) {
-        return;
+        if (queued_cannon_shot_.valid && cannon_enabled) {
+            pending_cannon_veh_ = {};
+            pending_cannon_veh_.phase = CannonVehiclePhase::WaitingModel;
+            pending_cannon_veh_.model_hash = queued_cannon_shot_.model_hash;
+            pending_cannon_veh_.spawn_pos = queued_cannon_shot_.pose.spawn_pos;
+            pending_cannon_veh_.launch_dir = queued_cannon_shot_.pose.launch_dir;
+            pending_cannon_veh_.spawn_heading = queued_cannon_shot_.pose.heading_rad;
+            queued_cannon_shot_ = {};
+        } else {
+            return;
+        }
     }
     pending_cannon_veh_.elapsed_sec += dt;
     pending_cannon_veh_.poll_timer_sec += dt;
 
     auto finish_cannon = [&]() {
-        if (pending_cannon_veh_.model_hash != 0u) {
+        if (pending_cannon_veh_.model_hash != 0u &&
+            pending_cannon_veh_.model_hash != cannon_preloaded_model_) {
             inv_.call<void>(natives::hash::SET_MODEL_AS_NO_LONGER_NEEDED, pending_cannon_veh_.model_hash);
         }
         pending_cannon_veh_ = {};
     };
 
-    if (pending_cannon_veh_.elapsed_sec > 8.0) {
+    if (pending_cannon_veh_.elapsed_sec > 4.0) {
         finish_cannon();
         return;
     }
-    if (pending_cannon_veh_.poll_timer_sec < 0.05) {
+    if (pending_cannon_veh_.poll_timer_sec < 0.03) {
         return;
     }
     pending_cannon_veh_.poll_timer_sec = 0.0;
@@ -13222,16 +13360,13 @@ void Trainer::advance_cannon_vehicle(vise::NativeHandle ped, double dt) {
             finish_cannon();
             return;
         }
-        // The pool slot flips before the script object exists. DOES_ENTITY_EXIST
-        // (handler 0x03C07510) then jumps through 0xFFFFFFFFFFFFFFFF at 0x00437501.
-        // Wait until the create has had time to publish a real guid.
         pending_cannon_veh_.phase = CannonVehiclePhase::WaitingSettle;
         pending_cannon_veh_.settle_sec = pending_cannon_veh_.elapsed_sec;
         return;
     }
 
     if (pending_cannon_veh_.phase == CannonVehiclePhase::WaitingSettle) {
-        if ((pending_cannon_veh_.elapsed_sec - pending_cannon_veh_.settle_sec) < 0.40) {
+        if ((pending_cannon_veh_.elapsed_sec - pending_cannon_veh_.settle_sec) < 0.15) {
             return;
         }
         pending_cannon_veh_.phase = CannonVehiclePhase::WaitingPoolResult;
@@ -13259,8 +13394,15 @@ void Trainer::advance_cannon_vehicle(vise::NativeHandle ped, double dt) {
             pending_cannon_veh_.launch_dir.z * 65.0f + 4.0f,
         };
         inv_.call<void>(natives::hash::SET_ENTITY_AS_MISSION_ENTITY, found, true, true);
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, found, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_DYNAMIC, found, true);
+        inv_.call<void>(natives::hash::SET_ENTITY_HAS_GRAVITY, found, true);
+        inv_.call<void>(natives::hash::SET_VEHICLE_GRAVITY, found, true);
+        inv_.call<void>(natives::hash::ACTIVATE_PHYSICS, found);
         inv_.call<void>(natives::hash::SET_ENTITY_HEADING, found, pending_cannon_veh_.spawn_heading);
+        inv_.call<void>(natives::hash::SET_VEHICLE_FORWARD_SPEED, found, 60.0f, false);
         inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, found, launch_vel);
+        cannon_impulses_.push_back(CannonImpulse{found, launch_vel, pending_cannon_veh_.spawn_heading, 4});
         cannon_vehicles_.push_back(found);
         while (cannon_vehicles_.size() > 6u) {
             const auto oldest = cannon_vehicles_.front();
@@ -15144,6 +15286,12 @@ void Trainer::advance_outfit_strip(vise::NativeHandle ped, double dt) {
     if (!loaded) {
         return;
     }
+    char req_msg[128]{};
+    std::snprintf(req_msg, sizeof(req_msg),
+                  "[wardrobe] applying outfit req lo=0x%016llX hi=0x%08X",
+                  static_cast<unsigned long long>(pending_outfit_strip_.request_lo),
+                  pending_outfit_strip_.request_hi);
+    log(VISE_LOG_INFO, req_msg);
     const bool applied = inv_.call<bool>(
         natives::hash::APPLY_OUTFIT_REQUEST_TO_PED,
         target,

@@ -1062,6 +1062,19 @@ private:
         double settle_sec = 0.0;
     };
 
+    struct QueuedCannonShot {
+        bool valid = false;
+        uint64_t model_hash = 0u;
+        VehicleCannonLaunch pose{};
+    };
+
+    struct CannonImpulse {
+        vise::NativeHandle veh{};
+        vise::Vec3 velocity{};
+        float heading_rad = 0.0f;
+        int ticks_left = 0;
+    };
+
     // Internal helpers (thread-safe enqueue + logging/toast).
     void enqueue(std::function<void()> fn);
     void log(vise_log_level_t level, const std::string& msg) const;
@@ -1372,6 +1385,7 @@ private:
     std::optional<OriginalWeatherState> orig_weather_;
 
     double super_jump_cooldown_ = 0.0;
+    float prev_ped_vel_z_ = 0.0f;
     double special_ammo_cooldown_ = 0.0;
     double veh_repair_timer_ = 0.0;
     double veh_flip_timer_ = 0.0;
@@ -1391,6 +1405,10 @@ private:
     bool noclip_has_pos_ = false;
     bool noclip_force_release_ = false;
     int noclip_release_ticks_ = 0;
+    int32_t noclip_lock_thread_id_ = 0;
+    vise::NativeHandle noclip_locked_ent_{};
+    bool noclip_locked_is_ped_ = false;
+    double noclip_unlock_elapsed_sec_ = 0.0;
     vise::NativeHandle noclip_land_ent_{};
     vise::NativeHandle noclip_land_ped_{};
     double noclip_land_grace_sec_ = 0.0;
@@ -1432,6 +1450,9 @@ private:
     AsyncWardrobeOp pending_wardrobe_op_{};
     PendingOutfitStrip pending_outfit_strip_{};
     AsyncCannonVehicle pending_cannon_veh_{};
+    QueuedCannonShot queued_cannon_shot_{};
+    std::vector<CannonImpulse> cannon_impulses_;
+    uint64_t cannon_preloaded_model_ = 0u;
     std::vector<TrackedBookmarkBlip> bookmark_blips_;
     std::vector<TrackedVehicleBlip> spawned_vehicle_blips_;
     std::vector<SpawnedObjectEntry> spawned_objects_;
