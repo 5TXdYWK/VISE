@@ -1294,7 +1294,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             }
             for (const char* field : {"tables", "array_type", "heap_base", "young_base", "card_table",
                                       "heaps", "enter_heap", "leave_heap", "new_array",
-                                      "lock_heap", "unlock_heap"}) {
+                                      "new_object", "lock_heap", "unlock_heap"}) {
                 if (!locator_has_step(messages.locate, field)) {
                     return make_error(ProfileError::missing_field,
                                       std::string("'hooks.text_messages.locate' needs a step named '") +

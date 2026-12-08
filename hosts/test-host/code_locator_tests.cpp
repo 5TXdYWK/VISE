@@ -490,6 +490,7 @@ bool test_profile_locators_find_their_layout()
     CHECK(messages_hook.new_array == messages_placed.find("new_array")->second);
     CHECK(messages_hook.lock_heap == messages_placed.find("lock_heap")->second);
     CHECK(messages_hook.unlock_heap == messages_placed.find("unlock_heap")->second);
+    CHECK(messages_hook.new_object == messages_placed.find("new_object")->second);
     // The heap objects sit 0xA0 past the table the code names; data, outside the code.
     CHECK(messages_hook.heaps == messages_placed.find("heap_table")->second + 0xA0u);
     CHECK(messages_hook.tables >= 0x70000u && messages_hook.heaps >= 0x70000u);

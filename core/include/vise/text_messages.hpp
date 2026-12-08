@@ -25,9 +25,31 @@
 // whenever the save is loaded, like one the game sent itself, and there is
 // no native that takes it out again.
 //
+// A thread the player has no messages in yet has no list. The native starts
+// it the way the game's own loader does when a save has the thread: it makes
+// the thread's list (holding the message) and the thread's state, copied in
+// shape from what the loader gives every thread (an object with a head and two
+// empty lists of hashes), adds both to their dictionaries, fills the first
+// saved slot of the thread's run and puts the thread first in the saved order
+// of conversations. Each new object is tied into a dictionary entry the game
+// does not read yet before the next one is made, so a collection that runs
+// meanwhile keeps it (and moves it, if it moves it, where the native looks);
+// everything is found again after every object, and the entries are counted
+// only once all of it is there. Last, the thread is put first in the list of
+// conversations of each phone one of its participants has (the engine's
+// tables say who takes part): that list is what the Messages app shows, so
+// the conversation is there at once, without loading a save. A phone's list
+// with no room for one more is first given an array twice as long with the
+// same conversations in it, as the game's own lists grow.
+//
 // What the native refuses (it then changes nothing and returns false):
 //   - a hash that is not a message in the game's tables;
-//   - a thread the player has no messages in yet (it has no list);
+//   - a thread the player has no messages in yet that cannot be started for
+//     certain: it is in the saved order or on a phone already, a slot of its
+//     run is not free, the order or either dictionary is full or not as
+//     expected, no other thread has a state to copy the shape of, the tables
+//     do not say who takes part, or none of them has a phone, or one has a
+//     phone with no list yet;
 //   - a message the thread already shows;
 //   - a thread whose saved slots are all taken, or do not hold exactly the
 //     messages of its list;
@@ -105,15 +127,33 @@ inline constexpr std::size_t array_element_size = 0x10u;
 inline constexpr std::size_t array_element_class = 0x20u;
 inline constexpr std::size_t array_elements = 0x28u;
 
-// List: class, items array, size.
+// List: class, items array, size, version.
 inline constexpr std::size_t list_items = 0x08u;
-inline constexpr std::size_t list_size = 0x10u;
+inline constexpr std::size_t list_size = 0x10u;    // u32
+inline constexpr std::size_t list_version = 0x14u; // u32
+
+// Dictionary: class, buckets (an array of i32, one per entry), entries,
+// count, version, free list, free count. A bucket holds the index of the
+// last entry added to it, -1 for none; an entry's `next` the entry added to
+// the bucket before it (-1: none). The bucket of a key is its hash code
+// modulo the number of buckets.
+inline constexpr std::size_t dictionary_buckets = 0x08u;
+inline constexpr std::size_t dictionary_entries = 0x10u;
+inline constexpr std::size_t dictionary_count = 0x18u;      // i32
+inline constexpr std::size_t dictionary_version = 0x1Cu;    // i32
+inline constexpr std::size_t dictionary_free_list = 0x20u;  // i32, -1 for none
+inline constexpr std::size_t dictionary_free_count = 0x24u; // i32
+inline constexpr std::size_t dictionary_bytes = 0x28u;
 
 // Dictionary entry: hash code (key & 0x7FFFFFFF), next, key, value.
 inline constexpr std::size_t entry_size = 24u;
 inline constexpr std::size_t entry_hash_code = 0u;
+inline constexpr std::size_t entry_next = 4u; // i32
 inline constexpr std::size_t entry_key = 8u;
 inline constexpr std::size_t entry_value = 16u;
+// The entry of a dictionary whose values are u32: the value right after the key.
+inline constexpr std::size_t small_entry_size = 16u;
+inline constexpr std::size_t small_entry_value = 12u;
 
 } // namespace script_heap
 
@@ -123,6 +163,53 @@ inline constexpr uint64_t text_message_list_type = 0x37FBC8516B7EF210ull;    // 
 inline constexpr uint64_t text_message_items_type = 0x8DE04D5CD9552993ull;   // its u32 items
 // A list longer than this is not one of the phone's.
 inline constexpr uint32_t text_message_max_list = 4096u;
+// The dictionary of lists itself.
+inline constexpr uint64_t text_message_lists_type = 0x04231CA283AC8A10ull;
+
+// The phone's state of each thread, in a second dictionary keyed by thread:
+// an object with a head and two lists of hashes. The loader gives a thread
+// with nothing chosen yet a head of index -1 and a shared object, and two
+// lists, each with an empty array of its own.
+inline constexpr uint64_t text_message_states_type = 0x2A5C6AB22D58B21Dull;        // the dictionary
+inline constexpr uint64_t text_message_state_entries_type = 0xE8462D8A6E4526F6ull; // its entries
+inline constexpr uint64_t text_message_state_type = 0x721436B99E8A6869ull;         // a thread's state
+inline constexpr uint64_t text_message_state_head_type = 0x0156FBFEA25D7373ull;    // its head
+inline constexpr uint64_t text_message_hash_list_type = 0x3BCBB4E9342CDD57ull;     // its lists
+inline constexpr uint64_t text_message_hash_items_type = 0xFB9ED3D410EDB0D9ull;    // their items
+namespace text_message_state {
+inline constexpr std::size_t head = 0x08u;
+inline constexpr std::size_t first_list = 0x10u;
+inline constexpr std::size_t second_list = 0x18u;
+inline constexpr std::size_t bytes = 0x20u;
+inline constexpr std::size_t head_index = 0x10u;  // u32, 0xFFFFFFFF for none
+inline constexpr std::size_t head_shared = 0x18u; // the same object in every head
+inline constexpr std::size_t head_bytes = 0x30u;
+inline constexpr std::size_t hash_list_items = 0x08u;
+inline constexpr std::size_t hash_list_bytes = 0x20u;
+inline constexpr std::size_t hash_bytes = 4u;
+} // namespace text_message_state
+
+// The conversations each phone lists, most recent first: what the Messages
+// app shows (it then looks each one up in the dictionaries above). A
+// dictionary maps a phone (by hash) to a list of thread hashes, of the same
+// class as a state's lists of hashes; the object that holds it holds the
+// dictionary of lists too. A thread is on the phone of each of its
+// participants that has one, and a dictionary with u32 values maps the
+// characters that have a phone to it.
+inline constexpr uint64_t text_message_model_type = 0x95C0B0401FF5DD18ull;  // holds both
+inline constexpr uint64_t text_message_phones_type = 0x0B62A8A5790AE3D5ull; // phone -> threads
+inline constexpr uint64_t text_message_phone_entries_type = 0x0D8AA753B3D22566ull;
+inline constexpr uint64_t text_message_character_phones_type = 0x421ADFB5D30DB480ull;
+inline constexpr uint64_t text_message_character_phone_entries_type = 0xE11117B05E38B959ull;
+namespace text_message_phones {
+inline constexpr std::size_t model_phones = 0x08u; // the dictionary of phones
+inline constexpr std::size_t model_lists = 0x10u;  // the dictionary of lists
+inline constexpr std::size_t model_bytes = 0x18u;
+// Phones one thread can be on; a thread with more is not started.
+inline constexpr std::size_t max_phones = 4u;
+// A phone's list longer than this is not one of the phone's.
+inline constexpr uint32_t max_list = 4096u;
+} // namespace text_message_phones
 
 // The saved messages: an array of slots on the script heap, and the object
 // that holds it next to the version of the data it was saved with.
@@ -133,9 +220,16 @@ inline constexpr std::size_t slot_state = 4u;   // u32
 inline constexpr std::size_t owner_version = 0x08u; // i32
 inline constexpr std::size_t owner_slots = 0x10u;   // the array of slots
 inline constexpr std::size_t owner_bytes = 0x18u;
+// The saved order of the conversations: an array of thread hashes, the most
+// recent first, then zeros.
+inline constexpr std::size_t owner_order = 0x18u;
+inline constexpr std::size_t owner_order_bytes = 0x20u;
+inline constexpr std::size_t order_item = 4u;
+inline constexpr uint32_t max_order = 4096u;
 } // namespace text_message_save
 inline constexpr uint64_t text_message_save_type = 0xE9D21738E920CF31ull;       // a saved slot
 inline constexpr uint64_t text_message_save_owner_type = 0x01822F87B44ADA98ull; // what holds them
+inline constexpr uint64_t text_message_order_type = 0x6692B2969DBE7167ull;      // the order's items
 // The state of a message that was delivered and read.
 inline constexpr uint32_t text_message_shown_state = 0x00102010u;
 
@@ -162,6 +256,16 @@ inline constexpr std::size_t slot_size = 56u;       // key, padding, 48-byte rec
 inline constexpr std::size_t slot_message = 0x10u;  // the record's own hash
 inline constexpr std::size_t slot_thread = 0x14u;   // the thread it belongs to
 inline constexpr std::size_t group_size = slots_per_group + slots_per_group * slot_size;
+// Who takes part in each thread (characters, by hash): a flat hash map of the
+// same kind, whose slots are {u32 thread, pad, u32, u32 count, u32* characters}.
+inline constexpr std::size_t participant_groups = 0x78u;     // u32, a power of two
+inline constexpr std::size_t participant_group_data = 0x80u; // the groups
+inline constexpr std::size_t participant_slot_size = 0x18u;
+inline constexpr std::size_t participant_count = 0x0Cu; // u32
+inline constexpr std::size_t participant_items = 0x10u;
+inline constexpr std::size_t participant_group_size =
+    slots_per_group + slots_per_group * participant_slot_size;
+inline constexpr uint32_t max_participants = 8u;
 } // namespace text_message_tables
 
 // The game functions and data the native uses, at their addresses in the
@@ -182,6 +286,9 @@ struct TextMessagesGame {
     void (*leave_heap)(void* scope) = nullptr;
     // A new array in the current heap; capacity 0 means "as long as length".
     void* (*new_array)(uint32_t length, uint32_t capacity, void* element_class) = nullptr;
+    // A new object of `object_class` in the current heap, put in `*out` (with
+    // the write barrier when `out` is in the heap).
+    void (*new_object)(void* out, void* object_class) = nullptr;
     // Take and give back the current heap's lock for the calling thread. The
     // collector waits for it, so nothing in that heap moves while it is held
     // (but for the collection new_array may run itself).
@@ -209,7 +316,8 @@ struct TextMessagesNative {
     // `max` at most. The script heap is searched no further. Required.
     std::size_t (*readable_from)(uint64_t address, std::size_t max) noexcept = nullptr;
     // Told about a fault in one step ("tables", "find", "enter_heap",
-    // "lock_heap", "new_array", "write", "unlock_heap", "leave_heap").
+    // "lock_heap", "new_array", "new_object", "write", "unlock_heap",
+    // "leave_heap").
     // Optional.
     void (*on_fault)(const char* step, const void* target, const FaultReport& report) noexcept =
         nullptr;

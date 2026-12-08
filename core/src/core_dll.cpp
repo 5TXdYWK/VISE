@@ -718,6 +718,7 @@ std::string offer_text_messages(const vise::core::TextMessagesHook& hook,
         {"enter_heap", reinterpret_cast<const void*>(state.game.enter_heap)},
         {"leave_heap", reinterpret_cast<const void*>(state.game.leave_heap)},
         {"new_array", reinterpret_cast<const void*>(state.game.new_array)},
+        {"new_object", reinterpret_cast<const void*>(state.game.new_object)},
         {"lock_heap", reinterpret_cast<const void*>(state.game.lock_heap)},
         {"unlock_heap", reinterpret_cast<const void*>(state.game.unlock_heap)},
     };

@@ -130,7 +130,7 @@ bool test_load_sample_profile()
     CHECK(p.text_labels->locate.back().name == "get_words");
     CHECK(p.text_messages.has_value());
     CHECK(p.text_messages->new_array == 0u);
-    CHECK(p.text_messages->locate.size() == 15u);
+    CHECK(p.text_messages->locate.size() == 16u);
     CHECK(p.text_messages->locate.front().name == "array_of");
     CHECK(p.text_messages->locate.back().name == "tables");
     CHECK(p.native_watch.empty());
@@ -483,7 +483,7 @@ bool test_parse_full_optional_fields()
     CHECK(with_labels(R"({"locate": []})").error == ProfileError::invalid_field);
     CHECK(with_labels(R"([1])").error == ProfileError::invalid_field);
 
-    // hooks.text_messages: code patterns only, a step for each of the eleven
+    // hooks.text_messages: code patterns only, a step for each of the twelve
     // address fields.
     CHECK(!empty_hooks.profile.text_messages.has_value());
     const auto with_messages = [](std::string_view messages_json) {
@@ -504,7 +504,7 @@ bool test_parse_full_optional_fields()
     };
     static constexpr const char* message_fields[] = {
         "tables",     "array_type", "heap_base", "young_base", "card_table", "heaps",
-        "enter_heap", "leave_heap", "new_array", "lock_heap",  "unlock_heap"};
+        "enter_heap", "leave_heap", "new_array", "lock_heap",  "unlock_heap", "new_object"};
     const auto message_steps = [](std::string_view skip) {
         std::string steps = R"({"name": "h", "scan": "56 57 53 48"})";
         for (const char* field : message_fields) {
@@ -516,7 +516,7 @@ bool test_parse_full_optional_fields()
     const auto located_messages = with_messages(R"({"locate": [)" + message_steps("") + "]}");
     CHECK(located_messages.error == ProfileError::none);
     CHECK(located_messages.profile.text_messages.has_value());
-    CHECK(located_messages.profile.text_messages->locate.size() == 12u);
+    CHECK(located_messages.profile.text_messages->locate.size() == 13u);
     CHECK(located_messages.profile.text_messages->new_array == 0u);
     CHECK(!located_messages.profile.text_labels.has_value());
     for (const char* field : message_fields) {

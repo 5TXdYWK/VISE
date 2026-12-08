@@ -5,9 +5,9 @@
 -- Numpad6 : add the message below to its thread, reading "Meet me at the pier."
 --           Open the phone's Messages app (or the thread again) to see it.
 --
--- The message is one of the "Lucia" thread on Jason's phone; the native
--- refuses a thread the player has no messages in yet, so pick a message of a
--- thread your save already has.
+-- The message is one of the "Lucia" thread on Jason's phone. A message of a
+-- thread the player has no messages in yet starts that thread: it shows as a
+-- new conversation at the top of the Messages list.
 --
 -- Underneath: VISE::_ADD_TEXT_MESSAGE, offered when the game's profile has
 -- hooks.text_messages (profiles/1.0.2.1.json does), and VISE::_SET_TEXT_LABEL

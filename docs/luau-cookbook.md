@@ -682,7 +682,7 @@ A runnable version is [`scripts/examples/list_menu.luau`](../scripts/examples/li
 
 ## Phone Text Messages
 
-One of the game's text messages can be delivered to the phone: `VISE::_ADD_TEXT_MESSAGE` puts it at the end of the thread it belongs to. A message is named by its hash in the game's text message tables.
+One of the game's text messages can be delivered to the phone: `VISE::_ADD_TEXT_MESSAGE` puts it at the end of the thread it belongs to. A message is named by its hash in the game's text message tables. A thread the player has no messages in yet is started with it: it shows up as a new conversation at the top of the Messages list, holding just that message.
 
 ```luau
 local MESSAGE = 0xF26D2F0F -- a message of the "Lucia" thread on Jason's phone
@@ -700,7 +700,8 @@ end)
 ```
 
 - The phone reads a thread when it is opened and the Messages list when the app is opened: a screen that is already open does not change. No notification or sound comes with the message.
-- It returns `false`, and changes nothing, when the hash is not one of the game's messages, when the player has no messages in that thread yet, when the thread already shows the message, when the thread's saved messages are not exactly the ones it shows, or when the phone's message lists and saved messages cannot be found for certain (no save is loaded, or the game has just loaded one and still holds the old ones).
+- It returns `false`, and changes nothing, when the hash is not one of the game's messages, when the thread already shows the message, when the thread's saved messages are not exactly the ones it shows, or when the phone's message lists and saved messages cannot be found for certain (no save is loaded, or the game has just loaded one and still holds the old ones). A thread the player has no messages in yet is refused too when it cannot be started for certain: it already has a place in the saved order of conversations, a saved message or a row on a phone, the phone's tables of threads are full, no other thread is there to copy the shape of the game's per-thread state from, or the game's tables do not say who takes part in the thread, none of them has a phone, or one has a phone with no list of conversations yet.
+- **Starting a thread** makes what the game's own save loader makes for it: the thread's message list and its per-thread state, each added to the phone's table of threads, the message in the thread's first saved slot and the thread first in the saved order. Last, the thread goes first in the list of conversations of each phone one of its people has (a thread between Jason and Lucia is on both phones), which is what the Messages app shows: the conversation is there the next time the app opens, no save has to be loaded. It shows the name and picture the game gives that thread's other side; its name is a text label too.
 - **The message is delivered for good.** It is written into the game's saved messages as well (the phone reads the two together), so from the game's next save on, autosaves included, it is in that thread whenever the save is loaded, as a message that was read. No native takes it out again: keep a copy of your save while you try things out.
 - What the game does when its story later sends a message that is already in the thread has not been tried. A message of a thread the story is done with is the careful choice.
 - A message's words are a text label, so `VISE::_SET_TEXT_LABEL` can give it your own. For most messages the label is the message's own hash.

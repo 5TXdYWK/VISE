@@ -114,7 +114,8 @@ struct TextLabelsHook {
 // reads; `heaps`, data: the heap objects), and the script runtime's functions
 // that make a heap the current one and give it back (`enter_heap`,
 // `leave_heap`), that take and give back the current heap's lock (`lock_heap`,
-// `unlock_heap`) and that make a new array (`new_array`). Given only as code
+// `unlock_heap`) and that make a new array or object (`new_array`,
+// `new_object`). Given only as code
 // patterns: `locate` (see vise/code_locator.hpp) needs a step named after each
 // field, and VISE fills the fields in from the running game.
 struct TextMessagesHook {
@@ -127,6 +128,7 @@ struct TextMessagesHook {
     uint32_t enter_heap = 0;
     uint32_t leave_heap = 0;
     uint32_t new_array = 0;
+    uint32_t new_object = 0;
     uint32_t lock_heap = 0;
     uint32_t unlock_heap = 0;
     std::vector<LocatorStep> locate;
