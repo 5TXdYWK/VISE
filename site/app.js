@@ -21,10 +21,10 @@
   const FLAG_ECS_TOUCH = 1 << 9;
 
   const SEVERITY_META = {
-    critical_crash_hazard: { label: "CRASH HAZARD", chipClass: "chip-hazard", rank: 0 },
-    high_abi_mismatch: { label: "HIGH ABI DIFF", chipClass: "chip-high", rank: 1 },
-    medium_behavior_stub: { label: "BEHAVIOR / STUB", chipClass: "chip-medium", rank: 2 },
-    info_any_upgrade: { label: "TYPE UPGRADE", chipClass: "chip-info", rank: 3 },
+    critical_crash_hazard: { label: "CRASH HAZARD", chipClass: "chip-hazard", rank: 0, title: "Critical: flagged as a crash hazard in the x64 ABI audit" },
+    high_abi_mismatch: { label: "HIGH ABI DIFF", chipClass: "chip-high", rank: 1, title: "High: the 1.0.2.1 arguments differ from the upstream signature" },
+    medium_behavior_stub: { label: "BEHAVIOR / STUB", chipClass: "chip-medium", rank: 2, title: "Medium: behaviour change or stub found in the ABI audit" },
+    info_any_upgrade: { label: "TYPE UPGRADE", chipClass: "chip-info", rank: 3, title: "Info: argument or return types refined in the ABI audit" },
   };
 
   const REGION_COLORS = {
@@ -1241,7 +1241,7 @@
     const hasActiveControls = state.selectedNs !== "ALL" || state.filter !== "all" || rawQ.length > 0 || state.sort !== "relevance";
     if (els.resetFilters) els.resetFilters.classList.toggle("hidden", !hasActiveControls);
     if (els.clearSearch) els.clearSearch.classList.toggle("hidden", rawQ.length === 0);
-    if (els.mobileNsActive) els.mobileNsActive.textContent = state.selectedNs;
+    if (els.mobileNsActive) els.mobileNsActive.textContent = state.selectedNs === "ALL" ? "All" : state.selectedNs;
 
     renderSummary();
     renderNativeList();
@@ -1286,45 +1286,46 @@
         ? (isHigh ? "chip-disc-p3-high" : "chip-disc-p3-med")
         : (isHigh ? "chip-disc-high" : "chip-disc-med");
       chips.push(
-        '<span class="status-chip ' + chipCls + '">' +
+        '<span class="status-chip ' + chipCls + '" title="Unnamed upstream; name identified from the binary' +
+        (item.d.ps ? " in pass " + item.d.ps : "") + " (" + (isHigh ? "high" : "medium") + ' confidence)">' +
         "DISCOVERED \u00b7 " + passTag + (isHigh ? "HIGH" : "MED") +
         "</span>"
       );
       if (item.d.v === "contradicts") {
-        chips.push('<span class="status-chip chip-contradict">CONTRADICTS</span>');
+        chips.push('<span class="status-chip chip-contradict" title="Binary evidence contradicts an earlier name guess">CONTRADICTS</span>');
       }
     }
 
     if (item.f & FLAG_CRASH_HAZARD) {
-      chips.push('<span class="status-chip chip-hazard">CRASH HAZARD</span>');
+      chips.push('<span class="status-chip chip-hazard" title="Flagged as a crash hazard: read the ABI notes before calling">CRASH HAZARD</span>');
     } else if (item.f & FLAG_NOOP_STUB) {
-      chips.push('<span class="status-chip chip-noop">NOOP / STUB</span>');
+      chips.push('<span class="status-chip chip-noop" title="The 1.0.2.1 handler is a no-op stub">NOOP / STUB</span>');
     } else if (item.p && item.p.sv >= 0) {
       const sevName = state.severities[item.p.sv];
       const meta = SEVERITY_META[sevName];
       if (meta) {
-        chips.push('<span class="status-chip ' + meta.chipClass + '">' + meta.label + "</span>");
+        chips.push('<span class="status-chip ' + meta.chipClass + '" title="' + meta.title + '">' + meta.label + "</span>");
       }
     } else if (!item.d) {
       if (item.f & FLAG_BASELINE_CONF) {
-        chips.push('<span class="status-chip chip-info">SIG CONFIRMED</span>');
+        chips.push('<span class="status-chip chip-info" title="Baseline signature confirmed against the 1.0.2.1 binary">SIG CONFIRMED</span>');
       } else {
-        chips.push('<span class="status-chip chip-ok">VERIFIED</span>');
+        chips.push('<span class="status-chip chip-ok" title="Hash and handler verified against the 1.0.2.1 binary">VERIFIED</span>');
       }
     }
 
     if ((item.f & FLAG_CRASH_HAZARD) && (item.f & FLAG_NOOP_STUB)) {
-      chips.push('<span class="status-chip chip-noop">NOOP</span>');
+      chips.push('<span class="status-chip chip-noop" title="The 1.0.2.1 handler is a no-op stub">NOOP</span>');
     }
     if (item.f & FLAG_IMPL_ALIAS) {
-      chips.push('<span class="status-chip chip-alias">ALIAS</span>');
+      chips.push('<span class="status-chip chip-alias" title="Implementation alias: shares its handler with another native">ALIAS</span>');
     }
     if (item.ecsTags && item.ecsTags.length > 0) {
       const firstTag = item.ecsTags[0];
       const domainKey = firstTag.split("_")[0];
       const ecsCls = ECS_DOMAIN_CHIP[domainKey] || "chip-global";
       const ecsLabel = item.ecsTags.length === 1 ? firstTag : (firstTag + " +" + (item.ecsTags.length - 1));
-      chips.push('<span class="status-chip ' + ecsCls + '" title="Touches ECS component(s): ' + escapeHtml(item.ecsTags.join(", ")) + '">' + escapeHtml(ecsLabel) + "</span>");
+      chips.push('<span class="status-chip chip-ecs ' + ecsCls + '" title="Touches ECS component(s): ' + escapeHtml(item.ecsTags.join(", ")) + '">' + escapeHtml(ecsLabel) + "</span>");
     }
     if (item.w && item.w.l) {
       let wCls = "chip-ped";
@@ -1335,7 +1336,7 @@
       else if (item.w.k === "abi_change") wCls = "chip-high";
       else if (item.w.k === "alias") wCls = "chip-alias";
       else if (item.w.k === "live") wCls = "chip-disc-med";
-      chips.push('<span class="status-chip ' + wCls + '">' + escapeHtml(item.w.l) + "</span>");
+      chips.push('<span class="status-chip ' + wCls + '" title="Deep reverse-engineering note: open the row for details">' + escapeHtml(item.w.l) + "</span>");
     }
     return chips.join("");
   }
@@ -2207,6 +2208,8 @@
 
     ctx.lineWidth = 1;
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    const labelEvery = 2000 * xf.scale < 52 ? 2 : 1;
+    let gridIdx = 0;
     for (let gx = -10000; gx <= 4000; gx += 2000) {
       const p = xf.worldToScreen(gx, 0);
       ctx.strokeStyle = gx === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
@@ -2215,8 +2218,10 @@
       ctx.lineTo(p.x, br.y);
       ctx.stroke();
       ctx.fillStyle = "rgba(148, 163, 184, 0.5)";
-      ctx.fillText(gx + "m", p.x + 3, Math.max(tl.y + 12, 56));
+      if (gx !== -10000 && gridIdx % labelEvery === 0) ctx.fillText(gx + "m", p.x + 3, Math.max(tl.y + 12, 56));
+      gridIdx++;
     }
+    gridIdx = 0;
     for (let gy = -8000; gy <= 10000; gy += 2000) {
       const p = xf.worldToScreen(0, gy);
       ctx.strokeStyle = gy === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
@@ -2225,7 +2230,8 @@
       ctx.lineTo(br.x, p.y);
       ctx.stroke();
       ctx.fillStyle = "rgba(148, 163, 184, 0.5)";
-      ctx.fillText(gy + "m", tl.x + 5, p.y - 3);
+      if (gridIdx % labelEvery === 0) ctx.fillText(gy + "m", tl.x + 5, p.y - 3);
+      gridIdx++;
     }
 
     // Origin (0,0) crosshair
@@ -5871,7 +5877,51 @@
     }
   }
 
+  /* ---------- Page navigation: current section and back to top ---------- */
+  function initPageNav() {
+    const nav = document.querySelector(".nav-links");
+    const links = Array.prototype.slice.call(document.querySelectorAll(".nav-links a[href^='#']"));
+    const sections = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); });
+    const toTop = document.getElementById("to-top");
+    let current = -2;
+    let ticking = false;
+
+    function update() {
+      ticking = false;
+      const topbarH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--topbar-h")) || 56;
+      const mark = topbarH + 120;
+      let next = -1;
+      sections.forEach(function (sec, i) {
+        if (sec && sec.getBoundingClientRect().top <= mark) next = i;
+      });
+      if (next !== current) {
+        current = next;
+        links.forEach(function (a, i) {
+          a.classList.toggle("is-current", i === current);
+          if (i === current) a.setAttribute("aria-current", "location");
+          else a.removeAttribute("aria-current");
+        });
+        // On narrow screens the links scroll sideways: keep the current one in view
+        if (nav && current >= 0 && nav.scrollWidth > nav.clientWidth) {
+          nav.scrollLeft = Math.max(0, links[current].offsetLeft - 16);
+        }
+      }
+      if (toTop) toTop.classList.toggle("is-visible", window.scrollY > 900);
+    }
+
+    function schedule() {
+      if (!ticking) {
+        ticking = true;
+        window.requestAnimationFrame(update);
+      }
+    }
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    update();
+  }
+
   initTheme();
+  initPageNav();
   initTabs();
   initLightbox();
   initBrowserEvents();
