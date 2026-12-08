@@ -1027,12 +1027,21 @@ private:
         std::vector<uint32_t> other_cats;
     };
 
+    enum class ProtagBringPhase {
+        Idle,
+        PreSwapBring,
+        PostSwapVerify,
+    };
+
     struct PendingProtagBring {
-        bool active = false;
+        ProtagBringPhase phase = ProtagBringPhase::Idle;
         int wait_ticks = 0;
-        vise::NativeHandle expected_ped{};
+        int ticks_elapsed = 0;
+        vise::NativeHandle target_ped{};
+        uint32_t target_perschar_hash = 0u;
         vise::Vec3 target_pos{};
         float target_heading = 0.0f;
+        bool captured_pre_swap = false;
         std::string target_name;
     };
 
@@ -1151,6 +1160,13 @@ private:
     void advance_outfit_strip(vise::NativeHandle ped, double dt);
     void release_pending_outfit_strip();
     void advance_live_dress_cleanup(vise::NativeHandle ped);
+    bool execute_protagonist_swap(vise::NativeHandle target_ped,
+                                  uint32_t target_perschar_hash,
+                                  const std::string& target_name,
+                                  bool captured_pre_swap,
+                                  const vise::Vec3& pre_swap_pos,
+                                  float pre_swap_hdg,
+                                  bool arm_post_verify);
     void advance_protag_bring(vise::NativeHandle ped);
     void advance_cannon_vehicle(vise::NativeHandle ped, double dt);
     void prune_invalid_spawned_objects();

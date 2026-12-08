@@ -5471,9 +5471,16 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         return;
     }
 
+    if (pending_protag_bring_.phase == ProtagBringPhase::PreSwapBring &&
+        pending_protag_bring_.target_perschar_hash == target_perschar_hash) {
+        return;
+    }
+
     // Record pre-swap position & heading BEFORE switching, plus target_ped's current
-    // coordinates so if Jason/Lucia was parked across the map (e.g. inside a locked
-    // safehouse), we safely bring them to the player's current spot after handover settles.
+    // coordinates so if Jason/Lucia is parked across the map (e.g. inside a locked
+    // safehouse like Starlet Motel), we pull target_ped to the player's current spot
+    // BEFORE calling CHANGE_PLAYER_TO_PED — avoiding any Starlet Motel flash or
+    // multi-second "Loading terrain..." screen.
     bool captured_pre_swap = false;
     vise::Vec3 pre_swap_pos{};
     float pre_swap_hdg = 0.0f;
@@ -5489,6 +5496,74 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
     }
     const auto target_cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target_ped, true);
 
+    bool need_pre_bring = false;
+    if (captured_pre_swap) {
+        if (!finite_vec3(target_cur_pos)) {
+            need_pre_bring = true;
+        } else {
+            const float dx = target_cur_pos.x - pre_swap_pos.x;
+            const float dy = target_cur_pos.y - pre_swap_pos.y;
+            const float dz = target_cur_pos.z - pre_swap_pos.z;
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > 10.0f) {
+                need_pre_bring = true;
+            }
+        }
+    }
+
+    if (need_pre_bring) {
+        const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+        (void)scarlett::clear_ped_script_lock(target_ped, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+        (void)scarlett::clear_ped_script_lock(target_ped, scarlett::PedLockKind::Collision, false, 0, cur_tid, true);
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target_ped, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, target_ped, true, true, false);
+        inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, target_ped, false, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                        target_ped,
+                        pre_swap_pos.x, pre_swap_pos.y, pre_swap_pos.z + 0.05f,
+                        false, false, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_HEADING, target_ped, pre_swap_hdg);
+
+        const auto after_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target_ped, true);
+        char log_buf[256]{};
+        std::snprintf(log_buf, sizeof(log_buf),
+                      "[vise-menu] pre-swap bring %s: from=(%.1f,%.1f,%.1f) target=(%.1f,%.1f,%.1f) now=(%.1f,%.1f,%.1f)",
+                      target_name.c_str(),
+                      target_cur_pos.x, target_cur_pos.y, target_cur_pos.z,
+                      pre_swap_pos.x, pre_swap_pos.y, pre_swap_pos.z,
+                      after_pos.x, after_pos.y, after_pos.z);
+        log(VISE_LOG_INFO, log_buf);
+
+        pending_protag_bring_ = {};
+        pending_protag_bring_.phase = ProtagBringPhase::PreSwapBring;
+        pending_protag_bring_.wait_ticks = 3;
+        pending_protag_bring_.ticks_elapsed = 0;
+        pending_protag_bring_.target_ped = target_ped;
+        pending_protag_bring_.target_perschar_hash = target_perschar_hash;
+        pending_protag_bring_.target_pos = pre_swap_pos;
+        pending_protag_bring_.target_heading = pre_swap_hdg;
+        pending_protag_bring_.captured_pre_swap = captured_pre_swap;
+        pending_protag_bring_.target_name = target_name;
+        return;
+    }
+
+    (void)execute_protagonist_swap(
+        target_ped,
+        target_perschar_hash,
+        target_name,
+        captured_pre_swap,
+        pre_swap_pos,
+        pre_swap_hdg,
+        false);
+}
+
+bool Trainer::execute_protagonist_swap(vise::NativeHandle target_ped,
+                                       uint32_t target_perschar_hash,
+                                       const std::string& target_name,
+                                       bool captured_pre_swap,
+                                       const vise::Vec3& pre_swap_pos,
+                                       float pre_swap_hdg,
+                                       bool arm_post_verify) {
     // Exact 5-arg (6-cell) ABI for PLAYER::_CHANGE_PLAYER_TO_PED (0x0AB768C90340657C):
     //   +0x00 playerIndex=0, +0x08..+0x10 Ped (16B), +0x18 bKeepTasks=0, +0x20 p3=0, +0x28 p4=0.
     // Note: do NOT call CLEAR_PED_TASKS_IMMEDIATELY or SET_ENTITY_COORDS_NO_OFFSET
@@ -5497,86 +5572,165 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
     const bool swapped = inv_.call<bool>(
         natives::hash::CHANGE_PLAYER_TO_PED,
         static_cast<int32_t>(0), target_ped, false, false, false);
-    if (swapped) {
-        if (!original_protagonist_hidden_) {
-            original_protagonist_ped_ = {};
-            original_protagonist_model_hash_ = 0u;
-            original_protagonist_perschar_hash_ = 0u;
-        }
-        pending_live_dress_cleanup_ = {};
-        bool arm_bring_here = false;
-        if (captured_pre_swap) {
-            if (!finite_vec3(target_cur_pos)) {
-                arm_bring_here = true;
-            } else {
-                const float dx = target_cur_pos.x - pre_swap_pos.x;
-                const float dy = target_cur_pos.y - pre_swap_pos.y;
-                const float dz = target_cur_pos.z - pre_swap_pos.z;
-                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-                if (dist > 10.0f) {
-                    arm_bring_here = true;
-                }
-            }
-        }
-        if (arm_bring_here) {
-            pending_protag_bring_ = {};
-            pending_protag_bring_.active = true;
-            pending_protag_bring_.wait_ticks = 8;
-            pending_protag_bring_.expected_ped = target_ped;
-            pending_protag_bring_.target_pos = pre_swap_pos;
-            pending_protag_bring_.target_heading = pre_swap_hdg;
-            pending_protag_bring_.target_name = target_name;
-        } else {
-            pending_protag_bring_ = {};
-        }
-        {
-            std::lock_guard<std::mutex> lk(state_mutex_);
-            cached_protagonist_hash_ = target_perschar_hash;
-            wardrobe_inventory_loaded_ = false;
-            wardrobe_owned_map_.clear();
-            wardrobe_is_male_ = (target_perschar_hash != scarlett::kPersCharLucia);
-            if (captured_pre_swap) {
-                last_pre_swap_pos_ = pre_swap_pos;
-                last_pre_swap_hdg_ = pre_swap_hdg;
-                has_pre_swap_spot_ = true;
-            }
-        }
-        {
-            std::lock_guard<std::mutex> hlk(hud_mutex_);
-            hud_.protagonist_name = target_name;
-        }
-        notify(arm_bring_here
-                   ? ("Switched to " + target_name + " (bringing to your location...)")
-                   : ("Switched protagonist to " + target_name));
-    } else {
+    if (!swapped) {
+        pending_protag_bring_ = {};
         notify("Protagonist switch to " + target_name + " declined by game");
+        return false;
     }
+
+    if (!original_protagonist_hidden_) {
+        original_protagonist_ped_ = {};
+        original_protagonist_model_hash_ = 0u;
+        original_protagonist_perschar_hash_ = 0u;
+    }
+    pending_live_dress_cleanup_ = {};
+
+    if (arm_post_verify && captured_pre_swap) {
+        pending_protag_bring_ = {};
+        pending_protag_bring_.phase = ProtagBringPhase::PostSwapVerify;
+        pending_protag_bring_.wait_ticks = 4;
+        pending_protag_bring_.ticks_elapsed = 0;
+        pending_protag_bring_.target_ped = target_ped;
+        pending_protag_bring_.target_perschar_hash = target_perschar_hash;
+        pending_protag_bring_.target_pos = pre_swap_pos;
+        pending_protag_bring_.target_heading = pre_swap_hdg;
+        pending_protag_bring_.captured_pre_swap = true;
+        pending_protag_bring_.target_name = target_name;
+    } else {
+        pending_protag_bring_ = {};
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        cached_protagonist_hash_ = target_perschar_hash;
+        wardrobe_inventory_loaded_ = false;
+        wardrobe_owned_map_.clear();
+        wardrobe_is_male_ = (target_perschar_hash != scarlett::kPersCharLucia);
+        if (captured_pre_swap) {
+            last_pre_swap_pos_ = pre_swap_pos;
+            last_pre_swap_hdg_ = pre_swap_hdg;
+            has_pre_swap_spot_ = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> hlk(hud_mutex_);
+        hud_.protagonist_name = target_name;
+    }
+    notify("Switched protagonist to " + target_name);
+    return true;
 }
 
 void Trainer::advance_protag_bring(vise::NativeHandle ped) {
-    if (!pending_protag_bring_.active) {
+    if (pending_protag_bring_.phase == ProtagBringPhase::Idle) {
         return;
     }
-    if (!inv_.ready() || !ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+    if (!inv_.ready()) {
         pending_protag_bring_ = {};
         return;
     }
-    if (pending_protag_bring_.wait_ticks > 0) {
-        --pending_protag_bring_.wait_ticks;
+
+    if (pending_protag_bring_.phase == ProtagBringPhase::PreSwapBring) {
+        const auto target_ped = pending_protag_bring_.target_ped;
+        if (!target_ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, target_ped)) {
+            const std::string name = pending_protag_bring_.target_name;
+            pending_protag_bring_ = {};
+            notify("Protagonist switch aborted (" + name + " unavailable)");
+            return;
+        }
+
+        ++pending_protag_bring_.ticks_elapsed;
+        const vise::Vec3 want_pos = pending_protag_bring_.target_pos;
+        const float want_hdg = pending_protag_bring_.target_heading;
+        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target_ped, true);
+        float dist = 99999.0f;
+        if (finite_vec3(cur_pos)) {
+            const float dx = cur_pos.x - want_pos.x;
+            const float dy = cur_pos.y - want_pos.y;
+            const float dz = cur_pos.z - want_pos.z;
+            dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        if (dist > 10.0f) {
+            if (pending_protag_bring_.ticks_elapsed <= 12) {
+                if ((pending_protag_bring_.ticks_elapsed % 2) == 0) {
+                    const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+                    (void)scarlett::clear_ped_script_lock(target_ped, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+                    (void)scarlett::clear_ped_script_lock(target_ped, scarlett::PedLockKind::Collision, false, 0, cur_tid, true);
+                    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, target_ped, false);
+                    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, target_ped, true, true, false);
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, target_ped, false, false);
+                    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                                    target_ped,
+                                    want_pos.x, want_pos.y, want_pos.z + 0.05f,
+                                    false, false, false);
+                    inv_.call<void>(natives::hash::SET_ENTITY_HEADING, target_ped, want_hdg);
+                }
+                pending_protag_bring_.wait_ticks = 2;
+                return;
+            }
+            // Fallback: background script kept target_ped locked remotely; swap and recover right after.
+            log(VISE_LOG_INFO, "[vise-menu] pre-swap bring could not pull target before swap; using post-swap recovery");
+            const uint32_t hash = pending_protag_bring_.target_perschar_hash;
+            const std::string name = pending_protag_bring_.target_name;
+            const bool captured = pending_protag_bring_.captured_pre_swap;
+            pending_protag_bring_ = {};
+            (void)execute_protagonist_swap(target_ped, hash, name, captured, want_pos, want_hdg, true);
+            return;
+        }
+
+        if (pending_protag_bring_.wait_ticks > 0) {
+            --pending_protag_bring_.wait_ticks;
+            return;
+        }
+
+        if (!inv_.call<bool>(natives::hash::IS_PROTAGONIST_PED_READY_FOR_SWITCH, target_ped) &&
+            pending_protag_bring_.ticks_elapsed < 20) {
+            return;
+        }
+
+        const uint32_t hash = pending_protag_bring_.target_perschar_hash;
+        const std::string name = pending_protag_bring_.target_name;
+        const bool captured = pending_protag_bring_.captured_pre_swap;
+        pending_protag_bring_ = {};
+        (void)execute_protagonist_swap(target_ped, hash, name, captured, want_pos, want_hdg, true);
         return;
     }
-    const vise::Vec3 pos = pending_protag_bring_.target_pos;
-    const float hdg = pending_protag_bring_.target_heading;
-    const std::string name = pending_protag_bring_.target_name;
-    pending_protag_bring_ = {};
 
-    const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
-    (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
-    (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Collision, false, 0, cur_tid, true);
-    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, false);
-    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, ped, true, true, false);
-    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
-    begin_ground_sweep_teleport(ped, pos.x, pos.y, name + " (your location)", pos.z, true, hdg);
+    if (pending_protag_bring_.phase == ProtagBringPhase::PostSwapVerify) {
+        if (!ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+            pending_protag_bring_ = {};
+            return;
+        }
+        if (pending_protag_bring_.wait_ticks > 0) {
+            --pending_protag_bring_.wait_ticks;
+            return;
+        }
+
+        const vise::Vec3 pos = pending_protag_bring_.target_pos;
+        const float hdg = pending_protag_bring_.target_heading;
+        const std::string name = pending_protag_bring_.target_name;
+        pending_protag_bring_ = {};
+
+        const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+        (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+        (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Collision, false, 0, cur_tid, true);
+        inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, false);
+        inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, ped, true, true, false);
+
+        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+        float dist = 99999.0f;
+        if (finite_vec3(cur_pos)) {
+            const float dx = cur_pos.x - pos.x;
+            const float dy = cur_pos.y - pos.y;
+            const float dz = cur_pos.z - pos.z;
+            dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        if (dist > 15.0f) {
+            inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+            // pre_swap_pos.z is already exact ground height — skip slow sky ground sweep.
+            begin_ground_sweep_teleport(ped, pos.x, pos.y, name + " (your location)", pos.z, false, hdg);
+        }
+    }
 }
 
 void Trainer::advance_live_dress_cleanup(vise::NativeHandle ped) {
