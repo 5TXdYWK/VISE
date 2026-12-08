@@ -560,9 +560,7 @@ local function build(g: NativeTable): any
         if opts.enabled == false then
             return false, "native pause rows cannot be disabled"
         end
-        if opts.on_select ~= nil then
-            return false, "native pause rows do not report presses"
-        end
+        -- `on_select` has no native counterpart: the row opens an alert page.
         local id, err = call(g.pause.row_add, opts.text)
         if id == false or id == nil then
             return false, err or "the native bridge refused the pause row"

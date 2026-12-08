@@ -82,6 +82,15 @@ local label_set = false
 local image_until = 0.0
 local map_until = 0.0
 local map_ids: { number } = {}
+local TOUR_COLUMNS = 40
+local TOUR_SPACING = 25
+local TOUR_CHUNK = 50
+local tour_active = false
+local tour_next = 1
+local tour_rows = 0
+local tour_x = 0.0
+local tour_y = 0.0
+local tour_z = 0.0
 
 local function close_prompt()
     if active_prompt ~= nil then
@@ -91,6 +100,8 @@ local function close_prompt()
 end
 
 local function clear_demo_blips()
+    tour_active = false
+    tour_next = 1
     for _, id in ipairs(map_ids) do
         GameUI.map.remove_blip(id)
     end
@@ -235,11 +246,8 @@ end
 
 local function demo_phone_wallpaper()
     -- Load under the stock wallpaper asset name so the asset override answers
-    -- the phone's own wallpaper lookup. The blurred copy is loaded too.
-    if type(vise.gameui) == "table" and type(vise.gameui.picture_load) == "function" then
-        vise.gameui.picture_load("examples/game_ui_demo/wallpaper.png",
-            "phone_home_background_01_blurred")
-    end
+    -- the phone's own wallpaper lookup. Do not load the same file twice: the
+    -- picture cache is keyed by path, and a second name is refused.
     local ok, err = GameUI.phone.wallpaper({
         path = "examples/game_ui_demo/wallpaper.png",
         name = "phone_home_background_01",
@@ -352,7 +360,42 @@ local function demo_label()
 end
 
 -- Every blip style hash from the game's own style table (the generated
--- game_ui_styles module). Laid out in a 25 m grid centered on the player.
+-- game_ui_styles module). Laid out in a 25 m grid centered 3 km west.
+-- Adds one chunk of the style grid from the tick so the Luau execution budget
+-- is never exceeded (1,101 native calls in one tick is too much).
+local function spawn_tour_chunk()
+    local count = #BLIP_STYLES
+    local last = math.min(tour_next + TOUR_CHUNK - 1, count)
+    for i = tour_next, last do
+        local style = BLIP_STYLES[i]
+        local column = (i - 1) % TOUR_COLUMNS
+        local row = math.floor((i - 1) / TOUR_COLUMNS)
+        local id = GameUI.map.blip({
+            x = tour_x + (column - (TOUR_COLUMNS - 1) / 2) * TOUR_SPACING,
+            y = tour_y + (row - (tour_rows - 1) / 2) * TOUR_SPACING,
+            z = tour_z,
+        }, { style = style })
+        if id ~= nil then
+            map_ids[#map_ids + 1] = id
+        end
+    end
+    tour_next = last + 1
+    if tour_next > count then
+        tour_active = false
+        local open_ok, open_err = GameUI.map.open()
+        log(string.format("map tour: %d of %d styles created; open: %s",
+            #map_ids, count, tostring(open_ok)))
+        log("map open: " .. tostring(open_err))
+        if #map_ids == 0 then
+            GameUI.hud.show("toast", "GAMEUI MAP", "Map blips are not available in this build.")
+            return
+        end
+        map_until = 60.0
+        GameUI.hud.show("toast", "GAMEUI MAP", string.format(
+            "%d blip styles, 25 m grid, for 60 s.", #map_ids))
+    end
+end
+
 local function demo_map()
     local x, y, z = player_pos()
     if x == nil then
@@ -360,36 +403,12 @@ local function demo_map()
         return
     end
     clear_demo_blips()
-    local count = #BLIP_STYLES
-    local columns = 40
-    local spacing = 25
-    local rows = math.ceil(count / columns)
-    local failures = 0
-    for i, style in ipairs(BLIP_STYLES) do
-        local column = (i - 1) % columns
-        local row = math.floor((i - 1) / columns)
-        local id = GameUI.map.blip({
-            x = x + (column - (columns - 1) / 2) * spacing,
-            y = y + (row - (rows - 1) / 2) * spacing,
-            z = z,
-        }, { style = style })
-        if id == nil then
-            failures += 1
-        else
-            map_ids[#map_ids + 1] = id
-        end
-    end
-    local open_ok, open_err = GameUI.map.open()
-    log(string.format("map tour: %d styles, %d blips, %d failed; open: %s",
-        count, #map_ids, failures, tostring(open_ok)))
-    log("map open: " .. tostring(open_err))
-    if #map_ids == 0 then
-        GameUI.hud.show("toast", "GAMEUI MAP", "Map blips are not available in this build.")
-        return
-    end
-    map_until = 60.0
-    GameUI.hud.show("toast", "GAMEUI MAP", string.format(
-        "%d blip styles, 25 m grid, for 60 s.", #map_ids))
+    tour_x = x - 3000
+    tour_y = y
+    tour_z = z
+    tour_rows = math.ceil(#BLIP_STYLES / TOUR_COLUMNS)
+    tour_next = 1
+    tour_active = true
 end
 
 local function demo_image()
@@ -607,6 +626,9 @@ vise.on_tick(function(_dt: number)
     if bridge ~= nil then
         bridge:poll()
     end
+    if tour_active then
+        spawn_tour_chunk()
+    end
     if image_until > 0.0 then
         image_until = math.max(0.0, image_until - _dt)
     end
@@ -618,11 +640,10 @@ vise.on_tick(function(_dt: number)
         end
     end
     if vise.input.just_pressed("F7") then
-        if okBridge then
-            log("GameUI Demo: open VISE Menu (F4) -> Extensions & Custom Menus -> GameUI Demo")
-            GameUI.hint("GAMEUI DEMO", "Use F4 -> Extensions & Custom Menus -> GameUI Demo.")
+        if GameUI.is_menu_open() then
+            GameUI.close_menu()
         else
-            report_capabilities()
+            open_main()
         end
     end
 end)
