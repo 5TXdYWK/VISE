@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 
 namespace vise::core {
 namespace {
@@ -42,10 +43,45 @@ const CodeRange* code_range_of(std::span<const CodeRange> code, uint64_t rva,
                                uint64_t length) noexcept
 {
     for (const auto& range : code) {
-        if (rva >= range.rva && rva + length <= static_cast<uint64_t>(range.rva) + range.size)
+        const uint64_t range_end = static_cast<uint64_t>(range.rva) + range.size;
+        if (rva >= range.rva && rva <= range_end && length <= range_end - rva)
             return &range;
     }
     return nullptr;
+}
+
+// Sorts and merges overlapping code ranges so a match inside an overlap is
+// never counted twice. Adjacent (non-overlapping) ranges are kept separate.
+std::vector<CodeRange> normalize_code_ranges(std::span<const CodeRange> code)
+{
+    std::vector<CodeRange> normalized;
+    normalized.reserve(code.size());
+    for (const auto& range : code) {
+        if (range.size != 0u)
+            normalized.push_back(range);
+    }
+    std::sort(normalized.begin(), normalized.end(), [](const CodeRange& a, const CodeRange& b) {
+        if (a.rva != b.rva)
+            return a.rva < b.rva;
+        return a.size < b.size;
+    });
+
+    std::vector<CodeRange> merged;
+    merged.reserve(normalized.size());
+    for (const auto& range : normalized) {
+        if (!merged.empty()) {
+            const uint64_t prev_end =
+                static_cast<uint64_t>(merged.back().rva) + merged.back().size;
+            const uint64_t cur_end = static_cast<uint64_t>(range.rva) + range.size;
+            if (range.rva < prev_end) {
+                if (cur_end > prev_end)
+                    merged.back().size = static_cast<uint32_t>(cur_end - merged.back().rva);
+                continue;
+            }
+        }
+        merged.push_back(range);
+    }
+    return merged;
 }
 
 // The target of the little-endian rel32 displacement at `at` (the
@@ -60,7 +96,8 @@ std::optional<uint32_t> rel32_target(const LocatorImage& image, uint64_t at) noe
         raw |= static_cast<uint32_t>(std::to_integer<uint8_t>(image.image[at + i])) << (8u * i);
     const int64_t target =
         static_cast<int64_t>(at) + 4 + static_cast<int64_t>(static_cast<int32_t>(raw));
-    if (target <= 0 || target >= static_cast<int64_t>(image.image.size()))
+    if (target <= 0 || static_cast<uint64_t>(target) >= image.image.size() ||
+        static_cast<uint64_t>(target) > std::numeric_limits<uint32_t>::max())
         return std::nullopt;
     return static_cast<uint32_t>(target);
 }
@@ -166,12 +203,17 @@ LocatorResult locate_code(std::span<const LocatorStep> steps, const LocatorImage
         result.error = "there is no code to search";
         return result;
     }
+    constexpr uint64_t max_rva_end = uint64_t{std::numeric_limits<uint32_t>::max()} + 1ull;
     for (const auto& range : image.code) {
-        if (static_cast<uint64_t>(range.rva) + range.size > image.image.size()) {
+        const uint64_t range_end = static_cast<uint64_t>(range.rva) + range.size;
+        if (range_end > image.image.size() || range_end > max_rva_end) {
             result.error = "a code range lies outside the image";
             return result;
         }
     }
+
+    const std::vector<CodeRange> normalized_code = normalize_code_ranges(image.code);
+    const LocatorImage normalized_image{image.image, normalized_code};
 
     for (const auto& step : steps) {
         const std::string where = quoted(step.name);
@@ -179,17 +221,23 @@ LocatorResult locate_code(std::span<const LocatorStep> steps, const LocatorImage
 
         if (!step.scan.empty()) {
             const Pattern pattern = parse_pattern(step.scan).pattern;
-            std::array<std::size_t, locator_max_matches + 1u> offsets{};
             std::vector<uint32_t> matches;
             std::size_t total = 0u;
-            for (const auto& range : image.code) {
-                const auto region = image.image.subspan(range.rva, range.size);
-                const std::size_t count = scan_all_patterns(region, pattern, offsets);
-                total += count;
+            for (const auto& range : normalized_image.code) {
+                const auto region = normalized_image.image.subspan(range.rva, range.size);
+                std::size_t search_offset = 0u;
+                while (search_offset <= region.size()) {
+                    const auto hit = scan_pattern(region, pattern, search_offset);
+                    if (!hit.has_value())
+                        break;
+                    ++total;
+                    if (total > locator_max_matches)
+                        break;
+                    matches.push_back(range.rva + static_cast<uint32_t>(*hit));
+                    search_offset = *hit + 1u;
+                }
                 if (total > locator_max_matches)
                     break;
-                for (std::size_t k = 0; k < count; ++k)
-                    matches.push_back(range.rva + static_cast<uint32_t>(offsets[k]));
             }
             if (total > locator_max_matches) {
                 result.error = where + " matches more than " +
@@ -204,8 +252,8 @@ LocatorResult locate_code(std::span<const LocatorStep> steps, const LocatorImage
                 filtered = true;
                 const uint32_t wanted = *result.rva(ref.to);
                 std::erase_if(matches, [&](uint32_t match) {
-                    const auto target =
-                        rel32_target(image, static_cast<uint64_t>(match) + ref.rel32);
+                    const auto target = rel32_target(
+                        normalized_image, static_cast<uint64_t>(match) + ref.rel32);
                     return !target.has_value() || *target != wanted;
                 });
             }
@@ -226,7 +274,7 @@ LocatorResult locate_code(std::span<const LocatorStep> steps, const LocatorImage
             const uint32_t base = *result.rva(step.from);
             if (step.rel32 != 0u) {
                 const uint64_t at = static_cast<uint64_t>(base) + step.rel32;
-                const auto target = rel32_target(image, at);
+                const auto target = rel32_target(normalized_image, at);
                 if (!target.has_value()) {
                     result.error = where + ": the displacement at " + hex32(at) +
                                    " is not in the code or points outside the image";
@@ -235,7 +283,8 @@ LocatorResult locate_code(std::span<const LocatorStep> steps, const LocatorImage
                 address = *target;
             } else {
                 const uint64_t at = static_cast<uint64_t>(base) + step.offset;
-                if (at >= image.image.size()) {
+                if (at >= normalized_image.image.size() ||
+                    at > std::numeric_limits<uint32_t>::max()) {
                     result.error = where + " lies outside the image";
                     return result;
                 }
@@ -244,7 +293,7 @@ LocatorResult locate_code(std::span<const LocatorStep> steps, const LocatorImage
         }
 
         if (!step.expect.empty() &&
-            !code_matches(image, address, parse_pattern(step.expect).pattern)) {
+            !code_matches(normalized_image, address, parse_pattern(step.expect).pattern)) {
             result.error = where + ": the code at " + hex32(address) + " is not what it should be";
             return result;
         }
