@@ -10312,6 +10312,11 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
         uint32_t ped_preset_outfit = 0x11223344u;
         bool remove_tag_returns_true = false;
         int force_apply_coll_calls = 0;
+        int remove_tag_calls = 0;
+        uint32_t last_remove_tag = 0u;
+        bool saw_tanktops_tag = false;
+        bool saw_basetops_tag = false;
+        bool saw_shirts_tag = false;
         std::vector<std::pair<uint64_t, bool>> equip_calls;
         int perschar_set_outfit_zero_calls = 0;
         int ped_set_preset_zero_calls = 0;
@@ -10437,6 +10442,19 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
             return VISE_OK;
         }
         if (hash == natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG) {
+            ++m->remove_tag_calls;
+            if (argc >= 2u) {
+                m->last_remove_tag = static_cast<uint32_t>(args[1]);
+                if (m->last_remove_tag == 0x3F50F104u) {
+                    m->saw_tanktops_tag = true;
+                }
+                if (m->last_remove_tag == 0x34596CE1u) {
+                    m->saw_basetops_tag = true;
+                }
+                if (m->last_remove_tag == 0x1B3E549Cu) {
+                    m->saw_shirts_tag = true;
+                }
+            }
             set_ret0(m->remove_tag_returns_true ? 1u : 0u);
             return VISE_OK;
         }
@@ -10516,6 +10534,7 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     trainer.remove_wardrobe_tag(natives::joaat32("eyewear"), "Glasses / Eyewear");
     trainer.on_script_tick(0.016);
     CHECK(mock.force_apply_coll_calls == 0);
+    CHECK(mock.remove_tag_calls == 7);
 
     mock.remove_tag_returns_true = true;
     trainer.remove_wardrobe_tag(natives::joaat32("eyewear"), "Glasses / Eyewear");
@@ -10533,12 +10552,19 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     mock.force_despawn_calls = 0;
     mock.change_player_calls = 0;
     mock.force_apply_coll_calls = 0;
+    const int tags_before_shirt = mock.remove_tag_calls;
     trainer.remove_wardrobe_tag(natives::joaat32("shirts_full"), "Shirt / Top");
     trainer.on_script_tick(0.016);
     CHECK(mock.perschar_set_outfit_calls == 0);
     CHECK(mock.force_despawn_calls == 0);
     CHECK(mock.change_player_calls == 0);
     CHECK(mock.force_apply_coll_calls == 1);
+    // Shirt strip must hit the MetaPed categories (shirts / tanktops / basetops) via
+    // REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG (coll, tag) exactly once each, then one apply.
+    CHECK(mock.remove_tag_calls - tags_before_shirt == 21);
+    CHECK(mock.saw_shirts_tag);
+    CHECK(mock.saw_tanktops_tag);
+    CHECK(mock.saw_basetops_tag);
     mock.player_is_npc = false;
 
     // 5. Strip page includes Full Outfit / Jumpsuit at the top.

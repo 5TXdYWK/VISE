@@ -15458,8 +15458,20 @@ void Trainer::remove_wardrobe_tag(uint32_t tag_hash, const std::string& label) {
             }
         }
 
+        {
+            char begin_buf[128]{};
+            std::snprintf(
+                begin_buf, sizeof(begin_buf),
+                "[wardrobe] strip begin: tag=0x%08X protag=0x%08X unequipped=%zu",
+                tag_hash, protag, unequipped);
+            log(VISE_LOG_INFO, begin_buf);
+        }
+
         const scarlett::OutfitSlotStripResult stripped =
             scarlett::strip_ped_outfit_slot(inv_, ped, tag_hash);
+        if (!stripped.collection_ready) {
+            log(VISE_LOG_ERROR, "[wardrobe] outfit collection was not allocated");
+        }
         char slot_buf[160]{};
         if (stripped.removed == 0u && stripped.distinct_slot_count > 0u) {
             size_t used = 0u;

@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace vise_menu::scarlett {
@@ -76,7 +77,10 @@ constexpr uintptr_t kRvaOutfitKitCatCount    = 0x0AB5672Cu;
 constexpr uintptr_t kRvaOutfitKitCatPtr      = 0x0AB56730u;
 constexpr uintptr_t kRvaPresetOutfitGrpCount = 0x0AB567B8u;
 constexpr uintptr_t kRvaPresetOutfitGrpPtr   = 0x0AB567C0u;
-// g_OutfitCollectionPool: count at +0x04, entries at +0x08, stride 0x80, gen at entry+0x78.
+// g_OutfitCollectionPool is the struct at this RVA (not a pointer).
+// 1.0.2.1: count u32 at +0x04 (RVA 0x78A34D4). Entries at +0x08, stride 0x80.
+// Entry: item count u32 +0x4C, pair ptr +0x50 (stride 8, hash in the first dword),
+// generation u16 +0x78, allocated u8 +0x7A, ready u8 +0x7B (COPY and REMOVE require 1).
 constexpr uintptr_t kRvaOutfitCollectionPool = 0x078A34D0u;
 constexpr uint32_t  kPedBodyType0Key         = 0xF6A70676u;
 
@@ -3625,13 +3629,26 @@ void note_slot(OutfitSlotStripResult& result, uint32_t slot_hash) noexcept {
     result.distinct_slots[result.distinct_slot_count++] = slot_hash;
 }
 
-bool lookup_outfit_item_slot_and_tags(uint32_t item_hash,
-                                      uint32_t& out_slot,
-                                      uint32_t* out_tags,
-                                      uint32_t& inout_tag_count) noexcept {
-    out_slot = 0u;
+// COutfitItem fields used by REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG (0x027A4A80):
+// slot/category hash at +0x18, tag records at +0x30, tag count u16 at +0x38, tag stride 0x18.
+struct OutfitItemMeta {
+    uint32_t slot = 0u;
+    uintptr_t tag_ptr = 0u;
+    uint16_t tag_count = 0u;
+};
+
+struct OutfitItemIndex {
+    uintptr_t cats_ptr = 0u;
+    uint32_t cat_count = 0u;
+    std::unordered_map<uint32_t, OutfitItemMeta> by_hash;
+};
+
+// One cached walk of the MetaPed item Swiss tables. Groups are contiguous (stride 0xD0,
+// 16 slots, ctrl byte >= 0x80 empty, hash+dense index at +0x10 stride 12) so a region
+// cache issues a handful of VirtualQuery calls instead of one per slot.
+bool ensure_outfit_item_index(OutfitItemIndex& index) noexcept {
     const uintptr_t base = game_image_base();
-    if (base == 0u || item_hash == 0u) {
+    if (base == 0u) {
         return false;
     }
     uint32_t cat_count = 0u;
@@ -3640,56 +3657,100 @@ bool lookup_outfit_item_slot_and_tags(uint32_t item_hash,
         !safe_read(base + kRvaOutfitItemCatPtr, cats_ptr) || cats_ptr < 0x10000u) {
         return false;
     }
-    const uint32_t bodies = cat_count;
-    for (uint32_t body = 0u; body < bodies; ++body) {
-        RawOutfitCatalog icat{};
-        if (!safe_read(cats_ptr + static_cast<uintptr_t>(body) * sizeof(RawOutfitCatalog), icat) ||
-            icat.is_ready != 1u || icat.swiss_groups < 0x10000u || icat.dense_array < 0x10000u ||
-            icat.swiss_groups_n == 0u || icat.swiss_groups_n > 65536u || icat.count == 0u) {
-            continue;
-        }
-        for (uint32_t g = 0u; g < icat.swiss_groups_n; ++g) {
-            const uintptr_t grp = icat.swiss_groups + static_cast<uintptr_t>(g) * 0xD0u;
-            uint8_t ctrl[16]{};
-            if (!safe_read_bytes(grp, ctrl, sizeof(ctrl))) {
-                break;
-            }
-            for (size_t s = 0u; s < 16u; ++s) {
-                if (ctrl[s] >= 0x80u) {
-                    continue;
-                }
-                uint32_t pair[2]{};
-                if (!safe_read_bytes(grp + 0x10u + s * 12u, pair, sizeof(pair))) {
-                    continue;
-                }
-                if (pair[0] != item_hash || pair[1] >= icat.count) {
-                    continue;
-                }
-                const uintptr_t item_ptr = icat.dense_array + static_cast<uintptr_t>(pair[1]) * 0x58u;
-                uint32_t slot = 0u;
-                uintptr_t tag_ptr = 0u;
-                uint16_t tag_count = 0u;
-                (void)safe_read(item_ptr + 0x18u, slot);
-                (void)safe_read(item_ptr + 0x30u, tag_ptr);
-                (void)safe_read(item_ptr + 0x38u, tag_count);
-                out_slot = slot;
-                const uint32_t cap = 8u;
-                const uint32_t n = std::min<uint32_t>(tag_count, cap);
-                if (tag_ptr >= 0x10000u && n > 0u && out_tags != nullptr) {
-                    for (uint32_t t = 0u; t < n; ++t) {
-                        uint32_t tag = 0u;
-                        if (safe_read(tag_ptr + static_cast<uintptr_t>(t) * 0x18u, tag) && tag != 0u) {
-                            if (inout_tag_count < cap) {
-                                out_tags[inout_tag_count++] = tag;
-                            }
-                        }
-                    }
-                }
-                return true;
-            }
-        }
+    if (index.cats_ptr == cats_ptr && index.cat_count == cat_count && !index.by_hash.empty()) {
+        return true;
     }
-    return false;
+    try {
+        std::unordered_map<uint32_t, OutfitItemMeta> built;
+        built.reserve(4096u);
+        ReadableRegionCache regions{};
+        bool any = false;
+        for (uint32_t body = 0u; body < cat_count; ++body) {
+            RawOutfitCatalog icat{};
+            if (!safe_read(cats_ptr + static_cast<uintptr_t>(body) * sizeof(RawOutfitCatalog), icat) ||
+                icat.is_ready != 1u || icat.swiss_groups < 0x10000u || icat.dense_array < 0x10000u ||
+                icat.swiss_groups_n == 0u || icat.swiss_groups_n > 65536u || icat.count == 0u) {
+                continue;
+            }
+            any = true;
+            for (uint32_t g = 0u; g < icat.swiss_groups_n; ++g) {
+                const uintptr_t grp = icat.swiss_groups + static_cast<uintptr_t>(g) * 0xD0u;
+                alignas(8) uint8_t raw[0xD0]{};
+                if (!safe_read_bytes_cached(grp, raw, sizeof(raw), regions)) {
+                    break;
+                }
+                for (uint32_t s = 0u; s < 16u; ++s) {
+                    if (raw[s] >= 0x80u) {
+                        continue;
+                    }
+                    uint32_t hash = 0u;
+                    uint32_t dense = 0u;
+                    std::memcpy(&hash, raw + 0x10u + s * 12u, sizeof(hash));
+                    std::memcpy(&dense, raw + 0x10u + s * 12u + 4u, sizeof(dense));
+                    if (hash == 0u || dense >= icat.count || built.find(hash) != built.end()) {
+                        continue;
+                    }
+                    const uintptr_t item_ptr = icat.dense_array + static_cast<uintptr_t>(dense) * 0x58u;
+                    alignas(8) uint8_t item[0x40]{};
+                    if (!safe_read_bytes_cached(item_ptr, item, sizeof(item), regions)) {
+                        continue;
+                    }
+                    OutfitItemMeta meta{};
+                    std::memcpy(&meta.slot, item + 0x18u, sizeof(meta.slot));
+                    std::memcpy(&meta.tag_ptr, item + 0x30u, sizeof(meta.tag_ptr));
+                    std::memcpy(&meta.tag_count, item + 0x38u, sizeof(meta.tag_count));
+                    built.emplace(hash, meta);
+                }
+            }
+        }
+        if (!any || built.empty()) {
+            return false;
+        }
+        index.cats_ptr = cats_ptr;
+        index.cat_count = cat_count;
+        index.by_hash = std::move(built);
+        return true;
+    } catch (...) {
+        index = {};
+        return false;
+    }
+}
+
+bool lookup_outfit_item_slot_and_tags(uint32_t item_hash,
+                                      uint32_t& out_slot,
+                                      uint32_t* out_tags,
+                                      uint32_t& inout_tag_count) noexcept {
+    out_slot = 0u;
+    if (item_hash == 0u) {
+        return false;
+    }
+    try {
+        static OutfitItemIndex index{};
+        if (!ensure_outfit_item_index(index)) {
+            return false;
+        }
+        const auto it = index.by_hash.find(item_hash);
+        if (it == index.by_hash.end()) {
+            return false;
+        }
+        out_slot = it->second.slot;
+        constexpr uint32_t kCap = 8u;
+        const uint32_t n = std::min<uint32_t>(it->second.tag_count, kCap);
+        if (it->second.tag_ptr >= 0x10000u && n > 0u && out_tags != nullptr) {
+            ReadableRegionCache regions{};
+            for (uint32_t t = 0u; t < n; ++t) {
+                uint32_t tag = 0u;
+                if (safe_read_bytes_cached(it->second.tag_ptr + static_cast<uintptr_t>(t) * 0x18u,
+                                           &tag, sizeof(tag), regions) &&
+                    tag != 0u && inout_tag_count < kCap) {
+                    out_tags[inout_tag_count++] = tag;
+                }
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 struct CollectionView {
@@ -3726,6 +3787,7 @@ bool read_collection_pairs(uint32_t coll, CollectionView& out) noexcept {
     if (!safe_read(entry + 0x4Cu, item_count) || !safe_read(entry + 0x50u, pairs)) {
         return false;
     }
+    // Pair records are 8 bytes (REMOVE_OUTFIT_COLLECTION_ITEM walks [ptr, ptr+count*8)).
     if (item_count > 64u) {
         item_count = 64u;
     }
@@ -3768,9 +3830,13 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
             uint32_t to_remove[64]{};
             uint32_t to_remove_n = 0u;
             const uint32_t n = view.count;
-            for (uint32_t i = 0u; i < n; ++i) {
+            alignas(8) uint8_t pair_buf[64u * 8u]{};
+            const bool pairs_ok = (n == 0u) ||
+                safe_read_bytes(view.pairs, pair_buf, static_cast<size_t>(n) * 8u);
+            for (uint32_t i = 0u; i < n && pairs_ok; ++i) {
                 uint32_t item_hash = 0u;
-                if (!safe_read(view.pairs + static_cast<uintptr_t>(i) * 8u, item_hash) || item_hash == 0u) {
+                std::memcpy(&item_hash, pair_buf + static_cast<size_t>(i) * 8u, sizeof(item_hash));
+                if (item_hash == 0u) {
                     continue;
                 }
                 ++result.inspected;
