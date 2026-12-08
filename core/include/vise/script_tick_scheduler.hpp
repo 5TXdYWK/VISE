@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 
 namespace vise::core {
 
@@ -59,8 +60,12 @@ struct RichThreadPin {
 
     static Duration fallback_window(Duration tick_interval) noexcept
     {
-        const Duration scaled = tick_interval * kFallbackIntervals;
         const Duration floor = std::chrono::duration_cast<Duration>(kMinFallback);
+        if (tick_interval <= Duration::zero())
+            return floor;
+        if (tick_interval >= Duration::max() / kFallbackIntervals)
+            return Duration::max();
+        const Duration scaled = tick_interval * kFallbackIntervals;
         return (scaled > floor) ? scaled : floor;
     }
 
@@ -69,8 +74,10 @@ struct RichThreadPin {
     {
         if (pinned != 0u && thread == pinned) {
             if (!due) {
-                last_seen = now;
-                seen_valid = true;
+                if (!seen_valid || now > last_seen) {
+                    last_seen = now;
+                    seen_valid = true;
+                }
                 if (qualified_aged(now, tick_interval))
                     reset();
             }
@@ -131,7 +138,10 @@ private:
     {
         if (now < stamp)
             return false;
-        return (now - stamp) >= fallback_window(tick_interval);
+        const Duration window = fallback_window(tick_interval);
+        if (stamp > TimePoint::max() - window)
+            return false;
+        return now >= stamp + window;
     }
 };
 
@@ -145,7 +155,7 @@ constexpr bool is_dispatch_decision(ScriptTickDecision decision) noexcept
 // Frame-rate-independent deferral state machine for script-thread tick dispatch.
 //
 // When a tick is due (`now >= next_tick`), a full rich script (running VM with
-// both ped and object task tokens) dispatches immediately. Non-rich scripts
+// ped, object, and vehicle task tokens) dispatches immediately. Non-rich scripts
 // start a burst deferral window anchored at `first_deferred_at` (the first
 // due call of the current burst, independent of the inter-frame gap). This
 // guarantees that even at 5-20 FPS (50-200ms frame times), ambient scripts at
@@ -177,7 +187,7 @@ struct ScriptTickScheduler {
 
     void reset(Duration interval) noexcept
     {
-        tick_interval = interval;
+        tick_interval = (interval > Duration::zero()) ? interval : Duration::zero();
         last_tick = TimePoint{};
         next_tick = TimePoint{};
         first_deferred_at = TimePoint{};
@@ -211,8 +221,7 @@ struct ScriptTickScheduler {
             return ScriptTickDecision::not_due;
 
         if (vm_running && has_ped_task && has_obj_task && has_veh_task) {
-            deferring = false;
-            deferred_calls = 0u;
+            clear_deferral();
             return ScriptTickDecision::dispatch_rich;
         }
 
@@ -220,23 +229,28 @@ struct ScriptTickScheduler {
             deferring = true;
             first_deferred_at = now;
             deferred_calls = 1u;
-            return ScriptTickDecision::defer;
+        } else if (deferred_calls < std::numeric_limits<uint32_t>::max()) {
+            ++deferred_calls;
         }
 
-        ++deferred_calls;
-        const Duration deferred_for =
-            (now >= first_deferred_at) ? (now - first_deferred_at) : Duration::zero();
+        Duration deferred_for = Duration::zero();
+        if (now > first_deferred_at) {
+            if (first_deferred_at < TimePoint{} &&
+                now > TimePoint::max() + first_deferred_at.time_since_epoch()) {
+                deferred_for = Duration::max();
+            } else {
+                deferred_for = now - first_deferred_at;
+            }
+        }
 
         if (vm_running && (has_ped_task || has_veh_task) && deferred_for >= ped_only_defer_wait) {
-            deferring = false;
-            deferred_calls = 0u;
+            clear_deferral();
             return ScriptTickDecision::dispatch_ped_only;
         }
 
         if (deferred_for >= fallback_defer_wait ||
             deferred_calls >= fallback_max_deferred_calls) {
-            deferring = false;
-            deferred_calls = 0u;
+            clear_deferral();
             return ScriptTickDecision::dispatch_fallback;
         }
 
@@ -247,12 +261,24 @@ struct ScriptTickScheduler {
     // and returns the clamped frame delta in seconds `[0.001, 0.25]`.
     double commit_dispatch(TimePoint now) noexcept
     {
-        const double raw_dt = std::chrono::duration<double>(now - last_tick).count();
+        const double raw_dt = initialized_clock
+            ? std::chrono::duration<double>(now - last_tick).count()
+            : 0.0;
+        const Duration step =
+            (tick_interval > Duration::zero()) ? tick_interval : Duration::zero();
         last_tick = now;
-        next_tick = now + tick_interval;
-        deferring = false;
-        deferred_calls = 0u;
+        next_tick = (now <= TimePoint::max() - step) ? (now + step) : TimePoint::max();
+        initialized_clock = true;
+        clear_deferral();
         return std::clamp(raw_dt, 0.001, 0.25);
+    }
+
+private:
+    void clear_deferral() noexcept
+    {
+        deferring = false;
+        first_deferred_at = TimePoint{};
+        deferred_calls = 0u;
     }
 };
 
