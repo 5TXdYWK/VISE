@@ -28,12 +28,12 @@
   };
 
   const REGION_COLORS = {
-    vice_city: "#ff2e93",
-    vice_keys: "#00e5ff",
-    south_coast: "#34d399",
-    north_nw: "#ff944d",
-    offshore: "#60a5fa",
-    sky: "#a78bfa",
+    vice_city: "#e275ad",
+    vice_keys: "#56b6c2",
+    south_coast: "#6bc46d",
+    north_nw: "#e0823d",
+    offshore: "#539bf5",
+    sky: "#b083f0",
   };
 
   const ECS_DOMAIN_CHIP = {
@@ -2165,8 +2165,8 @@
 
     // Deep water backdrop
     const bgGrad = ctx.createRadialGradient(cssW * 0.55, cssH * 0.45, 30, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.78);
-    bgGrad.addColorStop(0, isMidnight ? "#0c1b33" : "#10162c");
-    bgGrad.addColorStop(1, "#040710");
+    bgGrad.addColorStop(0, isMidnight ? "#111b2e" : "#141927");
+    bgGrad.addColorStop(1, isMidnight ? "#05080f" : "#06080d");
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, cssW, cssH);
 
@@ -2176,15 +2176,15 @@
     const rectW = br.x - tl.x;
     const rectH = br.y - tl.y;
 
-    ctx.fillStyle = isMidnight ? "rgba(34, 211, 238, 0.035)" : "rgba(255, 46, 147, 0.03)";
+    ctx.fillStyle = isMidnight ? "rgba(47, 111, 228, 0.06)" : "rgba(214, 51, 108, 0.05)";
     ctx.fillRect(tl.x, tl.y, rectW, rectH);
 
     // Subtle landmass region contours (stylized orientation zones around verified anchors)
     const zones = [
-      { x: -1300, y: 150, rx: 2200, ry: 2500, label: "VICE CITY", color: "rgba(255,46,147,0.08)" },
-      { x: -1900, y: -5600, rx: 1800, ry: 900, label: "VICE KEYS", color: "rgba(0,229,255,0.08)" },
-      { x: -3500, y: -3800, rx: 1900, ry: 1100, label: "SOUTH COAST", color: "rgba(52,211,153,0.08)" },
-      { x: -4600, y: 4400, rx: 2800, ry: 2200, label: "PORT GELLHORN / KALAGA", color: "rgba(255,148,77,0.08)" },
+      { x: -1300, y: 150, rx: 2200, ry: 2500, label: "VICE CITY", color: "rgba(226,117,173,0.1)" },
+      { x: -1900, y: -5600, rx: 1800, ry: 900, label: "VICE KEYS", color: "rgba(86,182,194,0.1)" },
+      { x: -3500, y: -3800, rx: 1900, ry: 1100, label: "SOUTH COAST", color: "rgba(107,196,109,0.1)" },
+      { x: -4600, y: 4400, rx: 2800, ry: 2200, label: "PORT GELLHORN / KALAGA", color: "rgba(224,130,61,0.1)" },
     ];
     zones.forEach(function (z) {
       const c = xf.worldToScreen(z.x, z.y);
@@ -2212,7 +2212,7 @@
     let gridIdx = 0;
     for (let gx = -10000; gx <= 4000; gx += 2000) {
       const p = xf.worldToScreen(gx, 0);
-      ctx.strokeStyle = gx === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
+      ctx.strokeStyle = gx === 0 ? "rgba(226, 232, 240, 0.22)" : "rgba(148, 163, 184, 0.12)";
       ctx.beginPath();
       ctx.moveTo(p.x, tl.y);
       ctx.lineTo(p.x, br.y);
@@ -2224,7 +2224,7 @@
     gridIdx = 0;
     for (let gy = -8000; gy <= 10000; gy += 2000) {
       const p = xf.worldToScreen(0, gy);
-      ctx.strokeStyle = gy === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
+      ctx.strokeStyle = gy === 0 ? "rgba(226, 232, 240, 0.22)" : "rgba(148, 163, 184, 0.12)";
       ctx.beginPath();
       ctx.moveTo(tl.x, p.y);
       ctx.lineTo(br.x, p.y);
@@ -2236,7 +2236,7 @@
 
     // Origin (0,0) crosshair
     const orig = xf.worldToScreen(0, 0);
-    ctx.strokeStyle = "rgba(0, 229, 255, 0.7)";
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.6)";
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(orig.x - 8, orig.y);
@@ -2244,12 +2244,12 @@
     ctx.moveTo(orig.x, orig.y - 8);
     ctx.lineTo(orig.x, orig.y + 8);
     ctx.stroke();
-    ctx.fillStyle = "rgba(0, 229, 255, 0.8)";
+    ctx.fillStyle = "rgba(226, 232, 240, 0.6)";
     ctx.fillText("(0, 0)", orig.x + 6, orig.y - 6);
     ctx.restore();
 
     // Playable bounds border
-    ctx.strokeStyle = isMidnight ? "rgba(56, 189, 248, 0.55)" : "rgba(255, 46, 147, 0.55)";
+    ctx.strokeStyle = isMidnight ? "rgba(84, 142, 240, 0.6)" : "rgba(222, 82, 132, 0.6)";
     ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 4]);
     ctx.strokeRect(tl.x, tl.y, rectW, rectH);
@@ -2276,7 +2276,7 @@
     });
 
     screenPins.forEach(function (pin) {
-      const color = REGION_COLORS[pin.lm.r] || "#00e5ff";
+      const color = REGION_COLORS[pin.lm.r] || "#a9b1c1";
       const isSelected = pin.idx === assetState.mapSelectedIdx;
       const isHovered = pin.idx === assetState.mapHoverIdx;
       const r = isSelected ? 7.5 : (isHovered ? 6.5 : 5);
@@ -2344,14 +2344,14 @@
     ctx.beginPath();
     ctx.arc(compX, compY, 14, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = "#00e5ff";
+    ctx.fillStyle = "rgba(226, 232, 240, 0.8)";
     ctx.font = "500 10px ui-monospace, monospace";
     ctx.textAlign = "center";
     ctx.fillText("N", compX, compY - 4);
     ctx.beginPath();
     ctx.moveTo(compX, compY + 1);
     ctx.lineTo(compX, compY + 10);
-    ctx.strokeStyle = "#00e5ff";
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.8)";
     ctx.stroke();
 
     ctx.restore();
@@ -2366,7 +2366,7 @@
     }
     const regionObj = assetState.data.map.regions.find(function (r) { return r.id === lm.r; });
     const regionLabel = regionObj ? regionObj.label : lm.r;
-    const color = REGION_COLORS[lm.r] || "#00e5ff";
+    const color = REGION_COLORS[lm.r] || "#a9b1c1";
 
     els.mapInspector.innerHTML =
       '<div class="map-inspector-head">' +
@@ -2397,7 +2397,7 @@
     const parts = visible.map(function (entry) {
       const lm = entry.lm;
       const active = entry.idx === assetState.mapSelectedIdx;
-      const color = REGION_COLORS[lm.r] || "#00e5ff";
+      const color = REGION_COLORS[lm.r] || "#a9b1c1";
       return (
         '<button class="landmark-item' + (active ? " active" : "") + '" type="button" data-lm-select="' + entry.idx + '">' +
           '<span class="landmark-item-title">' +

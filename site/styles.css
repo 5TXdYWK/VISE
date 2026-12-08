@@ -5,42 +5,46 @@
  */
 
 :root {
-  /* Surfaces: the navy of Vice City after sunset, darkest to lightest */
-  --bg-code: #060912;
-  --bg-0: #080b16;
-  --bg-1: #0b0f1d;
-  --bg-2: #101628;
-  --bg-3: #161f38;
-  --bg-4: #1e2948;
+  /* Surfaces: a low-saturation night navy, darkest to lightest */
+  --bg-code: #090b11;
+  --bg-0: #0b0d14;
+  --bg-1: #0e1119;
+  --bg-2: #131721;
+  --bg-3: #1a1f2b;
+  --bg-4: #232937;
 
-  --line: rgba(148, 163, 184, 0.14);
-  --line-strong: rgba(148, 163, 184, 0.26);
+  --line: rgba(148, 163, 184, 0.12);
+  --line-strong: rgba(148, 163, 184, 0.22);
 
   /* Three text roles */
-  --fg: #f4f6fb;
-  --fg-2: #b4bdd0;
-  --fg-3: #8390aa;
+  --fg: #eef1f6;
+  --fg-2: #a9b1c1;
+  --fg-3: #7b8496;
 
-  /* Brand: Vice Dusk pink leads, cyan carries data (hashes, RVAs, links) */
-  --accent: #ff2e93;
-  --accent-hover: #ff52a6;
-  --accent-ink: #1a0410;
-  --accent-soft: rgba(255, 46, 147, 0.24);
-  --data: #00e5ff;
+  /* Brand: one Vice Dusk pink, kept for actions and the current selection */
+  --accent: #d6336c;
+  --accent-hover: #e0447f;
+  --accent-ink: #ffffff;
+  --accent-text: #f06595;
+  --accent-soft: rgba(214, 51, 108, 0.22);
 
-  /* Status and category colours from the original palette */
-  --c-red: #fb7185;
-  --c-yellow: #fbbf24;
-  --c-sand: #ff944d;
-  --c-green: #34d399;
-  --c-teal: #2dd4bf;
-  --c-blue: #60a5fa;
-  --c-sky: #38bdf8;
-  --c-violet: #a78bfa;
-  --c-rose: #f472b6;
+  /* Status colours, muted so they read as labels rather than lights */
+  --c-red: #f47067;
+  --c-yellow: #daaa3f;
+  --c-sand: #e0823d;
+  --c-green: #6bc46d;
+  --c-teal: #4cb0a6;
+  --c-blue: #539bf5;
+  --c-sky: #6cb6ff;
+  --c-violet: #b083f0;
+  --c-rose: #e275ad;
+
+  /* Code */
+  --code-str: #a5d6ff;
+  --code-num: #79c0ff;
 
   /* Kept for inline styles that app.js writes */
-  --accent-cyan: var(--data);
+  --accent-cyan: var(--fg);
 
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -59,20 +63,20 @@
 }
 
 [data-theme="midnight"] {
-  --bg-code: #04060c;
-  --bg-0: #05080f;
-  --bg-1: #09101f;
-  --bg-2: #0f192d;
-  --bg-3: #162540;
-  --bg-4: #1e3052;
-  --fg: #eef3fb;
-  --fg-2: #b0bdd3;
-  --fg-3: #7f8ea9;
-  --accent: #38bdf8;
-  --accent-hover: #5ccafa;
-  --accent-ink: #03131f;
-  --accent-soft: rgba(56, 189, 248, 0.24);
-  --data: #22d3ee;
+  --bg-code: #070b13;
+  --bg-0: #090d16;
+  --bg-1: #0b111c;
+  --bg-2: #111827;
+  --bg-3: #182133;
+  --bg-4: #202b40;
+  --fg: #eef2f8;
+  --fg-2: #a7b2c6;
+  --fg-3: #7a8699;
+  --accent: #2f6fe4;
+  --accent-hover: #3d7bf0;
+  --accent-ink: #ffffff;
+  --accent-text: #6ea8fe;
+  --accent-soft: rgba(47, 111, 228, 0.24);
 }
 
 *, *::before, *::after {
@@ -111,14 +115,14 @@ body {
 a {
   color: var(--fg);
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--data) 45%, transparent);
+  text-decoration-color: var(--line-strong);
   text-underline-offset: 3px;
   transition: color var(--t-fast) var(--ease), text-decoration-color var(--t-fast) var(--ease);
 }
 
 a:hover {
-  color: var(--data);
-  text-decoration-color: var(--data);
+  color: var(--fg);
+  text-decoration-color: var(--accent-text);
 }
 
 code, pre, kbd {
@@ -135,8 +139,8 @@ p code, li code, .section-desc code, .stat-meta code, .eyebrow code, .feature-ca
   font-size: 0.86em;
   padding: 1px 4px;
   border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--data) 9%, transparent);
-  color: color-mix(in srgb, var(--data) 55%, var(--fg));
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--fg);
 }
 
 .sr-only {
@@ -465,8 +469,8 @@ select:focus-visible {
   font-size: 11px;
   border-radius: var(--radius-xs);
   color: inherit;
-  background: rgba(0, 0, 0, 0.1);
-  border: 1px solid rgba(0, 0, 0, 0.24);
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.28);
 }
 
 /* ---------- Hero ---------- */
@@ -506,10 +510,6 @@ select:focus-visible {
   letter-spacing: -0.03em;
   font-weight: 500;
   max-width: 12em;
-}
-
-.hero h1 .hl {
-  color: var(--accent);
 }
 
 .hero-lead {
@@ -636,11 +636,11 @@ select:focus-visible {
 }
 
 .record-code .tok-str {
-  color: var(--data);
+  color: var(--code-str);
 }
 
 .record-code .tok-num {
-  color: var(--accent);
+  color: var(--code-num);
 }
 
 .record-caption {
@@ -709,12 +709,6 @@ select:focus-visible {
   color: var(--fg);
 }
 
-.stat-value.accent-pink { color: var(--accent); }
-.stat-value.accent-amber { color: var(--c-sand); }
-.stat-value.accent-cyan { color: var(--data); }
-.stat-value.accent-emerald { color: var(--c-green); }
-.stat-value.accent-violet { color: var(--c-violet); }
-
 .stat-label {
   font-size: 14px;
   color: var(--fg);
@@ -751,7 +745,7 @@ select:focus-visible {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 20px;
-  color: var(--accent);
+  color: var(--fg-3);
 }
 
 .feature-card h3 {
@@ -799,10 +793,10 @@ select:focus-visible {
 .section-kicker {
   display: block;
   margin-bottom: 12px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--accent-text);
 }
 
 .section h2 {
@@ -1160,8 +1154,8 @@ select:focus-visible {
 
 .filter-pill.active {
   color: var(--fg);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--bg-4);
+  border-color: rgba(148, 163, 184, 0.34);
 }
 
 .filter-pill.pill-amber::before,
@@ -1435,8 +1429,8 @@ mark.hl {
   font-weight: 400;
   line-height: 1;
   color: var(--chip, var(--fg-2));
-  background: color-mix(in srgb, var(--chip, #94a3b8) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--chip, #94a3b8) 30%, transparent);
+  background: color-mix(in srgb, var(--chip, #94a3b8) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--chip, #94a3b8) 24%, transparent);
   border-radius: var(--radius-xs);
   white-space: nowrap;
 }
@@ -1494,7 +1488,7 @@ mark.hl {
 }
 
 .mono-cell.rva {
-  color: var(--data);
+  color: var(--fg);
 }
 
 /* ---------- Expanded native detail ---------- */
@@ -2583,12 +2577,12 @@ mark.hl {
 }
 
 /* Region colours, shared with the map pins */
-.dot-vice { background: #ff2e93; }
-.dot-keys { background: #00e5ff; }
-.dot-coast { background: #34d399; }
-.dot-north { background: #ff944d; }
-.dot-offshore { background: #60a5fa; }
-.dot-sky { background: #a78bfa; }
+.dot-vice { background: #e275ad; }
+.dot-keys { background: #56b6c2; }
+.dot-coast { background: #6bc46d; }
+.dot-north { background: #e0823d; }
+.dot-offshore { background: #539bf5; }
+.dot-sky { background: #b083f0; }
 
 .map-tooltip {
   position: absolute;
