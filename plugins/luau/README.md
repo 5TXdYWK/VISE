@@ -192,6 +192,11 @@ ticks and UI dispatches internally.
   provide sandboxed per-script JSON KV persistence under
   `<scripts_dir>/.data/<script_stem>.json` with strict path-traversal
   protection, atomic file replacement, and a 64 KiB cap.
+- `vise.audio.play(path) -> boolean` plays a WAV file from a path relative to
+  `<scripts_dir>` with WinMM `PlaySoundW` (`SND_ASYNC`), so it is safe inside a
+  tick or UI callback. A new call replaces the sound already playing. Returns
+  `false` for a missing/outside-scripts path, a non-`.wav` file, on Linux, or
+  when Windows rejects the file.
 - `vise.ui.available()` returns `true` when the host has bound a UI bridge via
   `vise_luau_set_ui_bridge`.
 - `vise.ui.on_menu(fn)` and `vise.ui.on_hud(fn)` register render-thread UI
@@ -214,7 +219,8 @@ ticks and UI dispatches internally.
 - Screen-space HUD drawing inside UI callbacks:
   `vise.ui.draw_rect(x, y, w, h, r, g, b, a, rounding?)`,
   `vise.ui.draw_text(x, y, text, r, g, b, a)`,
-  `vise.ui.draw_line(x1, y1, x2, y2, r, g, b, a, thickness?)`.
+  `vise.ui.draw_line(x1, y1, x2, y2, r, g, b, a, thickness?)`,
+  `vise.ui.draw_image(path, x, y, w, h, r, g, b, a)`.
 
 Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers

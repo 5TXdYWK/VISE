@@ -7295,6 +7295,14 @@ type ViseMenuApi = {
     poll_cmd: () -> string?,
 }
 
+type ViseAudioApi = {
+    -- Plays a WAV file from a path relative to the runner's scripts directory.
+    -- Returns true when Windows PlaySoundW accepted it; false on Linux, a
+    -- missing/invalid path, or a non-.wav extension. Playback is asynchronous
+    -- and a new call replaces the sound already playing.
+    play: (path: string) -> boolean,
+}
+
 type ViseUiApi = {
     -- Returns true when the host has bound an overlay UI bridge.
     available: () -> boolean,
@@ -7372,6 +7380,19 @@ type ViseUiApi = {
         a: number,
         thickness: number?
     ) -> (),
+    -- Draws a cached image (png/jpg/jpeg/bmp/gif) from a path relative to the
+    -- runner's scripts directory. Returns true when the image was drawn.
+    draw_image: (
+        path: string,
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+        r: number,
+        g: number,
+        b: number,
+        a: number
+    ) -> boolean,
 }
 
 type ViseVersionInfo = {
@@ -7424,6 +7445,7 @@ type ViseApi = {
     events: ViseEventsApi,
     timer: ViseTimerApi,
     storage: ViseStorageApi,
+    audio: ViseAudioApi,
     menu: ViseMenuApi,
     ui: ViseUiApi,
 }

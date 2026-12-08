@@ -40,7 +40,7 @@ if(WIN32)
         src/vtable_hook.cpp
     )
     add_library(vise::dx12_overlay ALIAS vise_dx12_overlay)
-    target_link_libraries(vise_dx12_overlay PUBLIC vise::offline_core d3d12 dxgi user32)
+    target_link_libraries(vise_dx12_overlay PUBLIC vise::offline_core d3d12 dxgi user32 windowscodecs ole32)
     target_compile_features(vise_dx12_overlay PUBLIC cxx_std_20)
 
     if(VISE_ENABLE_IMGUI_OVERLAY)

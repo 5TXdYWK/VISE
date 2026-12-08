@@ -336,6 +336,8 @@ constexpr auto ui_fixture_path = u8R"vise($<TARGET_FILE:vise_ui_fixture>)vise";
 
     if(VISE_ENABLE_IMGUI_OVERLAY)
         add_executable(vise_dx12_imgui_overlay_tests dx12_imgui_overlay_tests.cpp)
+        target_compile_definitions(vise_dx12_imgui_overlay_tests PRIVATE
+            "VISE_IMAGE_TEST_ROOT=\"${PROJECT_SOURCE_DIR}/docs/assets\"")
         target_include_directories(vise_dx12_imgui_overlay_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
         target_link_libraries(vise_dx12_imgui_overlay_tests PRIVATE vise::dx12_overlay user32)
         add_dependencies(vise_dx12_imgui_overlay_tests vise_ui_fixture)

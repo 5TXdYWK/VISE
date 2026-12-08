@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -41,6 +42,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <mmsystem.h>
 #else
 #include <mutex>
 #endif
@@ -1131,6 +1133,8 @@ private:
     static int ui_draw_rect(lua_State*);
     static int ui_draw_text(lua_State*);
     static int ui_draw_line(lua_State*);
+    static int ui_draw_image(lua_State*);
+    static int audio_play(lua_State*);
     static int prepare_thread(lua_State*);
     static int call_event_trampoline(lua_State*);
     static int call_unload_trampoline(lua_State*);
@@ -1433,6 +1437,12 @@ int Script::install_api(lua_State* vm)
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "storage");
 
+    lua_createtable(vm, 0, 1);
+    lua_pushcfunction(vm, audio_play, "vise.audio.play");
+    lua_setfield(vm, -2, "play");
+    lua_setreadonly(vm, -1, true);
+    lua_setfield(vm, -2, "audio");
+
     lua_createtable(vm, 0, 2);
     lua_pushcfunction(vm, menu_sync, "vise.menu.sync");
     lua_setfield(vm, -2, "sync");
@@ -1474,6 +1484,8 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "draw_text");
     lua_pushcfunction(vm, ui_draw_line, "vise.ui.draw_line");
     lua_setfield(vm, -2, "draw_line");
+    lua_pushcfunction(vm, ui_draw_image, "vise.ui.draw_image");
+    lua_setfield(vm, -2, "draw_image");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "ui");
 
@@ -2671,6 +2683,29 @@ int Script::ui_draw_line(lua_State* vm)
     return 0;
 }
 
+int Script::ui_draw_image(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "draw_image");
+    std::size_t length = 0;
+    const char* path = luaL_checklstring(vm, 1, &length);
+    if (length == 0 || length > 1024)
+        luaL_errorL(vm, "draw_image path must be 1 to 1024 bytes");
+    if (std::memchr(path, '\0', length) != nullptr)
+        luaL_errorL(vm, "draw_image path must not contain NUL bytes");
+    const float x = check_finite_float(vm, 2, "draw_image x must be finite");
+    const float y = check_finite_float(vm, 3, "draw_image y must be finite");
+    const float w = check_finite_float(vm, 4, "draw_image w must be finite");
+    const float h = check_finite_float(vm, 5, "draw_image h must be finite");
+    const float r = check_finite_float(vm, 6, "draw_image r must be finite");
+    const float g = check_finite_float(vm, 7, "draw_image g must be finite");
+    const float b = check_finite_float(vm, 8, "draw_image b must be finite");
+    const float a = check_finite_float(vm, 9, "draw_image a must be finite");
+    const bool drawn = (bridge.draw_image != nullptr) &&
+        bridge.draw_image(bridge.ctx, path, x, y, w, h, r, g, b, a) != 0;
+    lua_pushboolean(vm, drawn ? 1 : 0);
+    return 1;
+}
+
 void Script::report(lua_State* vm, std::string_view phase)
 {
     host_.log(VISE_LOG_ERROR, phase);
@@ -3255,6 +3290,62 @@ struct Runtime {
     // Oversized files already reported; the value is whether a running version was kept.
     std::map<std::u8string, bool> oversized_reported;
 };
+
+int Script::audio_play(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t length = 0;
+    const char* path = luaL_checklstring(vm, 1, &length);
+    if (length == 0 || length > 1024)
+        luaL_errorL(vm, "audio.play path must be 1 to 1024 bytes");
+    if (std::memchr(path, '\0', length) != nullptr)
+        luaL_errorL(vm, "audio.play path must not contain NUL bytes");
+    if (!self.runtime_ || !self.runtime_->directory.has_value()) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path root =
+        std::filesystem::weakly_canonical(self.runtime_->directory->directory(), ec);
+    if (ec || root.empty()) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    const std::filesystem::path target = std::filesystem::weakly_canonical(
+        root / std::filesystem::path(std::string(path, length)), ec);
+    if (ec) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    const std::filesystem::path rel = std::filesystem::relative(target, root, ec);
+    if (ec || rel.empty() || rel.is_absolute()) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    for (const auto& part : rel) {
+        if (part == std::filesystem::path(L"..")) {
+            lua_pushboolean(vm, 0);
+            return 1;
+        }
+    }
+    std::string ext = target.extension().string();
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ext != ".wav" || !std::filesystem::is_regular_file(target, ec) || ec) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+
+#if defined(_WIN32)
+    const BOOL played = PlaySoundW(target.c_str(), nullptr,
+                                   SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+    lua_pushboolean(vm, played ? 1 : 0);
+#else
+    lua_pushboolean(vm, 0);
+#endif
+    return 1;
+}
 
 int Script::require_module(lua_State* vm)
 {

@@ -127,6 +127,17 @@ typedef struct vise_luau_ui_bridge_v1 {
         float b,
         float a,
         float thickness);
+    int (VISE_CALL *draw_image)(
+        void *ctx,
+        const char *path,
+        float x,
+        float y,
+        float w,
+        float h,
+        float r,
+        float g,
+        float b,
+        float a);
 } vise_luau_ui_bridge_v1;
 
 /* Bind or clear the optional host UI bridge. Passing NULL clears the bridge.
