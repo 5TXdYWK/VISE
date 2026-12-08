@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -27,6 +28,7 @@ using vise::core::is_profile_schema_filename;
 using vise::core::load_profiles_from_directory;
 
 using Clock = ScriptTickScheduler::Clock;
+using Duration = ScriptTickScheduler::Duration;
 using TimePoint = ScriptTickScheduler::TimePoint;
 using ms = std::chrono::milliseconds;
 using us = std::chrono::microseconds;
@@ -475,6 +477,305 @@ bool test_rich_pin_reset_clears()
     return true;
 }
 
+bool test_rich_pin_fallback_window_bounds()
+{
+    const Duration floor = std::chrono::duration_cast<Duration>(RichThreadPin::kMinFallback);
+
+    // Zero, small negative, and extreme negative tick intervals clamp to the 50ms floor without UB.
+    CHECK(RichThreadPin::fallback_window(Duration::zero()) == floor);
+    CHECK(RichThreadPin::fallback_window(ms(-1)) == floor);
+    CHECK(RichThreadPin::fallback_window(ms(-1000)) == floor);
+    CHECK(RichThreadPin::fallback_window(Duration::min()) == floor);
+
+    // Positive intervals below floor / 3 clamp to floor; above floor / 3 scale by kFallbackIntervals.
+    CHECK(RichThreadPin::fallback_window(ms(10)) == floor);
+    CHECK(RichThreadPin::fallback_window(ms(25)) == ms(75));
+
+    // Huge positive intervals saturate to Duration::max() without signed overflow UB.
+    CHECK(RichThreadPin::fallback_window(Duration::max()) == Duration::max());
+    CHECK(RichThreadPin::fallback_window(Duration::max() / RichThreadPin::kFallbackIntervals) ==
+          Duration::max());
+
+    // Live pin behavior with non-positive tick_interval still respects the 50ms floor window.
+    RichThreadPin pin{};
+    const TimePoint t0 = TimePoint{} + ms(5000);
+    pin.note_probed(t0, kRichThreadA, true);
+    CHECK(pin.held(t0 + ms(49), ms(-20)));
+    CHECK(pin.observe(t0 + ms(49), ms(-20), kAmbientThread, true) == RichThreadPin::Gate::skip);
+    CHECK(!pin.held(t0 + ms(50), ms(-20)));
+    CHECK(pin.observe(t0 + ms(50), ms(-20), kAmbientThread, true) == RichThreadPin::Gate::proceed);
+    CHECK(pin.pinned == 0u);
+    return true;
+}
+
+bool test_rich_pin_edge_cases()
+{
+    RichThreadPin pin{};
+    const Duration interval = ms(16);
+    const TimePoint t0 = TimePoint{} + ms(6000);
+
+    // Zero thread pointer never pins and never clobbers an existing pin.
+    pin.note_probed(t0, 0u, true);
+    CHECK(pin.pinned == 0u);
+    CHECK(!pin.seen_valid);
+    CHECK(!pin.qualified_valid);
+
+    pin.note_probed(t0, kRichThreadA, true);
+    pin.note_probed(t0 + ms(1), 0u, true);
+    CHECK(pin.pinned == kRichThreadA);
+    CHECK(pin.last_qualified == t0);
+
+    // Non-pinned thread failing probe or context check must not clear the pinned thread.
+    pin.note_probed(t0 + ms(5), kAmbientThread, false);
+    CHECK(pin.pinned == kRichThreadA);
+    pin.note_context_blocked(t0 + ms(100), interval, kAmbientThread);
+    CHECK(pin.pinned == kRichThreadA);
+
+    // Out-of-order (non-monotonic) timestamp on a not-due visit must not regress last_seen.
+    pin.note_probed(t0 + ms(20), kRichThreadA, true);
+    const TimePoint expected_seen = t0 + ms(20);
+    CHECK(pin.observe(t0 + ms(10), interval, kRichThreadA, false) == RichThreadPin::Gate::proceed);
+    CHECK(pin.last_seen == expected_seen);
+    CHECK(pin.held(t0 + ms(10), interval));
+    CHECK(pin.observe(t0 + ms(10), interval, kAmbientThread, true) == RichThreadPin::Gate::skip);
+
+    // Direct handoff to another rich thread updates all stamps atomically.
+    pin.note_probed(t0 + ms(30), kRichThreadB, true);
+    CHECK(pin.pinned == kRichThreadB);
+    CHECK(pin.last_seen == t0 + ms(30));
+    CHECK(pin.last_qualified == t0 + ms(30));
+
+    // Near-max TimePoint must not overflow in aged() / held() / observe().
+    const TimePoint near_max = TimePoint::max() - ms(10);
+    pin.note_probed(near_max, kRichThreadA, true);
+    CHECK(pin.held(TimePoint::max(), interval));
+    CHECK(pin.observe(TimePoint::max(), interval, kAmbientThread, true) ==
+          RichThreadPin::Gate::skip);
+
+    // Inconsistent pin state (qualified_valid == false) is treated as unheld and resets cleanly.
+    pin.reset();
+    pin.pinned = kRichThreadA;
+    pin.last_seen = t0;
+    pin.seen_valid = true;
+    pin.qualified_valid = false;
+    CHECK(!pin.held(t0 + ms(1), interval));
+    CHECK(pin.observe(t0 + ms(1), interval, kAmbientThread, true) == RichThreadPin::Gate::proceed);
+    CHECK(pin.pinned == 0u);
+    return true;
+}
+
+bool test_scheduler_veh_only_and_partial_task_matrix()
+{
+    auto sched = make_60hz_scheduler();
+    const TimePoint t0 = TimePoint{} + ms(7000);
+
+    // veh_task-only (no ped, no obj): defers before 15ms, yields to full ped+obj+veh.
+    CHECK(sched.evaluate(t0, true, false, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(14), true, false, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t0 + ms(14) + us(500), true, true, true, true) ==
+          ScriptTickDecision::dispatch_rich);
+    CHECK(!sched.deferring);
+    CHECK(sched.first_deferred_at == TimePoint{});
+    (void)sched.commit_dispatch(t0 + ms(14) + us(500));
+
+    // veh_task-only with no full rich script dispatches as dispatch_ped_only at >= 15ms.
+    const TimePoint t1 = t0 + ms(40);
+    CHECK(sched.evaluate(t1, true, false, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t1 + ms(14), true, false, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t1 + ms(15), true, false, false, true) ==
+          ScriptTickDecision::dispatch_ped_only);
+    CHECK(!sched.deferring);
+    CHECK(sched.first_deferred_at == TimePoint{});
+    (void)sched.commit_dispatch(t1 + ms(15));
+
+    // Mixed burst: ped+obj without veh anchors deferral; veh-only at +14ms defers; veh-only at +15ms dispatches.
+    const TimePoint t2 = t1 + ms(40);
+    CHECK(sched.evaluate(t2, true, true, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t2 + ms(14), true, false, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t2 + ms(15), true, false, false, true) ==
+          ScriptTickDecision::dispatch_ped_only);
+    (void)sched.commit_dispatch(t2 + ms(15));
+
+    // obj-only (no ped, no veh) must NOT dispatch at 15ms; it waits for fallback_defer_wait (80ms).
+    const TimePoint t3 = t2 + ms(40);
+    CHECK(sched.evaluate(t3, true, false, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t3 + ms(15), true, false, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t3 + ms(79), true, false, true, false) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t3 + ms(80), true, false, true, false) ==
+          ScriptTickDecision::dispatch_fallback);
+    (void)sched.commit_dispatch(t3 + ms(80));
+
+    // obj+veh without ped defers < 15ms and dispatches dispatch_ped_only at >= 15ms.
+    const TimePoint t4 = t3 + ms(120);
+    CHECK(sched.evaluate(t4, true, false, true, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t4 + ms(15), true, false, true, true) ==
+          ScriptTickDecision::dispatch_ped_only);
+    (void)sched.commit_dispatch(t4 + ms(15));
+
+    // Pinned rich thread losing veh_task (becoming ped+obj-without-veh) does not dispatch_rich
+    // and clears its pin on the due probe.
+    const TimePoint t5 = t4 + ms(40);
+    CHECK(sched.evaluate(t5, true, true, true, true) == ScriptTickDecision::dispatch_rich);
+    sched.rich_pin.note_probed(t5, kRichThreadA, true);
+    (void)sched.commit_dispatch(t5);
+    CHECK(sched.rich_pin.pinned == kRichThreadA);
+
+    const TimePoint t6 = t5 + ms(20);
+    CHECK(sched.rich_pin.observe(t6, sched.tick_interval, kRichThreadA, true) ==
+          RichThreadPin::Gate::proceed);
+    const auto degraded = sched.evaluate(t6, true, true, true, false);
+    CHECK(degraded == ScriptTickDecision::defer);
+    sched.rich_pin.note_probed(t6, kRichThreadA, degraded == ScriptTickDecision::dispatch_rich);
+    CHECK(sched.rich_pin.pinned == 0u);
+
+    // 4-arg overload compatibility: ped+obj implies veh=true, ped-only/obj-only imply veh=false.
+    sched.reset(ms(16));
+    const TimePoint t7 = t6 + ms(40);
+    CHECK(sched.evaluate(t7, true, true, true) == ScriptTickDecision::dispatch_rich);
+    (void)sched.commit_dispatch(t7);
+    CHECK(sched.evaluate(t7 + ms(20), true, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t7 + ms(35), true, false, true) == ScriptTickDecision::defer);
+    CHECK(sched.evaluate(t7 + ms(100), true, false, true) == ScriptTickDecision::dispatch_fallback);
+    return true;
+}
+
+bool test_scheduler_threshold_and_counter_edge_cases()
+{
+    CHECK(!is_dispatch_decision(ScriptTickDecision::not_due));
+    CHECK(!is_dispatch_decision(ScriptTickDecision::defer));
+    CHECK(is_dispatch_decision(ScriptTickDecision::dispatch_rich));
+    CHECK(is_dispatch_decision(ScriptTickDecision::dispatch_ped_only));
+    CHECK(is_dispatch_decision(ScriptTickDecision::dispatch_fallback));
+
+    // fallback_max_deferred_calls <= 1 dispatches fallback on the very first non-rich due call.
+    for (uint32_t limit : {0u, 1u}) {
+        auto sched = make_60hz_scheduler();
+        sched.fallback_max_deferred_calls = limit;
+        const TimePoint t0 = TimePoint{} + ms(8000);
+        CHECK(sched.evaluate(t0, true, false, false, false) ==
+              ScriptTickDecision::dispatch_fallback);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+        CHECK(sched.first_deferred_at == TimePoint{});
+    }
+
+    // Zero or negative ped_only_defer_wait dispatches partial ped/veh immediately on call 1.
+    {
+        auto sched = make_60hz_scheduler();
+        sched.ped_only_defer_wait = Duration::zero();
+        const TimePoint t0 = TimePoint{} + ms(8100);
+        CHECK(sched.evaluate(t0, true, true, false, false) ==
+              ScriptTickDecision::dispatch_ped_only);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+    }
+
+    // Zero or negative fallback_defer_wait dispatches fallback immediately on call 1.
+    {
+        auto sched = make_60hz_scheduler();
+        sched.fallback_defer_wait = ms(-5);
+        const TimePoint t0 = TimePoint{} + ms(8200);
+        CHECK(sched.evaluate(t0, true, false, false, false) ==
+              ScriptTickDecision::dispatch_fallback);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+    }
+
+    // deferred_calls saturates at UINT32_MAX without wrapping around to 0.
+    {
+        auto sched = make_60hz_scheduler();
+        const TimePoint t0 = TimePoint{} + ms(8300);
+        sched.fallback_max_deferred_calls = std::numeric_limits<uint32_t>::max();
+        CHECK(sched.evaluate(t0, true, false, false, false) == ScriptTickDecision::defer);
+        sched.deferred_calls = std::numeric_limits<uint32_t>::max() - 1u;
+        CHECK(sched.evaluate(t0 + us(10), true, false, false, false) ==
+              ScriptTickDecision::dispatch_fallback);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+    }
+
+    // Out-of-order timestamp (now < first_deferred_at) clamps deferred_for to zero.
+    {
+        auto sched = make_60hz_scheduler();
+        const TimePoint t0 = TimePoint{} + ms(8400);
+        CHECK(sched.evaluate(t0, true, false, false, false) == ScriptTickDecision::defer);
+        // Slightly earlier than first_deferred_at but still >= next_tick (equal to t0):
+        // set next_tick earlier to exercise now < first_deferred_at directly.
+        sched.next_tick = t0 - ms(10);
+        CHECK(sched.evaluate(t0 - ms(5), true, true, false, false) == ScriptTickDecision::defer);
+        CHECK(sched.deferring);
+        CHECK(sched.deferred_calls == 2u);
+    }
+    return true;
+}
+
+bool test_scheduler_commit_and_reset_invariants()
+{
+    // commit_dispatch() before evaluate() initializes clock, returns clamped 0.001,
+    // and schedules next_tick = now + tick_interval.
+    {
+        auto sched = make_60hz_scheduler();
+        const TimePoint t0 = TimePoint{} + ms(9000);
+        const double dt = sched.commit_dispatch(t0);
+        CHECK(dt == 0.001);
+        CHECK(sched.initialized_clock);
+        CHECK(sched.last_tick == t0);
+        CHECK(sched.next_tick == t0 + sched.tick_interval);
+        CHECK(sched.evaluate(t0 + ms(1), true, true, true, true) == ScriptTickDecision::not_due);
+        CHECK(sched.evaluate(t0 + sched.tick_interval, true, true, true, true) ==
+              ScriptTickDecision::dispatch_rich);
+    }
+
+    // commit_dispatch() clamps dt to [0.001, 0.25] for clock regression and huge pauses.
+    {
+        auto sched = make_60hz_scheduler();
+        const TimePoint t0 = TimePoint{} + ms(9100);
+        (void)sched.commit_dispatch(t0);
+        CHECK(sched.commit_dispatch(t0 - ms(50)) == 0.001);
+        CHECK(sched.commit_dispatch(t0 + ms(10000)) == 0.25);
+    }
+
+    // reset() clamps negative interval to zero and clears all runtime state + rich_pin,
+    // while preserving configured deferral thresholds.
+    {
+        auto sched = make_60hz_scheduler();
+        sched.ped_only_defer_wait = ms(22);
+        sched.fallback_defer_wait = ms(95);
+        sched.fallback_max_deferred_calls = 128u;
+        const TimePoint t0 = TimePoint{} + ms(9200);
+        CHECK(sched.evaluate(t0, true, false, false, false) == ScriptTickDecision::defer);
+        sched.rich_pin.note_probed(t0, kRichThreadA, true);
+
+        sched.reset(ms(-25));
+        CHECK(sched.tick_interval == Duration::zero());
+        CHECK(!sched.initialized_clock);
+        CHECK(!sched.deferring);
+        CHECK(sched.deferred_calls == 0u);
+        CHECK(sched.last_tick == TimePoint{});
+        CHECK(sched.next_tick == TimePoint{});
+        CHECK(sched.first_deferred_at == TimePoint{});
+        CHECK(sched.rich_pin.pinned == 0u);
+        CHECK(sched.ped_only_defer_wait == ms(22));
+        CHECK(sched.fallback_defer_wait == ms(95));
+        CHECK(sched.fallback_max_deferred_calls == 128u);
+    }
+
+    // Direct negative or extreme tick_interval mutation in commit_dispatch() never moves
+    // next_tick backwards or overflows TimePoint.
+    {
+        auto sched = make_60hz_scheduler();
+        const TimePoint t0 = TimePoint{} + ms(9300);
+        sched.tick_interval = ms(-100);
+        (void)sched.commit_dispatch(t0);
+        CHECK(sched.next_tick == t0);
+
+        sched.tick_interval = Duration::max();
+        (void)sched.commit_dispatch(t0);
+        CHECK(sched.next_tick == TimePoint::max());
+    }
+    return true;
+}
+
 bool test_profile_schema_filename_helpers()
 {
     CHECK(is_profile_schema_filename("schema.json"));
@@ -575,6 +876,13 @@ int main()
         {"rich_pin_clears_when_no_longer_rich_or_context_fails",
          test_rich_pin_clears_when_no_longer_rich_or_context_fails},
         {"rich_pin_reset_clears", test_rich_pin_reset_clears},
+        {"rich_pin_fallback_window_bounds", test_rich_pin_fallback_window_bounds},
+        {"rich_pin_edge_cases", test_rich_pin_edge_cases},
+        {"scheduler_veh_only_and_partial_task_matrix",
+         test_scheduler_veh_only_and_partial_task_matrix},
+        {"scheduler_threshold_and_counter_edge_cases",
+         test_scheduler_threshold_and_counter_edge_cases},
+        {"scheduler_commit_and_reset_invariants", test_scheduler_commit_and_reset_invariants},
         {"profile_schema_filename_helpers", test_profile_schema_filename_helpers},
         {"profile_directory_skips_schemas_without_warnings",
          test_profile_directory_skips_schemas_without_warnings},
