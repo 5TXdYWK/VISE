@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **`VISE::_CREATE_PED` (Ped Spawn Bridge):** A core native that submits `PED::_CREATE_PED_OUTFIT_VARIANT` through the game's native dispatcher with the current script program's ped task token (the same call and 14 cells `vise-menu` uses), after requesting the model. Luau: `vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, x, y, z, heading)` returns 1 when the game accepted the request and 0 when it did not. The spawn is asynchronous: poll `GET_CLOSEST_PED` and compare `GET_ENTITY_MODEL`. Offered only on build `1.0.2.1` where the game addresses are verified; a fault turns the native off until restart. New `vise.offline.core.ped_spawn` CTest with fake native handlers.
+
 ### Fixed
 - **Engine-Native Fast Run (`vise-menu.asi`, Issue #18 — credits `@ApolloVulpez` / `QuicksilverVI`):** Replaced coordinate micro-stepping with lazy, byte-verified GTA VI `1.0.2.1` physics integrator (`0x0023777B`), angular rotation undo (`0x04447440`), contact solver (`0x00399287`), collider speed-cap (`0x051EE9B0`), and anim-context timestep (`0x04EDEBB3`) hooks targeting only the local player ped's collider while grounded on foot, delivering smooth true `mult`x running speed with full native collision and clean byte/unwind restoration on shutdown.
 - **Native Catalog `IS_THIS_MODEL_A_HELI` / `IS_THIS_MODEL_A_CAR` / `_IS_THIS_MODEL_A_JETSKI` Swap (Issue #80):** Fixed upstream shifted names verified against `CVehicleModelInfo + 0x1DC` disassembly (`0x53852E42645E00E9` -> `VEHICLE::IS_THIS_MODEL_A_CAR` `[+0x1DC]==0`, `0x6241EB3F464A92E9` -> `VEHICLE::IS_THIS_MODEL_A_HELI` `[+0x1DC]==5`, `0xB9874E62FB539C94` -> `VEHICLE::_IS_THIS_MODEL_A_JETSKI` `[+0x1DC] in 9..11 && ([+0x408]>>7)`) across `profiles/natives.1.0.2.1.json`, `sdk/include/vise_natives.hpp`, `sdk/luau/vise.d.luau`, `scripts/sync-vi-natives.py`, and `site/data/`.

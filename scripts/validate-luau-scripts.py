@@ -304,6 +304,7 @@ VISE_BUILTIN_NATIVES: dict[str, str] = {
     "VISE::_SET_TEXT_LABEL": "u32,buf->b",
     "VISE::_CLEAR_TEXT_LABEL": "u32->b",
     "VISE::_ADD_TEXT_MESSAGE": "u32->b",
+    "VISE::_CREATE_PED": "u64,v3,f32->i32",
 }
 
 # Exact 64-bit hashes for VISE's built-in natives (hud_hint.hpp, interaction_text.hpp, text_labels.hpp,
@@ -314,6 +315,7 @@ VISE_BUILTIN_NATIVE_HASHES: dict[str, str] = {
     "0X5649534554584C31": "VISE::_SET_TEXT_LABEL",
     "0X5649534554584C30": "VISE::_CLEAR_TEXT_LABEL",
     "0X5649534554584D31": "VISE::_ADD_TEXT_MESSAGE",
+    "0X5649534550454431": "VISE::_CREATE_PED",
 }
 
 # Same-slot spellings, folded to one form when comparing signatures.
