@@ -13,12 +13,12 @@
 --   radio.station/genre  read-only radio state (AUDIO::)
 --   image/sound          the VISE overlay image and WAV APIs, when this build has them
 --
--- Native-bridge surfaces (return "not installed" until `vise.gameui` exists):
+-- Native-bridge surfaces (routed by `game_ui_native` when `vise.gameui` is
+-- there, and "not installed" otherwise):
 --   notice kinds tip/toast/banner/big/card/choice, HUD message types/cards,
---   interaction groups, own pages and Scaleform movies, phone apps/reminders/
---   WhatUp/feed/wallpaper/pictures, pause rows, Settings rows/sections, and
---   adding radio stations or their wheel tiles.
---   The bridge is a separate native PR; this module never invents its hooks.
+--   interaction groups, own pages, phone entries, pause rows, Settings rows/
+--   sections, and adding radio stations or their wheel tiles.
+--   The hint box, list menu, movie, prompt at/entity and labels stay Luau.
 --
 -- Call `GameUI.update()` once per `vise.on_tick` and `GameUI.close_all()` when
 -- your mod turns off. Every native call is behind `vise.native.available()` and
@@ -27,6 +27,16 @@
 
 local Prompt = require("prompt_helpers")
 local ListMenu = require("list_menu_helpers")
+
+-- Optional: maps the native `vise.gameui` table to the provider shape below.
+-- A host without the module keeps the Luau fallbacks.
+local NativeAdapter: any = nil
+do
+    local ok, module = pcall(require, "game_ui_native")
+    if ok and type(module) == "table" then
+        NativeAdapter = module
+    end
+end
 
 local GameUI = {}
 
@@ -128,14 +138,26 @@ local function log(message: string)
     pcall(vise.log, "game_ui: " .. message)
 end
 
--- The future native bridge. Reading this table is not a native call; a table
--- installed later is seen by the next GameUI.update() and by capability refresh.
+-- The native bridge. Reading this table is not a native call; it is rebuilt on
+-- every provider() call so a bridge (or its available() answer) that appears
+-- later is seen by the next GameUI.update() and by capability refresh. A table
+-- without `available` is treated as a plain future provider and used as-is.
 local function provider(): any
     local p = (vise :: any).gameui
-    if type(p) == "table" then
-        return p
+    if type(p) ~= "table" then
+        return nil
     end
-    return nil
+    if type(p.available) == "function" then
+        if NativeAdapter == nil then
+            return nil
+        end
+        local ok, adapter = pcall(NativeAdapter.provider_from, p)
+        if ok and type(adapter) == "table" then
+            return adapter
+        end
+        return nil
+    end
+    return p
 end
 
 local function provider_fn(name: string): any
@@ -152,6 +174,13 @@ end
 
 local function has_provider(name: string): boolean
     return provider_fn(name) ~= nil
+end
+
+-- True for the native map, which has no hint kind; a plain future provider is
+-- not marked, so its notice() still owns every kind including "hint".
+local function is_native_adapter(): boolean
+    local p = provider()
+    return p ~= nil and p.__native_adapter == true
 end
 
 -- A function on a VISE namespace, or nil when this build has no such namespace.
@@ -339,7 +368,8 @@ function GameUI.notice(kind: string, title: string?, body: string?, opts: Notice
         return nil, "seconds is not 0..60"
     end
 
-    if has_provider("notice") then
+    -- The native adapter has no hint kind; the hint box below stays Luau.
+    if has_provider("notice") and not (kind == "hint" and is_native_adapter()) then
         return provider_id("notice", { kind, head, text, opts })
     end
     if kind ~= "hint" then
@@ -625,12 +655,12 @@ function hud.show(kind: string, title: string?, body: string?, opts: NoticeOptio
     if not NOTICE_KINDS[kind] then
         return nil, string.format("unknown HUD kind %q", tostring(kind))
     end
-    if has_provider("hud_show") then
-        return provider_id("hud_show", { kind, title or "", body or "", opts })
-    end
     if kind == "hint" then
         local seconds = if opts ~= nil then opts.seconds else nil
         return GameUI.hint(title or "", body or "", seconds)
+    end
+    if has_provider("hud_show") then
+        return provider_id("hud_show", { kind, title or "", body or "", opts })
     end
     return false, "native HUD message types not installed"
 end
@@ -928,7 +958,7 @@ local function refresh_capabilities()
     local c = GameUI.capabilities
     c.notice = if has_provider("notice") then "native" else false
     c.notice_kinds = if has_provider("notice") then "native" else false
-    c.hint = if has_provider("notice") then "native" else "luau"
+    c.hint = "luau" -- the native table has no hint kind; the hint box stays Luau
     c.prompt = if has_provider("prompt") then "native" else "luau"
     c.group = if has_provider("group") then "native" else false
     c.menu = if has_provider("menu") then "native" else "luau"

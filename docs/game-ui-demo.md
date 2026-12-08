@@ -13,6 +13,7 @@ Copy:
 
 ```
 scripts\lib\game_ui.luau              -> <runner bin>\scripts\lib\
+scripts\lib\game_ui_native.luau       -> <runner bin>\scripts\lib\   (optional native adapter)
 scripts\lib\prompt_helpers.luau       -> <runner bin>\scripts\lib\   (VISE ships it)
 scripts\lib\list_menu_helpers.luau    -> <runner bin>\scripts\lib\   (VISE ships it)
 scripts\examples\game_ui_demo.luau    -> <runner bin>\scripts\

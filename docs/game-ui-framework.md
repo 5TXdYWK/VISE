@@ -103,9 +103,11 @@ partial bridge shows up in the detailed keys (`phone_apps`, `settings_rows`, ...
 | Overlay image (`image`) | **Luau**, if this build has `vise.ui.draw_image` | - | 8 |
 | Overlay sound (`sound`) | **Luau**, if this build has `vise.audio.play` | - | 9 |
 
-Today `capabilities.notice` is `false` (the six notice kinds are not installed)
-while `capabilities.hint` is `"luau"`. That is deliberate: the hint box is not
-the tip/toast/banner/big/card/choice family. The detailed capability keys are
+Without the bridge `capabilities.notice` is `false` (the six notice kinds are
+not installed) and `capabilities.hint` is `"luau"`; with it, `capabilities.notice`
+is `"native"` while `capabilities.hint` stays `"luau"`. That is deliberate: the
+hint box is not the tip/toast/banner/big/card/choice family and the native table
+has no hint kind. The detailed capability keys are
 `notice_kinds`, `phone_apps`, `phone_reminders`, `phone_messages`, `phone_feed`,
 `phone_wallpaper`, `phone_pictures`, `pause_rows`, `settings_rows` and
 `radio_stations`.
@@ -379,6 +381,41 @@ Luau ones.
 
 The facade does not route blips, labels, image or sound through the provider:
 those already have working VISE APIs.
+
+### Native adapter
+
+`scripts/lib/game_ui_native.luau` maps the real `vise.gameui` table (HUD
+notices, HUD types, groups, pages, phone, pause, Settings and radio) to the
+provider contract above. The facade's `provider()` builds it on every call; it is used
+only while `vise.gameui.available()` is true and the expected native functions
+are present, so offline or partial hosts keep the Luau fallbacks unchanged.
+Notice kinds, HUD types, groups, pages, phone entries, pause rows, Settings
+sections/rows and radio stations/tiles are native when the bridge is there.
+
+What stays Luau even with the bridge:
+
+- **Hint box and `hint` fallbacks.** The native table has no hint kind, so
+  `GameUI.hint`, `notice("hint")` and `hud.show("hint")` keep using
+  `VISE::_SHOW_HINT`.
+- **Interaction prompts with `at` or `entity`.** The native prompt is drawn at
+  the player only, so `prompt`, `prompt_at` and `prompt_on` keep the Luau
+  helper; `capabilities.prompt` stays `"luau"`.
+- **List menu and `ask`.** No native list reader exists, so the title list menu
+  stays Luau.
+
+Native limits the adapter reports instead of faking: a group choice cannot be
+`enabled = false`, a group cannot change its text after opening, a group has no
+cancel signal (so `on_cancel` does not fire), pause/Settings rows do not report
+presses or changes and Settings rows are label-only, phone apps cannot be
+opened and only apps can be removed, and a HUD message has no status read.
+Group positions (`at`/`entity`) are ignored because the native prompt is at the
+player. `opts.category` is documented as ignored: the native record picks its
+own category. Fields with no native counterpart are ignored too: pause row
+`section`, station `genre`/`tracks`, tile `label`, phone reminder `due`/`icon`
+and message `picture`. A picture path is loaded with `picture_load` only when
+that native phase is present; otherwise pass an already loaded picture key, or
+the call returns a reason. Phone pictures have no native remove, so the adapter
+mints an id for the facade and `phone.remove("picture", id)` returns a reason.
 
 ---
 
