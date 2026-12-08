@@ -389,7 +389,120 @@ end)
 
 ---
 
-## 5. Packaging a Luau Mod ZIP for Ignition / VISE
+## 5. Custom Interaction Prompts
+
+The game's own world prompt (the "**Y**  BUY GUMBALL ($1)" kind) can carry your own words, at a world position or on any entity (an object, vehicle or ped), with [`scripts/lib/prompt_helpers.luau`](../scripts/lib/prompt_helpers.luau). Every call goes inside `vise.on_tick`.
+
+```luau
+local Prompt = require("prompt_helpers")
+
+local crate_id: number? = nil
+
+vise.on_tick(function(_dt)
+    if crate_id == nil then
+        -- At a world position:
+        crate_id = Prompt.at(120.5, -440.0, 14.2, "OPEN CRATE")
+        -- Or on an entity (16-byte handle), 1 m above it; it moves with the entity:
+        -- crate_id = Prompt.on(crate_entity, "OPEN CRATE", 0, 0, 1)
+        return
+    end
+    if Prompt.pressed(crate_id) then      -- true once per press of the interact button
+        Prompt.set_text(crate_id, "EMPTY") -- change the words any time ("" = just the button)
+    end
+end)
+```
+
+- `Prompt.at` / `Prompt.on` return the prompt's id, or `nil` and a reason. An id with a second result means the prompt was made but its words were not set: the words come from `VISE::_SET_INTERACTION_PROMPT_TEXT`, which VISE offers when the game's profile has `hooks.interaction_text` (`profiles/1.0.2.1.json` does). Text is UTF-8, at most 255 bytes, no control characters.
+- Call `Prompt.pressed(id)` every tick for each prompt you want presses from.
+- A prompt belongs to the game script VISE was ticking in when you made it and goes when that script ends (for example on a save load): check `Prompt.exists(id)` and make it again if it should stay.
+- Remove your prompts (`Prompt.remove(id)` / `Prompt.remove_all()`) when your mod turns off. VISE has no unload hook, so after a hot reload during development the old prompts stay until the next save load.
+- Underneath: `PLAYER::_REGISTER_STANDALONE_INTERACTION` (plain press definition `0x86466347`), `VISE::_SET_INTERACTION_PROMPT_TEXT`, `PLAYER::_GRANT_INTERACTION`, `PLAYER::_GET_HAS_INTERACTION_BEEN_COMPLETED`, `PLAYER::_UNREGISTER_STANDALONE_INTERACTION`. With an entity, the register native ignores x, y, z; a zero second vector puts the prompt on the entity, and with the first bool after it `true` that vector is an offset from the entity.
+
+A runnable version is [`scripts/examples/interaction_prompt.luau`](../scripts/examples/interaction_prompt.luau).
+
+---
+
+## 6. Game Text Labels
+
+Any of the game's text labels can show your own words: everywhere the game shows that label (prompts, menus, help text), it shows yours instead, until you clear it. A label is the joaat hash of its name (`vise.joaat("INTERACT_GREET")`).
+
+```luau
+local LABEL = vise.joaat("INTERACT_GREET") -- the lock-on prompt's "Greet"
+
+local function words_buffer(text: string): buffer
+    local b = buffer.create(#text + 1) -- zero-filled, so the last byte is the NUL
+    buffer.writestring(b, 0, text)
+    return b
+end
+
+-- Like every native, these only work inside a tick.
+local started = false
+vise.on_tick(function(_dt: number)
+    if not started then
+        started = true
+        -- start clean, so a hot reload never leaves words behind
+        vise.native.call("VISE::_CLEAR_TEXT_LABEL", "u32->b", LABEL)
+    end
+    if vise.input.just_pressed("NUMPAD4") then
+        -- true when the label exists and now shows the words; setting again replaces them
+        local shown = vise.native.call("VISE::_SET_TEXT_LABEL", "u32,buf->b", LABEL, words_buffer("Say hi"))
+        vise.log("shown: " .. tostring(shown))
+    elseif vise.input.just_pressed("NUMPAD5") then
+        -- the game's own words again (true when the label had words set)
+        local had = vise.native.call("VISE::_CLEAR_TEXT_LABEL", "u32->b", LABEL)
+        vise.log("had words: " .. tostring(had))
+    end
+end)
+```
+
+- Words are UTF-8, 1 to 255 bytes, no control characters, in a buffer that ends with a NUL byte (the call gets no length). Anything else is refused with an error.
+- Words stay until a script clears them or the game exits, whichever script set them, and VISE has no unload hook: clear your labels when your mod turns off, and clear them once on your script's first tick (natives don't work at load), so a hot reload never leaves words behind.
+- When the game reloads its text tables, VISE points the label at your words again within about a second. A label the game no longer has is dropped (clear then returns false).
+- VISE keeps every set of words it is given for as long as the game runs (the game may still read one after it changes); the same words reuse one copy. In all, words take up to 64 KiB, and up to 64 labels can have words at once; past that, set returns false.
+- Offered when the game's profile has `hooks.text_labels` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
+
+A runnable version is [`scripts/examples/text_label.luau`](../scripts/examples/text_label.luau).
+
+---
+
+## 7. The Game's List Menu
+
+The game's own vertical list menu (the kind a fridge or a cupboard opens: **(A)** on the highlighted row, dots on the others, **BACK (B)** at the bottom right) can show your own rows and tell you which one the player picked, with [`scripts/lib/list_menu_helpers.luau`](../scripts/lib/list_menu_helpers.luau). Every call goes inside `vise.on_tick`.
+
+```luau
+local ListMenu = require("list_menu_helpers")
+
+vise.on_tick(function(_dt)
+    if vise.input.just_pressed("ADD") then
+        -- Your own words, or a game text label (a joaat hash) shown with the game's words;
+        -- a table with enabled = false makes a greyed row:
+        ListMenu.open({ "Wave", { text = "Sit down", enabled = false }, vise.joaat("INTERACT_OPEN") })
+    end
+    local event, row = ListMenu.update() -- every tick, open or not
+    if event == "picked" then
+        vise.log("picked row " .. row) -- 1-based; the list has closed
+    elseif event == "blocked" then
+        vise.log("row " .. row .. " is greyed") -- A on a greyed row; the list stays open
+    elseif event == "back" then
+        vise.log("closed with B")
+    end
+end)
+```
+
+- `ListMenu.open(rows, options)` returns `true`, or `false` and a reason. Options: `highlight = n` starts on row `n`, `stay_open = true` reports a pick without closing the list (B still closes it), and `x, y, z` pin the list to a world position. At `0, 0, 0` (the default) it is a plain list in mid-screen; pinned, the list scrolls so the highlighted row sits on that point's place on screen, which can put rows off screen.
+- Call `ListMenu.update()` once every tick, whether or not the list is open. While the list is open, gameplay input is off, and the module reads the list's buttons (`INPUT_GAME_MENU_UP` / `_DOWN` / `_ACCEPT` / `_CANCEL`). The game never closes the list by itself; the module closes it on a pick (unless `stay_open`) and on B. `ListMenu.close()` closes it any time, `ListMenu.is_open()` and `ListMenu.highlighted()` tell you where it stands.
+- A row's text must come from one of the game's text labels. For a row of your own words, the module lends a label from `ListMenu.LABEL_POOL` your words with `VISE::_SET_TEXT_LABEL` (see [Game Text Labels](#6-game-text-labels)) while the list is open, one label per row, and gives it back when the list closes. While lent, a label shows your words everywhere the game shows it, so the pool holds labels the game rarely shows; give `ListMenu.LABEL_POOL` your own list of label names if one clashes with your mod, and don't set words on the pool's labels yourself. Rows of your own words need the profile's `hooks.text_labels` (`profiles/1.0.2.1.json` has it); game label rows work without it. Up to 12 rows; the game shows them in capitals, and about three at a time around the highlight (longer lists scroll). Keep row words fixed: VISE keeps every distinct set of words for as long as the game runs (64 KiB in all).
+- Greyed rows: give a row as `{ text = words or label, enabled = false }`, or call `ListMenu.set_enabled(row, false)` while the list is open (`true` makes it white again); `ListMenu.is_enabled(row)` tells you which. The game draws a greyed row in grey (a grey **(A)** when highlighted, a grey dot when not), but the highlight still stops on it and A on it still reaches the script, so the module reports that A as `"blocked"` with the row and leaves the list open. The game's own read-back, `HUD::_GET_IS_UI_LIST_MENU_ITEM_ENABLED`, reads row `n` (0-based) at index `n + 2`; the module keeps its own record instead.
+- No native reads the highlight back. The game moves it on each d-pad press and wraps at both ends, so the module follows the presses. Setting the highlight on the tick of a press moves it twice, so the module sets it again only when the buttons are quiet (about 15 ticks after a press, 5 after opening, 10 after a pick that keeps the list open), which also puts the game back in step if it ever missed a press.
+- The game has one list: opening one replaces any list on screen, and the module can't see a list closed or replaced by something else (another script, a save load), so call `ListMenu.close()` when the reason for your list goes away. The game's idle camera (after about 30 s without input) hides the list until the player presses a button.
+- VISE has no unload hook. Words a reload left on the pool's labels go back on the module's first update, but a list left open by a reload stays on screen with gameplay input off: close the list before you save a script that has one open.
+- Underneath: `TASK::_TASK_CLEAR_LIST_MENU_ITEMS`, then per row `HUD::_CREATE_LOCALIZED_TEXT(0, label, 0)` and `HUD::_INSERT_LIST_MENU_ITEM(text, true, enabled, true, -1)`, then `HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT(row - 1)` and `HUD::_OPEN_LIST_MENU_AT_COORDS(x, y, z, 0, 0)`; `HUD::_UPDATE_LIST_MENU_ITEM_STATE(enabled, row - 1)` greys a row of the open list or makes it white again; `PAD::IS_CONTROL_JUST_PRESSED(0, action)` for the buttons and `HUD::_CLOSE_LIST_MENU` to close.
+
+A runnable version is [`scripts/examples/list_menu.luau`](../scripts/examples/list_menu.luau).
+
+---
+
+## 8. Packaging a Luau Mod ZIP for Ignition / VISE
 
 Package your mod so users or launchers (Ignition, CNF-Larp, `vise-manage.py`) can extract it directly into `<runner-bin-dir>/` without overwriting VISE core files or user configs.
 

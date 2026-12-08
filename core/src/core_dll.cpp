@@ -1,12 +1,16 @@
 #include <vise/core_config.hpp>
+#include <vise/code_locator.hpp>
 #include <vise/core_runtime.h>
 #include <vise/fault_guard.hpp>
+#include <vise/hud_hint.hpp>
+#include <vise/interaction_text.hpp>
 #include <vise/inline_hook.hpp>
 #include <vise/native_registry.hpp>
 #include <vise/offline_core.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
 #include <vise/script_tick_scheduler.hpp>
+#include <vise/text_labels.hpp>
 #include <vise.hpp>
 #include <vise_luau.h>
 
@@ -40,6 +44,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -94,6 +99,9 @@ struct LiveScriptBridge {
     std::atomic_flag dispatch_lock = ATOMIC_FLAG_INIT;
     std::atomic<void*> original_interp{nullptr};
     vise::offline::Core* core = nullptr;
+    // VISE::_SET_TEXT_LABEL's state when it is offered: its words are put back
+    // after each tick. Set and cleared with `core`, under g_core_dispatch_mutex.
+    vise::core::TextLabelsNative* text_labels = nullptr;
     uint64_t image_base = 0u;
     uint32_t image_size = 0u;
     vise::core::ScriptTickScheduler scheduler{};
@@ -504,6 +512,178 @@ void log_runtime_info(std::string_view message) noexcept;
 void log_runtime_message(vise_log_level_t level, std::string_view message) noexcept;
 std::string format_hex_u32(uint32_t value);
 std::string format_hex_u64(uint64_t value);
+bool is_exec_in_image_bounds(uintptr_t addr, uint64_t img_base, uint32_t img_size) noexcept;
+
+// VISE::_SHOW_HINT turns itself off after a fault; this says where.
+void log_hud_hint_fault(const char* step,
+                        const void* target,
+                        const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::hud_hint_native_name) + ": game " + step +
+                              " faulted; hints are off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Checks the game code `hook` pins, resolves its addresses into `state` and
+// registers VISE::_SHOW_HINT. Returns why the native is not offered, or ""
+// when it is. The eight functions it calls must lie in executable game code;
+// the lock and the two vtables are data.
+std::string offer_hud_hint(const vise::core::HudHintHook& hook,
+                           uint64_t image_base,
+                           uint32_t image_size,
+                           vise::core::HudHintNative& state,
+                           vise::core::NativeRegistry& registry)
+{
+    for (const auto& check : hook.code_checks) {
+        const bool inside = static_cast<uint64_t>(check.rva) + check.bytes.size() <=
+                            static_cast<uint64_t>(image_size);
+        if (!inside || !code_bytes_match(reinterpret_cast<const void*>(
+                                             static_cast<uintptr_t>(image_base + check.rva)),
+                                         check.bytes)) {
+            return "the game code at " + format_hex_u32(check.rva) +
+                   " is not what the profile expects";
+        }
+    }
+    if (!vise::core::resolve_hud_hint(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    const std::pair<const char*, const void*> functions[] = {
+        {"lock", reinterpret_cast<const void*>(state.game.lock)},
+        {"unlock", reinterpret_cast<const void*>(state.game.unlock)},
+        {"message_manager", reinterpret_cast<const void*>(state.game.message_manager)},
+        {"allocate", reinterpret_cast<const void*>(state.game.allocate)},
+        {"base_init", reinterpret_cast<const void*>(state.game.base_init)},
+        {"part_init", reinterpret_cast<const void*>(state.game.part_init)},
+        {"set_string", reinterpret_cast<const void*>(state.game.set_string)},
+        {"post", reinterpret_cast<const void*>(state.game.post)},
+    };
+    for (const auto& [name, address] : functions) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(address), image_base,
+                                     image_size)) {
+            state.game = {};
+            return std::string("its ") + name + " address is not executable game code";
+        }
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_hud_hint_fault;
+    if (registry.contains(vise::core::hud_hint_native_hash) ||
+        registry.register_native(vise::core::hud_hint_native_hash, &vise::core::hud_hint_native,
+                                 &state, vise::core::hud_hint_native_name) != VISE_OK) {
+        return "it could not be registered";
+    }
+    return {};
+}
+
+// VISE::_SET_INTERACTION_PROMPT_TEXT turns itself off after a fault; this says
+// where.
+void log_interaction_text_fault(const char* step,
+                                const void* target,
+                                const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::interaction_text_native_name) + ": game " +
+                              step + " faulted; prompt text is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state` and registers VISE::_SET_INTERACTION_PROMPT_TEXT. Returns why the
+// native is not offered, or "" when it is. The three functions it calls must
+// lie in executable game code; the lock is data.
+std::string offer_interaction_text(const vise::core::InteractionTextHook& hook,
+                                   uint64_t image_base,
+                                   uint32_t image_size,
+                                   vise::core::InteractionTextNative& state,
+                                   vise::core::NativeRegistry& registry)
+{
+    if (!vise::core::resolve_interaction_text(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    const std::pair<const char*, const void*> functions[] = {
+        {"lock", reinterpret_cast<const void*>(state.game.lock)},
+        {"unlock", reinterpret_cast<const void*>(state.game.unlock)},
+        {"set_text", reinterpret_cast<const void*>(state.game.set_text)},
+    };
+    for (const auto& [name, address] : functions) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(address), image_base,
+                                     image_size)) {
+            state.game = {};
+            return std::string("its ") + name + " address is not executable game code";
+        }
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_interaction_text_fault;
+    if (registry.contains(vise::core::interaction_text_native_hash) ||
+        registry.register_native(vise::core::interaction_text_native_hash,
+                                 &vise::core::interaction_text_native, &state,
+                                 vise::core::interaction_text_native_name) != VISE_OK) {
+        return "it could not be registered";
+    }
+    return {};
+}
+
+// VISE::_SET_TEXT_LABEL and VISE::_CLEAR_TEXT_LABEL turn themselves off after
+// a fault; this says where.
+void log_text_labels_fault(const char* step,
+                           const void* target,
+                           const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::text_label_set_native_name) + ": game " + step +
+                              " faulted; text labels are off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state` and registers VISE::_SET_TEXT_LABEL and VISE::_CLEAR_TEXT_LABEL.
+// Returns why they are not offered, or "" when they are. The functions they
+// call must lie in executable game code; the lock is data.
+std::string offer_text_labels(const vise::core::TextLabelsHook& hook,
+                              uint64_t image_base,
+                              uint32_t image_size,
+                              vise::core::TextLabelsNative& state,
+                              vise::core::NativeRegistry& registry)
+{
+    if (!vise::core::resolve_text_labels(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    const std::pair<const char*, const void*> functions[] = {
+        {"lock", reinterpret_cast<const void*>(state.game.lock)},
+        {"unlock", reinterpret_cast<const void*>(state.game.unlock)},
+        {"find_entry", reinterpret_cast<const void*>(state.game.find_entry)},
+        {"get_words", state.game.get_words},
+    };
+    for (const auto& [name, address] : functions) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(address), image_base,
+                                     image_size)) {
+            state.game = {};
+            return std::string("its ") + name + " address is not executable game code";
+        }
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_text_labels_fault;
+    if (registry.contains(vise::core::text_label_set_native_hash) ||
+        registry.contains(vise::core::text_label_clear_native_hash) ||
+        registry.register_native(vise::core::text_label_set_native_hash,
+                                 &vise::core::text_label_set_native, &state,
+                                 vise::core::text_label_set_native_name) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    if (registry.register_native(vise::core::text_label_clear_native_hash,
+                                 &vise::core::text_label_clear_native, &state,
+                                 vise::core::text_label_clear_native_name) != VISE_OK) {
+        // Set without clear would leave words no script can take back.
+        (void)registry.unregister_native(vise::core::text_label_set_native_hash);
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
 
 vise_status_t live_gta6_native_trampoline(void* user,
                                           vise::core::NativeCallContext& ctx) noexcept
@@ -969,6 +1149,11 @@ void script_tick_detour(void* script_thread)
                                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                                 if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
                                     (void)g_script_bridge.core->dispatch(dt_seconds);
+                                    // Game text labels a script gave words: point them
+                                    // at those words again if the game reloaded its
+                                    // tables (at most once a second).
+                                    if (g_script_bridge.text_labels)
+                                        vise::core::keep_text_labels(*g_script_bridge.text_labels, now);
                                 }
                             } catch (...) {
                             }
@@ -1024,6 +1209,120 @@ std::string format_hex_u64(uint64_t value)
         out[2u + i] = digits[(value >> shift) & 0x0Fu];
     }
     return out;
+}
+
+struct CodeHeaderCopy {
+    const void* src = nullptr;
+    void* dst = nullptr;
+    std::size_t length = 0u;
+};
+
+void copy_code_headers_thunk(void* user)
+{
+    auto& copy = *static_cast<CodeHeaderCopy*>(user);
+    std::memcpy(copy.dst, copy.src, copy.length);
+}
+
+// Appends the readable runs of [rva, rva + size): committed, readable, no
+// guard page. Neighbouring readable regions are one run even when their
+// protections differ (a hooked page), so a pattern isn't cut in two.
+void append_readable_runs(uint64_t image_base, uint32_t rva, uint32_t size,
+                          std::vector<vise::core::CodeRange>& out)
+{
+    constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                               PAGE_EXECUTE_WRITECOPY;
+    const uint64_t end = image_base + rva + size;
+    uint64_t cursor = image_base + rva;
+    uint64_t run_start = 0u;
+    bool in_run = false;
+    const auto close_run = [&](uint64_t run_end) {
+        if (in_run && run_end > run_start) {
+            out.push_back(vise::core::CodeRange{static_cast<uint32_t>(run_start - image_base),
+                                                static_cast<uint32_t>(run_end - run_start)});
+        }
+        in_run = false;
+    };
+    while (cursor < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(cursor)), &mbi,
+                         sizeof(mbi)) == 0)
+            break;
+        const uint64_t region_end = std::min<uint64_t>(
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)) + mbi.RegionSize,
+            end);
+        if (region_end <= cursor)
+            break;
+        const bool ok = mbi.State == MEM_COMMIT &&
+                        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u &&
+                        (mbi.Protect & readable) != 0u;
+        if (ok && !in_run) {
+            run_start = cursor;
+            in_run = true;
+        } else if (!ok) {
+            close_run(cursor);
+        }
+        cursor = region_end;
+    }
+    close_run(cursor);
+}
+
+// The game's executable code, for the profile's code patterns: the readable
+// parts of the executable sections its headers list. Empty, with `problem`
+// set, when the headers can't be read or no code can.
+std::vector<vise::core::CodeRange> game_code_ranges(uint64_t image_base, uint32_t image_size,
+                                                    std::string& problem)
+{
+    constexpr std::size_t header_bytes = 0x1000u;
+    std::array<std::byte, header_bytes> headers{};
+    CodeHeaderCopy copy{reinterpret_cast<const void*>(static_cast<uintptr_t>(image_base)),
+                        headers.data(), header_bytes};
+    if (image_size < header_bytes ||
+        !is_readable_addr(static_cast<uintptr_t>(image_base), header_bytes) ||
+        vise::core::invoke_guarded(copy_code_headers_thunk, &copy).faulted) {
+        problem = "the game's headers can't be read";
+        return {};
+    }
+    const auto sections = vise::core::executable_code_ranges(headers, image_size);
+    std::vector<vise::core::CodeRange> runs;
+    for (const auto& section : sections)
+        append_readable_runs(image_base, section.rva, section.size, runs);
+    if (runs.empty())
+        problem = sections.empty() ? "the game's headers list no executable code"
+                                   : "none of the game's code can be read";
+    return runs;
+}
+
+struct LocateCall {
+    std::span<const vise::core::LocatorStep> steps;
+    const vise::core::LocatorImage* image = nullptr;
+    vise::core::LocatorResult result{};
+};
+
+void locate_thunk(void* user)
+{
+    auto& call = *static_cast<LocateCall*>(user);
+    call.result = vise::core::locate_code(call.steps, *call.image);
+}
+
+// Runs a locator on the game's code, under the fault guard.
+vise::core::LocatorResult locate_in_game(std::span<const vise::core::LocatorStep> steps,
+                                         uint64_t image_base, uint32_t image_size,
+                                         std::span<const vise::core::CodeRange> code)
+{
+    const vise::core::LocatorImage image{
+        std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(static_cast<uintptr_t>(image_base)), image_size),
+        code};
+    LocateCall call{steps, &image, {}};
+    const auto report = vise::core::invoke_guarded(locate_thunk, &call);
+    if (report.faulted) {
+        vise::core::LocatorResult failed{};
+        failed.error = "reading the game's code faulted (" +
+                       vise::core::format_fault_report(report) + ")";
+        return failed;
+    }
+    return std::move(call.result);
 }
 
 std::string_view log_level_label(vise_log_level_t level) noexcept
@@ -1453,6 +1752,13 @@ private:
                     " image_size=" + std::to_string(match->identity.image_size) +
                     " coff_timestamp=" + format_hex_u32(match->identity.coff_timestamp));
 
+            // Declared before the registry so they outlive it: VISE::_SHOW_HINT's,
+            // VISE::_SET_INTERACTION_PROMPT_TEXT's and VISE::_SET_TEXT_LABEL's
+            // registrations point here.
+            vise::core::HudHintNative hud_hint_state{};
+            vise::core::InteractionTextNative interaction_text_state{};
+            vise::core::TextLabelsNative text_labels_state{};
+            bool text_labels_offered = false;
             vise::core::NativeRegistry native_registry{};
             std::unordered_map<uint64_t, std::string_view> known_native_names;
             std::size_t named_natives = 0u;
@@ -1510,6 +1816,188 @@ private:
                         canonical_name) == VISE_OK) {
                     if (!canonical_name.empty())
                         ++named_natives;
+                }
+            }
+
+            // Profile entries given as code patterns (`locate`, see
+            // vise/code_locator.hpp) are found here, before any hook changes the
+            // game's code, and become the same entries with fixed addresses.
+            std::optional<vise::core::ScriptContextProbe> script_context_cfg =
+                matched_profile->script_context;
+            std::optional<vise::core::HudHintHook> hud_hint_cfg = matched_profile->hud_hint;
+            std::optional<vise::core::InteractionTextHook> interaction_text_cfg =
+                matched_profile->interaction_text;
+            std::optional<vise::core::TextLabelsHook> text_labels_cfg = matched_profile->text_labels;
+            const bool locate_context = matched_profile->script_tick.has_value() &&
+                                        script_context_cfg.has_value() &&
+                                        !script_context_cfg->locate.empty();
+            const bool locate_hint = hud_hint_cfg.has_value() && !hud_hint_cfg->locate.empty();
+            const bool locate_text = interaction_text_cfg.has_value();
+            const bool locate_labels = text_labels_cfg.has_value();
+            if (locate_context || locate_hint || locate_text || locate_labels) {
+                const auto search_start = std::chrono::steady_clock::now();
+                std::string code_problem;
+                const auto code_ranges =
+                    game_code_ranges(matched_base, match->identity.image_size, code_problem);
+                vise::core::LocatorResult context_located{};
+                vise::core::LocatorResult hint_located{};
+                vise::core::LocatorResult text_located{};
+                vise::core::LocatorResult labels_located{};
+                if (code_ranges.empty()) {
+                    context_located.error = code_problem;
+                    hint_located.error = code_problem;
+                    text_located.error = code_problem;
+                    labels_located.error = code_problem;
+                } else {
+                    if (locate_context) {
+                        context_located = locate_in_game(script_context_cfg->locate, matched_base,
+                                                         match->identity.image_size, code_ranges);
+                    }
+                    if (locate_hint) {
+                        hint_located = locate_in_game(hud_hint_cfg->locate, matched_base,
+                                                      match->identity.image_size, code_ranges);
+                    }
+                    if (locate_text) {
+                        text_located = locate_in_game(interaction_text_cfg->locate, matched_base,
+                                                      match->identity.image_size, code_ranges);
+                    }
+                    if (locate_labels) {
+                        labels_located = locate_in_game(text_labels_cfg->locate, matched_base,
+                                                        match->identity.image_size, code_ranges);
+                    }
+                }
+                const auto search_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - search_start)
+                                           .count();
+                uint64_t code_bytes = 0u;
+                for (const auto& range : code_ranges)
+                    code_bytes += range.size;
+                log(VISE_LOG_INFO, "profile code patterns searched " +
+                                       std::to_string(code_bytes / (1024u * 1024u)) +
+                                       " MiB of code (" + std::to_string(code_ranges.size()) +
+                                       " readable runs) in " + std::to_string(search_ms) + " ms");
+                if (locate_context) {
+                    const auto rva = context_located.rva(vise::core::script_context_locate_step);
+                    if (!context_located.ok || !rva.has_value()) {
+                        log(VISE_LOG_WARN,
+                            "script-context check off: its code pattern was not found (" +
+                                context_located.error + "); ticks run in any script context");
+                        script_context_cfg.reset();
+                    } else if (!is_exec_in_image_bounds(
+                                   static_cast<uintptr_t>(matched_base + *rva), matched_base,
+                                   match->identity.image_size)) {
+                        // A step reached through rel32 or offset, with no expect,
+                        // can land anywhere in the image; the probe is called.
+                        log(VISE_LOG_WARN,
+                            "script-context check off: its code pattern led to rva=" +
+                                format_hex_u32(*rva) +
+                                ", which is not executable game code; ticks run in any script context");
+                        script_context_cfg.reset();
+                    } else {
+                        script_context_cfg->rva = *rva;
+                    }
+                }
+                if (locate_hint) {
+                    vise::core::HudHintHook located_hint{};
+                    if (hint_located.ok &&
+                        vise::core::hud_hint_from_located(hint_located, located_hint)) {
+                        hud_hint_cfg = std::move(located_hint);
+                    } else {
+                        log(VISE_LOG_WARN, std::string(vise::core::hud_hint_native_name) +
+                                               " not offered: its game code was not found (" +
+                                               (hint_located.ok
+                                                    ? std::string("an address has no step")
+                                                    : hint_located.error) +
+                                               ")");
+                        hud_hint_cfg.reset();
+                    }
+                }
+                if (locate_text) {
+                    vise::core::InteractionTextHook located_text{};
+                    if (text_located.ok &&
+                        vise::core::interaction_text_from_located(text_located, located_text)) {
+                        interaction_text_cfg = std::move(located_text);
+                    } else {
+                        log(VISE_LOG_WARN, std::string(vise::core::interaction_text_native_name) +
+                                               " not offered: its game code was not found (" +
+                                               (text_located.ok
+                                                    ? std::string("an address has no step")
+                                                    : text_located.error) +
+                                               ")");
+                        interaction_text_cfg.reset();
+                    }
+                }
+                if (locate_labels) {
+                    vise::core::TextLabelsHook located_labels{};
+                    if (labels_located.ok &&
+                        vise::core::text_labels_from_located(labels_located, located_labels)) {
+                        text_labels_cfg = std::move(located_labels);
+                    } else {
+                        log(VISE_LOG_WARN, std::string(vise::core::text_label_set_native_name) +
+                                               " not offered: its game code was not found (" +
+                                               (labels_located.ok
+                                                    ? std::string("an address has no step")
+                                                    : labels_located.error) +
+                                               ")");
+                        text_labels_cfg.reset();
+                    }
+                }
+            }
+
+            // VISE::_SHOW_HINT, the game's own hint box: offered only when the
+            // profile's hooks.hud_hint names its game code and every code check
+            // there matches, or its code patterns found it.
+            if (hud_hint_cfg.has_value()) {
+                const std::string refused =
+                    offer_hud_hint(*hud_hint_cfg, matched_base,
+                                   match->identity.image_size, hud_hint_state, native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        std::string(vise::core::hud_hint_native_name) +
+                            " ready (the game's hint box; " +
+                            (hud_hint_cfg->code_checks.empty()
+                                 ? std::string("found by the profile's code patterns")
+                                 : std::to_string(hud_hint_cfg->code_checks.size()) +
+                                       " profile code checks passed") +
+                            ")");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::hud_hint_native_name) +
+                                           " not offered: " + refused);
+                }
+            }
+
+            // VISE::_SET_INTERACTION_PROMPT_TEXT, an interaction prompt with a
+            // mod's own words: offered only when the profile's
+            // hooks.interaction_text code patterns found its game code.
+            if (interaction_text_cfg.has_value()) {
+                const std::string refused =
+                    offer_interaction_text(*interaction_text_cfg, matched_base,
+                                           match->identity.image_size, interaction_text_state,
+                                           native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO, std::string(vise::core::interaction_text_native_name) +
+                                           " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::interaction_text_native_name) +
+                                           " not offered: " + refused);
+                }
+            }
+
+            // VISE::_SET_TEXT_LABEL and VISE::_CLEAR_TEXT_LABEL, a game text
+            // label with a mod's own words: offered only when the profile's
+            // hooks.text_labels code patterns found the game's text lookup.
+            if (text_labels_cfg.has_value()) {
+                const std::string refused =
+                    offer_text_labels(*text_labels_cfg, matched_base, match->identity.image_size,
+                                      text_labels_state, native_registry);
+                if (refused.empty()) {
+                    text_labels_offered = true;
+                    log(VISE_LOG_INFO, std::string(vise::core::text_label_set_native_name) + " and " +
+                                           vise::core::text_label_clear_native_name +
+                                           " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::text_label_set_native_name) +
+                                           " not offered: " + refused);
                 }
             }
 
@@ -1680,6 +2168,7 @@ private:
 
                 g_script_bridge.active.store(false, std::memory_order_relaxed);
                 g_script_bridge.core = &core;
+                g_script_bridge.text_labels = text_labels_offered ? &text_labels_state : nullptr;
                 g_script_bridge.image_base = matched_base;
                 g_script_bridge.image_size = match->identity.image_size;
                 g_script_bridge.scheduler.reset(tick_interval);
@@ -1701,8 +2190,8 @@ private:
                 g_script_bridge.reports = 0u;
                 g_script_bridge.waiting = false;
                 g_script_bridge.warned_waiting = false;
-                if (matched_profile->script_context.has_value()) {
-                    const auto& probe_cfg = *matched_profile->script_context;
+                if (script_context_cfg.has_value()) {
+                    const auto& probe_cfg = *script_context_cfg;
                     void* probe_addr = nullptr;
                     if (probe_cfg.rva < match->identity.image_size &&
                         probe_cfg.prologue.size() <=
@@ -1710,12 +2199,15 @@ private:
                         probe_addr = reinterpret_cast<void*>(
                             static_cast<uintptr_t>(matched_base + probe_cfg.rva));
                     }
-                    if (probe_addr && code_bytes_match(probe_addr, probe_cfg.prologue)) {
+                    // A located function was matched by its code pattern instead.
+                    const bool located = !probe_cfg.locate.empty();
+                    if (probe_addr && (located || code_bytes_match(probe_addr, probe_cfg.prologue))) {
                         g_script_bridge.context_probe.store(probe_addr, std::memory_order_relaxed);
                         log(VISE_LOG_INFO,
                             "script ticks wait for a game script with a resource container (check at " +
                                 format_hex_u64(matched_base + probe_cfg.rva) +
-                                ", rva=" + format_hex_u32(probe_cfg.rva) + ")");
+                                ", rva=" + format_hex_u32(probe_cfg.rva) +
+                                (located ? ", found by the profile's code pattern)" : ")"));
                     } else {
                         log(VISE_LOG_WARN,
                             "script-context check skipped: the code at rva=" +
@@ -1739,6 +2231,7 @@ private:
                             ", patch_len=" + std::to_string(hook_cfg.patch_len) + ")");
                 } else {
                     g_script_bridge.core = nullptr;
+                    g_script_bridge.text_labels = nullptr;
                     log(VISE_LOG_WARN,
                         "script-thread inline hook skipped (" + hook_error +
                             "); using worker tick loop");
@@ -1762,6 +2255,7 @@ private:
                     std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                     g_script_bridge.core = nullptr;
                     g_script_bridge.scheduler.rich_pin.reset();
+                    g_script_bridge.text_labels = nullptr;
                 }
                 g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
                 total_ticks = g_script_bridge.total_ticks.load(std::memory_order_relaxed);
@@ -1826,6 +2320,7 @@ private:
                 std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
                 g_script_bridge.core = nullptr;
                 g_script_bridge.scheduler.rich_pin.reset();
+                g_script_bridge.text_labels = nullptr;
             }
             g_script_bridge.original_interp.store(nullptr, std::memory_order_release);
             log(VISE_LOG_ERROR, "unexpected exception in vise_core worker thread");

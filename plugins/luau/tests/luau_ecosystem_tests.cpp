@@ -17,6 +17,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -2941,6 +2943,555 @@ bool menu_bridge_and_libs_tests()
     return true;
 }
 
+// scripts/lib/list_menu_helpers.luau against a fake game list menu: the natives
+// it calls are mocks that log what the game would be asked to do.
+struct MockListMenu {
+    std::map<uint32_t, std::string> names;   // label hash -> name, for the call log
+    std::vector<uint32_t> game_labels;       // labels the fake game has
+    std::map<uint32_t, std::string> words;   // words set with VISE::_SET_TEXT_LABEL
+    std::map<uint64_t, uint32_t> texts;      // localized text -> its label
+    uint64_t next_text = 0x1000u;
+    std::vector<std::string> calls;          // list and label calls, in order
+    uint32_t pressed = 0;                    // the input action just pressed this tick
+    int32_t command = 0;                     // what the driver script does this tick
+    bool labels_offered = true;              // false: the text label natives raise
+
+    std::string name_of(uint32_t label) const
+    {
+        const auto it = names.find(label);
+        if (it != names.end())
+            return it->second;
+        char hex[16];
+        std::snprintf(hex, sizeof(hex), "0x%08X", static_cast<unsigned>(label));
+        return hex;
+    }
+
+    bool has(uint32_t label) const
+    {
+        return std::find(game_labels.begin(), game_labels.end(), label) != game_labels.end();
+    }
+};
+
+MockListMenu& list_mock(void* user) noexcept
+{
+    return *static_cast<MockListMenu*>(user);
+}
+
+vise_status_t mock_list_set_label(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    if (!st.labels_offered)
+        return VISE_ERR_NOT_SUPPORTED;
+    const auto label = static_cast<uint32_t>(ctx.arg_u64(0u));
+    const auto* text = static_cast<const char*>(ctx.arg_ptr(1u));
+    if (text == nullptr)
+        return VISE_ERR_INVALID_ARG;
+    if (!st.has(label)) {
+        st.calls.push_back("set " + st.name_of(label) + " missing");
+        ctx.set_return_u64(0u);
+        return VISE_OK;
+    }
+    st.words[label] = text;
+    st.calls.push_back("set " + st.name_of(label) + " = " + text);
+    ctx.set_return_u64(1u);
+    return VISE_OK;
+}
+
+vise_status_t mock_list_clear_label(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    if (!st.labels_offered)
+        return VISE_ERR_NOT_SUPPORTED;
+    const auto label = static_cast<uint32_t>(ctx.arg_u64(0u));
+    const bool had = st.words.erase(label) != 0u;
+    st.calls.push_back("clear " + st.name_of(label));
+    ctx.set_return_u64(had ? 1u : 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_list_clear_items(void* user, vise::core::NativeCallContext&) noexcept
+{
+    list_mock(user).calls.push_back("items cleared");
+    return VISE_OK;
+}
+
+vise_status_t mock_list_create_text(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    if (ctx.arg_i32(0u) != 0 || ctx.arg_u64(2u) != 0u)
+        st.calls.push_back("create text with unexpected arguments");
+    const uint64_t text = st.next_text++;
+    st.texts[text] = static_cast<uint32_t>(ctx.arg_u64(1u));
+    ctx.set_return_u64(text);
+    return VISE_OK;
+}
+
+vise_status_t mock_list_insert(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    const auto text = st.texts.find(ctx.arg_u64(0u));
+    if (text == st.texts.end()) {
+        st.calls.push_back("row from an unknown text");
+        return VISE_OK;
+    }
+    const uint64_t enabled = ctx.arg_u64(2u);
+    if (ctx.arg_u64(1u) != 1u || enabled > 1u || ctx.arg_u64(3u) != 1u || ctx.arg_i32(4u) != -1)
+        st.calls.push_back("row with unexpected arguments");
+    // The row shows the label's words as they are now; "(grey)" when inserted
+    // greyed (the third argument false).
+    const auto words = st.words.find(text->second);
+    st.calls.push_back("row " + (words != st.words.end() ? words->second : st.name_of(text->second)) +
+                       (enabled == 0u ? " (grey)" : ""));
+    return VISE_OK;
+}
+
+vise_status_t mock_list_item_state(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    const uint64_t enabled = ctx.arg_u64(0u);
+    if (enabled > 1u)
+        st.calls.push_back("state with unexpected arguments");
+    st.calls.push_back("state " + std::to_string(ctx.arg_i32(1u)) + (enabled != 0u ? " on" : " off"));
+    return VISE_OK;
+}
+
+vise_status_t mock_list_highlight(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    list_mock(user).calls.push_back("highlight " + std::to_string(ctx.arg_i32(0u)));
+    return VISE_OK;
+}
+
+vise_status_t mock_list_open(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    const uint64_t xy = ctx.arg_u64(0u);
+    const float x = std::bit_cast<float>(static_cast<uint32_t>(xy & 0xFFFFFFFFu));
+    const float y = std::bit_cast<float>(static_cast<uint32_t>(xy >> 32u));
+    const float z = std::bit_cast<float>(static_cast<uint32_t>(ctx.arg_u64(1u) & 0xFFFFFFFFu));
+    if (ctx.arg_f32(2u) != 0.0f || ctx.arg_i32(3u) != 0)
+        st.calls.push_back("open with unexpected arguments");
+    char line[96];
+    std::snprintf(line, sizeof(line), "open %g %g %g", static_cast<double>(x), static_cast<double>(y),
+                  static_cast<double>(z));
+    st.calls.emplace_back(line);
+    return VISE_OK;
+}
+
+vise_status_t mock_list_close(void* user, vise::core::NativeCallContext&) noexcept
+{
+    list_mock(user).calls.push_back("close");
+    return VISE_OK;
+}
+
+vise_status_t mock_list_just_pressed(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    const auto& st = list_mock(user);
+    const bool pressed = ctx.arg_i32(0u) == 0 && st.pressed != 0u &&
+                         static_cast<uint32_t>(ctx.arg_u64(1u)) == st.pressed;
+    ctx.set_return_u64(pressed ? 1u : 0u);
+    return VISE_OK;
+}
+
+vise_status_t mock_list_command(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    ctx.set_return_i32(st.command);
+    st.command = 0;
+    return VISE_OK;
+}
+
+// Each tick: run the command the test gave (TEST::_LIST_COMMAND), then
+// ListMenu.update(), logging what both report.
+constexpr std::string_view list_driver_src = R"luau(
+local ListMenu = require("list_menu_helpers")
+local OPEN_LABEL = vise.joaat("INTERACT_OPEN")
+local ROWS = { "Alpha", "Beta", OPEN_LABEL }
+
+local function try(rows, options)
+    local ok, why = ListMenu.open(rows, options)
+    if ok then
+        vise.log("OPEN ok")
+    else
+        vise.log("OPEN fail: " .. tostring(why))
+    end
+end
+
+local function set(row, on)
+    local ok, why = ListMenu.set_enabled(row, on)
+    if ok then
+        vise.log("SET ok")
+    else
+        vise.log("SET fail: " .. tostring(why))
+    end
+end
+
+local commands = {
+    [1] = function() try(ROWS) end,
+    [2] = function() try(ROWS, { highlight = ListMenu.highlighted(), stay_open = true }) end,
+    [3] = function() try({ OPEN_LABEL }, { x = 1, y = 2, z = 3 }) end,
+    [4] = function()
+        local rows = {}
+        for i = 1, 13 do
+            rows[i] = OPEN_LABEL
+        end
+        try(rows)
+    end,
+    [5] = function() try({ "" }) end,
+    [6] = function() try({ "two\nlines" }) end,
+    [7] = function() try({ "Alpha" }, { highlight = 2 }) end,
+    [8] = function()
+        local pool = ListMenu.LABEL_POOL
+        ListMenu.LABEL_POOL = { "INTERACT_DEFUSE" }
+        try({ "Alpha", "Beta" })
+        ListMenu.LABEL_POOL = pool
+    end,
+    [9] = function()
+        ListMenu.close()
+        vise.log("CLOSED")
+    end,
+    [10] = function() try({ vise.joaat("INTERACT_DEFUSE"), "Alpha" }) end,
+    [11] = function()
+        try({ "Alpha", { text = "Beta", enabled = false }, { text = OPEN_LABEL, enabled = false } })
+    end,
+    [12] = function() set(2, true) end,
+    [13] = function() set(1, false) end,
+    [14] = function() set(4, true) end,
+    [15] = function()
+        vise.log(string.format("ENABLED %s %s %s %s", tostring(ListMenu.is_enabled(1)),
+            tostring(ListMenu.is_enabled(2)), tostring(ListMenu.is_enabled(3)), tostring(ListMenu.is_enabled(4))))
+    end,
+    [16] = function() try({ { text = "Alpha", enabled = "no" } }) end,
+    [17] = function() try({ { enabled = false } }) end,
+}
+
+vise.on_tick(function()
+    local run = commands[vise.native.call("TEST::_LIST_COMMAND", "->i32")]
+    if run then
+        run()
+    end
+    local event, row = ListMenu.update()
+    if event then
+        vise.log("EVENT " .. event .. " " .. tostring(row))
+    end
+end)
+vise.log("DRIVER loaded")
+)luau";
+
+bool list_tick(Host& host, MockListMenu& st, uint32_t pressed = 0u, int32_t command = 0)
+{
+    st.pressed = pressed;
+    st.command = command;
+    const bool ok = host.core.dispatch(1.0 / 60.0) == VISE_OK;
+    st.pressed = 0u;
+    return ok && host.logs.tick_failures == 0u && host.logs.reload_failures == 0u;
+}
+
+// True when the calls since the last check are exactly `want`; clears them.
+bool list_calls_are(MockListMenu& st, const char* step, std::initializer_list<std::string_view> want)
+{
+    const bool same = std::equal(st.calls.begin(), st.calls.end(), want.begin(), want.end());
+    if (!same) {
+        std::fprintf(stderr, "%s: list menu calls differ\n  got:\n", step);
+        for (const auto& call : st.calls)
+            std::fprintf(stderr, "    %s\n", call.c_str());
+        std::fprintf(stderr, "  want:\n");
+        for (const auto& call : want)
+            std::fprintf(stderr, "    %.*s\n", static_cast<int>(call.size()), call.data());
+    }
+    st.calls.clear();
+    return same;
+}
+
+// True when `ticks` ticks pass with no list or label calls.
+bool list_quiet_ticks(Host& host, MockListMenu& st, int ticks)
+{
+    for (int i = 0; i < ticks; ++i) {
+        if (!list_tick(host, st) || !st.calls.empty()) {
+            std::fprintf(stderr, "quiet tick %d of %d: %zu call(s)\n", i + 1, ticks, st.calls.size());
+            return false;
+        }
+    }
+    return true;
+}
+
+bool list_logged(const Host& host, std::string_view line)
+{
+    return std::find(host.logs.infos.begin(), host.logs.infos.end(), line) != host.logs.infos.end();
+}
+
+bool list_menu_helpers_tests()
+{
+    const auto examples_dir = std::filesystem::path(luau_examples_dir);
+    std::string module_src;
+    std::string example_src;
+    CHECK(read_file_text(examples_dir.parent_path() / "lib" / "list_menu_helpers.luau", module_src));
+    CHECK(read_file_text(examples_dir / "list_menu.luau", example_src));
+
+    // ListMenu.LABEL_POOL, in order. The fake game lacks INTERACT_THREATEN, so
+    // the module must skip it.
+    constexpr std::array<std::string_view, 12> pool{
+        "INTERACT_DEFUSE", "INTERACT_THREATEN", "INTERACT_INTIMIDATE", "INTERACT_LOOT",
+        "INTERACT_ROB", "INTERACT_INSPECT", "INTERACT_SEARCH", "INTERACT_SELL",
+        "INTERACT_GIVE", "INTERACT_HELP", "INTERACT_BUY", "INTERACT_DRINK",
+    };
+    MockListMenu st;
+    for (const auto name : pool) {
+        const uint32_t label = vise::core::joaat(name);
+        st.names[label] = std::string(name);
+        if (name != "INTERACT_THREATEN")
+            st.game_labels.push_back(label);
+    }
+    const uint32_t open_label = vise::core::joaat("INTERACT_OPEN");
+    st.names[open_label] = "INTERACT_OPEN";
+    st.game_labels.push_back(open_label);
+    const uint32_t up = vise::core::joaat("INPUT_GAME_MENU_UP");
+    const uint32_t down = vise::core::joaat("INPUT_GAME_MENU_DOWN");
+    const uint32_t accept = vise::core::joaat("INPUT_GAME_MENU_ACCEPT");
+    const uint32_t cancel = vise::core::joaat("INPUT_GAME_MENU_CANCEL");
+
+    vise::core::NativeRegistry reg;
+    // VISE::_SET_TEXT_LABEL / _CLEAR_TEXT_LABEL ("VISETXL1" / "VISETXL0").
+    CHECK(reg.register_native(0x5649534554584C31ULL, mock_list_set_label, &st, "VISE::_SET_TEXT_LABEL") == VISE_OK);
+    CHECK(reg.register_native(0x5649534554584C30ULL, mock_list_clear_label, &st, "VISE::_CLEAR_TEXT_LABEL") == VISE_OK);
+    CHECK(reg.register_native(0x868B9264EC2C9BAAULL, mock_list_clear_items, &st, "TASK::_TASK_CLEAR_LIST_MENU_ITEMS") == VISE_OK);
+    CHECK(reg.register_native(0x2383CE86E9D52467ULL, mock_list_create_text, &st, "HUD::_CREATE_LOCALIZED_TEXT") == VISE_OK);
+    CHECK(reg.register_native(0x3D12B03B73A11760ULL, mock_list_insert, &st, "HUD::_INSERT_LIST_MENU_ITEM") == VISE_OK);
+    CHECK(reg.register_native(0x2C6E0E183E98C78FULL, mock_list_highlight, &st, "HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT") == VISE_OK);
+    CHECK(reg.register_native(0x99E3B31A96BBCDB7ULL, mock_list_open, &st, "HUD::_OPEN_LIST_MENU_AT_COORDS") == VISE_OK);
+    CHECK(reg.register_native(0x147BAA06E0592E15ULL, mock_list_close, &st, "HUD::_CLOSE_LIST_MENU") == VISE_OK);
+    CHECK(reg.register_native(0x9D63480FCE794239ULL, mock_list_item_state, &st, "HUD::_UPDATE_LIST_MENU_ITEM_STATE") == VISE_OK);
+    CHECK(reg.register_native(0xE224B6D0A7FBE8EFULL, mock_list_just_pressed, &st, "PAD::IS_CONTROL_JUST_PRESSED") == VISE_OK);
+    CHECK(reg.register_native(0x5445535400000001ULL, mock_list_command, &st, "TEST::_LIST_COMMAND") == VISE_OK);
+
+    TempDir dir("list-menu");
+    CHECK(!dir.path.empty());
+    std::error_code ec;
+    CHECK(std::filesystem::create_directories(dir.path / "lib", ec) && !ec);
+    CHECK(dir.write("lib/list_menu_helpers.luau", module_src));
+    CHECK(dir.write("list_driver.luau", list_driver_src));
+
+    {
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+
+        // Words a reload left on a pool label go back on the first update. (The
+        // watcher loads a script after two scans 0.25 s apart that agree.)
+        st.words[vise::core::joaat("INTERACT_DEFUSE")] = "left over";
+        for (int i = 0; i < 4 && st.calls.empty(); ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(list_logged(host, "DRIVER loaded"));
+        CHECK(st.words.empty());
+        CHECK(st.calls.size() == pool.size());
+        for (std::size_t i = 0; i < pool.size(); ++i)
+            CHECK(st.calls[i] == "clear " + std::string(pool[i]));
+        st.calls.clear();
+        CHECK(list_quiet_ticks(host, st, 2));
+
+        // Open: one lent label per row of words (INTERACT_THREATEN is missing,
+        // so Beta gets the next one), the game label row as it is, the
+        // highlight, then the plain list at 0, 0, 0.
+        CHECK(list_tick(host, st, 0u, 1));
+        CHECK(list_logged(host, "OPEN ok"));
+        CHECK(list_calls_are(st, "open", {
+            "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Beta",
+            "items cleared", "row Alpha", "row Beta", "row INTERACT_OPEN", "highlight 0", "open 0 0 0"}));
+        // The highlight is set again 5 ticks in (counting the open's tick).
+        CHECK(list_quiet_ticks(host, st, 3));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after open", {"highlight 0"}));
+
+        // Presses are followed, wrapping at both ends, and never answered with
+        // a highlight on the same tick: down, down, down (wraps to row 1), up
+        // (wraps to row 3). The highlight is set 15 ticks after the last press.
+        CHECK(list_tick(host, st, down));
+        CHECK(list_tick(host, st, down));
+        CHECK(list_tick(host, st, down));
+        CHECK(list_tick(host, st, up));
+        CHECK(st.calls.empty());
+        CHECK(list_quiet_ticks(host, st, 13));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after presses", {"highlight 2"}));
+
+        // A picks row 3 and closes the list; the lent labels go back.
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT picked 3"));
+        CHECK(list_calls_are(st, "pick", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+        CHECK(st.words.empty());
+        CHECK(list_quiet_ticks(host, st, 2));
+        host.logs.infos.clear();
+
+        // stay_open, opened on the row picked last: A reports the pick and
+        // keeps the list, the highlight is set 10 ticks later, B closes it.
+        CHECK(list_tick(host, st, 0u, 2));
+        CHECK(list_calls_are(st, "open stay_open", {
+            "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Beta",
+            "items cleared", "row Alpha", "row Beta", "row INTERACT_OPEN", "highlight 2", "open 0 0 0"}));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT picked 3"));
+        CHECK(list_quiet_ticks(host, st, 8));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after a pick that stays open", {"highlight 2"}));
+        CHECK(list_tick(host, st, cancel));
+        CHECK(list_logged(host, "EVENT back 3"));
+        CHECK(list_calls_are(st, "back", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+
+        // Game labels need no lent label; x, y, z pin the list.
+        CHECK(list_tick(host, st, 0u, 3));
+        CHECK(list_calls_are(st, "pinned", {"items cleared", "row INTERACT_OPEN", "highlight 0", "open 1 2 3"}));
+        // Opening again closes the open list first.
+        CHECK(list_tick(host, st, 0u, 1));
+        CHECK(list_calls_are(st, "open again", {
+            "close", "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing",
+            "set INTERACT_INTIMIDATE = Beta", "items cleared", "row Alpha", "row Beta", "row INTERACT_OPEN",
+            "highlight 0", "open 0 0 0"}));
+        CHECK(list_tick(host, st, 0u, 9));
+        CHECK(list_logged(host, "CLOSED"));
+        CHECK(list_calls_are(st, "close", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+        // A pool label shown as a game label row is not lent to another row.
+        CHECK(list_tick(host, st, 0u, 10));
+        CHECK(list_calls_are(st, "pool label as a row", {
+            "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Alpha", "items cleared",
+            "row INTERACT_DEFUSE", "row Alpha", "highlight 0", "open 0 0 0"}));
+        CHECK(list_tick(host, st, 0u, 9));
+        CHECK(list_calls_are(st, "close 2", {"close", "clear INTERACT_INTIMIDATE"}));
+        CHECK(list_quiet_ticks(host, st, 2));
+
+        // Greyed rows go in greyed. The highlight still stops on one, and A on
+        // it is "blocked": no pick, no close, the highlight set 10 ticks later.
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 11));
+        CHECK(list_logged(host, "OPEN ok"));
+        CHECK(list_calls_are(st, "open with greyed rows", {
+            "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Beta",
+            "items cleared", "row Alpha", "row Beta (grey)", "row INTERACT_OPEN (grey)", "highlight 0",
+            "open 0 0 0"}));
+        CHECK(list_quiet_ticks(host, st, 3));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after open with greyed rows", {"highlight 0"}));
+        CHECK(list_tick(host, st, 0u, 15));
+        CHECK(list_logged(host, "ENABLED true false false false"));
+        CHECK(list_tick(host, st, down));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT blocked 2"));
+        CHECK(!list_logged(host, "EVENT picked 2"));
+        CHECK(st.calls.empty());
+        CHECK(list_quiet_ticks(host, st, 8));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after a blocked A", {"highlight 1"}));
+        // set_enabled un-greys row 2 of the open list; A on it is a pick then.
+        CHECK(list_tick(host, st, 0u, 12));
+        CHECK(list_logged(host, "SET ok"));
+        CHECK(list_calls_are(st, "un-grey row 2", {"state 1 on"}));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT picked 2"));
+        CHECK(list_calls_are(st, "pick after un-grey", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+        // Closed: set_enabled is refused; is_enabled keeps the last list's.
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 12));
+        CHECK(list_logged(host, "SET fail: the list is not open"));
+        CHECK(list_tick(host, st, 0u, 15));
+        CHECK(list_logged(host, "ENABLED true true false false"));
+        CHECK(st.calls.empty());
+        // Opening again starts from the rows given; set_enabled greys row 1
+        // and refuses a row the list does not have.
+        CHECK(list_tick(host, st, 0u, 11));
+        CHECK(list_calls_are(st, "open with greyed rows again", {
+            "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Beta",
+            "items cleared", "row Alpha", "row Beta (grey)", "row INTERACT_OPEN (grey)", "highlight 0",
+            "open 0 0 0"}));
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 13));
+        CHECK(list_logged(host, "SET ok"));
+        CHECK(list_calls_are(st, "grey row 1", {"state 0 off"}));
+        CHECK(list_tick(host, st, 0u, 14));
+        CHECK(list_logged(host, "SET fail: row 4 is not one of the rows"));
+        CHECK(st.calls.empty());
+        CHECK(list_tick(host, st, 0u, 15));
+        CHECK(list_logged(host, "ENABLED false false false false"));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT blocked 1"));
+        CHECK(st.calls.empty());
+        CHECK(list_tick(host, st, cancel));
+        CHECK(list_logged(host, "EVENT back 1"));
+        CHECK(list_calls_are(st, "back from greyed rows", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+        CHECK(list_quiet_ticks(host, st, 2));
+
+        // Refused before any call: too many rows, empty words, a control
+        // character, a highlight that is not a row, an enabled that is not a
+        // boolean, a row table without text.
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 4));
+        CHECK(list_tick(host, st, 0u, 5));
+        CHECK(list_tick(host, st, 0u, 6));
+        CHECK(list_tick(host, st, 0u, 7));
+        CHECK(list_tick(host, st, 0u, 16));
+        CHECK(list_tick(host, st, 0u, 17));
+        CHECK(st.calls.empty());
+        CHECK(list_logged(host, "OPEN fail: 13 rows; at most 12"));
+        CHECK(list_logged(host, "OPEN fail: row 1: words are empty"));
+        CHECK(list_logged(host, "OPEN fail: row 1: words have a control character"));
+        CHECK(list_logged(host, "OPEN fail: highlight is not one of the rows"));
+        CHECK(list_logged(host, "OPEN fail: row 1: enabled is not true or false"));
+        CHECK(list_logged(host, "OPEN fail: row 1 is neither words nor a label"));
+        // Out of labels: nothing is left lent and the list is emptied.
+        CHECK(list_tick(host, st, 0u, 8));
+        CHECK(list_logged(host, "OPEN fail: no label left in ListMenu.LABEL_POOL for row 2"));
+        CHECK(list_calls_are(st, "out of labels", {
+            "set INTERACT_DEFUSE = Alpha", "items cleared", "clear INTERACT_DEFUSE"}));
+        CHECK(st.words.empty());
+
+        // Without text labels: words can't be shown, game labels still can.
+        st.labels_offered = false;
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 1));
+        CHECK(list_calls_are(st, "no text labels", {"items cleared"}));
+        CHECK(host.logs.infos.size() == 1u);
+        CHECK(host.logs.infos[0].starts_with("OPEN fail: this VISE can't set text labels: "));
+        CHECK(list_tick(host, st, 0u, 3));
+        CHECK(list_logged(host, "OPEN ok"));
+        CHECK(list_calls_are(st, "game labels only", {"items cleared", "row INTERACT_OPEN", "highlight 0", "open 1 2 3"}));
+        CHECK(list_tick(host, st, cancel));
+        CHECK(list_logged(host, "EVENT back 1"));
+        CHECK(list_calls_are(st, "back without labels", {"close"}));
+        CHECK(host.logs.tick_failures == 0u && host.logs.reload_failures == 0u);
+        host.plugin.stop();
+    }
+
+    // The example loads and ticks, with natives and without.
+    TempDir example_dir("list-menu-example");
+    CHECK(!example_dir.path.empty());
+    CHECK(std::filesystem::create_directories(example_dir.path / "lib", ec) && !ec);
+    CHECK(example_dir.write("lib/list_menu_helpers.luau", module_src));
+    CHECK(example_dir.write("list_menu.luau", example_src));
+    {
+        st.labels_offered = true;
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.watch(example_dir.path) == VISE_OK);
+        for (int i = 0; i < 4; ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(list_logged(host, "list_menu: loaded; Numpad+ = a list that closes on a pick, Numpad- = one that stays open, "
+                                "Numpad* = grey a row"));
+        CHECK(host.logs.tick_failures == 0u && host.logs.reload_failures == 0u);
+        host.plugin.stop();
+    }
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(example_dir.path) == VISE_OK);
+        for (int i = 0; i < 3; ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(list_logged(host, "list_menu: natives are not available here (offline host); nothing to do"));
+        CHECK(host.logs.tick_failures == 0u && host.logs.reload_failures == 0u);
+        host.plugin.stop();
+    }
+
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2966,8 +3517,10 @@ int main(int argc, char** argv)
         return require_and_config_limits() ? 0 : 1;
     if (scenario == "menu_bridge_and_libs")
         return menu_bridge_and_libs_tests() ? 0 : 1;
+    if (scenario == "list_menu_helpers")
+        return list_menu_helpers_tests() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, or menu_bridge_and_libs\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, menu_bridge_and_libs, or list_menu_helpers\n",
         stderr);
     return 2;
 }

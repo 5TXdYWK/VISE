@@ -21,8 +21,52 @@
       "patch_len": 19
     },
     "script_context": {
-      "rva": "0x00A54D90",
-      "prologue": "56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 DE D0 50 04 8B 0E E8 87 D1 50 04 48 85 C0 74 0D 48 8B 80 78 03 00 00"
+      "locate": [
+        {"name": "function", "scan": "56 48 83 EC 30 48 8D 74 24 2C 48 89 F1 E8 ?? ?? ?? ?? 8B 0E E8 ?? ?? ?? ?? 48 85 C0 74 ?? 48 8B 80 78 03 00 00"}
+      ]
+    },
+    "hud_hint": {
+      "locate": [
+        {"name": "builder", "scan": "41 56 56 57 53 48 83 EC 28 48 8D 41 08 48 8D 74 24 20 48 89 06 48 8B 39 E8 ?? ?? ?? ?? B9 F8 00 00 00 48 89 C3"},
+        {"name": "wrapper", "scan": "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 48 89 4C 24 20 48 8D 90 FF FF 1F 00", "refs": [{"rel32": "0x5D", "to": "builder"}]},
+        {"name": "handler", "scan": "56 48 83 EC 30 83 79 10 00 48 89 CE 0F 88 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 06 48 8B 08", "refs": [{"rel32": "0x7D", "to": "wrapper"}]},
+        {"name": "native_lock", "from": "handler", "rel32": "0x15"},
+        {"name": "lock", "from": "handler", "rel32": "0x1A", "expect": "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48"},
+        {"name": "unlock", "from": "handler", "rel32": "0x92", "expect": "48 8B 01 FF 49 10 75 ?? 49 B8 00 00 00 00 FF FF"},
+        {"name": "message_manager", "from": "builder", "rel32": "0x19", "expect": "48 8B 05 ?? ?? ?? ?? C3"},
+        {"name": "allocate", "from": "builder", "rel32": "0x26", "expect": "BA 10 00 00 00 E9 ?? ?? ?? ??"},
+        {"name": "ctor", "from": "builder", "rel32": "0x37", "expect": "41 57 41 56 56 57 53 48 83 EC 60 4D 8B 48 20 48 89 D3 4C 89 C7 BA 07 00 00 00 48 89 CE 49 89 D8 E8 ?? ?? ?? ??"},
+        {"name": "post", "from": "builder", "rel32": "0x58", "expect": "56 57 55 53 48 83 EC 38 4C 89 C6 45 8B 40 34 89 D3 48 89 CF"},
+        {"name": "base_init", "from": "ctor", "rel32": "0x21", "expect": "41 56 56 57 55 53 48 83 EC 50 C5 F8 29 74 24 40 C5 C8 57 F6 45 31 F6 4C 89 CF 4C 89 C3 89 D5 48 89 CE"},
+        {"name": "ctor_fields", "from": "ctor", "offset": "0x25", "expect": "48 8D 05 ?? ?? ?? ?? 48 8D 4E 78 48 89 06 48 8D 05 ?? ?? ?? ?? 48 89 46 10 31 C0 89 46 58 48 89 46 60 89 46 68 48 89 46 70 E8"},
+        {"name": "vtable", "from": "ctor_fields", "rel32": "0x3"},
+        {"name": "vtable2", "from": "ctor_fields", "rel32": "0x11"},
+        {"name": "part_init", "from": "ctor_fields", "rel32": "0x2A", "expect": "48 89 C8 48 8D 15 ?? ?? ?? ?? 48 89 10 C7 40 08 00 00 00 00 66 C7 40 0C 00 00 C3"},
+        {"name": "last_part_init", "from": "ctor", "offset": "0x9B", "expect": "48 8D 8E E8 00 00 00 E8"},
+        {"name": "title_text", "from": "ctor", "offset": "0xEF", "expect": "4C 8D 76 60 E8 ?? ?? ?? ?? 4C 89 F1 48 89 C2 E8"},
+        {"name": "set_string", "from": "title_text", "rel32": "0x10", "expect": "56 57 48 83 EC 28 48 89 CE 48 89 D1 BA FF FF FF FF E8 ?? ?? ?? ?? 48 8B 0E 48 85 C9"}
+      ]
+    },
+    "interaction_text": {
+      "locate": [
+        {"name": "set_text", "scan": "41 56 56 57 53 48 83 EC 38 48 89 D3 E8 ?? ?? ?? ?? 48 85 DB 0F 84 ?? ?? ?? ?? 48 89 C6 48 85 C0 0F 84 ?? ?? ?? ??"},
+        {"name": "impl", "scan": "56 48 83 EC 20 89 CE 48 89 D1 E8 ?? ?? ?? ?? 89 F1 48 89 C2 48 83 C4 20 5E E9 ?? ?? ?? ??", "refs": [{"rel32": "0x1A", "to": "set_text"}]},
+        {"name": "handler", "scan": "56 48 83 EC 30 83 79 10 00 48 89 CE 0F 88 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8B 06 48 8B 0D ?? ?? ?? ?? 48 8B 50 08", "refs": [{"rel32": "0x88", "to": "impl"}]},
+        {"name": "native_lock", "from": "handler", "rel32": "0x15"},
+        {"name": "lock", "from": "handler", "rel32": "0x1A", "expect": "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48"},
+        {"name": "unlock", "from": "handler", "rel32": "0x94", "expect": "48 8B 01 FF 49 10 75 ?? 49 B8 00 00 00 00 FF FF"}
+      ]
+    },
+    "text_labels": {
+      "locate": [
+        {"name": "exists", "scan": "56 57 53 48 83 EC 30 48 8D 3D ?? ?? ?? ?? 89 CE 48 89 F9 E8 ?? ?? ?? ?? 48 B8 00 00 00 00 FF FF FF FF"},
+        {"name": "text_lock", "from": "exists", "rel32": "0x0A"},
+        {"name": "lock", "from": "exists", "rel32": "0x14", "expect": "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48"},
+        {"name": "words_of", "from": "exists", "rel32": "0x30", "expect": "56 57 53 48 83 EC 40 45 31 C9 31 F6 E8 ?? ?? ?? ??"},
+        {"name": "unlock", "from": "exists", "rel32": "0x3E", "expect": "48 8B 01 FF 49 10 75 ?? 49 B8 00 00 00 00 FF FF"},
+        {"name": "find_entry", "from": "words_of", "rel32": "0x0D", "expect": "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78 C5 F9 7F 74 24 60"},
+        {"name": "get_words", "scan": "48 8B 41 08 C5 F8 57 C0 49 89 40 18 C4 C1 78 11 00 66 41 C7 40 10 00 00 48 83 79 08 00 0F 95 C0 C3"}
+      ]
     }
   }
 }

@@ -30,11 +30,13 @@ What `--with-vscode` sets up automatically in `.vscode/`:
 
 VISE's Luau runtime includes a sandboxed `require()` loader that resolves modules strictly inside `<scripts_dir>/lib/<module>.luau` (blocking `..`, absolute paths, reserved device names, and symlinks; max module nesting depth 4, max require depth 16).
 
-Four shared modules ship under `scripts/lib/`:
+Six shared modules ship under `scripts/lib/`:
 - `scripts/lib/math_helpers.luau` — pure-Luau math and 3D vector helpers (`clamp`, `lerp`, `inv_lerp`, `remap`, `smoothstep`, `deg_to_rad`, `rad_to_deg`, `round`, `vec3_dist`, `vec3_dist_sq`, `vec3_lerp`, `vec3_dot`, `vec3_len`, `vec3_normalize`), safe in init, tick, and UI callbacks.
 - `scripts/lib/vise_helpers.luau` — shared GTA VI `1.0.2.1` gameplay helpers.
 - `scripts/lib/vehicle_helpers.luau` — vehicle telemetry & control helpers (`current_vehicle`, `get_speed_kmh`/`mph`, `set_forward_speed`, `apply_boost`, `get_health`, `repair`, `clean`, `flip_upright`, plus render-thread-safe `format_speed`, `heading_cardinal`, and `format_telemetry`).
 - `scripts/lib/menu_bridge.luau` — high-level builder & command dispatcher over `vise.menu.sync` / `vise.menu.poll_cmd` (`MenuBridge.new()`, `add_menu`, `add_toggle`, `add_action`, `sync`, `poll`, and `bind_key`).
+- `scripts/lib/prompt_helpers.luau` — the game's own interaction prompts with custom words, at a world position (`Prompt.at`) or on an entity with an optional offset (`Prompt.on`), plus `pressed`, `set_text`, `exists`, `remove`, `remove_all` (see the [cookbook](luau-cookbook.md#5-custom-interaction-prompts)).
+- `scripts/lib/list_menu_helpers.luau` — the game's own vertical list menu with your own rows (`ListMenu.open`), and the row the player picked (`ListMenu.update`, called every tick), greyed rows (`set_enabled`, `is_enabled`), plus `close`, `is_open`, `highlighted` (see the [cookbook](luau-cookbook.md#7-the-games-list-menu)).
 
 ```luau
 -- scripts/my_speed_check.luau

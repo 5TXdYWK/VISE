@@ -502,6 +502,87 @@ bool parse_hex_timestamp_u32(std::string_view raw, uint32_t& out) noexcept
     return true;
 }
 
+bool parse_nonzero_rva_u32(const JsonValue& val, uint32_t& out) noexcept;
+
+// Parses a `locate` list (vise/code_locator.hpp) at `where`: 1 to
+// locator_max_steps steps, each an object of name, scan or from, refs (1 or 2
+// of {rel32, to}), rel32 or offset, and expect, that check_locator() accepts.
+// Returns "" when it parsed, else the error, with `kind` set.
+std::string parse_locator(const JsonValue& value,
+                          const std::string& where,
+                          std::vector<LocatorStep>& out,
+                          ProfileError& kind)
+{
+    kind = ProfileError::invalid_field;
+    out.clear();
+    if (value.kind != JsonValue::Kind::array || value.array_val.empty() ||
+        value.array_val.size() > locator_max_steps) {
+        return "field '" + where + "' must be an array of 1 to " +
+               std::to_string(locator_max_steps) + " steps";
+    }
+    for (std::size_t i = 0; i < value.array_val.size(); ++i) {
+        const auto& item = value.array_val[i];
+        const std::string at = where + "[" + std::to_string(i) + "]";
+        if (item.kind != JsonValue::Kind::object)
+            return "field '" + at + "' must be an object";
+        LocatorStep step{};
+        for (const auto& [key, field] : item.object_val) {
+            const std::string name = at + "." + key;
+            if (key == "name" || key == "scan" || key == "from" || key == "expect") {
+                if (field.kind != JsonValue::Kind::string || field.str_val.empty() ||
+                    field.str_val.size() > 2048u) {
+                    return "field '" + name + "' must be a non-empty string";
+                }
+                std::string& text = key == "name"   ? step.name
+                                    : key == "scan" ? step.scan
+                                    : key == "from" ? step.from
+                                                    : step.expect;
+                text = field.str_val;
+            } else if (key == "rel32" || key == "offset") {
+                if (!parse_nonzero_rva_u32(field, key == "rel32" ? step.rel32 : step.offset)) {
+                    return "field '" + name +
+                           "' must be a non-zero 32-bit unsigned integer or 0x hex string";
+                }
+            } else if (key == "refs") {
+                if (field.kind != JsonValue::Kind::array || field.array_val.empty() ||
+                    field.array_val.size() > step.refs.size()) {
+                    return "field '" + name + "' must be an array of 1 or 2 refs";
+                }
+                for (std::size_t r = 0; r < field.array_val.size(); ++r) {
+                    const auto& ref_val = field.array_val[r];
+                    const std::string ref_at = name + "[" + std::to_string(r) + "]";
+                    const auto* rel_val = ref_val.kind == JsonValue::Kind::object
+                                              ? find_member(ref_val, "rel32")
+                                              : nullptr;
+                    const auto* to_val = ref_val.kind == JsonValue::Kind::object
+                                             ? find_member(ref_val, "to")
+                                             : nullptr;
+                    if (!rel_val || !to_val || ref_val.object_val.size() != 2u ||
+                        !parse_nonzero_rva_u32(*rel_val, step.refs[r].rel32) ||
+                        to_val->kind != JsonValue::Kind::string || to_val->str_val.empty()) {
+                        return "field '" + ref_at +
+                               "' must be {\"rel32\": non-zero offset, \"to\": step name}";
+                    }
+                    step.refs[r].to = to_val->str_val;
+                }
+            } else {
+                kind = ProfileError::unknown_field;
+                return "unknown field '" + name + "'";
+            }
+        }
+        out.push_back(std::move(step));
+    }
+    if (const std::string problem = check_locator(out); !problem.empty())
+        return "field '" + where + "': " + problem;
+    return {};
+}
+
+bool locator_has_step(const std::vector<LocatorStep>& steps, std::string_view name) noexcept
+{
+    return std::any_of(steps.begin(), steps.end(),
+                       [&](const LocatorStep& step) { return step.name == name; });
+}
+
 bool parse_nonzero_rva_u32(const JsonValue& val, uint32_t& out) noexcept
 {
     if (val.kind == JsonValue::Kind::number)
@@ -861,6 +942,9 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             return make_error(ProfileError::invalid_field, "field 'hooks' must be an object");
 
         for (const auto& entry : hooks_val->object_val) {
+            if (entry.first == "hud_hint" || entry.first == "interaction_text" ||
+                entry.first == "text_labels")
+                continue;
             if (entry.first != "script_tick" && entry.first != "script_context") {
                 return make_error(ProfileError::unknown_field,
                                   "unknown field 'hooks." + entry.first + "'");
@@ -923,7 +1007,29 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             profile.script_tick = std::move(hook);
         }
 
-        if (const auto* sc_val = find_member(*hooks_val, "script_context")) {
+        if (const auto* sc_val = find_member(*hooks_val, "script_context");
+            sc_val && sc_val->kind == JsonValue::Kind::object && find_member(*sc_val, "locate")) {
+            for (const auto& entry : sc_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.script_context." + entry.first +
+                                          "' (locate takes the place of rva and prologue)");
+                }
+            }
+            ScriptContextProbe probe{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*find_member(*sc_val, "locate"),
+                                                          "hooks.script_context.locate",
+                                                          probe.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            if (!locator_has_step(probe.locate, script_context_locate_step)) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.script_context.locate' needs a step named 'function'");
+            }
+            profile.script_context = std::move(probe);
+        } else if (sc_val) {
             if (sc_val->kind != JsonValue::Kind::object) {
                 return make_error(ProfileError::invalid_field,
                                   "field 'hooks.script_context' must be an object");
@@ -964,6 +1070,203 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             }
 
             profile.script_context = std::move(probe);
+        }
+
+        if (const auto* hh_val = find_member(*hooks_val, "hud_hint");
+            hh_val && hh_val->kind == JsonValue::Kind::object && find_member(*hh_val, "locate")) {
+            for (const auto& entry : hh_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.hud_hint." + entry.first +
+                                          "' (locate takes the place of addresses and code_checks)");
+                }
+            }
+            HudHintHook hint{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*find_member(*hh_val, "locate"),
+                                                          "hooks.hud_hint.locate", hint.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"native_lock", "lock", "unlock", "message_manager", "allocate",
+                                      "base_init", "part_init", "set_string", "post", "vtable",
+                                      "vtable2"}) {
+                if (!locator_has_step(hint.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.hud_hint.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.hud_hint = std::move(hint);
+        } else if (hh_val) {
+            if (hh_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.hud_hint' must be an object");
+            }
+            for (const auto& entry : hh_val->object_val) {
+                if (entry.first != "addresses" && entry.first != "code_checks") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.hud_hint." + entry.first + "'");
+                }
+            }
+            const auto* addresses_val = find_member(*hh_val, "addresses");
+            const auto* checks_val = find_member(*hh_val, "code_checks");
+            if (!addresses_val || !checks_val) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.hud_hint' needs addresses and code_checks");
+            }
+
+            HudHintHook hint{};
+            struct AddressField {
+                const char* name;
+                uint32_t HudHintHook::*member;
+            };
+            static constexpr AddressField address_fields[] = {
+                {"native_lock", &HudHintHook::native_lock},
+                {"lock", &HudHintHook::lock},
+                {"unlock", &HudHintHook::unlock},
+                {"message_manager", &HudHintHook::message_manager},
+                {"allocate", &HudHintHook::allocate},
+                {"base_init", &HudHintHook::base_init},
+                {"part_init", &HudHintHook::part_init},
+                {"set_string", &HudHintHook::set_string},
+                {"post", &HudHintHook::post},
+                {"vtable", &HudHintHook::vtable},
+                {"vtable2", &HudHintHook::vtable2},
+            };
+            if (addresses_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.hud_hint.addresses' must be an object");
+            }
+            for (const auto& entry : addresses_val->object_val) {
+                const bool known = std::any_of(
+                    std::begin(address_fields), std::end(address_fields),
+                    [&](const AddressField& f) { return entry.first == f.name; });
+                if (!known) {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.hud_hint.addresses." + entry.first + "'");
+                }
+            }
+            for (const auto& field : address_fields) {
+                const std::string where = std::string("hooks.hud_hint.addresses.") + field.name;
+                const auto* val = find_member(*addresses_val, field.name);
+                if (!val)
+                    return make_error(ProfileError::missing_field,
+                                      "missing required field '" + where + "'");
+                if (!parse_nonzero_rva_u32(*val, hint.*(field.member))) {
+                    return make_error(
+                        ProfileError::invalid_field,
+                        "field '" + where +
+                            "' must be a non-zero 32-bit unsigned integer or 0x hex string");
+                }
+            }
+
+            if (checks_val->kind != JsonValue::Kind::array || checks_val->array_val.empty() ||
+                checks_val->array_val.size() > 16u) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.hud_hint.code_checks' must be an array of 1 to 16 checks");
+            }
+            for (std::size_t i = 0; i < checks_val->array_val.size(); ++i) {
+                const auto& item = checks_val->array_val[i];
+                const std::string where = "hooks.hud_hint.code_checks[" + std::to_string(i) + "]";
+                if (item.kind != JsonValue::Kind::object) {
+                    return make_error(ProfileError::invalid_field,
+                                      "field '" + where + "' must be an object");
+                }
+                for (const auto& entry : item.object_val) {
+                    if (entry.first != "rva" && entry.first != "bytes") {
+                        return make_error(ProfileError::unknown_field,
+                                          "unknown field '" + where + "." + entry.first + "'");
+                    }
+                }
+                const auto* rva_val = find_member(item, "rva");
+                const auto* bytes_val = find_member(item, "bytes");
+                if (!rva_val || !bytes_val) {
+                    return make_error(ProfileError::missing_field,
+                                      "'" + where + "' needs rva and bytes");
+                }
+                CodeCheck check{};
+                if (!parse_nonzero_rva_u32(*rva_val, check.rva)) {
+                    return make_error(
+                        ProfileError::invalid_field,
+                        "field '" + where +
+                            ".rva' must be a non-zero 32-bit unsigned integer or 0x hex string");
+                }
+                if (bytes_val->kind != JsonValue::Kind::string ||
+                    !parse_hex_byte_sequence(bytes_val->str_val, check.bytes) ||
+                    check.bytes.size() < 8u || check.bytes.size() > 256u) {
+                    return make_error(ProfileError::invalid_field,
+                                      "field '" + where +
+                                          ".bytes' must be 8 to 256 space-separated hex bytes");
+                }
+                hint.code_checks.push_back(std::move(check));
+            }
+            profile.hud_hint = std::move(hint);
+        }
+
+        if (const auto* it_val = find_member(*hooks_val, "interaction_text")) {
+            if (it_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.interaction_text' must be an object");
+            }
+            for (const auto& entry : it_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.interaction_text." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*it_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.interaction_text' needs locate");
+            }
+            InteractionTextHook text{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.interaction_text.locate",
+                                                          text.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"native_lock", "lock", "unlock", "set_text"}) {
+                if (!locator_has_step(text.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.interaction_text.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.interaction_text = std::move(text);
+        }
+
+        if (const auto* tl_val = find_member(*hooks_val, "text_labels")) {
+            if (tl_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.text_labels' must be an object");
+            }
+            for (const auto& entry : tl_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.text_labels." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*tl_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field, "'hooks.text_labels' needs locate");
+            }
+            TextLabelsHook labels{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.text_labels.locate",
+                                                          labels.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"text_lock", "lock", "unlock", "find_entry", "get_words"}) {
+                if (!locator_has_step(labels.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.text_labels.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.text_labels = std::move(labels);
         }
     }
 

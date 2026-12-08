@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vise/code_locator.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -29,9 +31,80 @@ struct ScriptTickHook {
 // such as ITEMSETS::CREATE_ITEMSET dereference that container, so when the
 // profile names this function the live tick waits for a script that has one.
 // The prologue bytes are checked before the function is ever called.
+// Instead of rva and prologue, `locate` can give code patterns (see
+// vise/code_locator.hpp) with a step named "function"; VISE then finds the
+// function in the running game and the pattern stands in for the prologue.
 struct ScriptContextProbe {
     uint32_t rva = 0;
     std::vector<uint8_t> prologue;
+    std::vector<LocatorStep> locate;
+};
+
+// The step of hooks.script_context.locate that gives the function.
+inline constexpr std::string_view script_context_locate_step = "function";
+
+// Bytes the game's code must hold at `rva` before VISE relies on it.
+struct CodeCheck {
+    uint32_t rva = 0;
+    std::vector<uint8_t> bytes;
+};
+
+// What VISE::_SHOW_HINT needs to show the game's own hint box (HUD message
+// type 7: the box that explains something new, with a title and a body).
+// VISE builds the message the way the game's _PLAY_HUD_MESSAGE_07 handler
+// does, with its own text in place of a script's localized labels, and posts
+// it under the lock that handler holds. `native_lock`, `vtable` and `vtable2`
+// are data; the rest are functions. `code_checks` pin the game code that uses
+// these addresses: VISE offers the native only when every check matches.
+// Instead of addresses and code checks, `locate` can give code patterns (see
+// vise/code_locator.hpp) with a step named after each address field; VISE then
+// finds the addresses in the running game, and the patterns stand in for the
+// code checks.
+struct HudHintHook {
+    uint32_t native_lock = 0;
+    uint32_t lock = 0;
+    uint32_t unlock = 0;
+    uint32_t message_manager = 0;
+    uint32_t allocate = 0;
+    uint32_t base_init = 0;
+    uint32_t part_init = 0;
+    uint32_t set_string = 0;
+    uint32_t post = 0;
+    uint32_t vtable = 0;
+    uint32_t vtable2 = 0;
+    std::vector<CodeCheck> code_checks;
+    std::vector<LocatorStep> locate;
+};
+
+// What VISE::_SET_INTERACTION_PROMPT_TEXT needs to give a game interaction a
+// prompt with a mod's own words: the lock the game's
+// PLAYER::_SET_PLAYER_ACTION_PROMPT_LABEL_TEXT handler holds (`native_lock`,
+// data; `lock`, `unlock`) and the game function that handler ends in
+// (`set_text`: interaction id and a C string). Given only as code patterns:
+// `locate` (see vise/code_locator.hpp) needs a step named after each field,
+// and VISE fills the fields in from the running game.
+struct InteractionTextHook {
+    uint32_t native_lock = 0;
+    uint32_t lock = 0;
+    uint32_t unlock = 0;
+    uint32_t set_text = 0;
+    std::vector<LocatorStep> locate;
+};
+
+// What VISE::_SET_TEXT_LABEL and VISE::_CLEAR_TEXT_LABEL need to change the
+// words of a game text label: the lock the game holds while it looks a label
+// up (`text_lock`, data; `lock`, `unlock`), the lookup that returns a label's
+// text entry (`find_entry`), and the plain text entry's "get words" method
+// (`get_words`), which tells that entry type apart from others. Given only as
+// code patterns: `locate` (see vise/code_locator.hpp) needs a step named after
+// each field, and VISE fills the fields in from the running game.
+struct TextLabelsHook {
+    uint32_t text_lock = 0;
+    uint32_t lock = 0;
+    uint32_t unlock = 0;
+    uint32_t find_entry = 0;
+    uint32_t get_words = 0;
+    std::vector<LocatorStep> locate;
 };
 
 struct Profile {
@@ -49,6 +122,9 @@ struct Profile {
     std::string notes;
     std::optional<ScriptTickHook> script_tick;
     std::optional<ScriptContextProbe> script_context;
+    std::optional<HudHintHook> hud_hint;
+    std::optional<InteractionTextHook> interaction_text;
+    std::optional<TextLabelsHook> text_labels;
 };
 
 enum class ProfileError {

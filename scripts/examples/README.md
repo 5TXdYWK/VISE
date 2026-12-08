@@ -13,16 +13,20 @@ Every script in this folder:
 
 ### 1. Run in GTA VI (live runtime)
 
-Copy any `.luau` file you want into your VISE `scripts/` folder (configured via `scripts_dir` in `vise.ini`, with `enable_luau_watch = true`). Edit and save any file to hot-reload live.
+Copy any `.luau` file you want into your VISE `scripts/` folder (configured via `scripts_dir` in `vise.ini`, with `enable_luau_watch = true`). Edit and save any file to hot-reload live. An example that calls `require()` also needs [`../lib/`](../lib/) copied to `scripts/lib/`: VISE looks for shared modules only in the watched folder's `lib/`.
 
 > [!NOTE]
 > `vise-luau.asi` watches up to **8 `.luau` scripts** per directory. If you run multiple scripts at once, check the hotkey table below so you don't overlap keys (for example, `vise_trainer.luau` uses `F4`–`F11`, while the starter pack scripts split `F5`–`F11` across focused mods).
 
 ### 2. Test offline with `vise-offline-demo.exe` (no game required)
 
+`require()` looks for shared modules in the watched folder's `lib/`, so put the examples you want to try next to a copy of `scripts/lib`:
+
 ```powershell
-# Watch the entire examples folder in the offline demo host:
-.\build\luau-x64\hosts\offline-demo\Release\vise-offline-demo.exe --watch .\scripts\examples
+New-Item -ItemType Directory -Force .\build\try-scripts | Out-Null
+Copy-Item -Recurse -Force .\scripts\lib .\build\try-scripts\
+Copy-Item .\scripts\examples\interaction_prompt.luau .\build\try-scripts\
+.\build\luau-x64\hosts\offline-demo\Release\vise-offline-demo.exe --watch .\build\try-scripts
 ```
 
 Press **Enter** at the `watch>` prompt to advance host ticks (`500 ms` per Enter), edit any script to verify hot-reload, or type `quit` to exit.
@@ -61,12 +65,17 @@ Add VISE's generated type definitions to `.vscode/settings.json` for instant Int
 | [`protagonist_switcher.luau`](protagonist_switcher.luau) | Safe synchronous **Path A Protagonist Switcher (`Jason <-> Lucia`)** using `PLAYER::_GET_PLAYER_CHARACTER_HASH`, `PLAYER::_GET_PARTNER_PLAYER_CHARACTER_HASH`, `PLAYER::_GET_PARTNER_PED`, `PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH` / `_GET_PERSCHAR_PED_INDEX`, `PLAYER::_IS_PROTAGONIST_PED_READY_FOR_SWITCH`, and 5-arg `PLAYER::_CHANGE_PLAYER_TO_PED` (`0, ped, false, false, false`, zero TLS crash risk), with configurable hotkey & swap counter in `vise.storage` and `"protagonist:swapped"` / `"protagonist:swap"` events. | `F9` Swap Protagonist (configurable via `vise.storage` `"swap_hotkey"`) |
 | [`chaos_sandbox.luau`](chaos_sandbox.luau) | **Leonida Population & Chaos Sandbox** showcasing `vise.timer.every`, `vise.joaat`, `vise.mm3_64`, `vise.events`, `vise.storage`, and `vise.ui`: toggles **Ghost Town Mode (0x)**, **Leonida Rush Hour / 3x Chaos Traffic** (raising persistent caps via `VEHICLE::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP`), **Clear Area (100m)** (exact 4-cell `MISC::CLEAR_AREA`), and **Timed Chaos Events** (hurricane Beaufort waves & weather cycling). | `Numpad4` Ghost Town (0x) · `Numpad7` 3x Chaos Traffic · `Delete` Clear Area (100m) · `Numpad*` Timed Chaos Events · `Numpad/` Restore Normal |
 | [`vehicle_telemetry.luau`](vehicle_telemetry.luau) | **Vehicle Telemetry, Plate & Runtime Diagnostics HUD** showcasing `vise.timer.every` / `vise.timer.after` / `vise.timer.cancel`, `vise.mm3_64` (64-bit model hash lookup), `vise.joaat_lit` (literal `CPlateData` style keys), `vise.version()` / `vise.platform()` / `vise.stats()`, `vise.storage` (persistent top speed, odometer, unit & interval preferences), `vise.events` (`telemetry:snapshot` / `telemetry:reset`), and live vehicle engine/body/fuel/nitrous/plate-type telemetry. | `F12` Toggle HUD · `Shift+F12` Emit & Log Snapshot · `Ctrl+F12` Reset Records |
+| [`interaction_prompt.luau`](interaction_prompt.luau) | **Custom Interaction Prompts**: the game's own "press Y" world prompt with your own words, made with [`../lib/prompt_helpers.luau`](../lib/prompt_helpers.luau): one at a spot in front of you (`Prompt.at`) and one 1 m above your car that moves with it (`Prompt.on`); counts presses (`Prompt.pressed`) and changes each prompt's words (`Prompt.set_text`, via `VISE::_SET_INTERACTION_PROMPT_TEXT`). | `Numpad7` Prompt in Front of You · `Numpad8` Prompt on Your Car · `Numpad9` Remove Both |
+| [`text_label.luau`](text_label.luau) | **Game Text Labels**: any game text label with your own words, everywhere the game shows it: the lock-on prompt's "Greet" (`INTERACT_GREET`) reads "Say hi", then the game's words again (`VISE::_SET_TEXT_LABEL` / `VISE::_CLEAR_TEXT_LABEL`; needs the profile's `hooks.text_labels`, which `profiles/1.0.2.1.json` has). Clears its label on its first tick, so a hot reload leaves nothing behind. | `Numpad4` Greet Reads "Say hi" · `Numpad5` the Game's Words |
+| [`list_menu.luau`](list_menu.luau) | **The Game's List Menu**: the game's own vertical list (the kind a fridge or a cupboard opens) with your own rows, made with [`../lib/list_menu_helpers.luau`](../lib/list_menu_helpers.luau): two rows of your own words and one game text label (`INTERACT_OPEN`) shown with the game's word; logs the row you pick (`ListMenu.open`, `ListMenu.update`). One list closes on a pick, the other stays open (`stay_open`). Row 2 starts greyed: A on it is no pick (`"blocked"`), and `Numpad*` greys or un-greys the highlighted row (`ListMenu.set_enabled`). Your own words need the profile's `hooks.text_labels`, which `profiles/1.0.2.1.json` has. | `Numpad+` List That Closes on a Pick · `Numpad-` List That Stays Open · `Numpad*` Grey / Un-grey the Highlighted Row · in the list: d-pad Up/Down, A Picks, B Closes |
 
 ### SDK Helper Library
 
 | Script | What it provides | Notes |
 | :--- | :--- | :--- |
 | [`../lib/vise_helpers.luau`](../lib/vise_helpers.luau) | Reusable GTA VI `1.0.2.1` Luau helpers: `player_ped()`, `current_vehicle()`, `entity_coords()`, `entity_heading()`, `teleport_entity()`, `set_weather()`, `set_clock()`, `get_clock()`, `make_key_edge()`, `clamp()`, `safe_dt()`, plus exact 64-bit `model_hash64()` (MurmurHash3_x64_128) & documentation. | Copy-paste helpers into standalone sandboxed scripts or use with `luau-lsp`; loads cleanly in offline demo hosts. |
+| [`../lib/prompt_helpers.luau`](../lib/prompt_helpers.luau) | Game interaction prompts with custom words: `Prompt.at(x, y, z, text)` at a world position, `Prompt.on(entity, text, ox, oy, oz)` on any object, vehicle or ped (optional offset), `Prompt.pressed(id)` (once per press), `Prompt.set_text`, `Prompt.exists`, `Prompt.remove`, `Prompt.remove_all`. | `require("prompt_helpers")`; call it inside `vise.on_tick`. Words need the profile's `hooks.interaction_text` (`profiles/1.0.2.1.json` has it). |
+| [`../lib/list_menu_helpers.luau`](../lib/list_menu_helpers.luau) | The game's own vertical list menu with your own rows: `ListMenu.open(rows, options)` (rows are your words or game text labels, or `{ text = ..., enabled = false }` for a greyed row; options `highlight`, `stay_open`, `x, y, z`), `ListMenu.update()` every tick (returns `"picked"`, `"blocked"` (A on a greyed row) or `"back"` and the row), `ListMenu.set_enabled`, `ListMenu.is_enabled`, `ListMenu.close`, `ListMenu.is_open`, `ListMenu.highlighted`. Lends labels from `ListMenu.LABEL_POOL` to rows of your own words while the list is open. | `require("list_menu_helpers")`; call it inside `vise.on_tick`. Rows of your own words need the profile's `hooks.text_labels` (`profiles/1.0.2.1.json` has it). |
 
 ### Reference & Core Examples
 
