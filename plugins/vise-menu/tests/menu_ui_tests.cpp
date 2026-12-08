@@ -10315,6 +10315,12 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
         std::vector<std::pair<uint64_t, bool>> equip_calls;
         int perschar_set_outfit_zero_calls = 0;
         int ped_set_preset_zero_calls = 0;
+        int perschar_set_outfit_calls = 0;
+        int force_despawn_calls = 0;
+        int change_player_calls = 0;
+        int get_player_character_calls = 0;
+        vise::NativeHandle npc_ped{0xABCDu, 0x5555u};
+        bool player_is_npc = false;
     };
     static WardrobeMock* s_wm = nullptr;
     WardrobeMock mock{};
@@ -10341,7 +10347,7 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
             if (nc) { nc->returns[0] = h.lo; nc->returns[1] = h.hi; nc->return_count = 2u; }
         };
         if (hash == natives::hash::PLAYER_PED_ID) {
-            set_handle(m->lucia_ped);
+            set_handle(m->player_is_npc ? m->npc_ped : m->lucia_ped);
             return VISE_OK;
         }
         if (hash == natives::hash::DOES_ENTITY_EXIST) {
@@ -10364,11 +10370,28 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
             return VISE_OK;
         }
         if (hash == natives::hash::GET_PLAYER_CHARACTER_HASH) {
+            ++m->get_player_character_calls;
             set_ret0(scarlett::kPersCharLucia);
             return VISE_OK;
         }
         if (hash == natives::hash::GET_ENTITY_MODEL) {
-            set_ret0(0xA6B910D64A400959ULL); // player_lucia
+            if (argc >= 2u && args[0] == m->npc_ped.lo && args[1] == m->npc_ped.hi) {
+                set_ret0(0x00A10F0000000001ULL); // morphed NPC, not player_lucia / player_jason
+            } else {
+                set_ret0(0xA6B910D64A400959ULL); // player_lucia
+            }
+            return VISE_OK;
+        }
+        if (hash == natives::hash::PERSCHAR_SET_OUTFIT) {
+            ++m->perschar_set_outfit_calls;
+        }
+        if (hash == natives::hash::PERSCHAR_FORCE_DESPAWN) {
+            ++m->force_despawn_calls;
+            return VISE_OK;
+        }
+        if (hash == natives::hash::CHANGE_PLAYER_TO_PED) {
+            ++m->change_player_calls;
+            set_ret0(1u);
             return VISE_OK;
         }
         if (hash == natives::hash::INVENTORY_EQUIP_ITEM_WITH_GUID) {
@@ -10498,6 +10521,25 @@ void test_wave12_wardrobe_lucia_strip_and_retry() {
     trainer.remove_wardrobe_tag(natives::joaat32("eyewear"), "Glasses / Eyewear");
     trainer.on_script_tick(0.016);
     CHECK(mock.force_apply_coll_calls == 1);
+
+    // 4b. Morphed NPC: resolve must stay 0 even though GET_PLAYER_CHARACTER_HASH is Lucia,
+    //     and stripping must not touch PersChar / player swap.
+    mock.get_player_character_calls = 0;
+    CHECK(scarlett::resolve_ped_perschar_hash(inv, mock.npc_ped) == 0u);
+    CHECK(mock.get_player_character_calls == 0);
+    mock.player_is_npc = true;
+    mock.remove_tag_returns_true = true;
+    mock.perschar_set_outfit_calls = 0;
+    mock.force_despawn_calls = 0;
+    mock.change_player_calls = 0;
+    mock.force_apply_coll_calls = 0;
+    trainer.remove_wardrobe_tag(natives::joaat32("shirts_full"), "Shirt / Top");
+    trainer.on_script_tick(0.016);
+    CHECK(mock.perschar_set_outfit_calls == 0);
+    CHECK(mock.force_despawn_calls == 0);
+    CHECK(mock.change_player_calls == 0);
+    CHECK(mock.force_apply_coll_calls == 1);
+    mock.player_is_npc = false;
 
     // 5. Strip page includes Full Outfit / Jumpsuit at the top.
     const MenuPage strip_page = trainer.build_page("wardrobe_strip");

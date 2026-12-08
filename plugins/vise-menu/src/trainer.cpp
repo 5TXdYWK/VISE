@@ -15443,53 +15443,62 @@ void Trainer::remove_wardrobe_tag(uint32_t tag_hash, const std::string& label) {
             return;
         }
 
-        // Story protagonists (Jason / Lucia): strip matching worn items from the live inventory
-        // wardrobe (and clear conflicting story outfit overrides), then rebuild PersChar visually.
-        scarlett::PlayerWardrobeState state{};
-        if (scarlett::load_player_wardrobe(inv_, ped, state, -1)) {
-            if (pending_wardrobe_op_.phase != WardrobeOpPhase::Idle) {
-                notify("Wardrobe update already in progress");
-                return;
-            }
-            size_t unequipped = 0u;
-            bool cleared_preset = false;
-            if (scarlett::strip_wardrobe_inventory_slot(
-                    inv_, ped, state, tag_hash, &unequipped, &cleared_preset)) {
+        const uint32_t protag = scarlett::resolve_ped_perschar_hash(inv_, ped);
+        size_t unequipped = 0u;
+        if (protag != 0u) {
+            scarlett::PlayerWardrobeState state{};
+            if (scarlett::load_player_wardrobe(inv_, ped, state, -1)) {
+                bool cleared_preset = false;
+                (void)scarlett::strip_wardrobe_inventory_slot(
+                    inv_, ped, state, tag_hash, &unequipped, &cleared_preset, false);
                 scarlett::PlayerWardrobeState refreshed{};
                 if (scarlett::load_player_wardrobe(inv_, ped, refreshed, state.is_male ? 1 : 0)) {
                     sync_player_wardrobe_cache(refreshed);
                 }
-                begin_wardrobe_perschar_rebuild(ped, state.is_male, resolved);
-                if (unequipped > 0u) {
-                    notify("Stripped " + resolved + " (" + std::to_string(unequipped) +
-                           (unequipped == 1u ? " item)" : " items)"));
-                } else {
-                    notify("Cleared story outfit override for " + resolved);
-                }
-                return;
             }
-            notify("Nothing worn in slot: " + resolved);
-            return;
         }
 
-        // Non-protagonist / NPC ped fallback: only apply & report success if the tag actually matched.
-        const uint32_t coll = inv_.call<uint32_t>(natives::hash::REQUEST_OUTFIT_COLLECTION);
-        if (!natives::is_valid_outfit_collection(coll)) {
-            notify("Failed to allocate outfit collection");
-            return;
-        }
-        bool removed = false;
-        bool applied = false;
-        if (inv_.call<bool>(natives::hash::COPY_PED_OUTFIT_TO_COLLECTION, ped, coll)) {
-            removed = inv_.call<bool>(natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG, coll, tag_hash);
-            if (removed) {
-                applied = inv_.call<bool>(
-                    natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL,
-                    coll, uint64_t{0}, ped, uint64_t{0}, uint64_t{0}, uint32_t{0});
+        const scarlett::OutfitSlotStripResult stripped =
+            scarlett::strip_ped_outfit_slot(inv_, ped, tag_hash);
+        char slot_buf[160]{};
+        if (stripped.removed == 0u && stripped.distinct_slot_count > 0u) {
+            size_t used = 0u;
+            for (uint32_t i = 0u; i < stripped.distinct_slot_count && used + 12u < sizeof(slot_buf); ++i) {
+                const int wrote = std::snprintf(
+                    slot_buf + used, sizeof(slot_buf) - used,
+                    "%s%08X", (i == 0u) ? "" : ",", stripped.distinct_slots[i]);
+                if (wrote < 0) {
+                    break;
+                }
+                used += static_cast<size_t>(wrote);
             }
+        } else {
+            slot_buf[0] = '-';
+            slot_buf[1] = '\0';
         }
-        inv_.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
-        notify((removed && applied) ? ("Stripped slot/tag: " + resolved) : ("Nothing worn in slot: " + resolved));
+        char diag[320]{};
+        std::snprintf(
+            diag, sizeof(diag),
+            "[wardrobe] ped_is_protag=%d inspected=%u removed=%u unequipped=%zu slots=%s knocked=%d applied=%d",
+            stripped.ped_is_protag ? 1 : 0,
+            stripped.inspected,
+            stripped.removed,
+            unequipped,
+            slot_buf,
+            stripped.knocked_props ? 1 : 0,
+            stripped.applied ? 1 : 0);
+        log(VISE_LOG_INFO, diag);
+
+        const size_t n = unequipped + static_cast<size_t>(stripped.removed);
+        if (n > 0u) {
+            notify("Stripped " + resolved + " (" + std::to_string(n) + (n == 1u ? " item)" : " items)"));
+        } else if (stripped.knocked_props) {
+            notify("Stripped " + resolved);
+        } else if (!stripped.collection_ready) {
+            notify("Failed to allocate outfit collection");
+        } else {
+            notify("Nothing worn in slot: " + resolved);
+        }
     });
 }
 

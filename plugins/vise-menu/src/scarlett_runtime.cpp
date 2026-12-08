@@ -76,6 +76,8 @@ constexpr uintptr_t kRvaOutfitKitCatCount    = 0x0AB5672Cu;
 constexpr uintptr_t kRvaOutfitKitCatPtr      = 0x0AB56730u;
 constexpr uintptr_t kRvaPresetOutfitGrpCount = 0x0AB567B8u;
 constexpr uintptr_t kRvaPresetOutfitGrpPtr   = 0x0AB567C0u;
+// g_OutfitCollectionPool: count at +0x04, entries at +0x08, stride 0x80, gen at entry+0x78.
+constexpr uintptr_t kRvaOutfitCollectionPool = 0x078A34D0u;
 constexpr uint32_t  kPedBodyType0Key         = 0xF6A70676u;
 
 constexpr int64_t kMaxCashBalance = 999999999LL;
@@ -3198,11 +3200,6 @@ uint32_t resolve_ped_perschar_hash(const natives::Invoker& inv,
             return kPersCharJason;
         }
     }
-    const uint32_t player_ch = inv.call<uint32_t>(
-        natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
-    if (player_ch == kPersCharJason || player_ch == kPersCharLucia) {
-        return player_ch;
-    }
     return 0u;
 }
 
@@ -3332,7 +3329,8 @@ bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
                                    const PlayerWardrobeState& state,
                                    uint32_t tag_hash,
                                    size_t* out_unequipped,
-                                   bool* out_cleared_preset) noexcept {
+                                   bool* out_cleared_preset,
+                                   bool clear_story_overrides) noexcept {
     if (out_unequipped != nullptr) {
         *out_unequipped = 0u;
     }
@@ -3387,9 +3385,10 @@ bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
     }
 
     bool cleared_preset = false;
-    if (unequipped > 0u || affects_full_body) {
+    if (clear_story_overrides && (unequipped > 0u || affects_full_body)) {
         cleared_preset = clear_story_outfit_overrides_for_ped(inv, ped, char_hash);
     }
+    (void)char_hash;
 
     if (out_unequipped != nullptr) {
         *out_unequipped = unequipped;
@@ -3398,6 +3397,427 @@ bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
         *out_cleared_preset = cleared_preset;
     }
     return (unequipped > 0u) || cleared_preset;
+}
+
+namespace {
+
+// 1.0.2.1 MetaPed category hashes (settings.zmt member 6ebbb1f6, joaat of the category name).
+// COutfitItem tag records (+0x30, stride 0x18, count u16 at +0x38) are searched by
+// MISC::_REMOVE_OUTFIT_COLLECTION_ITEMS_WITH_TAG @ 0x027A4A80. +0x18 is the item's
+// default sub-hash (also compared; catalog category_idx is the offline fallback).
+
+constexpr uint32_t kCatFull[] = {
+    0xAC82AD6Bu, // fullbody
+    0x5E03C64Bu, // proxyfullbody
+    0x20AAFA4Du, // altfullbody
+    0xE067789Fu, // dress
+    0x98647411u, // proxydress
+    0xF6DA9DB6u, // altdress
+    0x596DBAB8u, // costume
+    0x1FA32872u, // swimsuit
+    0x12E116B2u, // altswimsuit
+    0xDBF778A1u, // proxyswimsuit
+};
+constexpr uint32_t kCatHat[] = {
+    0x9925C067u, // hats
+    0x1D79B81Cu, // althats
+    0xF9C3EB12u, // proxyhats
+    0x119F1244u, // helmets
+    0xFC12C26Eu, // althelmets
+    0x6AA98185u, // proxyhelmets
+};
+constexpr uint32_t kCatGlasses[] = {
+    0xD49A5421u, // shades
+    0xBE054C73u, // altshades
+    0x1C1DD8CEu, // proxyshades
+    0x7A4CDFC3u, // goggles
+    0xBD36AE49u, // altgoggles
+    0x3599A872u, // proxygoggles
+    natives::joaat32("glasses"), // glasses
+};
+constexpr uint32_t kCatMask[] = {
+    0x7505EF42u, // masks
+    0xAD29236Eu, // altmasks
+    0xD06BD5B2u, // proxymasks
+    0xB8F8D0AEu, // bandanas
+    0x2406AF37u, // altbandanas
+    0x5519B61Au, // proxybandanas
+};
+constexpr uint32_t kCatShirt[] = {
+    0x1B3E549Cu, // shirts
+    0xD0C4E8D3u, // altshirts
+    0xC4F25EB5u, // proxyshirts
+    0xB7174333u, // tshirts
+    0x2530336Du, // alttshirts
+    0x1D36A415u, // proxytshirts
+    0x3F50F104u, // tanktops
+    0xCDC8E407u, // alttanktops
+    0xC18815D6u, // proxytanktops
+    0x690FFEE0u, // sweatshirts
+    0x2CAA4535u, // altsweatshirts
+    0x332E92D8u, // proxysweatshirts
+    0x70D4BE6Au, // hoodies
+    0x0818A780u, // althoodies
+    0x7C3C43E7u, // proxyhoodies
+    0x34596CE1u, // basetops
+    0xB094E700u, // altbasetops
+    0x05DCC7A8u, // proxybasetops
+    0xA997270Cu, // bras
+    0x05028601u, // altbras
+    0xF8B760F6u, // proxybras
+};
+constexpr uint32_t kCatJacket[] = {
+    0xB82D0DBAu, // jackets
+    0xAD664D61u, // altjackets
+    0x53D302D9u, // proxyjackets
+    0xE06D30CEu, // coats
+    0xECE2D351u, // altcoats
+    0x9DEBFCC2u, // proxycoats
+    0x485EE834u, // vests
+    0x52B16A2Eu, // altvests
+    0x995B4F19u, // proxyvests
+    0xAC641C9Au, // gilets
+    0x69BE105Fu, // altgilets
+    0x58FED40Cu, // proxygilets
+};
+constexpr uint32_t kCatPants[] = {
+    0x1D4C528Au, // pants
+    0xC9A23663u, // altpants
+    0xAED56539u, // proxypants
+    0x917311A8u, // shorts
+    0x49C12CE0u, // altshorts
+    0xF5D208E9u, // proxyshorts
+    0xA0E3AB7Fu, // skirts
+    0xDAB87ACEu, // altskirts
+    0xFC364CF7u, // proxyskirts
+    0x4E347DC1u, // basebottoms
+    0x6EDE472Eu, // altbasebottoms
+    0x121D2B2Bu, // proxybasebottoms
+};
+constexpr uint32_t kCatShoes[] = {
+    0x777EC6EFu, // boots
+    0xABDEF141u, // proxyboots
+    0xD7C6BADDu, // shoes
+    0xC694E875u, // altshoes
+    0xF861E7CAu, // proxyshoes
+    0x7B420F92u, // socks
+    0x0F8C1911u, // altsocks
+    0x6034E61Eu, // proxysocks
+};
+constexpr uint32_t kCatBag[] = {
+    0x8D150D40u, // handbags
+    0xB699A081u, // althandbags
+    0x5FA93914u, // proxyhandbags
+    0xA0D27180u, // backpacks
+    0x874E227Fu, // altbackpacks
+    0x1C25FCFFu, // proxybackpacks
+    0xB57E3AA1u, // dufflebags
+    0x9B20585Au, // altdufflebags
+    0x6A3525F3u, // proxydufflebags
+    0xBC87A0F7u, // slings
+    0xF8F6EA7Du, // altslings
+    0xB6AA477Fu, // proxyslings
+    0xEABE0032u, // gloves
+    0xBF41715Du, // altgloves
+    0x8947A41Cu, // proxygloves
+    0xBCC9A791u, // headphones
+    0xC721C2ABu, // altheadphones
+    0x29972BF5u, // proxyheadphones
+    0xF8BB65BEu, // armortorso
+    0xD61925EEu, // altarmortorso
+    0x67C09EC8u, // proxyarmortorso
+    0x8E88BCDEu, // armorleg
+    0xF31023B4u, // altarmorleg
+    0xD8814344u, // proxyarmorleg
+    0x23858DCEu, // armorarm
+    0xDF42DDF8u, // altarmorarm
+    0x12805080u, // proxyarmorarm
+};
+constexpr uint32_t kCatJewel[] = {
+    0x284F1925u, // necklaces
+    0xC9789984u, // altnecklaces
+    0x357638EAu, // proxynecklaces
+    0x5FC29285u, // neckwear
+    0xFE75E818u, // altneckwear
+    0xE55253E8u, // proxyneckwear
+    0x7FE84E9Eu, // watches
+    0xFA35111Fu, // altwatches
+    0x5B72184Au, // proxywatches
+    0xE42FA6F7u, // bracelets
+    0x7939AA29u, // rings
+    0x804BC50Du, // altrings
+    0x7B434C9Au, // proxyrings
+};
+
+struct CatSpan {
+    const uint32_t* data;
+    uint32_t count;
+    bool knock_hat;
+    bool knock_glasses;
+    bool knock_helmet;
+};
+
+bool hash_in_span(uint32_t hash, CatSpan span) noexcept {
+    if (hash == 0u || span.data == nullptr) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < span.count; ++i) {
+        if (span.data[i] == hash) {
+            return true;
+        }
+    }
+    return false;
+}
+
+CatSpan categories_for_menu_tag(uint32_t menu_tag) noexcept {
+    const uint32_t outfits = natives::joaat32("outfits");
+    const uint32_t hats = natives::joaat32("hats");
+    const uint32_t eyewear = natives::joaat32("eyewear");
+    const uint32_t masks = natives::joaat32("masks");
+    const uint32_t shirts = natives::joaat32("shirts_full");
+    const uint32_t coats = natives::joaat32("coats");
+    const uint32_t pants = natives::joaat32("pants");
+    const uint32_t boots = natives::joaat32("boots");
+    const uint32_t accessories = natives::joaat32("accessories");
+    const uint32_t jewelry = natives::joaat32("jewelry");
+    if (menu_tag == outfits) {
+        return {kCatFull, static_cast<uint32_t>(sizeof(kCatFull) / sizeof(kCatFull[0])), false, false, false};
+    }
+    if (menu_tag == hats) {
+        return {kCatHat, static_cast<uint32_t>(sizeof(kCatHat) / sizeof(kCatHat[0])), true, false, true};
+    }
+    if (menu_tag == eyewear) {
+        return {kCatGlasses, static_cast<uint32_t>(sizeof(kCatGlasses) / sizeof(kCatGlasses[0])), false, true, false};
+    }
+    if (menu_tag == masks) {
+        return {kCatMask, static_cast<uint32_t>(sizeof(kCatMask) / sizeof(kCatMask[0])), false, false, false};
+    }
+    if (menu_tag == shirts) {
+        return {kCatShirt, static_cast<uint32_t>(sizeof(kCatShirt) / sizeof(kCatShirt[0])), false, false, false};
+    }
+    if (menu_tag == coats) {
+        return {kCatJacket, static_cast<uint32_t>(sizeof(kCatJacket) / sizeof(kCatJacket[0])), false, false, false};
+    }
+    if (menu_tag == pants) {
+        return {kCatPants, static_cast<uint32_t>(sizeof(kCatPants) / sizeof(kCatPants[0])), false, false, false};
+    }
+    if (menu_tag == boots) {
+        return {kCatShoes, static_cast<uint32_t>(sizeof(kCatShoes) / sizeof(kCatShoes[0])), false, false, false};
+    }
+    if (menu_tag == accessories) {
+        return {kCatBag, static_cast<uint32_t>(sizeof(kCatBag) / sizeof(kCatBag[0])), false, false, false};
+    }
+    if (menu_tag == jewelry) {
+        return {kCatJewel, static_cast<uint32_t>(sizeof(kCatJewel) / sizeof(kCatJewel[0])), false, false, false};
+    }
+    return {nullptr, 0u, false, false, false};
+}
+
+void note_slot(OutfitSlotStripResult& result, uint32_t slot_hash) noexcept {
+    if (slot_hash == 0u || result.distinct_slot_count >= 8u) {
+        return;
+    }
+    for (uint32_t i = 0u; i < result.distinct_slot_count; ++i) {
+        if (result.distinct_slots[i] == slot_hash) {
+            return;
+        }
+    }
+    result.distinct_slots[result.distinct_slot_count++] = slot_hash;
+}
+
+bool lookup_outfit_item_slot_and_tags(uint32_t item_hash,
+                                      uint32_t& out_slot,
+                                      uint32_t* out_tags,
+                                      uint32_t& inout_tag_count) noexcept {
+    out_slot = 0u;
+    const uintptr_t base = game_image_base();
+    if (base == 0u || item_hash == 0u) {
+        return false;
+    }
+    uint32_t cat_count = 0u;
+    uintptr_t cats_ptr = 0u;
+    if (!safe_read(base + kRvaOutfitItemCatCount, cat_count) || cat_count == 0u || cat_count > 4u ||
+        !safe_read(base + kRvaOutfitItemCatPtr, cats_ptr) || cats_ptr < 0x10000u) {
+        return false;
+    }
+    const uint32_t bodies = cat_count;
+    for (uint32_t body = 0u; body < bodies; ++body) {
+        RawOutfitCatalog icat{};
+        if (!safe_read(cats_ptr + static_cast<uintptr_t>(body) * sizeof(RawOutfitCatalog), icat) ||
+            icat.is_ready != 1u || icat.swiss_groups < 0x10000u || icat.dense_array < 0x10000u ||
+            icat.swiss_groups_n == 0u || icat.swiss_groups_n > 65536u || icat.count == 0u) {
+            continue;
+        }
+        for (uint32_t g = 0u; g < icat.swiss_groups_n; ++g) {
+            const uintptr_t grp = icat.swiss_groups + static_cast<uintptr_t>(g) * 0xD0u;
+            uint8_t ctrl[16]{};
+            if (!safe_read_bytes(grp, ctrl, sizeof(ctrl))) {
+                break;
+            }
+            for (size_t s = 0u; s < 16u; ++s) {
+                if (ctrl[s] >= 0x80u) {
+                    continue;
+                }
+                uint32_t pair[2]{};
+                if (!safe_read_bytes(grp + 0x10u + s * 12u, pair, sizeof(pair))) {
+                    continue;
+                }
+                if (pair[0] != item_hash || pair[1] >= icat.count) {
+                    continue;
+                }
+                const uintptr_t item_ptr = icat.dense_array + static_cast<uintptr_t>(pair[1]) * 0x58u;
+                uint32_t slot = 0u;
+                uintptr_t tag_ptr = 0u;
+                uint16_t tag_count = 0u;
+                (void)safe_read(item_ptr + 0x18u, slot);
+                (void)safe_read(item_ptr + 0x30u, tag_ptr);
+                (void)safe_read(item_ptr + 0x38u, tag_count);
+                out_slot = slot;
+                const uint32_t cap = 8u;
+                const uint32_t n = std::min<uint32_t>(tag_count, cap);
+                if (tag_ptr >= 0x10000u && n > 0u && out_tags != nullptr) {
+                    for (uint32_t t = 0u; t < n; ++t) {
+                        uint32_t tag = 0u;
+                        if (safe_read(tag_ptr + static_cast<uintptr_t>(t) * 0x18u, tag) && tag != 0u) {
+                            if (inout_tag_count < cap) {
+                                out_tags[inout_tag_count++] = tag;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+struct CollectionView {
+    uint32_t count = 0u;
+    uintptr_t pairs = 0u;
+};
+
+bool read_collection_pairs(uint32_t coll, CollectionView& out) noexcept {
+    out = {};
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !natives::is_valid_outfit_collection(coll)) {
+        return false;
+    }
+    uint32_t pool_count = 0u;
+    if (!safe_read(base + kRvaOutfitCollectionPool + 0x4u, pool_count)) {
+        return false;
+    }
+    const uint32_t index = coll & 0xFFFFu;
+    const uint32_t generation = coll >> 16;
+    if (pool_count == 0u || pool_count > 4096u || index >= pool_count) {
+        return false;
+    }
+    const uintptr_t entry = base + kRvaOutfitCollectionPool + 0x8u + static_cast<uintptr_t>(index) * 0x80u;
+    uint16_t gen = 0u;
+    uint32_t item_count = 0u;
+    uintptr_t pairs = 0u;
+    uint8_t ready = 0u;
+    if (!safe_read(entry + 0x78u, gen) || gen != static_cast<uint16_t>(generation)) {
+        return false;
+    }
+    if (!safe_read(entry + 0x7Bu, ready) || ready != 1u) {
+        return false;
+    }
+    if (!safe_read(entry + 0x4Cu, item_count) || !safe_read(entry + 0x50u, pairs)) {
+        return false;
+    }
+    if (item_count > 64u) {
+        item_count = 64u;
+    }
+    if (item_count > 0u && pairs < 0x10000u) {
+        return false;
+    }
+    out.count = item_count;
+    out.pairs = pairs;
+    return item_count == 0u || pairs >= 0x10000u;
+}
+
+} // namespace
+
+OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
+                                            vise::NativeHandle ped,
+                                            uint32_t menu_tag_hash) noexcept {
+    OutfitSlotStripResult result{};
+    result.ped_is_protag = resolve_ped_perschar_hash(inv, ped) != 0u;
+    if (!inv.ready() || !ped.valid() || menu_tag_hash == 0u) {
+        return result;
+    }
+    const CatSpan cats = categories_for_menu_tag(menu_tag_hash);
+    if (cats.knock_hat || cats.knock_glasses || cats.knock_helmet) {
+        natives::knock_off_ped_prop_safe(inv, ped, cats.knock_hat, cats.knock_glasses, cats.knock_helmet);
+        result.knocked_props = true;
+    }
+
+    const uint32_t coll = inv.call<uint32_t>(natives::hash::REQUEST_OUTFIT_COLLECTION);
+    if (!natives::is_valid_outfit_collection(coll)) {
+        return result;
+    }
+    result.collection_ready = true;
+
+    const bool copied = inv.call<bool>(natives::hash::COPY_PED_OUTFIT_TO_COLLECTION, ped, coll);
+    uint32_t item_removed = 0u;
+    uint32_t tag_removed = 0u;
+    if (copied) {
+        CollectionView view{};
+        if (read_collection_pairs(coll, view)) {
+            uint32_t to_remove[64]{};
+            uint32_t to_remove_n = 0u;
+            const uint32_t n = view.count;
+            for (uint32_t i = 0u; i < n; ++i) {
+                uint32_t item_hash = 0u;
+                if (!safe_read(view.pairs + static_cast<uintptr_t>(i) * 8u, item_hash) || item_hash == 0u) {
+                    continue;
+                }
+                ++result.inspected;
+                uint32_t slot = 0u;
+                uint32_t tags[8]{};
+                uint32_t tag_n = 0u;
+                const bool found = lookup_outfit_item_slot_and_tags(item_hash, slot, tags, tag_n);
+                note_slot(result, slot);
+                bool match = hash_in_span(slot, cats);
+                for (uint32_t t = 0u; t < tag_n && !match; ++t) {
+                    note_slot(result, tags[t]);
+                    match = hash_in_span(tags[t], cats);
+                }
+                if (!match) {
+                    const auto* cat = wardrobe_catalog::find_wardrobe_item(item_hash);
+                    if (cat != nullptr && wardrobe_category_matches_strip_tag(menu_tag_hash, cat->category_idx)) {
+                        match = true;
+                    }
+                }
+                (void)found;
+                if (match && to_remove_n < 64u) {
+                    to_remove[to_remove_n++] = item_hash;
+                }
+            }
+            for (uint32_t k = 0u; k < to_remove_n; ++k) {
+                if (inv.call<bool>(natives::hash::REMOVE_OUTFIT_COLLECTION_ITEM, coll, to_remove[k])) {
+                    ++item_removed;
+                }
+            }
+        }
+        if (cats.data != nullptr) {
+            for (uint32_t i = 0u; i < cats.count; ++i) {
+                if (inv.call<bool>(natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG, coll, cats.data[i])) {
+                    ++tag_removed;
+                }
+            }
+        }
+    }
+
+    result.removed = item_removed + tag_removed;
+    if (result.removed > 0u) {
+        result.applied = inv.call<bool>(
+            natives::hash::FORCE_APPLY_OUTFIT_AND_OV_FROM_COLL,
+            coll, uint64_t{0}, ped, uint64_t{0}, uint64_t{0}, uint32_t{0});
+    }
+    inv.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
+    return result;
 }
 
 WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,

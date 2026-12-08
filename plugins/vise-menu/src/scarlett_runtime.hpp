@@ -509,9 +509,9 @@ enum class WardrobeEquipStatus : int {
     NotWorn = 3,             // Unequip requested for an item not currently worn
 };
 
-// Resolves a Ped's PersChar info hash (kPersCharJason / kPersCharLucia / 0) safely via
-// PERSCHAR::_GET_PERSCHAR_INDEX_FROM_PED_INDEX -> PERSCHAR::_GET_PERSCHAR_INFO_HASH,
-// falling back to PLAYER::_GET_PLAYER_CHARACTER_HASH(0) and protagonist model hash.
+// Resolves a Ped's PersChar info hash (kPersCharJason / kPersCharLucia / 0).
+// A ped is a story protagonist only when PERSCHAR_GET_INDEX_FROM_PED yields Jason/Lucia
+// or GET_ENTITY_MODEL is player_lucia / player_jason. Never falls back to the player slot.
 [[nodiscard]] uint32_t resolve_ped_perschar_hash(const natives::Invoker& inv,
                                                  vise::NativeHandle ped) noexcept;
 
@@ -529,15 +529,34 @@ enum class WardrobeEquipStatus : int {
                                                  bool equip_on,
                                                  uint32_t reason = 0u) noexcept;
 
-// Unequips all worn items in `state` matching a strip-slot tag hash (e.g. joaat32("shirts_full"),
-// joaat32("outfits"), joaat32("eyewear"), etc.) and clears conflicting story preset overrides when
-// appropriate. Returns true iff at least one item was unequipped or a story preset override was cleared.
+// Unequips worn inventory rows whose catalog category matches `tag_hash`.
+// When clear_story_overrides is true, also clears PERSCHAR / preset outfit overrides.
+// Returns true iff at least one item was unequipped or a story preset override was cleared.
 [[nodiscard]] bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
                                                  vise::NativeHandle ped,
                                                  const PlayerWardrobeState& state,
                                                  uint32_t tag_hash,
                                                  size_t* out_unequipped = nullptr,
-                                                 bool* out_cleared_preset = nullptr) noexcept;
+                                                 bool* out_cleared_preset = nullptr,
+                                                 bool clear_story_overrides = true) noexcept;
+
+// Live outfit-collection strip (Lucia, Jason, and morphed NPCs). Copies the ped into a
+// temporary collection, removes items whose 1.0.2.1 MetaPed category / COutfitItem tag
+// matches the menu slot, applies the collection, and always releases the handle.
+struct OutfitSlotStripResult {
+    bool ped_is_protag = false;
+    bool collection_ready = false;
+    bool applied = false;
+    bool knocked_props = false;
+    uint32_t inspected = 0u;
+    uint32_t removed = 0u;
+    uint32_t distinct_slot_count = 0u;
+    uint32_t distinct_slots[8]{};
+};
+
+[[nodiscard]] OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
+                                                         vise::NativeHandle ped,
+                                                         uint32_t menu_tag_hash) noexcept;
 
 // Equips or unequips a wardrobe item by hash for the character represented by `state`.
 // - equip_on == true & owned  -> unequips worn items in the same catalog category, equips item immediately.
