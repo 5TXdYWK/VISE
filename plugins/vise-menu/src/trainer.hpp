@@ -1235,6 +1235,12 @@ private:
     MenuPage build_weapon_category_page(const std::string& category_id);
     MenuPage build_teleport_page();
     MenuPage build_teleport_presets_page();
+    MenuPage build_teleport_pois_page();
+    MenuPage build_teleport_pois_all_page();
+    MenuPage build_teleport_poi_category_page(const std::string& category_id);
+    MenuPage build_self_scenarios_page();
+    MenuPage build_self_scenarios_all_page();
+    MenuPage build_self_scenario_category_page(const std::string& category_id);
     MenuPage build_saved_locations_page();
     MenuPage build_saved_positions_page();
     MenuPage build_saved_bookmarks_delete_page();

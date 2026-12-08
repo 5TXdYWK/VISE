@@ -2,8 +2,10 @@
 
 #include "carry_spawner_logic.hpp"
 #include "leonida_landmarks.hpp"
+#include "scenario_catalog.hpp"
 #include "vehicle_catalog.hpp"
 #include "wardrobe_logic.hpp"
+#include "world_poi_catalog.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -7392,6 +7394,9 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "self")            return build_self_page();
     if (menu_id == "self_protagonist") return build_protagonist_page();
     if (menu_id == "self_bodyguards") return build_bodyguards_page();
+    if (menu_id == "self_scenarios")  return build_self_scenarios_page();
+    if (menu_id == "self_scen_all")   return build_self_scenarios_all_page();
+    if (menu_id.rfind("scen_cat_", 0) == 0) return build_self_scenario_category_page(menu_id);
     if (menu_id == "wanted")          return build_wanted_page();
     if (menu_id == "vehicle")         return build_vehicle_page();
     if (menu_id == "veh_mods")        return build_vehicle_mods_page();
@@ -7409,6 +7414,9 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
     if (menu_id == "teleport")        return build_teleport_page();
     if (menu_id == "tp_presets")      return build_teleport_presets_page();
+    if (menu_id == "tp_pois")         return build_teleport_pois_page();
+    if (menu_id == "tp_poi_all")      return build_teleport_pois_all_page();
+    if (menu_id.rfind("poi_cat_", 0) == 0) return build_teleport_poi_category_page(menu_id);
     if (menu_id == "tp_saved_locations") return build_saved_locations_page();
     if (menu_id == "tp_saved" || menu_id == "tp_bookmarks") return build_saved_positions_page();
     if (menu_id == "tp_saved_delete") return build_saved_bookmarks_delete_page();
@@ -7588,6 +7596,15 @@ MenuPage Trainer::build_self_page() {
             bg_row.right_text = std::to_string(bg_count) + " active";
         }
         p.rows.push_back(std::move(bg_row));
+    }
+
+    {
+        MenuRow scen_row = make_submenu(
+            "Scenarios & Emotes",
+            "Play any of 742 live-registry-verified 1.0.2.1 NPC scenarios (TASK_START_SCENARIO_IN_PLACE_HASH) with '/' search.",
+            "self_scenarios");
+        scen_row.right_text = std::to_string(kScenarioCatalog.size());
+        p.rows.push_back(std::move(scen_row));
     }
 
     p.rows.push_back(make_toggle("God Mode", "Applies both player and entity invincibility.", st.god_mode,
@@ -10444,6 +10461,15 @@ MenuPage Trainer::build_teleport_page() {
     p.rows.push_back(make_submenu("Quick Teleport Presets",
         "Verified 1.0.2.1 Leonida coordinates, sky overlooks, and cardinal hops.", "tp_presets"));
 
+    {
+        MenuRow poi_row = make_submenu(
+            "World POIs & Shops",
+            "2,757 verified Leonida shops, safehouses, gun stores, Pay 'n' Sprays, gyms, venues, and landmarks (press '/' to search).",
+            "tp_pois");
+        poi_row.right_text = std::to_string(kWorldPoiCatalog.size());
+        p.rows.push_back(std::move(poi_row));
+    }
+
     p.rows.push_back(make_action("Undo Last Teleport", "Returns to your position before the most recent teleport.",
         [this]() {
             enqueue([this]() {
@@ -10611,6 +10637,256 @@ MenuPage Trainer::build_teleport_presets_page() {
     add_cardinal_hop("Explore East (+1000m X)",  "E +1km",  1000.0f,     0.0f);
     add_cardinal_hop("Explore West (-1000m X)",  "W +1km", -1000.0f,     0.0f);
 
+    return p;
+}
+
+MenuPage Trainer::build_teleport_pois_page() {
+    MenuPage p{};
+    p.id = "tp_pois";
+    p.subtitle = "WORLD POIS & SHOPS (" + std::to_string(kWorldPoiCatalog.size()) + ")";
+    p.searchable = true;
+
+    p.rows.push_back(make_section("SEARCH ALL LOCATIONS"));
+    {
+        MenuRow all_row = make_submenu(
+            "Search All World POIs (Press /)",
+            "Browse or live-search all 2,757 verified Leonida shops, safehouses, gyms, bars, and landmarks.",
+            "tp_poi_all");
+        all_row.right_text = std::to_string(kWorldPoiCatalog.size());
+        p.rows.push_back(std::move(all_row));
+    }
+
+    p.rows.push_back(make_section("CATEGORIES"));
+    for (const auto& cat : kWorldPoiCategories) {
+        MenuRow r = make_submenu(cat.label, cat.description, cat.id);
+        r.right_text = std::to_string(cat.count);
+        p.rows.push_back(std::move(r));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_teleport_pois_all_page() {
+    MenuPage p{};
+    p.id = "tp_poi_all";
+    p.subtitle = "ALL WORLD POIS (" + std::to_string(kWorldPoiCatalog.size()) + ")  [/ SEARCH]";
+    p.searchable = true;
+
+    p.rows.reserve(kWorldPoiCatalog.size() + 1u);
+    for (const auto& entry : kWorldPoiCatalog) {
+        char desc_buf[192]{};
+        std::snprintf(desc_buf, sizeof(desc_buf),
+                      "%s — (%.1f, %.1f, %.1f) [0x%08X] via safe ground-sweep teleport.",
+                      classify_leonida_region(entry.x, entry.y),
+                      entry.x, entry.y, entry.z,
+                      static_cast<unsigned int>(entry.label_hash));
+        p.rows.push_back(make_action(
+            entry.name,
+            desc_buf,
+            [this, entry]() {
+                enqueue([this, entry]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    begin_ground_sweep_teleport(
+                        ped, entry.x, entry.y, entry.name,
+                        entry.z + 0.5f, true);
+                });
+            },
+            classify_leonida_region(entry.x, entry.y)));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_teleport_poi_category_page(const std::string& category_id) {
+    const WorldPoiCategoryInfo* cat_info = nullptr;
+    for (const auto& c : kWorldPoiCategories) {
+        if (category_id == c.id) {
+            cat_info = &c;
+            break;
+        }
+    }
+
+    MenuPage p{};
+    p.id = category_id;
+    p.subtitle = cat_info
+        ? (std::string(cat_info->subtitle) + " (" + std::to_string(cat_info->count) + ")  [/ SEARCH]")
+        : "WORLD POIS";
+    p.searchable = true;
+
+    for (const auto& entry : kWorldPoiCatalog) {
+        if (category_id != entry.category) {
+            continue;
+        }
+        char desc_buf[192]{};
+        std::snprintf(desc_buf, sizeof(desc_buf),
+                      "%s — (%.1f, %.1f, %.1f) [0x%08X] via safe ground-sweep teleport.",
+                      classify_leonida_region(entry.x, entry.y),
+                      entry.x, entry.y, entry.z,
+                      static_cast<unsigned int>(entry.label_hash));
+        p.rows.push_back(make_action(
+            entry.name,
+            desc_buf,
+            [this, entry]() {
+                enqueue([this, entry]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    begin_ground_sweep_teleport(
+                        ped, entry.x, entry.y, entry.name,
+                        entry.z + 0.5f, true);
+                });
+            },
+            classify_leonida_region(entry.x, entry.y)));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_self_scenarios_page() {
+    MenuPage p{};
+    p.id = "self_scenarios";
+    p.subtitle = "SCENARIOS & EMOTES (" + std::to_string(kScenarioCatalog.size()) + ")";
+    p.searchable = true;
+
+    p.rows.push_back(make_action(
+        "Stop Current Scenario / Clear Tasks",
+        "Immediately cancels the active scenario or animation on your player ped (CLEAR_PED_TASKS_IMMEDIATELY).",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                notify("Cleared active scenario & tasks");
+            });
+        },
+        "STOP"));
+
+    {
+        MenuRow all_row = make_submenu(
+            "Search All Scenarios (Press /)",
+            "Browse or live-search all 742 verified 1.0.2.1 NPC scenarios.",
+            "self_scen_all");
+        all_row.right_text = std::to_string(kScenarioCatalog.size());
+        p.rows.push_back(std::move(all_row));
+    }
+
+    p.rows.push_back(make_section("CATEGORIES"));
+    for (const auto& cat : kScenarioCategories) {
+        MenuRow r = make_submenu(cat.label, cat.description, cat.id);
+        r.right_text = std::to_string(cat.count);
+        p.rows.push_back(std::move(r));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_self_scenarios_all_page() {
+    MenuPage p{};
+    p.id = "self_scen_all";
+    p.subtitle = "ALL SCENARIOS (" + std::to_string(kScenarioCatalog.size()) + ")  [/ SEARCH]";
+    p.searchable = true;
+
+    p.rows.push_back(make_action(
+        "Stop Current Scenario / Clear Tasks",
+        "Immediately cancels the active scenario or animation on your player ped.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                notify("Cleared active scenario & tasks");
+            });
+        },
+        "STOP"));
+
+    p.rows.reserve(kScenarioCatalog.size() + 2u);
+    for (const auto& entry : kScenarioCatalog) {
+        char desc_buf[192]{};
+        std::snprintf(desc_buf, sizeof(desc_buf),
+                      "Plays '%s' (0x%08X) in place via TASK_START_SCENARIO_IN_PLACE_HASH.",
+                      entry.raw_name, static_cast<unsigned int>(entry.hash));
+        p.rows.push_back(make_action(
+            entry.display,
+            desc_buf,
+            [this, entry]() {
+                enqueue([this, entry]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+                    inv_.call<void>(
+                        natives::hash::TASK_START_SCENARIO_IN_PLACE_HASH,
+                        ped,
+                        entry.hash,
+                        static_cast<int32_t>(-1),
+                        true,
+                        static_cast<uint32_t>(0u),
+                        std::isfinite(hdg) ? hdg : 0.0f,
+                        false);
+                    notify(std::string("Scenario: ") + entry.display);
+                });
+            },
+            "PLAY"));
+    }
+    return p;
+}
+
+MenuPage Trainer::build_self_scenario_category_page(const std::string& category_id) {
+    const ScenarioCategoryInfo* cat_info = nullptr;
+    for (const auto& c : kScenarioCategories) {
+        if (category_id == c.id) {
+            cat_info = &c;
+            break;
+        }
+    }
+
+    MenuPage p{};
+    p.id = category_id;
+    p.subtitle = cat_info
+        ? (std::string(cat_info->subtitle) + " (" + std::to_string(cat_info->count) + ")  [/ SEARCH]")
+        : "SCENARIOS";
+    p.searchable = true;
+
+    p.rows.push_back(make_action(
+        "Stop Current Scenario / Clear Tasks",
+        "Immediately cancels the active scenario or animation on your player ped.",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (!ped.valid()) return;
+                inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                notify("Cleared active scenario & tasks");
+            });
+        },
+        "STOP"));
+
+    for (const auto& entry : kScenarioCatalog) {
+        if (category_id != entry.category) {
+            continue;
+        }
+        char desc_buf[192]{};
+        std::snprintf(desc_buf, sizeof(desc_buf),
+                      "Plays '%s' (0x%08X) in place via TASK_START_SCENARIO_IN_PLACE_HASH.",
+                      entry.raw_name, static_cast<unsigned int>(entry.hash));
+        p.rows.push_back(make_action(
+            entry.display,
+            desc_buf,
+            [this, entry]() {
+                enqueue([this, entry]() {
+                    const auto ped = get_player_ped();
+                    if (!ped.valid()) return;
+                    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+                    const float hdg = inv_.call<float>(natives::hash::GET_ENTITY_HEADING, ped);
+                    inv_.call<void>(
+                        natives::hash::TASK_START_SCENARIO_IN_PLACE_HASH,
+                        ped,
+                        entry.hash,
+                        static_cast<int32_t>(-1),
+                        true,
+                        static_cast<uint32_t>(0u),
+                        std::isfinite(hdg) ? hdg : 0.0f,
+                        false);
+                    notify(std::string("Scenario: ") + entry.display);
+                });
+            },
+            "PLAY"));
+    }
     return p;
 }
 

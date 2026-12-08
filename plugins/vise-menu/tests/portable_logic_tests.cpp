@@ -9,11 +9,13 @@
 #include "object_ped_catalog.hpp"
 #include "ped_catalog_data.hpp"
 #include "saved_locations.hpp"
+#include "scenario_catalog.hpp"
 #include "scarlett_runtime.hpp"
 #include "vehicle_catalog.hpp"
 #include "vehicle_favorites.hpp"
 #include "wardrobe_catalog_data.hpp"
 #include "wardrobe_logic.hpp"
+#include "world_poi_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1478,6 +1480,49 @@ void test_fuzzer_ub_and_control_char_regressions() {
     }
 }
 
+void test_world_poi_and_scenario_catalogs_portable() {
+    using namespace vise_menu;
+
+    CHECK(kWorldPoiCategories.size() == 16u);
+    CHECK(kWorldPoiCatalog.size() == 2757u);
+    std::size_t poi_total = 0u;
+    for (const auto& cat : kWorldPoiCategories) {
+        CHECK(cat.count > 0u);
+        std::size_t matched = 0u;
+        for (const auto& entry : kWorldPoiCatalog) {
+            if (std::string_view(entry.category) == cat.id) {
+                ++matched;
+                CHECK(entry.name != nullptr && entry.name[0] != '\0');
+                CHECK(std::isfinite(entry.x) && std::isfinite(entry.y) && std::isfinite(entry.z));
+                CHECK(is_within_leonida_bounds(entry.x, entry.y));
+            }
+        }
+        CHECK(matched == cat.count);
+        poi_total += matched;
+    }
+    CHECK(poi_total == kWorldPoiCatalog.size());
+
+    CHECK(kScenarioCategories.size() == 10u);
+    CHECK(kScenarioCatalog.size() == 742u);
+    std::size_t scen_total = 0u;
+    for (const auto& cat : kScenarioCategories) {
+        CHECK(cat.count > 0u);
+        std::size_t matched = 0u;
+        for (const auto& entry : kScenarioCatalog) {
+            if (std::string_view(entry.category) == cat.id) {
+                ++matched;
+                CHECK(entry.raw_name != nullptr && entry.raw_name[0] != '\0');
+                CHECK(entry.display != nullptr && entry.display[0] != '\0');
+                CHECK(entry.hash != 0u);
+                CHECK(entry.hash == natives::joaat32(entry.raw_name));
+            }
+        }
+        CHECK(matched == cat.count);
+        scen_total += matched;
+    }
+    CHECK(scen_total == kScenarioCatalog.size());
+}
+
 } // namespace
 
 int main() {
@@ -1500,11 +1545,12 @@ int main() {
     test_replaced_ped_action();
     test_script_task_token_cache();
     test_fuzzer_ub_and_control_char_regressions();
+    test_world_poi_and_scenario_catalogs_portable();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (18/18 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (19/19 suites)\n");
     return EXIT_SUCCESS;
 }

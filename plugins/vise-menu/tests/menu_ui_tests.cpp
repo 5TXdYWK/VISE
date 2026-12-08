@@ -9,10 +9,12 @@
 #include "../src/object_ped_catalog.hpp"
 #include "../src/plugin_menu_registry.hpp"
 #include "../src/saved_locations.hpp"
+#include "../src/scenario_catalog.hpp"
 #include "../src/scarlett_runtime.hpp"
 #include "../src/trainer.hpp"
 #include "../src/vehicle_catalog.hpp"
 #include "../src/vehicle_favorites.hpp"
+#include "../src/world_poi_catalog.hpp"
 
 #include <imgui.h>
 
@@ -11120,6 +11122,80 @@ void test_fast_run_scripted_multiplier() {
     trainer.detach_host();
 }
 
+void test_world_poi_and_scenario_catalogs() {
+    using namespace vise_menu;
+
+    // 1. Validate World POI catalog integrity, Leonida bounds, and category counts.
+    CHECK(kWorldPoiCategories.size() == 16u);
+    CHECK(kWorldPoiCatalog.size() == 2757u);
+    std::unordered_map<std::string, std::size_t> poi_counts;
+    for (const auto& entry : kWorldPoiCatalog) {
+        CHECK(entry.name != nullptr && entry.name[0] != '\0');
+        CHECK(entry.category != nullptr && entry.category[0] != '\0');
+        CHECK(std::isfinite(entry.x) && std::isfinite(entry.y) && std::isfinite(entry.z));
+        CHECK(is_within_leonida_bounds(entry.x, entry.y));
+        ++poi_counts[entry.category];
+    }
+    std::size_t poi_sum = 0u;
+    for (const auto& cat : kWorldPoiCategories) {
+        CHECK(cat.count > 0u);
+        CHECK(poi_counts[cat.id] == cat.count);
+        poi_sum += cat.count;
+    }
+    CHECK(poi_sum == kWorldPoiCatalog.size());
+
+    // 2. Validate all 742 NPC scenarios, category counts, and JOAAT32 hashes.
+    CHECK(kScenarioCategories.size() == 10u);
+    CHECK(kScenarioCatalog.size() == 742u);
+    std::unordered_map<std::string, std::size_t> scen_counts;
+    for (const auto& entry : kScenarioCatalog) {
+        CHECK(entry.raw_name != nullptr && entry.raw_name[0] != '\0');
+        CHECK(entry.display != nullptr && entry.display[0] != '\0');
+        CHECK(entry.hash != 0u);
+        CHECK(entry.hash == natives::joaat32(entry.raw_name));
+        ++scen_counts[entry.category];
+    }
+    std::size_t scen_sum = 0u;
+    for (const auto& cat : kScenarioCategories) {
+        CHECK(cat.count > 0u);
+        CHECK(scen_counts[cat.id] == cat.count);
+        scen_sum += cat.count;
+    }
+    CHECK(scen_sum == kScenarioCatalog.size());
+
+    // 3. Validate Trainer submenu pages for World POIs & Scenarios.
+    Trainer trainer;
+    const MenuPage tp_pois = trainer.build_page("tp_pois");
+    CHECK(tp_pois.id == "tp_pois");
+    CHECK(tp_pois.searchable);
+    CHECK(tp_pois.rows.size() >= kWorldPoiCategories.size() + 2u);
+
+    const MenuPage tp_poi_all = trainer.build_page("tp_poi_all");
+    CHECK(tp_poi_all.id == "tp_poi_all");
+    CHECK(tp_poi_all.searchable);
+    CHECK(tp_poi_all.rows.size() == kWorldPoiCatalog.size());
+
+    const MenuPage guns = trainer.build_page("poi_cat_gun_stores");
+    CHECK(guns.id == "poi_cat_gun_stores");
+    CHECK(guns.searchable);
+    CHECK(guns.rows.size() == poi_counts["poi_cat_gun_stores"]);
+
+    const MenuPage self_scens = trainer.build_page("self_scenarios");
+    CHECK(self_scens.id == "self_scenarios");
+    CHECK(self_scens.searchable);
+    CHECK(self_scens.rows.size() >= kScenarioCategories.size() + 2u);
+
+    const MenuPage all_scens = trainer.build_page("self_scen_all");
+    CHECK(all_scens.id == "self_scen_all");
+    CHECK(all_scens.searchable);
+    CHECK(all_scens.rows.size() == kScenarioCatalog.size() + 1u);
+
+    const MenuPage sit_scens = trainer.build_page("scen_cat_sit");
+    CHECK(sit_scens.id == "scen_cat_sit");
+    CHECK(sit_scens.searchable);
+    CHECK(sit_scens.rows.size() == scen_counts["scen_cat_sit"] + 1u);
+}
+
 int main() {
     test_open_close_and_settings();
     test_navigation_wraparound_and_section_headers();
@@ -11160,6 +11236,7 @@ int main() {
     test_milestone15_persistence_io_and_longarm_sync();
     test_vehicle_cannon_spawn_and_abi();
     test_fast_run_scripted_multiplier();
+    test_world_poi_and_scenario_catalogs();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);
