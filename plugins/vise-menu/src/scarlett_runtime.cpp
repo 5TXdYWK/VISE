@@ -515,9 +515,13 @@ int seh_dress_ped_live(uintptr_t base,
                        uintptr_t cped,
                        const uint32_t* ref_pairs,
                        uint32_t pair_count,
-                       int* out_step) noexcept {
+                       int* out_step,
+                       uint32_t* out_last_fill_rc) noexcept {
     if (out_step != nullptr) {
         *out_step = 0;
+    }
+    if (out_last_fill_rc != nullptr) {
+        *out_last_fill_rc = 0u;
     }
 #if defined(_MSC_VER)
     __try {
@@ -558,12 +562,17 @@ int seh_dress_ped_live(uintptr_t base,
         if (out_step != nullptr) *out_step = 3;
         const auto fill_item = reinterpret_cast<uint64_t (*)(
             uint32_t, uintptr_t, const uint32_t*, uint64_t, uint64_t, uint32_t)>(base + kRvaLookFillItem);
+        uint32_t last_rc = 0u;
         if (pair_count == 0u || ref_pairs == nullptr) {
-            (void)fill_item(inv_id, cped, nullptr, 0u, 0u, 0u);
+            last_rc = static_cast<uint32_t>(fill_item(inv_id, cped, nullptr, 0u, 0u, 0u));
         } else {
             for (uint32_t i = 0u; i < pair_count; ++i) {
-                (void)fill_item(inv_id, cped, ref_pairs + static_cast<size_t>(i) * 2u, 0u, 0u, 0u);
+                last_rc = static_cast<uint32_t>(
+                    fill_item(inv_id, cped, ref_pairs + static_cast<size_t>(i) * 2u, 0u, 0u, 0u));
             }
+        }
+        if (out_last_fill_rc != nullptr) {
+            *out_last_fill_rc = last_rc;
         }
 
         if (out_step != nullptr) *out_step = 4;
@@ -4499,8 +4508,12 @@ bool dress_ped_live_items(const natives::Invoker& inv,
                           vise::NativeHandle ped,
                           const uint32_t* item_hashes,
                           size_t count,
-                          std::string* out_reason) noexcept {
+                          std::string* out_reason,
+                          uint32_t* out_last_fill_rc) noexcept {
     assign_diag_reason(out_reason, "");
+    if (out_last_fill_rc != nullptr) {
+        *out_last_fill_rc = 0u;
+    }
     if (!inv.ready() || !ped.valid()) {
         assign_diag_reason(out_reason, "invalid_args");
         return false;
@@ -4543,7 +4556,12 @@ bool dress_ped_live_items(const natives::Invoker& inv,
         }
     }
     int step = 0;
-    const int rc = seh_dress_ped_live(base, cped, (pair_n > 0u) ? pairs : nullptr, pair_n, &step);
+    uint32_t last_fill_rc = 0u;
+    const int rc = seh_dress_ped_live(
+        base, cped, (pair_n > 0u) ? pairs : nullptr, pair_n, &step, &last_fill_rc);
+    if (out_last_fill_rc != nullptr) {
+        *out_last_fill_rc = last_fill_rc;
+    }
     if (rc < 0) {
         s_dress_ready.store(-1, std::memory_order_release);
         char buf[48]{};

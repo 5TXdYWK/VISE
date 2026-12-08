@@ -1214,6 +1214,8 @@ void Trainer::on_script_tick(double dt_seconds) {
     }
 
     advance_teleport(ped, dt);
+    advance_protag_bring(ped);
+    advance_live_dress_cleanup(ped);
     advance_vehicle_spawn(ped, dt);
     advance_weapon_acquire(ped, dt);
     advance_object_spawn(ped, dt);
@@ -5469,9 +5471,9 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
         return;
     }
 
-    // Record pre-swap position & heading BEFORE switching so the player can safely
-    // teleport back via the explicit multi-tick ground-sweep action if the partner
-    // was inside a locked interior.
+    // Record pre-swap position & heading BEFORE switching, plus target_ped's current
+    // coordinates so if Jason/Lucia was parked across the map (e.g. inside a locked
+    // safehouse), we safely bring them to the player's current spot after handover settles.
     bool captured_pre_swap = false;
     vise::Vec3 pre_swap_pos{};
     float pre_swap_hdg = 0.0f;
@@ -5485,6 +5487,7 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
             captured_pre_swap = true;
         }
     }
+    const auto target_cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, target_ped, true);
 
     // Exact 5-arg (6-cell) ABI for PLAYER::_CHANGE_PLAYER_TO_PED (0x0AB768C90340657C):
     //   +0x00 playerIndex=0, +0x08..+0x10 Ped (16B), +0x18 bKeepTasks=0, +0x20 p3=0, +0x28 p4=0.
@@ -5499,6 +5502,32 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
             original_protagonist_ped_ = {};
             original_protagonist_model_hash_ = 0u;
             original_protagonist_perschar_hash_ = 0u;
+        }
+        pending_live_dress_cleanup_ = {};
+        bool arm_bring_here = false;
+        if (captured_pre_swap) {
+            if (!finite_vec3(target_cur_pos)) {
+                arm_bring_here = true;
+            } else {
+                const float dx = target_cur_pos.x - pre_swap_pos.x;
+                const float dy = target_cur_pos.y - pre_swap_pos.y;
+                const float dz = target_cur_pos.z - pre_swap_pos.z;
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist > 10.0f) {
+                    arm_bring_here = true;
+                }
+            }
+        }
+        if (arm_bring_here) {
+            pending_protag_bring_ = {};
+            pending_protag_bring_.active = true;
+            pending_protag_bring_.wait_ticks = 8;
+            pending_protag_bring_.expected_ped = target_ped;
+            pending_protag_bring_.target_pos = pre_swap_pos;
+            pending_protag_bring_.target_heading = pre_swap_hdg;
+            pending_protag_bring_.target_name = target_name;
+        } else {
+            pending_protag_bring_ = {};
         }
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
@@ -5516,9 +5545,74 @@ void Trainer::try_swap_protagonist_path_a(uint32_t target_perschar_hash) {
             std::lock_guard<std::mutex> hlk(hud_mutex_);
             hud_.protagonist_name = target_name;
         }
-        notify("Switched protagonist to " + target_name);
+        notify(arm_bring_here
+                   ? ("Switched to " + target_name + " (bringing to your location...)")
+                   : ("Switched protagonist to " + target_name));
     } else {
         notify("Protagonist switch to " + target_name + " declined by game");
+    }
+}
+
+void Trainer::advance_protag_bring(vise::NativeHandle ped) {
+    if (!pending_protag_bring_.active) {
+        return;
+    }
+    if (!inv_.ready() || !ped.valid() || !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        pending_protag_bring_ = {};
+        return;
+    }
+    if (pending_protag_bring_.wait_ticks > 0) {
+        --pending_protag_bring_.wait_ticks;
+        return;
+    }
+    const vise::Vec3 pos = pending_protag_bring_.target_pos;
+    const float hdg = pending_protag_bring_.target_heading;
+    const std::string name = pending_protag_bring_.target_name;
+    pending_protag_bring_ = {};
+
+    const int32_t cur_tid = inv_.call<int32_t>(natives::hash::GET_ID_OF_THIS_THREAD);
+    (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Freeze, false, 0, cur_tid, true);
+    (void)scarlett::clear_ped_script_lock(ped, scarlett::PedLockKind::Collision, false, 0, cur_tid, true);
+    inv_.call<void>(natives::hash::FREEZE_ENTITY_POSITION, ped, false);
+    inv_.call<void>(natives::hash::SET_ENTITY_COLLISION, ped, true, true, false);
+    inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, ped, false, false);
+    begin_ground_sweep_teleport(ped, pos.x, pos.y, name + " (your location)", pos.z, true, hdg);
+}
+
+void Trainer::advance_live_dress_cleanup(vise::NativeHandle ped) {
+    if (!pending_live_dress_cleanup_.active) {
+        return;
+    }
+    if (!inv_.ready() || !ped.valid() ||
+        !handles_equal(ped, pending_live_dress_cleanup_.expected_ped) ||
+        !inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped)) {
+        pending_live_dress_cleanup_ = {};
+        return;
+    }
+    if (pending_live_dress_cleanup_.wait_ticks > 0) {
+        --pending_live_dress_cleanup_.wait_ticks;
+        return;
+    }
+    const uint32_t item_hash = pending_live_dress_cleanup_.item_hash;
+    const std::vector<uint32_t> other_cats = std::move(pending_live_dress_cleanup_.other_cats);
+    pending_live_dress_cleanup_ = {};
+
+    if (!other_cats.empty()) {
+        std::string rm_reason;
+        (void)scarlett::remove_ped_metaped_categories(
+            inv_, ped, other_cats.data(), other_cats.size(), &rm_reason);
+        if (item_hash != 0u) {
+            std::string dress_reason;
+            uint32_t fill_rc = 0u;
+            const bool ok = scarlett::dress_ped_live_items(
+                inv_, ped, &item_hash, 1u, &dress_reason, &fill_rc);
+            char log_buf[192]{};
+            std::snprintf(log_buf, sizeof(log_buf),
+                          "[wardrobe] live dress phase2: item=0x%08X rm_other=%zu ok=%d fill_rc=0x%X reason=%s",
+                          item_hash, other_cats.size(), ok ? 1 : 0, fill_rc,
+                          dress_reason.empty() ? "-" : dress_reason.c_str());
+            log(VISE_LOG_INFO, log_buf);
+        }
     }
 }
 
@@ -6103,6 +6197,8 @@ void Trainer::shutdown_restore() {
         pending_ped_morph_ = {};
         pending_wardrobe_op_ = {};
         pending_outfit_strip_ = {};
+        pending_live_dress_cleanup_ = {};
+        pending_protag_bring_ = {};
         pending_cannon_veh_ = {};
         original_protagonist_ped_ = {};
         original_protagonist_model_hash_ = 0u;
@@ -6322,6 +6418,8 @@ void Trainer::shutdown_restore() {
         }
     }
     pending_wardrobe_op_ = {};
+    pending_live_dress_cleanup_ = {};
+    pending_protag_bring_ = {};
     release_pending_outfit_strip();
 
     if (pending_obj_spawn_.phase != ObjectSpawnPhase::Idle && pending_obj_spawn_.model_hash != 0u) {
@@ -15472,7 +15570,7 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
                     target_ci->category_idx, remove_cats);
             }
 
-            const std::vector<uint32_t> pieces = wardrobe_logic::build_live_dress_piece_list(
+            (void)wardrobe_logic::build_live_dress_piece_list(
                 state.items, live_dressed_items_, item_hash, equip_on, lookup_cat);
 
             if (!equip_on) {
@@ -15494,16 +15592,35 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
                 return;
             }
 
-            // Dress directly in place with the updated piece list (which already omits
-            // conflicting pieces) instead of pre-stripping MetaPed categories first, so
-            // swapping shirts/tops transitions atomically without a brief naked flash frame.
+            // Phase 1: dress directly with the single selected item. LookFillItem (0x02772770,
+            // flags=0) preserves all existing non-conflicting MetaPed components on the ped
+            // automatically, so passing only `item_hash` avoids stale worn inventory items
+            // overwriting the chosen piece and avoids any pre-strip naked flash frame.
+            // Phase 2 (~10 ticks later, after streaming completes) strips only conflicting *other*
+            // MetaPed categories (e.g. tanktops/tshirts when equipping a Shirt) and re-applies
+            // instantly from cache so cross-category swaps never stay hidden under old layers.
+            pending_live_dress_cleanup_ = {};
             std::string dress_reason;
+            uint32_t fill_rc = 0u;
             const bool dressed = scarlett::dress_ped_live_items(
-                inv_, ped, pieces.data(), pieces.size(), &dress_reason);
+                inv_, ped, &item_hash, 1u, &dress_reason, &fill_rc);
+            std::vector<uint32_t> other_cats;
+            if (dressed && target_ci != nullptr) {
+                wardrobe_logic::append_conflicting_other_metaped_categories(
+                    target_ci->category_idx, other_cats);
+                if (!other_cats.empty()) {
+                    pending_live_dress_cleanup_.active = true;
+                    pending_live_dress_cleanup_.wait_ticks = 10;
+                    pending_live_dress_cleanup_.expected_ped = ped;
+                    pending_live_dress_cleanup_.item_hash = item_hash;
+                    pending_live_dress_cleanup_.other_cats = std::move(other_cats);
+                }
+            }
             char log_buf[192]{};
             std::snprintf(log_buf, sizeof(log_buf),
-                          "[wardrobe] live dress: item=0x%08X pieces=%zu ok=%d reason=%s",
-                          item_hash, pieces.size(), dressed ? 1 : 0,
+                          "[wardrobe] live dress: item=0x%08X pieces=1 ok=%d fill_rc=0x%X cleanup=%zu reason=%s",
+                          item_hash, dressed ? 1 : 0, fill_rc,
+                          pending_live_dress_cleanup_.active ? pending_live_dress_cleanup_.other_cats.size() : 0u,
                           dress_reason.empty() ? "-" : dress_reason.c_str());
             log(dressed ? VISE_LOG_INFO : VISE_LOG_WARN, log_buf);
             if (dressed) {

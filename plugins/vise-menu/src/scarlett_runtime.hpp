@@ -652,7 +652,8 @@ struct OutfitSlotStripResult {
                                         vise::NativeHandle ped,
                                         const uint32_t* item_hashes,
                                         size_t count,
-                                        std::string* out_reason = nullptr) noexcept;
+                                        std::string* out_reason = nullptr,
+                                        uint32_t* out_last_fill_rc = nullptr) noexcept;
 
 // Equips or unequips a wardrobe item by hash for the character represented by `state`.
 // - equip_on == true & owned  -> unequips worn items in the same catalog category, equips item immediately.

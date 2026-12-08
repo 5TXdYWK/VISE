@@ -1174,14 +1174,29 @@ void test_wardrobe_logic() {
         CHECK(std::find(p2.begin(), p2.end(), 0x2001u) != p2.end());
         CHECK(std::find(p2.begin(), p2.end(), 0x2002u) != p2.end());
 
-        // 3. Equip dress -> replaces both new shirt and worn shorts, keeps hair color & shoes.
+        // 3. Equip dress -> replaces both new shirt and worn shorts, keeps hair color & shoes,
+        //    and places the newly selected item (0x2003u) LAST so LookFillItem applies it last.
         auto p3 = build_live_dress_piece_list(inv_items, session, 0x2003u, true, lookup);
         CHECK(session.size() == 2u);
         CHECK(std::find(p3.begin(), p3.end(), 0x2003u) != p3.end());
+        CHECK(!p3.empty() && p3.back() == 0x2003u);
         CHECK(std::find(p3.begin(), p3.end(), 0x2002u) != p3.end());
         CHECK(std::find(p3.begin(), p3.end(), 0x1003u) != p3.end());
         CHECK(std::find(p3.begin(), p3.end(), 0x2001u) == p3.end());
         CHECK(std::find(p3.begin(), p3.end(), 0x1002u) == p3.end());
+
+        // 4. Cross-category cleanup helper strips conflicting OTHER categories without
+        //    stripping the target item's own category (preventing topless flash on Shirt->Shirt).
+        std::vector<uint32_t> shirt_other;
+        append_conflicting_other_metaped_categories(1u /*Shirts*/, shirt_other);
+        CHECK(std::find(shirt_other.begin(), shirt_other.end(), 0x1B3E549Cu /*shirts*/) == shirt_other.end());
+        CHECK(std::find(shirt_other.begin(), shirt_other.end(), 0x3F50F104u /*tanktops*/) != shirt_other.end());
+        CHECK(std::find(shirt_other.begin(), shirt_other.end(), 0xB7174333u /*tshirts*/) != shirt_other.end());
+
+        std::vector<uint32_t> pants_other;
+        append_conflicting_other_metaped_categories(10u /*Pants*/, pants_other);
+        CHECK(std::find(pants_other.begin(), pants_other.end(), 0x1D4C528Au /*pants*/) == pants_other.end());
+        CHECK(std::find(pants_other.begin(), pants_other.end(), 0x917311A8u /*shorts*/) != pants_other.end());
     }
 }
 

@@ -1019,6 +1019,23 @@ private:
         double elapsed_sec = 0.0;
     };
 
+    struct PendingLiveDressCleanup {
+        bool active = false;
+        int wait_ticks = 0;
+        vise::NativeHandle expected_ped{};
+        uint32_t item_hash = 0u;
+        std::vector<uint32_t> other_cats;
+    };
+
+    struct PendingProtagBring {
+        bool active = false;
+        int wait_ticks = 0;
+        vise::NativeHandle expected_ped{};
+        vise::Vec3 target_pos{};
+        float target_heading = 0.0f;
+        std::string target_name;
+    };
+
     enum class WardrobeOpPhase {
         Idle,
         WaitingGiveSubmit,
@@ -1133,6 +1150,8 @@ private:
     void advance_wardrobe_op(vise::NativeHandle ped, double dt);
     void advance_outfit_strip(vise::NativeHandle ped, double dt);
     void release_pending_outfit_strip();
+    void advance_live_dress_cleanup(vise::NativeHandle ped);
+    void advance_protag_bring(vise::NativeHandle ped);
     void advance_cannon_vehicle(vise::NativeHandle ped, double dt);
     void prune_invalid_spawned_objects();
     void sync_spawned_objects_cache();
@@ -1454,6 +1473,8 @@ private:
     AsyncBodyguardSpawn pending_bg_spawn_{};
     AsyncWardrobeOp pending_wardrobe_op_{};
     PendingOutfitStrip pending_outfit_strip_{};
+    PendingLiveDressCleanup pending_live_dress_cleanup_{};
+    PendingProtagBring pending_protag_bring_{};
     std::vector<uint32_t> live_dressed_items_;
     uint32_t live_dressed_protag_ = 0u;
     AsyncCannonVehicle pending_cannon_veh_{};
