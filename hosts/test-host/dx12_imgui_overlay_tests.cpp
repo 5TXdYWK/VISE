@@ -47,6 +47,8 @@ constexpr UINT kResizedHeight = 450u;
 constexpr UINT kBufferCount = 2u;
 constexpr wchar_t kWindowClassName[] = L"ViseDx12ImGuiOverlayTestWindowClass";
 constexpr wchar_t kWindowTitle[] = L"VISE DX12 ImGui Overlay Test";
+// UTF-8 bytes for "ícone café.png", so the source file needs no non-ASCII.
+constexpr const char* kUtf8Image = "\xC3\xAD" "cone caf\xC3\xA9" ".png";
 
 int fail(const char* message)
 {
@@ -299,6 +301,7 @@ struct PluginTestState {
     unsigned c_render_callbacks = 0u;
     unsigned cpp_render_callbacks = 0u;
     bool image_drawn = false; // temporary local image smoke test
+    bool utf8_image_drawn = false;
 };
 
 void log_sink(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
@@ -410,6 +413,18 @@ int run()
     overlay.set_core(&core, observe_tab, &state);
     overlay.set_render_callback(&c_render_callback, &state);
     overlay.set_asset_root(std::filesystem::path(VISE_IMAGE_TEST_ROOT));
+    // Non-ASCII file name: path bytes arrive as UTF-8 and must resolve as such.
+    const std::filesystem::path utf8_asset =
+        std::filesystem::path(VISE_IMAGE_TEST_ROOT) /
+        std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(kUtf8Image)));
+    {
+        std::error_code ec;
+        std::filesystem::copy_file(
+            std::filesystem::path(VISE_IMAGE_TEST_ROOT) / "vise-menu-preview.png",
+            utf8_asset, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return fail("could not stage the UTF-8 image fixture");
+    }
     overlay.set_render_fn([&state, &overlay]() {
         ++state.cpp_render_callbacks;
         ImGui::Separator();
@@ -418,6 +433,9 @@ int run()
         if (!state.image_drawn)
             state.image_drawn = overlay.draw_image_texture("vise-menu-preview.png", 0.0f, 0.0f,
                                                            32.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        if (state.image_drawn && !state.utf8_image_drawn)
+            state.utf8_image_drawn = overlay.draw_image_texture(kUtf8Image, 0.0f, 32.0f,
+                                                                32.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f);
     });
 
     // Install via probe_dx12_vtables auto-discovery (does not receive swap_chain
@@ -494,16 +512,21 @@ int run()
         const Dx12ImGuiStats s = overlay.stats();
         if (s.frames_rendered != 1u || FAILED(s.last_hr) ||
             state.c_render_callbacks != 1u || state.cpp_render_callbacks != 1u ||
-            state.observed_offline_ui != 1u || state.frame_logs != 1u || !state.image_drawn) {
+            state.observed_offline_ui != 1u || state.frame_logs != 1u || !state.image_drawn ||
+            !state.utf8_image_drawn) {
             std::fprintf(stderr,
-                         "frame1: frames=%llu last_hr=0x%08lX c=%u cpp=%u offline=%u logs=%u image=%d\n",
+                         "frame1: frames=%llu last_hr=0x%08lX c=%u cpp=%u offline=%u logs=%u image=%d utf8=%d\n",
                          static_cast<unsigned long long>(s.frames_rendered),
                          static_cast<unsigned long>(s.last_hr),
                          state.c_render_callbacks, state.cpp_render_callbacks,
                          state.observed_offline_ui, state.frame_logs,
-                         state.image_drawn ? 1 : 0);
+                         state.image_drawn ? 1 : 0, state.utf8_image_drawn ? 1 : 0);
             return fail("unexpected counts after visible ImGui frame 1 or draw_image failed");
         }
+    }
+    {
+        std::error_code ec;
+        std::filesystem::remove(utf8_asset, ec);
     }
 
     // ResizeBuffers (640x360 -> 800x450): detour releases per-buffer RTVs first.

@@ -16,6 +16,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #include <cstdio>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <utility>
 
 #include <objbase.h>
@@ -40,6 +41,18 @@ IWICImagingFactory* wic_factory() noexcept
             factory = created;
     });
     return factory;
+}
+
+// Lua hands us UTF-8 bytes; the native narrow encoding may differ (e.g. on a
+// non-UTF-8 Windows code page), so convert explicitly instead of relying on
+// std::filesystem's narrow constructor.
+std::filesystem::path utf8_path(std::string_view utf8)
+{
+    std::u8string u8;
+    u8.reserve(utf8.size());
+    for (char ch : utf8)
+        u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(ch)));
+    return std::filesystem::path(u8);
 }
 #endif
 
@@ -1059,7 +1072,7 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
     if (ec || root.empty())
         return false;
     const std::filesystem::path target =
-        std::filesystem::weakly_canonical(root / std::filesystem::path(relative_path), ec);
+        std::filesystem::weakly_canonical(root / utf8_path(relative_path), ec);
     if (ec)
         return false;
 
@@ -1071,16 +1084,29 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
             return false;
     }
 
-    std::string ext = target.extension().string();
+    const std::u8string ext_u8 = target.extension().u8string();
+    std::string ext(reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size());
     for (char& c : ext)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" &&
         ext != ".bmp" && ext != ".gif")
         return false;
 
-    const std::string key = target.string();
+    const std::u8string key_u8 = target.u8string();
+    const std::string key(reinterpret_cast<const char*>(key_u8.data()), key_u8.size());
     auto found = images_.find(key);
     if (found == images_.end()) {
+        // Bail before decoding/uploading when the shared heap is full: a failed
+        // load is not cached, so this would otherwise repeat every frame.
+        bool has_slot = false;
+        for (uint32_t i = 0u; i < srv_heap_capacity; ++i) {
+            if (!srv_used_mask_.test(i)) {
+                has_slot = true;
+                break;
+            }
+        }
+        if (!has_slot)
+            return false;
         IWICImagingFactory* factory = wic_factory();
         if (factory == nullptr)
             return false;
@@ -1220,15 +1246,22 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
         hr = copy_list->Close();
         if (FAILED(hr))
             return false;
-        ID3D12CommandList* lists[] = {copy_list.Get()};
-        copy_queue->ExecuteCommandLists(1u, lists);
 
+        // Synchronization objects must exist before the work is submitted; a
+        // failure here would otherwise release the upload buffer and texture
+        // while the GPU still reads them.
         hr = device_->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copy_fence));
         if (FAILED(hr) || !copy_fence)
             return false;
         HANDLE copy_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (copy_event == nullptr)
             return false;
+
+        ID3D12CommandList* lists[] = {copy_list.Get()};
+        copy_queue->ExecuteCommandLists(1u, lists);
+
+        // After submission, Signal fails only for a removed/failed device, where
+        // releasing the resources is safe.
         hr = copy_queue->Signal(copy_fence.Get(), 1u);
         if (SUCCEEDED(hr))
             hr = copy_fence->SetEventOnCompletion(1u, copy_event);
