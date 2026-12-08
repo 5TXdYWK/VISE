@@ -887,8 +887,9 @@ bool array_at(const Heap& heap, uint64_t array_type, uint64_t array, uint64_t el
 }
 
 // Reads a dictionary keyed by thread and checks that it can take one more
-// entry the way the game adds one (no free entries, room after the last) and
-// does not have `key`. False when anything is not as expected.
+// entry the way the game adds one (no free entries, room after the last, a
+// sound chain in the key's bucket) and does not have `key`. False when
+// anything is not as expected.
 bool read_dictionary(uint64_t array_type, const Heap& heap, uint64_t object, uint64_t entries,
                      uint32_t key, Dictionary& out)
 {
@@ -908,6 +909,16 @@ bool read_dictionary(uint64_t array_type, const Heap& heap, uint64_t object, uin
     for (uint32_t i = 0; i < counted; ++i) {
         if (load<uint32_t>(entry_address(entries, i) + sh::entry_key) == key)
             return false;
+    }
+    // The chain the new entry goes in front of: counted entries only, ending
+    // in -1, without a loop. The new entry links to its head.
+    const uint64_t bucket =
+        buckets + sh::array_elements + uint64_t{(key & 0x7FFFFFFFu) % length} * 4u;
+    int32_t link = load<int32_t>(bucket);
+    for (uint32_t steps = 0; link != -1; ++steps) {
+        if (link < 0 || link >= count || steps == counted)
+            return false;
+        link = load<int32_t>(entry_address(entries, static_cast<uint32_t>(link)) + sh::entry_next);
     }
     out = Dictionary{object,
                      entries,
@@ -1002,8 +1013,9 @@ uint64_t entry_of(uint64_t entries, uint32_t count, uint64_t entry_size, uint32_
 }
 
 // The lists of the phones the thread goes on: the phone of each participant
-// that has one. False when a phone has no list or one not as expected, the
-// thread is on one already, or no participant has a phone.
+// that has one. False when a phone has no list or one not as expected (two
+// phones sharing a list or its array included), the thread is on one
+// already, or no participant has a phone.
 bool read_phones(const StartRead& read, uint64_t array_type, const Heap& heap, StartFound& found)
 {
     const TextMessagesGame& game = *read.game;
@@ -1047,6 +1059,12 @@ bool read_phones(const StartRead& read, uint64_t array_type, const Heap& heap, S
         if (!array_at(heap, array_type, items, st::hash_bytes) ||
             load<uint64_t>(items + sh::array_element_class) != found.hash_items_class)
             return false;
+        // Each list and array is written once: two phones sharing one would
+        // get the thread twice and lose a conversation.
+        for (uint32_t i = 0; i < found.phone_count; ++i) {
+            if (found.phones[i].list == list || found.phones[i].items == items)
+                return false;
+        }
         const uint32_t size = load<uint32_t>(list + sh::list_size);
         const uint32_t capacity = load<uint32_t>(items + sh::array_length);
         if (size > capacity || size >= tp::max_list)

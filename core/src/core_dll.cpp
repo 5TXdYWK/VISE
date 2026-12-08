@@ -683,8 +683,8 @@ std::string offer_text_labels(const vise::core::TextLabelsHook& hook,
 }
 
 // VISE::_ADD_TEXT_MESSAGE turns itself off after a fault, or when the game's
-// array function returns something that is not the array asked for; this
-// says where.
+// array or object function returns something that is not what was asked for;
+// this says where.
 void log_text_messages_fault(const char* step,
                              const void* target,
                              const vise::core::FaultReport& report) noexcept
@@ -696,7 +696,7 @@ void log_text_messages_fault(const char* step,
                               target, report);
         } else {
             log_runtime_info(std::string(vise::core::text_message_add_native_name) + ": game " +
-                             step + " did not return the array asked for; it is off until the game restarts");
+                             step + " did not return the array or object asked for; it is off until the game restarts");
         }
     } catch (...) {
     }

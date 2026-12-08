@@ -104,7 +104,9 @@ if(BUILD_TESTING)
     target_link_libraries(vise_text_messages_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_text_messages_tests)
     add_test(NAME vise.offline.core.text_messages COMMAND vise_text_messages_tests)
-    set_tests_properties(vise.offline.core.text_messages PROPERTIES TIMEOUT 15)
+    # Every call walks the whole 4 MiB fake heap, word by word, a few times:
+    # under a second in Release, but over 11 s in an MSVC Debug build.
+    set_tests_properties(vise.offline.core.text_messages PROPERTIES TIMEOUT 60)
 
     add_executable(vise_code_locator_tests code_locator_tests.cpp)
     target_include_directories(vise_code_locator_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")

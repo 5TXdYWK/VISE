@@ -1385,6 +1385,28 @@ bool test_start_refused_without_its_phones()
         put<uint64_t>(items + sh::array_element_class, address_of(&other_class));
     }));
     CHECK(refuses([] { set_phone_list(hero_phone, make_phone_list({lucia, cal}, 4u, 1)); }));
+
+    // Two phones share one list, or one array with room: the thread would go
+    // in twice and push a conversation out. quiet is on both phones.
+    const auto quiet_refused = [](const std::function<void()>& damage) {
+        reset_fake();
+        TextMessagesNative native;
+        make_native(native);
+        damage();
+        const Started before = Started::now();
+        const Result result = add(native, q1);
+        return refused(result) && g.calls.empty() && cards_marked() == 0 && g.faults.empty() &&
+               !native.disabled.load() && dictionary_find(g.lists, quiet) == 0u &&
+               dictionary_find(g.states, quiet) == 0u && Started::now() == before;
+    };
+    CHECK(quiet_refused([] {
+        const uint64_t list = make_phone_list({}, 1u);
+        put<uint64_t>(list + sh::list_items, get<uint64_t>(phone_list(hero_phone) + sh::list_items));
+        put<uint32_t>(list + sh::list_size, 2u);
+        set_phone_list(heroine_phone, list);
+    }));
+    CHECK(threads_on(hero_phone) == Messages{lucia, cal});
+    CHECK(quiet_refused([] { set_phone_list(heroine_phone, phone_list(hero_phone)); }));
     return true;
 }
 
@@ -1446,6 +1468,16 @@ bool test_start_refused_when_not_as_expected()
         put<uint32_t>(get<uint64_t>(g.lists + sh::dictionary_buckets) + sh::array_length, 5u);
     }));
     CHECK(refuses([] { put<uint64_t>(g.states + sh::dictionary_buckets, uint64_t{0}); }));
+    // The chain in the thread's bucket links to an entry that is not counted
+    // (the new entry would link to itself), to no entry, or loops.
+    CHECK(refuses([] {
+        put<int32_t>(bucket_of(g.lists, unstarted), get<int32_t>(g.lists + sh::dictionary_count));
+    }));
+    CHECK(refuses([] { put<int32_t>(bucket_of(g.states, unstarted), -2); }));
+    CHECK(refuses([] {
+        put<int32_t>(bucket_of(g.states, unstarted), 0);
+        put<int32_t>(entry_at(g.state_entries, 0u) + sh::entry_next, 0);
+    }));
     // No dictionary of states, two, or one of another class.
     CHECK(refuses([] {
         put<uint64_t>(g.state_entries + sh::array_element_class, address_of(&other_class));

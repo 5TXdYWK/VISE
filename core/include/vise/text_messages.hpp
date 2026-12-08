@@ -42,20 +42,25 @@
 // with no room for one more is first given an array twice as long with the
 // same conversations in it, as the game's own lists grow.
 //
-// What the native refuses (it then changes nothing and returns false):
+// What the native refuses (it then returns false, and nothing the game
+// counts or shows has changed):
 //   - a hash that is not a message in the game's tables;
 //   - a thread the player has no messages in yet that cannot be started for
 //     certain: it is in the saved order or on a phone already, a slot of its
 //     run is not free, the order or either dictionary is full or not as
 //     expected, no other thread has a state to copy the shape of, the tables
-//     do not say who takes part, or none of them has a phone, or one has a
-//     phone with no list yet;
+//     do not say who takes part, or none of them has a phone, one has a
+//     phone with no list yet, or two phones share a list;
 //   - a message the thread already shows;
 //   - a thread whose saved slots are all taken, or do not hold exactly the
 //     messages of its list;
 //   - any time the lists or the saved slots cannot be told apart for certain
 //     (no save loaded, or more than one dictionary of lists or more than one
 //     holder of saved slots in the heap).
+// A start refused after objects were made (the game made no object, or the
+// heap changed meanwhile) leaves them in dictionary entries past the count,
+// where the game does not look and puts its own next entry, and a phone's
+// list given a longer array keeps it, with the same conversations in it.
 // Every object is found again on every call, by the type ids the script
 // runtime gives its classes, and checked before anything is written.
 // The addresses come from the profile's hooks.text_messages (see
