@@ -15294,18 +15294,16 @@ void Trainer::equip_catalog_wardrobe_item(uint32_t item_hash, const std::string&
                 return;
             }
 
-            if (!remove_cats.empty()) {
-                (void)scarlett::remove_ped_metaped_categories(
-                    inv_, ped, remove_cats.data(), remove_cats.size());
-            }
-
+            // Dress directly in place with the updated piece list (which already omits
+            // conflicting pieces) instead of pre-stripping MetaPed categories first, so
+            // swapping shirts/tops transitions atomically without a brief naked flash frame.
             std::string dress_reason;
             const bool dressed = scarlett::dress_ped_live_items(
                 inv_, ped, pieces.data(), pieces.size(), &dress_reason);
             char log_buf[192]{};
             std::snprintf(log_buf, sizeof(log_buf),
-                          "[wardrobe] live dress: item=0x%08X pieces=%zu rm_cats=%zu ok=%d reason=%s",
-                          item_hash, pieces.size(), remove_cats.size(), dressed ? 1 : 0,
+                          "[wardrobe] live dress: item=0x%08X pieces=%zu ok=%d reason=%s",
+                          item_hash, pieces.size(), dressed ? 1 : 0,
                           dress_reason.empty() ? "-" : dress_reason.c_str());
             log(dressed ? VISE_LOG_INFO : VISE_LOG_WARN, log_buf);
             if (dressed) {
