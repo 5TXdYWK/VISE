@@ -523,6 +523,33 @@ end)
 
 The path is relative to the runner's `scripts` directory and must stay inside it, so `"earnedit_icons/1.png"` means `<scripts>/earnedit_icons/1.png`. It returns `true` when drawn, `false` when the file, overlay, or texture is unavailable.
 
+## Custom fonts
+
+`vise.ui.load_font(path, size_px)` reads a `.ttf` or `.otf` under `scripts/` and returns a handle. `size_px` is from 6 to 128. Calling it again with the same file and size returns the same handle, including every HUD frame. It returns nil when the overlay is not bound, the path escapes `scripts`, or the extension is not a font.
+
+The atlas rebuilds on the next frame. `push_font` stays false until that rebuild finishes, then widgets, `text`, and `draw_text` use the font. `pop_font` restores the previous one. A push left on the stack is popped when the callback returns or errors.
+
+```luau
+local title_font = vise.ui.load_font("fonts/Roboto.ttf", 28)
+
+vise.ui.on_hud(function()
+    local font = title_font or vise.ui.load_font("fonts/Roboto.ttf", 28)
+    if not font then
+        return
+    end
+    local label = "Achievement unlocked"
+    local w, h = vise.ui.measure_text(label, font)
+    vise.ui.draw_text(24, 24, label, 1, 1, 1, 1, font)
+    if vise.ui.push_font(font) then
+        vise.ui.text(label)
+        vise.ui.pop_font()
+    end
+    vise.log(string.format("%dx%d", w, h))
+end)
+```
+
+`measure_text` without a handle uses the font that is active after `push_font`. `draw_text` without a handle does the same.
+
 ## Sounds
 
 `vise.audio.play(path)` plays a WAV file, relative to `<scripts_dir>`, through

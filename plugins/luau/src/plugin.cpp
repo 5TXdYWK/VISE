@@ -13,6 +13,7 @@
 #include <lualib.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <array>
 #include <bit>
 #include <cctype>
@@ -60,6 +61,7 @@ constexpr std::size_t handler_limit = 8;
 constexpr std::size_t log_limit = 16;
 constexpr std::size_t log_length = 256;
 constexpr int color_stack_limit = 64;
+constexpr int font_stack_limit = 32;
 constexpr std::size_t max_event_name_bytes = 128;
 constexpr std::size_t max_event_subs_per_script = 64;
 constexpr std::size_t max_event_emit_depth = 8;
@@ -1179,11 +1181,16 @@ private:
     static int ui_draw_text(lua_State*);
     static int ui_draw_line(lua_State*);
     static int ui_draw_image(lua_State*);
+    static int ui_load_font(lua_State*);
+    static int ui_push_font(lua_State*);
+    static int ui_pop_font(lua_State*);
+    static int ui_measure_text(lua_State*);
     static int audio_play(lua_State*);
     static int prepare_thread(lua_State*);
     static int call_event_trampoline(lua_State*);
     static int call_unload_trampoline(lua_State*);
     const vise_luau_ui_bridge_v1& require_ui_bridge(lua_State* vm, const char* fn_name) const;
+    const vise_luau_ui_bridge_v1* bound_ui_bridge() const noexcept;
     void step(Handler& handler, double dt);
     void tick_timers(double elapsed_ms);
     bool invoke_timer_callback(int fn_ref);
@@ -1221,6 +1228,7 @@ private:
     unsigned interrupts_ = 0;
     int color_stack_depth_ = 0;
     int color_stack_floor_ = 0;
+    int font_stack_depth_ = 0;
     bool loading_ = true;
     std::array<uint8_t, 256> input_watched_{};
     std::array<uint8_t, 256> input_prev_{};
@@ -1496,7 +1504,7 @@ int Script::install_api(lua_State* vm)
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "menu");
 
-    lua_createtable(vm, 0, 16);
+    lua_createtable(vm, 0, 21);
     lua_pushcfunction(vm, ui_available, "vise.ui.available");
     lua_setfield(vm, -2, "available");
     lua_pushcfunction(vm, ui_on_menu, "vise.ui.on_menu");
@@ -1531,6 +1539,14 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "draw_line");
     lua_pushcfunction(vm, ui_draw_image, "vise.ui.draw_image");
     lua_setfield(vm, -2, "draw_image");
+    lua_pushcfunction(vm, ui_load_font, "vise.ui.load_font");
+    lua_setfield(vm, -2, "load_font");
+    lua_pushcfunction(vm, ui_push_font, "vise.ui.push_font");
+    lua_setfield(vm, -2, "push_font");
+    lua_pushcfunction(vm, ui_pop_font, "vise.ui.pop_font");
+    lua_setfield(vm, -2, "pop_font");
+    lua_pushcfunction(vm, ui_measure_text, "vise.ui.measure_text");
+    lua_setfield(vm, -2, "measure_text");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "ui");
 
@@ -2442,6 +2458,18 @@ const vise_luau_ui_bridge_v1& Script::require_ui_bridge(lua_State* vm, const cha
     return *ui_bridge_active_;
 }
 
+const vise_luau_ui_bridge_v1* Script::bound_ui_bridge() const noexcept
+{
+    if (ui_bridge_slot_ == nullptr || !ui_bridge_slot_->has_value())
+        return nullptr;
+    return &ui_bridge_slot_->value();
+}
+
+bool ui_bridge_has(const vise_luau_ui_bridge_v1& bridge, std::size_t offset, std::size_t width)
+{
+    return static_cast<std::size_t>(bridge.size) >= offset + width;
+}
+
 int Script::ui_available(lua_State* vm)
 {
     const auto& self = script(vm);
@@ -2706,8 +2734,21 @@ int Script::ui_draw_text(lua_State* vm)
     const float g = check_finite_float(vm, 5, "draw_text g must be finite");
     const float b = check_finite_float(vm, 6, "draw_text b must be finite");
     const float a = check_finite_float(vm, 7, "draw_text a must be finite");
-    if (bridge.draw_text)
+    uint32_t font_id = 0u;
+    if (!lua_isnoneornil(vm, 8)) {
+        const double id = luaL_checknumber(vm, 8);
+        if (!std::isfinite(id) || std::trunc(id) != id || id < 0.0 || id > 4294967295.0)
+            luaL_argerror(vm, 8, "draw_text font_id must be a non-negative integer");
+        font_id = static_cast<uint32_t>(id);
+    }
+    if (font_id != 0u &&
+        ui_bridge_has(bridge, offsetof(vise_luau_ui_bridge_v1, draw_text_ex),
+                      sizeof(bridge.draw_text_ex)) &&
+        bridge.draw_text_ex != nullptr) {
+        bridge.draw_text_ex(bridge.ctx, x, y, text, r, g, b, a, font_id);
+    } else if (bridge.draw_text) {
         bridge.draw_text(bridge.ctx, x, y, text, r, g, b, a);
+    }
     return 0;
 }
 
@@ -3042,6 +3083,7 @@ void Script::run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& brid
     ui_bridge_active_ = &bridge;
     color_stack_depth_ = 0;
     color_stack_floor_ = 0;
+    font_stack_depth_ = 0;
 
     lua_getref(vm, handler_ref);
     const int status = lua_pcall(vm, 0, 0, 0);
@@ -3050,6 +3092,13 @@ void Script::run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& brid
         bridge.pop_color(bridge.ctx, color_stack_depth_);
     color_stack_depth_ = 0;
     color_stack_floor_ = 0;
+    if (font_stack_depth_ > 0 &&
+        ui_bridge_has(bridge, offsetof(vise_luau_ui_bridge_v1, pop_font), sizeof(bridge.pop_font)) &&
+        bridge.pop_font != nullptr) {
+        for (int i = 0; i < font_stack_depth_; ++i)
+            bridge.pop_font(bridge.ctx);
+    }
+    font_stack_depth_ = 0;
     ui_bridge_active_ = nullptr;
 
     if (status != LUA_OK) {
@@ -3336,6 +3385,128 @@ struct Runtime {
     // Oversized files already reported; the value is whether a running version was kept.
     std::map<std::u8string, bool> oversized_reported;
 };
+
+bool script_font_file_ok(const Runtime* runtime, std::string_view path)
+{
+    if (runtime == nullptr || !runtime->directory.has_value())
+        return false;
+    std::error_code ec;
+    const std::filesystem::path root =
+        std::filesystem::weakly_canonical(runtime->directory->directory(), ec);
+    if (ec || root.empty())
+        return false;
+    const std::filesystem::path target =
+        std::filesystem::weakly_canonical(root / utf8_path(path), ec);
+    if (ec)
+        return false;
+    const std::filesystem::path rel = std::filesystem::relative(target, root, ec);
+    if (ec || rel.empty() || rel.is_absolute())
+        return false;
+    for (const auto& part : rel) {
+        if (part == "..")
+            return false;
+    }
+    const std::u8string ext_u8 = target.extension().u8string();
+    std::string ext(reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size());
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ext != ".ttf" && ext != ".otf")
+        return false;
+    return std::filesystem::is_regular_file(target, ec) && !ec;
+}
+
+int Script::ui_load_font(lua_State* vm)
+{
+    auto& self = script(vm);
+    std::size_t length = 0;
+    const char* path = luaL_checklstring(vm, 1, &length);
+    if (length == 0 || length > 1024 || std::memchr(path, '\0', length) != nullptr) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    const double size_px = luaL_checknumber(vm, 2);
+    if (!std::isfinite(size_px) || size_px < 6.0 || size_px > 128.0) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    const vise_luau_ui_bridge_v1* bridge = self.bound_ui_bridge();
+    if (bridge == nullptr ||
+        !ui_bridge_has(*bridge, offsetof(vise_luau_ui_bridge_v1, load_font),
+                       sizeof(bridge->load_font)) ||
+        bridge->load_font == nullptr ||
+        !script_font_file_ok(self.runtime_, std::string_view(path, length))) {
+        lua_pushnil(vm);
+        return 1;
+    }
+    const uint32_t handle = bridge->load_font(bridge->ctx, path, static_cast<float>(size_px));
+    if (handle == 0u)
+        lua_pushnil(vm);
+    else
+        lua_pushnumber(vm, static_cast<double>(handle));
+    return 1;
+}
+
+int Script::ui_push_font(lua_State* vm)
+{
+    auto& self = script(vm);
+    const auto& bridge = self.require_ui_bridge(vm, "push_font");
+    const double id = luaL_checknumber(vm, 1);
+    if (!std::isfinite(id) || std::trunc(id) != id || id < 1.0 || id > 4294967295.0) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    if (self.font_stack_depth_ >= font_stack_limit ||
+        !ui_bridge_has(bridge, offsetof(vise_luau_ui_bridge_v1, push_font),
+                       sizeof(bridge.push_font)) ||
+        bridge.push_font == nullptr) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    const int pushed = bridge.push_font(bridge.ctx, static_cast<uint32_t>(id));
+    if (pushed == 0) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    ++self.font_stack_depth_;
+    lua_pushboolean(vm, 1);
+    return 1;
+}
+
+int Script::ui_pop_font(lua_State* vm)
+{
+    auto& self = script(vm);
+    const auto& bridge = self.require_ui_bridge(vm, "pop_font");
+    if (self.font_stack_depth_ <= 0)
+        return 0;
+    if (ui_bridge_has(bridge, offsetof(vise_luau_ui_bridge_v1, pop_font), sizeof(bridge.pop_font)) &&
+        bridge.pop_font != nullptr)
+        bridge.pop_font(bridge.ctx);
+    --self.font_stack_depth_;
+    return 0;
+}
+
+int Script::ui_measure_text(lua_State* vm)
+{
+    const auto& bridge = script(vm).require_ui_bridge(vm, "measure_text");
+    const char* text = luaL_checkstring(vm, 1);
+    uint32_t font_id = 0u;
+    if (!lua_isnoneornil(vm, 2)) {
+        const double id = luaL_checknumber(vm, 2);
+        if (!std::isfinite(id) || std::trunc(id) != id || id < 0.0 || id > 4294967295.0)
+            luaL_argerror(vm, 2, "measure_text font_id must be a non-negative integer");
+        font_id = static_cast<uint32_t>(id);
+    }
+    float width = 0.0f;
+    float height = 0.0f;
+    if (ui_bridge_has(bridge, offsetof(vise_luau_ui_bridge_v1, measure_text),
+                      sizeof(bridge.measure_text)) &&
+        bridge.measure_text != nullptr) {
+        bridge.measure_text(bridge.ctx, text, font_id, &width, &height);
+    }
+    lua_pushnumber(vm, static_cast<double>(width));
+    lua_pushnumber(vm, static_cast<double>(height));
+    return 2;
+}
 
 int Script::audio_play(lua_State* vm)
 {
@@ -3635,9 +3806,14 @@ VISE_LUAU_SET_UI_BRIDGE(const vise_luau_ui_bridge_v1* bridge)
         runtime->ui_bridge.reset();
         return VISE_OK;
     }
-    if (bridge->size < sizeof(vise_luau_ui_bridge_v1))
+    const auto min_size = static_cast<uint32_t>(offsetof(vise_luau_ui_bridge_v1, load_font));
+    if (bridge->size < min_size)
         return VISE_ERR_ABI_MISMATCH;
-    runtime->ui_bridge = *bridge;
+    vise_luau_ui_bridge_v1 stored{};
+    const std::size_t copy_n = std::min(static_cast<std::size_t>(bridge->size), sizeof(stored));
+    std::memcpy(&stored, bridge, copy_n);
+    stored.size = static_cast<uint32_t>(copy_n);
+    runtime->ui_bridge = stored;
     return VISE_OK;
 }
 

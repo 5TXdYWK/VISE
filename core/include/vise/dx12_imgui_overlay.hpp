@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #ifdef _WIN32
 
@@ -67,6 +68,14 @@ struct ViseUiDrawBridge {
     int (VISE_CALL* draw_image)(void* ctx, const char* path,
                                 float x, float y, float w, float h,
                                 float r, float g, float b, float a) = nullptr;
+    uint32_t (VISE_CALL* load_font)(void* ctx, const char* path, float size_px) = nullptr;
+    int (VISE_CALL* push_font)(void* ctx, uint32_t font_id) = nullptr;
+    void (VISE_CALL* pop_font)(void* ctx) = nullptr;
+    void (VISE_CALL* measure_text)(void* ctx, const char* text, uint32_t font_id,
+                                   float* out_w, float* out_h) = nullptr;
+    void (VISE_CALL* draw_text_ex)(void* ctx, float x, float y, const char* text,
+                                   float r, float g, float b, float a,
+                                   uint32_t font_id) = nullptr;
 };
 
 // Returns a populated Dear ImGui-backed ViseUiDrawBridge (safe no-op if
@@ -178,6 +187,15 @@ public:
     bool draw_image_texture(const std::string& relative_path, float x, float y,
                             float w, float h, float r, float g, float b, float a);
 
+    // Registers a .ttf/.otf under the asset root. Handle is 1-based. The atlas
+    // rebuilds on the render thread before the next NewFrame. 0 means rejected.
+    uint32_t load_font(const std::string& relative_path, float size_px);
+    int push_font(uint32_t font_id);
+    void pop_font();
+    void measure_text(const char* text, uint32_t font_id, float* out_w, float* out_h);
+    void draw_text_ex(float x, float y, const char* text,
+                      float r, float g, float b, float a, uint32_t font_id);
+
 private:
     struct FrameSlot {
         Microsoft::WRL::ComPtr<ID3D12Resource> render_target;
@@ -250,6 +268,8 @@ private:
     void shutdown_renderer() noexcept;
     void release_pinned_modules() noexcept;
     bool matches_swap_chain(IDXGISwapChain* swap_chain) const noexcept;
+    void rebuild_custom_fonts();
+    void* find_custom_font(uint32_t font_id);
 
     VtableHook present_hook_{};
     VtableHook resize_buffers_hook_{};
@@ -306,6 +326,20 @@ private:
 
     std::unordered_map<std::string, CachedTexture> images_{};
     std::filesystem::path asset_root_{};
+
+    struct FontEntry {
+        uint32_t handle = 0;
+        std::string canonical_utf8;
+        float size_px = 0.0f;
+        void* font_ptr = nullptr;
+        bool loaded = false;
+        bool failed = false;
+    };
+    static constexpr std::size_t max_custom_fonts = 32u;
+    mutable std::mutex font_mutex_{};
+    std::vector<FontEntry> fonts_{};
+    bool fonts_dirty_ = false;
+    bool imgui_in_frame_ = false;
 
     std::atomic<bool> installed_{false};
     std::atomic<bool> renderer_ready_{false};

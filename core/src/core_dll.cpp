@@ -2585,6 +2585,11 @@ private:
                     luau_ui_bridge.draw_text = imgui_bridge.draw_text;
                     luau_ui_bridge.draw_line = imgui_bridge.draw_line;
                     luau_ui_bridge.draw_image = imgui_bridge.draw_image;
+                    luau_ui_bridge.load_font = imgui_bridge.load_font;
+                    luau_ui_bridge.push_font = imgui_bridge.push_font;
+                    luau_ui_bridge.pop_font = imgui_bridge.pop_font;
+                    luau_ui_bridge.measure_text = imgui_bridge.measure_text;
+                    luau_ui_bridge.draw_text_ex = imgui_bridge.draw_text_ex;
                     if (luau_set_ui_bridge(&luau_ui_bridge) == VISE_OK) {
                         luau_ui_bound = true;
                         overlay.set_hud_fn([&overlay, luau_dispatch_ui]() {

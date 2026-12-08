@@ -13,11 +13,17 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 
 #include <algorithm>
 #include <cctype>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <objbase.h>
 #include <wincodec.h>
@@ -621,6 +627,46 @@ int VISE_CALL bridge_draw_image(void*, const char* path,
     return g_active_overlay->draw_image_texture(path, x, y, w, h, r, g, b, a) ? 1 : 0;
 }
 
+uint32_t VISE_CALL bridge_load_font(void*, const char* path, float size_px)
+{
+    if (path == nullptr || g_active_overlay == nullptr)
+        return 0u;
+    return g_active_overlay->load_font(path, size_px);
+}
+
+int VISE_CALL bridge_push_font(void*, uint32_t font_id)
+{
+    if (g_active_overlay == nullptr)
+        return 0;
+    return g_active_overlay->push_font(font_id);
+}
+
+void VISE_CALL bridge_pop_font(void*)
+{
+    if (g_active_overlay != nullptr)
+        g_active_overlay->pop_font();
+}
+
+void VISE_CALL bridge_measure_text(void*, const char* text, uint32_t font_id,
+                                   float* out_w, float* out_h)
+{
+    if (g_active_overlay == nullptr) {
+        if (out_w != nullptr)
+            *out_w = 0.0f;
+        if (out_h != nullptr)
+            *out_h = 0.0f;
+        return;
+    }
+    g_active_overlay->measure_text(text, font_id, out_w, out_h);
+}
+
+void VISE_CALL bridge_draw_text_ex(void*, float x, float y, const char* text,
+                                   float r, float g, float b, float a, uint32_t font_id)
+{
+    if (g_active_overlay != nullptr)
+        g_active_overlay->draw_text_ex(x, y, text, r, g, b, a, font_id);
+}
+
 #else
 
 int VISE_CALL bridge_begin_window(void*, const char*, float, float, float, float, uint32_t) { return 0; }
@@ -639,6 +685,18 @@ void VISE_CALL bridge_draw_text(void*, float, float, const char*, float, float, 
 void VISE_CALL bridge_draw_line(void*, float, float, float, float, float, float, float, float, float) {}
 int VISE_CALL bridge_draw_image(void*, const char*, float, float, float, float,
                                 float, float, float, float) { return 0; }
+uint32_t VISE_CALL bridge_load_font(void*, const char*, float) { return 0u; }
+int VISE_CALL bridge_push_font(void*, uint32_t) { return 0; }
+void VISE_CALL bridge_pop_font(void*) {}
+void VISE_CALL bridge_measure_text(void*, const char*, uint32_t, float* out_w, float* out_h)
+{
+    if (out_w != nullptr)
+        *out_w = 0.0f;
+    if (out_h != nullptr)
+        *out_h = 0.0f;
+}
+void VISE_CALL bridge_draw_text_ex(void*, float, float, const char*, float, float, float, float,
+                                   uint32_t) {}
 
 #endif // VISE_HAS_IMGUI_OVERLAY
 
@@ -664,6 +722,11 @@ ViseUiDrawBridge make_imgui_ui_draw_bridge() noexcept
     bridge.draw_text = &bridge_draw_text;
     bridge.draw_line = &bridge_draw_line;
     bridge.draw_image = &bridge_draw_image;
+    bridge.load_font = &bridge_load_font;
+    bridge.push_font = &bridge_push_font;
+    bridge.pop_font = &bridge_pop_font;
+    bridge.measure_text = &bridge_measure_text;
+    bridge.draw_text_ex = &bridge_draw_text_ex;
     return bridge;
 }
 
@@ -1319,6 +1382,262 @@ bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
 #endif
 }
 
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+namespace {
+
+constexpr uint64_t kMaxFontFileBytes = 32ull * 1024ull * 1024ull;
+
+float normalize_font_px(float size_px) noexcept
+{
+    if (!std::isfinite(size_px) || size_px < 6.0f || size_px > 128.0f)
+        return 0.0f;
+    const float rounded = std::round(size_px * 2.0f) * 0.5f;
+    if (!std::isfinite(rounded) || rounded < 6.0f || rounded > 128.0f)
+        return 0.0f;
+    return rounded;
+}
+
+bool font_extension_ok(const std::filesystem::path& target)
+{
+    const std::u8string ext_u8 = target.extension().u8string();
+    std::string ext(reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size());
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".ttf" || ext == ".otf";
+}
+
+bool resolve_font_file(const std::filesystem::path& asset_root,
+                       const std::string& relative_path,
+                       std::filesystem::path& out_target)
+{
+    if (relative_path.empty() || asset_root.empty())
+        return false;
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::weakly_canonical(asset_root, ec);
+    if (ec || root.empty())
+        return false;
+    const std::filesystem::path target =
+        std::filesystem::weakly_canonical(root / utf8_path(relative_path), ec);
+    if (ec)
+        return false;
+    const std::filesystem::path rel = std::filesystem::relative(target, root, ec);
+    if (ec || rel.empty() || rel.is_absolute())
+        return false;
+    for (const auto& part : rel) {
+        if (part == std::filesystem::path(L".."))
+            return false;
+    }
+    if (!font_extension_ok(target))
+        return false;
+    if (!std::filesystem::is_regular_file(target, ec) || ec)
+        return false;
+    out_target = target;
+    return true;
+}
+
+} // namespace
+#endif
+
+uint32_t Dx12ImGuiOverlay::load_font(const std::string& relative_path, float size_px)
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)relative_path;
+    (void)size_px;
+    return 0u;
+#else
+    const float rounded = normalize_font_px(size_px);
+    if (rounded == 0.0f)
+        return 0u;
+    std::filesystem::path target;
+    if (!resolve_font_file(asset_root_, relative_path, target))
+        return 0u;
+    std::error_code ec;
+    const auto file_size = std::filesystem::file_size(target, ec);
+    if (ec || file_size == 0u || file_size > kMaxFontFileBytes)
+        return 0u;
+
+    const std::u8string key_u8 = target.u8string();
+    const std::string key(reinterpret_cast<const char*>(key_u8.data()), key_u8.size());
+
+    std::lock_guard<std::mutex> lock(font_mutex_);
+    for (const FontEntry& entry : fonts_) {
+        if (entry.canonical_utf8 == key && std::fabs(entry.size_px - rounded) < 0.01f)
+            return entry.handle;
+    }
+    if (fonts_.size() >= max_custom_fonts)
+        return 0u;
+    FontEntry entry{};
+    entry.handle = static_cast<uint32_t>(fonts_.size() + 1u);
+    entry.canonical_utf8 = key;
+    entry.size_px = rounded;
+    fonts_.push_back(std::move(entry));
+    fonts_dirty_ = true;
+    return fonts_.back().handle;
+#endif
+}
+
+void* Dx12ImGuiOverlay::find_custom_font(uint32_t font_id)
+{
+    if (font_id == 0u)
+        return nullptr;
+    std::lock_guard<std::mutex> lock(font_mutex_);
+    for (const FontEntry& entry : fonts_) {
+        if (entry.handle == font_id)
+            return entry.font_ptr;
+    }
+    return nullptr;
+}
+
+int Dx12ImGuiOverlay::push_font(uint32_t font_id)
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)font_id;
+    return 0;
+#else
+    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr)
+        return 0;
+    ImFont* font = static_cast<ImFont*>(find_custom_font(font_id));
+    if (font == nullptr)
+        return 0;
+    ImGui::PushFont(font);
+    return 1;
+#endif
+}
+
+void Dx12ImGuiOverlay::pop_font()
+{
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+    if (!imgui_in_frame_ || ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImGui::PopFont();
+#endif
+}
+
+void Dx12ImGuiOverlay::measure_text(const char* text, uint32_t font_id,
+                                    float* out_w, float* out_h)
+{
+    if (out_w != nullptr)
+        *out_w = 0.0f;
+    if (out_h != nullptr)
+        *out_h = 0.0f;
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)text;
+    (void)font_id;
+#else
+    if (!imgui_in_frame_ || text == nullptr || ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImVec2 size{};
+    if (font_id != 0u) {
+        ImFont* font = static_cast<ImFont*>(find_custom_font(font_id));
+        if (font == nullptr)
+            return;
+        size = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0.0f, text);
+    } else {
+        size = ImGui::CalcTextSize(text);
+    }
+    if (out_w != nullptr)
+        *out_w = size.x;
+    if (out_h != nullptr)
+        *out_h = size.y;
+#endif
+}
+
+void Dx12ImGuiOverlay::draw_text_ex(float x, float y, const char* text,
+                                    float r, float g, float b, float a, uint32_t font_id)
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)x; (void)y; (void)text; (void)r; (void)g; (void)b; (void)a; (void)font_id;
+#else
+    if (!imgui_in_frame_ || text == nullptr || ImGui::GetCurrentContext() == nullptr)
+        return;
+    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
+    if (draw_list == nullptr)
+        return;
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    if (font_id != 0u) {
+        ImFont* font = static_cast<ImFont*>(find_custom_font(font_id));
+        if (font != nullptr) {
+            draw_list->AddText(font, font->FontSize, ImVec2(x, y), color, text);
+            return;
+        }
+    }
+    draw_list->AddText(ImVec2(x, y), color, text);
+#endif
+}
+
+void Dx12ImGuiOverlay::rebuild_custom_fonts()
+{
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+    {
+        std::lock_guard<std::mutex> lock(font_mutex_);
+        if (!fonts_dirty_ || imgui_ctx_ == nullptr || !imgui_dx12_init_)
+            return;
+    }
+
+    (void)wait_for_gpu();
+    ImGui::SetCurrentContext(imgui_ctx_);
+    ImGui_ImplDX12_InvalidateDeviceObjects();
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    io.Fonts->AddFontDefault();
+
+    {
+        std::lock_guard<std::mutex> lock(font_mutex_);
+        for (FontEntry& entry : fonts_) {
+            entry.font_ptr = nullptr;
+            entry.loaded = false;
+            std::ifstream file(std::filesystem::path(
+                                   std::u8string(reinterpret_cast<const char8_t*>(
+                                                     entry.canonical_utf8.data()),
+                                                 entry.canonical_utf8.size())),
+                               std::ios::binary);
+            if (!file) {
+                entry.failed = true;
+                continue;
+            }
+            file.seekg(0, std::ios::end);
+            const std::streamoff length = file.tellg();
+            file.seekg(0, std::ios::beg);
+            if (length <= 0 || static_cast<uint64_t>(length) > kMaxFontFileBytes) {
+                entry.failed = true;
+                continue;
+            }
+            const int font_bytes = static_cast<int>(length);
+            void* owned = IM_ALLOC(static_cast<std::size_t>(font_bytes));
+            if (owned == nullptr) {
+                entry.failed = true;
+                continue;
+            }
+            file.read(static_cast<char*>(owned), length);
+            if (!file) {
+                IM_FREE(owned);
+                entry.failed = true;
+                continue;
+            }
+            ImFont* font = io.Fonts->AddFontFromMemoryTTF(owned, font_bytes, entry.size_px);
+            if (font == nullptr) {
+                entry.failed = true;
+                continue;
+            }
+            entry.font_ptr = font;
+            entry.loaded = true;
+            entry.failed = false;
+        }
+        io.Fonts->Build();
+        for (FontEntry& entry : fonts_) {
+            if (entry.font_ptr != nullptr && !static_cast<ImFont*>(entry.font_ptr)->IsLoaded()) {
+                entry.font_ptr = nullptr;
+                entry.loaded = false;
+                entry.failed = true;
+            }
+        }
+        ImGui_ImplDX12_CreateDeviceObjects();
+        fonts_dirty_ = false;
+    }
+#endif
+}
+
 bool Dx12ImGuiOverlay::matches_swap_chain(IDXGISwapChain* swap_chain) const noexcept
 {
     if (swap_chain == nullptr)
@@ -1947,6 +2266,7 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
     {
         CriticalSectionGuard imgui_guard(imgui_lock_);
         ImGui::SetCurrentContext(imgui_ctx_);
+        rebuild_custom_fonts();
 
         ImGui_ImplDX12_NewFrame();
         ImGui_ImplWin32_NewFrame();
@@ -1960,8 +2280,10 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
         }
 
         ImGui::NewFrame();
+        imgui_in_frame_ = true;
         draw_overlay_ui();
         ImGui::Render();
+        imgui_in_frame_ = false;
 
         ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), command_list_.Get());
     }
@@ -2009,6 +2331,16 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
         CriticalSectionGuard imgui_guard(imgui_lock_);
         if (imgui_ctx_ != nullptr) {
             ImGui::SetCurrentContext(imgui_ctx_);
+            imgui_in_frame_ = false;
+            {
+                std::lock_guard<std::mutex> lock(font_mutex_);
+                for (FontEntry& entry : fonts_) {
+                    entry.font_ptr = nullptr;
+                    entry.loaded = false;
+                }
+                if (!fonts_.empty())
+                    fonts_dirty_ = true;
+            }
             if (imgui_dx12_init_) {
                 ImGui_ImplDX12_Shutdown();
                 imgui_dx12_init_ = false;

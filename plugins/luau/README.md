@@ -218,9 +218,19 @@ ticks and UI dispatches internally.
   `"title_bg"`/`5`), `vise.ui.pop_color(count?)`.
 - Screen-space HUD drawing inside UI callbacks:
   `vise.ui.draw_rect(x, y, w, h, r, g, b, a, rounding?)`,
-  `vise.ui.draw_text(x, y, text, r, g, b, a)`,
+  `vise.ui.draw_text(x, y, text, r, g, b, a, font_id?)`,
   `vise.ui.draw_line(x1, y1, x2, y2, r, g, b, a, thickness?)`,
   `vise.ui.draw_image(path, x, y, w, h, r, g, b, a)`.
+- `vise.ui.load_font(path, size_px) -> number?` loads a `.ttf` or `.otf` relative to
+  `<scripts_dir>` (size 6..128). The same path and size returns the same handle.
+  It is safe at top level and inside tick or UI callbacks. Nil when the UI bridge
+  is missing, the path leaves `scripts`, or the file is not a font.
+- `vise.ui.push_font(font_id) -> boolean` and `vise.ui.pop_font()` select that font
+  for widgets and draw calls inside `on_menu` / `on_hud`. A push that is still on
+  the stack when the callback returns or errors is popped automatically.
+  `push_font` is false until the atlas has rebuilt the font (the frame after load).
+- `vise.ui.measure_text(text, font_id?) -> (number, number)` is the pixel size of
+  the text. Omit `font_id` to measure with the font currently pushed.
 
 Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers
