@@ -548,6 +548,18 @@ private:
     std::size_t nodes_ = 0;
 };
 
+std::filesystem::path normalize_dir_path(const std::filesystem::path& dir)
+{
+    std::filesystem::path normalized = dir.lexically_normal();
+    while (!normalized.has_filename() && normalized.has_relative_path()) {
+        std::filesystem::path parent = normalized.parent_path();
+        if (parent == normalized)
+            break;
+        normalized = std::move(parent);
+    }
+    return normalized;
+}
+
 bool atomic_replace_file(const std::filesystem::path& tmp_path,
                          const std::filesystem::path& target_path) noexcept
 {
@@ -605,12 +617,16 @@ std::optional<std::filesystem::path> resolve_storage_path(
         if (is_windows_reserved_name(script_stem))
             return std::nullopt;
 
-        std::error_code ec;
-        const auto root_status = std::filesystem::symlink_status(scripts_dir, ec);
-        if (ec || !std::filesystem::is_directory(root_status))
-            return std::nullopt;
+        const std::filesystem::path normalized_dir = normalize_dir_path(scripts_dir);
 
-        const std::filesystem::path data_dir = scripts_dir / ".data";
+        std::error_code ec;
+        const auto root_status = std::filesystem::symlink_status(normalized_dir, ec);
+        if (ec || std::filesystem::is_symlink(root_status) ||
+            !std::filesystem::is_directory(root_status)) {
+            return std::nullopt;
+        }
+
+        const std::filesystem::path data_dir = normalized_dir / ".data";
         const auto data_status = std::filesystem::symlink_status(data_dir, ec);
         if (!ec) {
             if (std::filesystem::is_symlink(data_status) ||
@@ -659,9 +675,9 @@ bool ScriptStorage::load() noexcept
     try {
         std::error_code ec;
         const auto status = std::filesystem::symlink_status(file_path_, ec);
-        if (ec)
+        if (status.type() == std::filesystem::file_type::not_found)
             return true; // File does not exist yet.
-        if (std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status))
+        if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_regular_file(status))
             return false;
 
         const auto file_size = std::filesystem::file_size(file_path_, ec);
@@ -887,12 +903,12 @@ bool write_menu_bridge_json(std::string_view json_text,
         if (!bridge_dir_override.empty()) {
             if (!bridge_dir_override.is_absolute())
                 return false;
-            dir = bridge_dir_override;
+            dir = normalize_dir_path(bridge_dir_override);
         } else {
             const auto resolved = resolve_menu_bridge_dir();
             if (!resolved)
                 return false;
-            dir = *resolved;
+            dir = normalize_dir_path(*resolved);
         }
 
         std::error_code ec;
@@ -950,12 +966,12 @@ std::optional<std::string> read_menu_bridge_cmd_json(
         if (!bridge_dir_override.empty()) {
             if (!bridge_dir_override.is_absolute())
                 return std::nullopt;
-            dir = bridge_dir_override;
+            dir = normalize_dir_path(bridge_dir_override);
         } else {
             const auto resolved = resolve_menu_bridge_dir();
             if (!resolved)
                 return std::nullopt;
-            dir = *resolved;
+            dir = normalize_dir_path(*resolved);
         }
 
         std::error_code ec;

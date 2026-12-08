@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <system_error>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -23,8 +24,15 @@ public:
     explicit OfflineModule(const std::filesystem::path& file)
         : path_(file)
     {
+        std::filesystem::path load_path = path_;
+        if (!load_path.empty() && !load_path.is_absolute()) {
+            std::error_code ec;
+            const auto resolved = std::filesystem::absolute(load_path, ec);
+            if (!ec && !resolved.empty())
+                load_path = resolved;
+        }
 #ifdef _WIN32
-        module_ = LoadLibraryExW(path_.c_str(), nullptr,
+        module_ = LoadLibraryExW(load_path.c_str(), nullptr,
                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
                                  LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!module_) {
@@ -50,7 +58,7 @@ public:
         }
 #else
         dlerror();
-        module_ = dlopen(path_.c_str(), RTLD_NOW | RTLD_LOCAL);
+        module_ = dlopen(load_path.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!module_) {
             if (const char* message = dlerror())
                 error_message_ = message;
