@@ -60,7 +60,7 @@ ViseHelpers.KNOWN_MODEL_HASHES = {
 
 -- Clamps `v` into the inclusive range [lo, hi].
 function ViseHelpers.clamp(v: number, lo: number, hi: number): number
-    if v < lo then
+    if v ~= v or v < lo then
         return lo
     end
     if v > hi then
@@ -83,6 +83,9 @@ end
 function ViseHelpers.make_key_edge(): (number) -> boolean
     local prev_down: { [number]: boolean } = {}
     return function(vk: number): boolean
+        if vk == nil or vk ~= vk then
+            return false
+        end
         local down = vise.input.is_key_down(vk)
         local was_down = prev_down[vk] == true
         prev_down[vk] = down
@@ -269,7 +272,7 @@ function ViseHelpers.current_vehicle(ped: string?): string?
         return nil
     end
     local target_ped = ped or ViseHelpers.player_ped()
-    if not target_ped then
+    if not target_ped or not vise.native.handle_valid(target_ped) then
         return nil
     end
     local ok_v, veh = pcall(vise.native.call, "PED::GET_VEHICLE_PED_IS_USING", "h,b->h", target_ped, false)
