@@ -28,12 +28,12 @@
   };
 
   const REGION_COLORS = {
-    vice_city: "#ff2e93",
-    vice_keys: "#00e5ff",
-    south_coast: "#34d399",
-    north_nw: "#ff944d",
-    offshore: "#60a5fa",
-    sky: "#a78bfa",
+    vice_city: "#e8836b",
+    vice_keys: "#4fb3c9",
+    south_coast: "#5cbf8a",
+    north_nw: "#d4a64a",
+    offshore: "#6f93d8",
+    sky: "#a08fd6",
   };
 
   const ECS_DOMAIN_CHIP = {
@@ -1388,7 +1388,7 @@
     return (
       '<div class="discovery-panel' + (isContradict ? " is-contradict" : (isP3 ? " is-pass3" : "")) + '">' +
         '<div class="abi-panel-head">' +
-          '<span class="abi-panel-title">Binary-Proven Unnamed Native Discovery' + passLabel + "</span>" +
+          '<span class="abi-panel-title">Binary-proven unnamed native discovery' + passLabel + "</span>" +
           '<div class="abi-cats">' +
             '<span class="status-chip ' + confChipCls + '">' + (isP3 ? "P3 \u00b7 " : "") + escapeHtml(d.c) + " CONFIDENCE</span>" +
             (isContradict
@@ -1399,7 +1399,7 @@
         "</div>" +
         '<div class="discovery-name-row">' +
           '<span class="discovery-proposed">' + escapeHtml(d.p) + "</span>" +
-          '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(d.p) + '" data-copy-label="proposed name">Copy Proposed Name</button>' +
+          '<button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(d.p) + '" data-copy-label="proposed name">Copy proposed name</button>' +
         "</div>" +
         priorHtml +
         (metaParts.length ? '<div class="discovery-meta-row">' + metaParts.join(" &middot; ") + "</div>" : "") +
@@ -1425,7 +1425,7 @@
     return (
       '<div class="deep-re-panel' + panelCls + '">' +
         '<div class="abi-panel-head">' +
-          '<span class="abi-panel-title">Wave-3..6 Deep Disassembly ABI Audit</span>' +
+          '<span class="abi-panel-title">Wave-3..6 deep disassembly ABI audit</span>' +
           '<div class="abi-cats">' +
             '<span class="status-chip ' + (w.k === "hazard" ? "chip-hazard" : (w.k === "misnamed" ? "chip-contradict" : (w.k === "radians" ? "chip-veh" : "chip-high"))) + '">' + escapeHtml(w.l || "DEEP RE") + "</span>" +
             '<button class="ecs-jump-pill" type="button" data-jump-ws-tab="' + escapeHtml(w.tab) + '">Open in ' + escapeHtml(tabLabel) + " &rarr;</button>" +
@@ -1460,7 +1460,7 @@
       abiHtml =
         '<div class="abi-panel ' + (isHazard ? "is-hazard" : (isNoop ? "is-noop" : "")) + '">' +
           '<div class="abi-panel-head">' +
-            '<span class="abi-panel-title">1.0.2.1 Binary x64 Disassembly Audit</span>' +
+            '<span class="abi-panel-title">1.0.2.1 binary x64 disassembly audit</span>' +
             '<div class="abi-cats">' +
               '<span class="status-chip ' + sevMeta.chipClass + '">' + sevMeta.label + "</span>" +
               cats +
@@ -1469,11 +1469,11 @@
           (patch.us || patch.xs
             ? '<div class="sig-diff-grid">' +
                 '<div class="sig-box">' +
-                  '<span class="sig-box-label">Upstream rage.tools Signature</span>' +
+                  '<span class="sig-box-label">Upstream rage.tools signature</span>' +
                   "<code>" + escapeHtml(patch.us || "(not listed)") + "</code>" +
                 "</div>" +
                 '<div class="sig-box sig-verified">' +
-                  '<span class="sig-box-label">Verified 1.0.2.1 x64 ABI Signature</span>' +
+                  '<span class="sig-box-label">Verified 1.0.2.1 x64 ABI signature</span>' +
                   "<code>" + escapeHtml(patch.xs || "(verified)") + "</code>" +
                 "</div>" +
               "</div>"
@@ -1484,8 +1484,8 @@
       abiHtml =
         '<div class="abi-panel">' +
           '<div class="abi-panel-head">' +
-            '<span class="abi-panel-title">1.0.2.1 Binary Verification</span>' +
-            '<span class="status-chip chip-ok">0 Discrepancies</span>' +
+            '<span class="abi-panel-title">1.0.2.1 binary verification</span>' +
+            '<span class="status-chip chip-ok">0 discrepancies</span>' +
           "</div>" +
           '<p class="abi-note">Embedded 64-bit hash and handler RVA verified 1:1 against <code>game_scarlett_master.exe</code> <code>.pdata</code> bounds with no ABI discrepancy flagged against <code>ragetools/vi-natives</code>.</p>' +
         "</div>";
@@ -1517,21 +1517,21 @@
 
     const metaCards = [
       '<div class="meta-box">' +
-        '<span class="meta-label">64-bit Native Hash</span>' +
+        '<span class="meta-label">64-bit native hash</span>' +
         '<div class="meta-val-row">' +
           '<span class="meta-val">' + escapeHtml(item.h) + "</span>" +
           '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(item.h) + '" data-copy-label="hash">Copy</button>' +
         "</div>" +
       "</div>",
       '<div class="meta-box">' +
-        '<span class="meta-label">1.0.2.1 Handler RVA</span>' +
+        '<span class="meta-label">1.0.2.1 handler RVA</span>' +
         '<div class="meta-val-row">' +
           '<span class="meta-val">' + escapeHtml(item.r) + "</span>" +
           '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(item.r) + '" data-copy-label="RVA">Copy</button>' +
         "</div>" +
       "</div>",
       '<div class="meta-box">' +
-        '<span class="meta-label">Handler VA (Base 0x140000000)</span>' +
+        '<span class="meta-label">Handler VA (base 0x140000000)</span>' +
         '<div class="meta-val-row">' +
           '<span class="meta-val">' + escapeHtml(vaHex) + "</span>" +
           '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(vaHex) + '" data-copy-label="VA">Copy</button>' +
@@ -1542,7 +1542,7 @@
     if (patch && patch.va) {
       metaCards.push(
         '<div class="meta-box">' +
-          '<span class="meta-label">Target Impl VA</span>' +
+          '<span class="meta-label">Target impl VA</span>' +
           '<div class="meta-val-row">' +
             '<span class="meta-val">' + escapeHtml(patch.va) + "</span>" +
             '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(patch.va) + '" data-copy-label="impl VA">Copy</button>' +
@@ -1552,7 +1552,7 @@
     } else {
       metaCards.push(
         '<div class="meta-box">' +
-          '<span class="meta-label">Naming Tier</span>' +
+          '<span class="meta-label">Naming tier</span>' +
           '<div class="meta-val-row">' +
             '<span class="meta-val">' + ((item.f & FLAG_OFFICIAL_NAMED) ? "Official / Corroborated" : "Community Prefixed (_)") + "</span>" +
           "</div>" +
@@ -1563,11 +1563,11 @@
     return (
       '<div class="native-detail">' +
         '<div class="quick-copy-bar">' +
-          '<span class="quick-copy-label">1-Click Copy</span>' +
+          '<span class="quick-copy-label">Quick copy</span>' +
           '<div class="quick-copy-actions">' +
             '<button class="quick-copy-btn quick-copy-luau" type="button" data-copy-quick="luau-call" data-native-hash="' + escapeHtml(item.h) + '" title="' + escapeHtml(luauCallLine) + '">Copy Luau call</button>' +
             '<button class="quick-copy-btn quick-copy-cpp" type="button" data-copy-quick="cpp-invoker" data-native-hash="' + escapeHtml(item.h) + '" title="' + escapeHtml(cppInvokerLine) + '">Copy C++ invoker call</button>' +
-            '<button class="quick-copy-btn quick-copy-hash" type="button" data-copy-quick="hash" data-native-hash="' + escapeHtml(item.h) + '" title="Copy ' + escapeHtml(item.h) + '">Copy Hash</button>' +
+            '<button class="quick-copy-btn quick-copy-hash" type="button" data-copy-quick="hash" data-native-hash="' + escapeHtml(item.h) + '" title="Copy ' + escapeHtml(item.h) + '">Copy hash</button>' +
           "</div>" +
         "</div>" +
         '<div class="detail-meta-grid">' + metaCards.join("") + "</div>" +
@@ -1597,7 +1597,7 @@
             (patch && patch.uc ? " &middot; Upstream: <code>" + escapeHtml(patch.uc) + "</code>" : "") +
           "</span>" +
           '<div class="detail-footer-links">' +
-            '<button class="mini-copy" type="button" data-copy-permalink="' + escapeHtml(item.h) + '">Copy Native Link</button>' +
+            '<button class="mini-copy" type="button" data-copy-permalink="' + escapeHtml(item.h) + '">Copy native link</button>' +
             '<a href="https://rage.tools/#/gta6/natives" target="_blank" rel="noopener noreferrer">Open rage.tools &nearr;</a>' +
           "</div>" +
         "</div>" +
@@ -1620,7 +1620,7 @@
         '<div class="empty-state">' +
           "<h3>" + escapeHtml(emptyTitle) + "</h3>" +
           "<p>" + escapeHtml(emptyBody) + "</p>" +
-          '<button class="btn btn-secondary btn-sm" type="button" id="empty-reset-btn">Show All Natives</button>' +
+          '<button class="btn btn-secondary btn-sm" type="button" id="empty-reset-btn">Show all natives</button>' +
         "</div>";
       const emptyBtn = document.getElementById("empty-reset-btn");
       if (emptyBtn) {
@@ -1684,7 +1684,7 @@
     if (!q || "all".includes(q)) {
       parts.push(
         '<button class="ns-item' + (state.selectedNs === "ALL" ? " active" : "") + '" type="button" role="option" aria-selected="' + (state.selectedNs === "ALL" ? "true" : "false") + '" data-ns="ALL">' +
-          '<span class="ns-item-left"><span class="ns-item-name">ALL NAMESPACES</span></span>' +
+          '<span class="ns-item-left"><span class="ns-item-name">All namespaces</span></span>' +
           '<span class="ns-count">' + formatNumber(state.natives.length) + "</span>" +
         "</button>"
       );
@@ -2083,7 +2083,7 @@
           '<div class="mono-cell rva">' + highlightMatch(w.k, rawQ) + "</div>" +
           '<div class="mono-cell">' + formatNumber(w.a) + "</div>" +
           '<div class="copy-actions-group">' +
-            '<button class="mini-copy mini-copy-accent" type="button" data-weap-copy="key" data-weap-idx="' + i + '">Hex Key</button>' +
+            '<button class="mini-copy mini-copy-accent" type="button" data-weap-copy="key" data-weap-idx="' + i + '">Hex key</button>' +
             '<button class="mini-copy" type="button" data-weap-copy="cpp" data-weap-idx="' + i + '">C++20</button>' +
             '<button class="mini-copy mini-copy-pink" type="button" data-weap-copy="luau" data-weap-idx="' + i + '">Luau</button>' +
           "</div>" +
@@ -2162,11 +2162,8 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Deep water backdrop
-    const bgGrad = ctx.createRadialGradient(cssW * 0.55, cssH * 0.45, 30, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.78);
-    bgGrad.addColorStop(0, isMidnight ? "#0c1b33" : "#10162c");
-    bgGrad.addColorStop(1, "#040710");
-    ctx.fillStyle = bgGrad;
+    // Flat water backdrop matching the page surfaces
+    ctx.fillStyle = isMidnight ? "#0a0c11" : "#0e0f11";
     ctx.fillRect(0, 0, cssW, cssH);
 
     // Playable bounds rectangle
@@ -2175,15 +2172,15 @@
     const rectW = br.x - tl.x;
     const rectH = br.y - tl.y;
 
-    ctx.fillStyle = isMidnight ? "rgba(34, 211, 238, 0.035)" : "rgba(255, 46, 147, 0.03)";
+    ctx.fillStyle = "rgba(236, 237, 240, 0.02)";
     ctx.fillRect(tl.x, tl.y, rectW, rectH);
 
     // Subtle landmass region contours (stylized orientation zones around verified anchors)
     const zones = [
-      { x: -1300, y: 150, rx: 2200, ry: 2500, label: "VICE CITY", color: "rgba(255,46,147,0.08)" },
-      { x: -1900, y: -5600, rx: 1800, ry: 900, label: "VICE KEYS", color: "rgba(0,229,255,0.08)" },
-      { x: -3500, y: -3800, rx: 1900, ry: 1100, label: "SOUTH COAST", color: "rgba(52,211,153,0.08)" },
-      { x: -4600, y: 4400, rx: 2800, ry: 2200, label: "PORT GELLHORN / KALAGA", color: "rgba(255,148,77,0.08)" },
+      { x: -1300, y: 150, rx: 2200, ry: 2500, label: "VICE CITY", color: "rgba(232,131,107,0.08)" },
+      { x: -1900, y: -5600, rx: 1800, ry: 900, label: "VICE KEYS", color: "rgba(79,179,201,0.08)" },
+      { x: -3500, y: -3800, rx: 1900, ry: 1100, label: "SOUTH COAST", color: "rgba(92,191,138,0.08)" },
+      { x: -4600, y: 4400, rx: 2800, ry: 2200, label: "PORT GELLHORN / KALAGA", color: "rgba(212,166,74,0.08)" },
     ];
     zones.forEach(function (z) {
       const c = xf.worldToScreen(z.x, z.y);
@@ -2192,8 +2189,8 @@
       ctx.ellipse(c.x, c.y, z.rx * xf.scale, z.ry * xf.scale, 0, 0, Math.PI * 2);
       ctx.fillStyle = z.color;
       ctx.fill();
-      ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-      ctx.fillStyle = "rgba(148, 163, 184, 0.36)";
+      ctx.font = "500 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+      ctx.fillStyle = "rgba(236, 237, 240, 0.3)";
       ctx.textAlign = "center";
       ctx.fillText(z.label, c.x, c.y + 4);
       ctx.restore();
@@ -2209,7 +2206,7 @@
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
     for (let gx = -10000; gx <= 4000; gx += 2000) {
       const p = xf.worldToScreen(gx, 0);
-      ctx.strokeStyle = gx === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
+      ctx.strokeStyle = gx === 0 ? "rgba(236, 237, 240, 0.2)" : "rgba(236, 237, 240, 0.06)";
       ctx.beginPath();
       ctx.moveTo(p.x, tl.y);
       ctx.lineTo(p.x, br.y);
@@ -2219,7 +2216,7 @@
     }
     for (let gy = -8000; gy <= 10000; gy += 2000) {
       const p = xf.worldToScreen(0, gy);
-      ctx.strokeStyle = gy === 0 ? "rgba(0, 229, 255, 0.34)" : "rgba(148, 163, 184, 0.12)";
+      ctx.strokeStyle = gy === 0 ? "rgba(236, 237, 240, 0.2)" : "rgba(236, 237, 240, 0.06)";
       ctx.beginPath();
       ctx.moveTo(tl.x, p.y);
       ctx.lineTo(br.x, p.y);
@@ -2230,7 +2227,7 @@
 
     // Origin (0,0) crosshair
     const orig = xf.worldToScreen(0, 0);
-    ctx.strokeStyle = "rgba(0, 229, 255, 0.7)";
+    ctx.strokeStyle = "rgba(236, 237, 240, 0.6)";
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(orig.x - 8, orig.y);
@@ -2238,14 +2235,14 @@
     ctx.moveTo(orig.x, orig.y - 8);
     ctx.lineTo(orig.x, orig.y + 8);
     ctx.stroke();
-    ctx.fillStyle = "rgba(0, 229, 255, 0.8)";
+    ctx.fillStyle = "rgba(236, 237, 240, 0.6)";
     ctx.fillText("(0, 0)", orig.x + 6, orig.y - 6);
     ctx.restore();
 
     // Playable bounds border
-    ctx.strokeStyle = isMidnight ? "rgba(56, 189, 248, 0.55)" : "rgba(255, 46, 147, 0.55)";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = "rgba(236, 237, 240, 0.28)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
     ctx.strokeRect(tl.x, tl.y, rectW, rectH);
     ctx.setLineDash([]);
 
@@ -2270,7 +2267,7 @@
     });
 
     screenPins.forEach(function (pin) {
-      const color = REGION_COLORS[pin.lm.r] || "#00e5ff";
+      const color = REGION_COLORS[pin.lm.r] || "#a6a7ae";
       const isSelected = pin.idx === assetState.mapSelectedIdx;
       const isHovered = pin.idx === assetState.mapHoverIdx;
       const r = isSelected ? 7.5 : (isHovered ? 6.5 : 5);
@@ -2298,13 +2295,13 @@
       }
       ctx.fillStyle = color;
       ctx.fill();
-      ctx.strokeStyle = "#060811";
+      ctx.strokeStyle = isMidnight ? "#0a0c11" : "#0e0f11";
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       if (isSelected || isHovered || assetState.mapZoom >= 1.8) {
-        ctx.font = (isSelected ? "700 11px " : "500 10.5px ") + "Inter, Segoe UI, sans-serif";
-        ctx.fillStyle = "#f8fafc";
+        ctx.font = (isSelected ? "500 11.5px " : "400 11px ") + "Inter, Segoe UI, sans-serif";
+        ctx.fillStyle = "#ececee";
         ctx.textAlign = "left";
         ctx.fillText(pin.lm.n, pin.x + r + 5, pin.y + 4);
       }
@@ -2316,8 +2313,8 @@
     const sx = cssW - 22 - scalePx;
     const sy = cssH - 22;
     if (scalePx >= 24 && scalePx <= 220) {
-      ctx.strokeStyle = "rgba(226, 232, 240, 0.8)";
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(236, 237, 240, 0.6)";
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(sx, sy - 4);
       ctx.lineTo(sx, sy);
@@ -2325,7 +2322,7 @@
       ctx.lineTo(sx + scalePx, sy - 4);
       ctx.stroke();
       ctx.font = "10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-      ctx.fillStyle = "rgba(226, 232, 240, 0.8)";
+      ctx.fillStyle = "rgba(236, 237, 240, 0.6)";
       ctx.textAlign = "center";
       ctx.fillText("2 km", sx + scalePx * 0.5, sy - 6);
     }
@@ -2333,19 +2330,19 @@
     // Compass rose (North indicator)
     const compX = cssW - 30;
     const compY = 74;
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+    ctx.strokeStyle = "rgba(236, 237, 240, 0.24)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(compX, compY, 14, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = "#00e5ff";
-    ctx.font = "700 10px ui-monospace, monospace";
+    ctx.fillStyle = "rgba(236, 237, 240, 0.8)";
+    ctx.font = "500 10px ui-monospace, monospace";
     ctx.textAlign = "center";
     ctx.fillText("N", compX, compY - 4);
     ctx.beginPath();
     ctx.moveTo(compX, compY + 1);
     ctx.lineTo(compX, compY + 10);
-    ctx.strokeStyle = "#00e5ff";
+    ctx.strokeStyle = "rgba(236, 237, 240, 0.8)";
     ctx.stroke();
 
     ctx.restore();
@@ -2355,12 +2352,12 @@
     if (!els.mapInspector || !assetState.data) return;
     const lm = assetState.data.map.landmarks[assetState.mapSelectedIdx];
     if (!lm) {
-      els.mapInspector.innerHTML = '<div class="map-inspector-empty">Select a landmark pin on the Leonida map to inspect &amp; copy teleport coordinates.</div>';
+      els.mapInspector.innerHTML = '<div class="map-inspector-empty">Pick a pin on the map or a landmark in the list to see and copy its teleport coordinates.</div>';
       return;
     }
     const regionObj = assetState.data.map.regions.find(function (r) { return r.id === lm.r; });
     const regionLabel = regionObj ? regionObj.label : lm.r;
-    const color = REGION_COLORS[lm.r] || "#00e5ff";
+    const color = REGION_COLORS[lm.r] || "#a6a7ae";
 
     els.mapInspector.innerHTML =
       '<div class="map-inspector-head">' +
@@ -2391,7 +2388,7 @@
     const parts = visible.map(function (entry) {
       const lm = entry.lm;
       const active = entry.idx === assetState.mapSelectedIdx;
-      const color = REGION_COLORS[lm.r] || "#00e5ff";
+      const color = REGION_COLORS[lm.r] || "#a6a7ae";
       return (
         '<button class="landmark-item' + (active ? " active" : "") + '" type="button" data-lm-select="' + entry.idx + '">' +
           '<span class="landmark-item-title">' +
@@ -2796,10 +2793,10 @@
 
       fieldsHtml =
         "<div>" +
-          '<h4 class="ecs-sub-heading">Observed Struct Field Offsets (Showing top ' + c.f.length + " of " + formatNumber(c.fc) + ")</h4>" +
+          '<h4 class="ecs-sub-heading">Observed struct field offsets (showing top ' + c.f.length + " of " + formatNumber(c.fc) + ")</h4>" +
           '<div class="ecs-fields-table-wrap">' +
             '<table class="ecs-fields-table">' +
-              "<thead><tr><th>Offset / Path</th><th>Type</th><th>Access</th><th>Bitmask</th><th>Refs</th><th>Sample Touching Natives</th></tr></thead>" +
+              "<thead><tr><th>Offset / Path</th><th>Type</th><th>Access</th><th>Bitmask</th><th>Refs</th><th>Sample touching natives</th></tr></thead>" +
               "<tbody>" + rows + "</tbody>" +
             "</table>" +
           "</div>" +
@@ -2820,7 +2817,7 @@
       nativesHtml =
         "<div>" +
           '<div class="results-meta-row" style="margin-bottom:8px">' +
-            '<h4 class="ecs-sub-heading" style="margin:0">Touching 1.0.2.1 Natives (' + formatNumber(c.nv.length) + ")</h4>" +
+            '<h4 class="ecs-sub-heading" style="margin:0">Touching 1.0.2.1 natives (' + formatNumber(c.nv.length) + ")</h4>" +
             moreBtn +
           "</div>" +
           '<div class="ecs-native-pills">' + pills + "</div>" +
@@ -2831,10 +2828,10 @@
       '<div class="ecs-detail">' +
         notesHtml +
         '<div class="detail-meta-grid">' +
-          '<div class="meta-box"><span class="meta-label">Component Tag</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(c.t) + '</span><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(c.t) + '" data-copy-label="tag">Copy</button></div></div>' +
-          '<div class="meta-box"><span class="meta-label">Component ID / Offset</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(c.hx) + " (dec " + c.id + ") &middot; " + escapeHtml(c.po) + "</span></div></div>" +
-          '<div class="meta-box"><span class="meta-label">Domain Resolver / Base RVA</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(domMeta.resolver_rva || "—") + '</span><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(domMeta.resolver_rva || "") + '" data-copy-label="resolver RVA">Copy</button></div></div>' +
-          '<div class="meta-box"><span class="meta-label">Domain RTTI / Tag</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(domMeta.rtti_hash || "—") + " &middot; " + escapeHtml(domMeta.domain_tag || "—") + "</span></div></div>" +
+          '<div class="meta-box"><span class="meta-label">Component tag</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(c.t) + '</span><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(c.t) + '" data-copy-label="tag">Copy</button></div></div>' +
+          '<div class="meta-box"><span class="meta-label">Component ID / offset</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(c.hx) + " (dec " + c.id + ") &middot; " + escapeHtml(c.po) + "</span></div></div>" +
+          '<div class="meta-box"><span class="meta-label">Domain resolver / base RVA</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(domMeta.resolver_rva || "—") + '</span><button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(domMeta.resolver_rva || "") + '" data-copy-label="resolver RVA">Copy</button></div></div>' +
+          '<div class="meta-box"><span class="meta-label">Domain RTTI / tag</span><div class="meta-val-row"><span class="meta-val">' + escapeHtml(domMeta.rtti_hash || "—") + " &middot; " + escapeHtml(domMeta.domain_tag || "—") + "</span></div></div>" +
         "</div>" +
         (rvaBoxes ? '<div class="rva-groups-grid">' + rvaBoxes + "</div>" : "") +
         fieldsHtml +
@@ -3664,11 +3661,11 @@
       if (view === "explosions") {
         els.wsEaCallouts.innerHTML =
           '<div class="ws-callout callout-warn">' +
-            '<div class="ws-callout-head"><span class="ws-callout-title">GTA V &rarr; 1.0.2.1 Renumbering Warning</span><span class="status-chip chip-high">RDR2 FORK</span></div>' +
+            '<div class="ws-callout-head"><span class="ws-callout-title">GTA V &rarr; 1.0.2.1 renumbering warning</span><span class="status-chip chip-high">RDR2 FORK</span></div>' +
             "<p>" + escapeHtml(ea.explosions.migration_warning) + "</p>" +
           "</div>" +
           '<div class="ws-callout">' +
-            '<div class="ws-callout-head"><span class="ws-callout-title">Binary Bounds Proof (IDs ' + ea.explosions.valid_range[0] + ".." + ea.explosions.valid_range[1] + ')</span><span class="status-chip chip-info">parEnum @ ' + escapeHtml(ea.explosions.par_enum_rva) + "</span></div>" +
+            '<div class="ws-callout-head"><span class="ws-callout-title">Binary bounds proof (IDs ' + ea.explosions.valid_range[0] + ".." + ea.explosions.valid_range[1] + ')</span><span class="status-chip chip-info">parEnum @ ' + escapeHtml(ea.explosions.par_enum_rva) + "</span></div>" +
             "<p><code>" + escapeHtml(ea.explosions.bounds_proof) + "</code></p>" +
           "</div>";
       } else if (view === "radio") {
@@ -3677,21 +3674,21 @@
         }).join(" &middot; ");
         els.wsEaCallouts.innerHTML =
           '<div class="ws-callout callout-warn">' +
-            '<div class="ws-callout-head"><span class="ws-callout-title">String-Based Radio Natives Removed</span><span class="status-chip chip-high">HASH-DRIVEN AUDIO</span></div>' +
+            '<div class="ws-callout-head"><span class="ws-callout-title">String-based radio natives removed</span><span class="status-chip chip-high">HASH-DRIVEN AUDIO</span></div>' +
             "<p>" + escapeHtml(ea.radio.arch) + "</p>" +
           "</div>" +
           '<div class="ws-callout">' +
-            '<div class="ws-callout-head"><span class="ws-callout-title">Runtime Station Enumeration</span><span class="status-chip chip-info">RadioGenre @ ' + escapeHtml(ea.radio.genre_enum_rva) + "</span></div>" +
+            '<div class="ws-callout-head"><span class="ws-callout-title">Runtime station enumeration</span><span class="status-chip chip-info">RadioGenre @ ' + escapeHtml(ea.radio.genre_enum_rva) + "</span></div>" +
             "<p>" + escapeHtml(ea.radio.enum_recipe) + (stationHtml ? "<br>Verified IDs: " + stationHtml : "") + "</p>" +
           "</div>";
       } else {
         els.wsEaCallouts.innerHTML =
           '<div class="ws-callout callout-warn">' +
-            '<div class="ws-callout-head"><span class="ws-callout-title">1.0.2.1 Inventory &amp; Weapon Enum Architecture</span><span class="status-chip chip-info">JOAAT32 ENUMS</span></div>' +
+            '<div class="ws-callout-head"><span class="ws-callout-title">1.0.2.1 inventory &amp; weapon enum architecture</span><span class="status-chip chip-info">JOAAT32 ENUMS</span></div>' +
             "<p>" + escapeHtml(ea.weapons.arch) + "</p>" +
           "</div>" +
           '<div class="ws-callout">' +
-            '<div class="ws-callout-head"><span class="ws-callout-title">Runtime Enumeration Recipes</span><span class="status-chip chip-disc-high">BINARY VERIFIED</span></div>' +
+            '<div class="ws-callout-head"><span class="ws-callout-title">Runtime enumeration recipes</span><span class="status-chip chip-disc-high">BINARY VERIFIED</span></div>' +
             "<p>" + escapeHtml((ea.weapons.recipes && ea.weapons.recipes.components_for_weapon) || "") + "</p>" +
           "</div>";
       }
@@ -3705,7 +3702,7 @@
       });
       if (els.wsEaHead) {
         els.wsEaHead.className = "asset-table-head ws-native-cols";
-        els.wsEaHead.innerHTML = "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>ABI Notes &amp; Return</span><span>1-Click Copy</span>";
+        els.wsEaHead.innerHTML = "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>ABI notes &amp; return</span><span>Copy</span>";
       }
       if (els.wsEaSummary) {
         els.wsEaSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(allNats.length) + "</strong> Explosion, Radio &amp; Weapon audited natives";
@@ -3723,7 +3720,7 @@
 
     if (els.wsEaHead) {
       els.wsEaHead.className = "asset-table-head ws-ea-cols";
-      els.wsEaHead.innerHTML = "<span>ID / Value</span><span>Enum Symbol</span><span>Verification</span><span>JOAAT32 Hash(es)</span><span>1-Click Copy</span>";
+      els.wsEaHead.innerHTML = "<span>ID / value</span><span>Enum symbol</span><span>Verification</span><span>JOAAT32 hash(es)</span><span>Copy</span>";
     }
 
     let rows = [];
@@ -3868,7 +3865,7 @@
                 '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(p.sj) + '" data-copy-label="short JOAAT32">Copy</button>' +
               "</div>" +
               '<div class="ws-kv-box">' +
-                '<div class="ws-kv-meta"><span class="ws-kv-label">Secondary Hash</span><span class="ws-kv-val">' + escapeHtml(p.sh) + "</span></div>" +
+                '<div class="ws-kv-meta"><span class="ws-kv-label">Secondary hash</span><span class="ws-kv-val">' + escapeHtml(p.sh) + "</span></div>" +
                 '<button class="mini-copy" type="button" data-copy-raw="' + escapeHtml(p.sh) + '" data-copy-label="secondary hash">Copy</button>' +
               "</div>" +
             "</div>" +
@@ -3887,7 +3884,7 @@
             "</div>" +
             '<p class="ws-trap-detail">' + escapeHtml(t.detail) + "</p>" +
             (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
-              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect native</button>' : "") + "</div>" : "") +
           "</div>"
         );
       }).join("");
@@ -3911,7 +3908,7 @@
       });
       if (els.wsPmHead) {
         els.wsPmHead.className = "asset-table-head ws-native-cols";
-        els.wsPmHead.innerHTML = "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Notes</span><span>1-Click Copy</span>";
+        els.wsPmHead.innerHTML = "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>Arguments &amp; notes</span><span>Copy</span>";
       }
       if (els.wsPmSummary) {
         els.wsPmSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> verified natives";
@@ -3932,7 +3929,7 @@
       });
       if (els.wsPmHead) {
         els.wsPmHead.className = "asset-table-head ws-pm-cols";
-        els.wsPmHead.innerHTML = "<span>Ped Model</span><span>Role / Width</span><span>MM3-64 Hash</span><span>Binary Proof</span><span>1-Click Copy</span>";
+        els.wsPmHead.innerHTML = "<span>Ped model</span><span>Role / width</span><span>MM3-64 hash</span><span>Binary proof</span><span>Copy</span>";
       }
       if (els.wsPmSummary) {
         els.wsPmSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> binary-verified ped models";
@@ -3974,7 +3971,7 @@
 
     if (els.wsPmHead) {
       els.wsPmHead.className = "asset-table-head ws-pm-cols";
-      els.wsPmHead.innerHTML = "<span>Mod Slot / Part</span><span>Type &amp; Status</span><span>JOAAT32 Hash</span><span>Slot / Proof RVAs</span><span>1-Click Copy</span>";
+      els.wsPmHead.innerHTML = "<span>Mod slot / part</span><span>Type &amp; status</span><span>JOAAT32 hash</span><span>Slot / proof RVAs</span><span>Copy</span>";
     }
     if (els.wsPmSummary) {
       els.wsPmSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(combined.length) + "</strong> verified vehicle mod slots &amp; parts (23 slots + 7 parts)";
@@ -4040,7 +4037,7 @@
             "</div>" +
             '<p class="ws-trap-detail">' + escapeHtml(t.detail) + "</p>" +
             (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
-              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect native</button>' : "") + "</div>" : "") +
           "</div>"
         );
       }).join("");
@@ -4062,7 +4059,7 @@
       });
       if (els.wsTpHead) {
         els.wsTpHead.className = "asset-table-head ws-tp-cols";
-        els.wsTpHead.innerHTML = "<span>Timecycle Hash</span><span>Hash Width</span><span>Binary Refs</span><span>Binary Role &amp; Xrefs</span><span>1-Click Copy</span>";
+        els.wsTpHead.innerHTML = "<span>Timecycle hash</span><span>Hash width</span><span>Binary refs</span><span>Binary role &amp; xrefs</span><span>Copy</span>";
       }
       if (els.wsTpSummary) {
         els.wsTpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> binary-verified Timecycle JOAAT32 hashes";
@@ -4080,7 +4077,7 @@
             '<div class="mono-cell">' + t.rc + " xref" + (t.rc === 1 ? "" : "s") + "</div>" +
             '<div class="ws-cell-stack"><span class="ws-cell-sub">' + escapeHtml(t.rl) + "</span>" +
               (t.xr && t.xr.length ? '<span class="ws-cell-sub"><code>' + escapeHtml(t.xr.join(" · ")) + "</code></span>" : "") + "</div>" +
-            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.h) + '" data-copy-label="timecycle JOAAT32">Copy Hash</button></div>' +
+            '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.h) + '" data-copy-label="timecycle JOAAT32">Copy hash</button></div>' +
           "</div>"
         );
       }).join("");
@@ -4095,7 +4092,7 @@
       });
       if (els.wsTpHead) {
         els.wsTpHead.className = "asset-table-head ws-tp-cols";
-        els.wsTpHead.innerHTML = "<span>AnimPostFX Stack</span><span>Status / Width</span><span>Binary Refs</span><span>Binary Role &amp; Xrefs</span><span>1-Click Copy</span>";
+        els.wsTpHead.innerHTML = "<span>AnimPostFX stack</span><span>Status / width</span><span>Binary refs</span><span>Binary role &amp; xrefs</span><span>Copy</span>";
       }
       if (els.wsTpSummary) {
         els.wsTpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> AnimPostFX stack hashes (plus 9 GetStack inputs &amp; 3 tags)";
@@ -4135,7 +4132,7 @@
       });
       if (els.wsTpHead) {
         els.wsTpHead.className = "asset-table-head ws-native-cols";
-        els.wsTpHead.innerHTML = "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>ABI Notes &amp; Cells</span><span>1-Click Copy</span>";
+        els.wsTpHead.innerHTML = "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>ABI notes &amp; cells</span><span>Copy</span>";
       }
       if (els.wsTpSummary) {
         els.wsTpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> Timecycle &amp; AnimPostFX/Vision natives";
@@ -4161,7 +4158,7 @@
       });
       if (els.wsTpHead) {
         els.wsTpHead.className = "asset-table-head ws-native-cols";
-        els.wsTpHead.innerHTML = "<span>Native / Entity Set</span><span>Status / ABI</span><span>Hash</span><span>ABI Notes &amp; Hash Width</span><span>1-Click Copy</span>";
+        els.wsTpHead.innerHTML = "<span>Native / entity set</span><span>Status / ABI</span><span>Hash</span><span>ABI notes &amp; hash width</span><span>Copy</span>";
       }
       if (els.wsTpSummary) {
         els.wsTpSummary.innerHTML = "Showing <strong>" + formatNumber(filteredNats.length) + "</strong> IPL/Interior natives &amp; <strong>" + formatNumber(filteredSets.length) + "</strong> verified entity sets";
@@ -4199,7 +4196,7 @@
     });
     if (els.wsTpHead) {
       els.wsTpHead.className = "asset-table-head ws-native-cols";
-      els.wsTpHead.innerHTML = "<span>Native / Verified Prop</span><span>ABI / Width</span><span>Hash</span><span>ABI Traps, Cells &amp; Proof</span><span>1-Click Copy</span>";
+      els.wsTpHead.innerHTML = "<span>Native / verified prop</span><span>ABI / width</span><span>Hash</span><span>ABI traps, cells &amp; proof</span><span>Copy</span>";
     }
     if (els.wsTpSummary) {
       els.wsTpSummary.innerHTML = "Showing <strong>" + formatNumber(filteredNats.length) + "</strong> Object/PropSet natives &amp; <strong>" + formatNumber(filteredAssets.length) + "</strong> binary-verified props/archetypes";
@@ -4236,11 +4233,11 @@
     if (els.wsLsCallouts) {
       els.wsLsCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">6-Star Wanted Cap Verified (eWantedLevel 0..6)</span><span class="status-chip chip-hazard">6&#9733; CLAMP @ ' + escapeHtml(mw.clamp_rva || "0x03E960C0") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">6-star wanted cap verified (eWantedLevel 0..6)</span><span class="status-chip chip-hazard">6&#9733; CLAMP @ ' + escapeHtml(mw.clamp_rva || "0x03E960C0") + "</span></div>" +
           "<p><code>" + escapeHtml(mw.clamp_insn || "") + "</code> &middot; Score&rarr;Level <code>" + escapeHtml(mw.score_rva || "") + "</code> &middot; <strong>" + formatNumber(ls.law_ns_total || 158) + "</strong> <code>LAW::</code> natives &middot; <code>parEnum</code> @ <code>" + escapeHtml(mw.parenum_rva || "") + "</code>.</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">CPedECS_C4A (Wanted Component) &amp; CIncident Pool</span><span class="status-chip chip-ped">' + escapeHtml(c4a.tag || "CPedECS_C4A") + " &middot; " + escapeHtml(c4a.local_id || "0x4A") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CPedECS_C4A (wanted component) &amp; CIncident pool</span><span class="status-chip chip-ped">' + escapeHtml(c4a.tag || "CPedECS_C4A") + " &middot; " + escapeHtml(c4a.local_id || "0x4A") + "</span></div>" +
           "<p>Getters <code>" + escapeHtml((c4a.getters || []).join(", ")) + "</code> &middot; <code>+0x5F2C</code> m_wantedLevel &middot; <code>+0x5F28</code> m_wantedScore &middot; <code>+0x10</code> 12 law bitflags &middot; <code>g_IncidentPool</code> @ <code>" + escapeHtml(cinc.pool_rva || "0x0A02CEB8") + "</code> (lookup <code>" + escapeHtml(cinc.by_id_rva || "") + "</code>).</p>" +
         "</div>";
     }
@@ -4255,7 +4252,7 @@
             "</div>" +
             '<p class="ws-trap-detail">' + escapeHtml(t.detail) + "</p>" +
             (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
-              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect native</button>' : "") + "</div>" : "") +
           "</div>"
         );
       }).join("");
@@ -4279,7 +4276,7 @@
       });
       if (els.wsLsHead) {
         els.wsLsHead.className = "asset-table-head ws-native-cols";
-        els.wsLsHead.innerHTML = "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Notes</span><span>1-Click Copy</span>";
+        els.wsLsHead.innerHTML = "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>Arguments &amp; binary notes</span><span>Copy</span>";
       }
       if (els.wsLsSummary) {
         els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> " + (view === "wanted_natives" ? "Law &amp; Wanted" : "Sandbox &amp; Physics") + " deep-disassembled natives";
@@ -4317,7 +4314,7 @@
       });
       if (els.wsLsHead) {
         els.wsLsHead.className = "asset-table-head ws-struct-cols";
-        els.wsLsHead.innerHTML = "<span>Offset / Mask</span><span>Field / Flag Name</span><span>Struct / Type</span><span>Binary Proof &amp; Setter</span><span>1-Click Copy</span>";
+        els.wsLsHead.innerHTML = "<span>Offset / mask</span><span>Field / flag name</span><span>Struct / type</span><span>Binary proof &amp; setter</span><span>Copy</span>";
       }
       if (els.wsLsSummary) {
         els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(combined.length) + "</strong> verified <code>CPedECS_C4A</code> &amp; <code>CIncident</code> offsets/flags";
@@ -4359,7 +4356,7 @@
       });
       if (els.wsLsHead) {
         els.wsLsHead.className = "asset-table-head ws-ea-cols";
-        els.wsLsHead.innerHTML = "<span>Value</span><span>Enum Entry</span><span>parEnum Table</span><span>atLiteralHashValue (JOAAT32)</span><span>1-Click Copy</span>";
+        els.wsLsHead.innerHTML = "<span>Value</span><span>Enum entry</span><span>parEnum table</span><span>atLiteralHashValue (JOAAT32)</span><span>Copy</span>";
       }
       if (els.wsLsSummary) {
         els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> Law &amp; Dispatch <code>parEnumData</code> values";
@@ -4403,7 +4400,7 @@
     });
     if (els.wsLsHead) {
       els.wsLsHead.className = "asset-table-head ws-removed-cols";
-      els.wsLsHead.innerHTML = "<span>Category</span><span>Symbol / Global</span><span>1.0.2.1 Replacement / RVA</span><span>1-Click Copy</span>";
+      els.wsLsHead.innerHTML = "<span>Category</span><span>Symbol / global</span><span>1.0.2.1 replacement / RVA</span><span>Copy</span>";
     }
     if (els.wsLsSummary) {
       els.wsLsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(combined.length) + "</strong> Removed GTA V natives &amp; Law engine globals";
@@ -4437,15 +4434,15 @@
     if (els.wsChsCallouts) {
       els.wsChsCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">CAMERA:: 100% Radians vs FOV Degrees [1.0..130.0]</span><span class="status-chip chip-veh">' + formatNumber(cs.cam_ns_count || 138) + " NATIVES &middot; " + (cs.handle_bytes || 4) + "B HANDLE</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CAMERA:: 100% radians vs FOV degrees [1.0..130.0]</span><span class="status-chip chip-veh">' + formatNumber(cs.cam_ns_count || 138) + " NATIVES &middot; " + (cs.handle_bytes || 4) + "B HANDLE</span></div>" +
           "<p>" + escapeHtml(cs.rot_verdict || "") + " Tile-packed world coords (32m tiles); <code>MatrixToEuler</code> <code>" + escapeHtml(cs.m2e_rva || "") + "</code>, <code>EulerToMatrix</code> <code>" + escapeHtml(cs.e2m_rva || "") + "</code>.</p>" +
         "</div>" +
         '<div class="ws-callout callout-warn">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">HUD &amp; MAP:: 4B Blip Handles &amp; Direct Waypoint API</span><span class="status-chip chip-ped">JOAAT32 &middot; RES ' + escapeHtml(hs.res_type || "0x10") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">HUD &amp; MAP:: 4B blip handles &amp; direct waypoint API</span><span class="status-chip chip-ped">JOAAT32 &middot; RES ' + escapeHtml(hs.res_type || "0x10") + "</span></div>" +
           "<p>" + escapeHtml(hs.waypoint_verdict || "") + "</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">STREAMING:: 64-bit MM3-64 &amp; Packed 16B Vec3</span><span class="status-chip chip-disc-high">' + formatNumber(ss.ns_count || 120) + " NATIVES &middot; MM3-64</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">STREAMING:: 64-bit MM3-64 &amp; packed 16B Vec3</span><span class="status-chip chip-disc-high">' + formatNumber(ss.ns_count || 120) + " NATIVES &middot; MM3-64</span></div>" +
           "<p>" + escapeHtml(ss.model_verdict || "") + " Focus global <code>" + escapeHtml(ss.focus_va || "") + "</code> &middot; PlayerSwitch guard <code>" + escapeHtml(ss.switch_guard || "") + "</code>.</p>" +
         "</div>";
     }
@@ -4460,7 +4457,7 @@
             "</div>" +
             '<p class="ws-trap-detail">' + escapeHtml(t.detail) + "</p>" +
             (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
-              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+              (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect native</button>' : "") + "</div>" : "") +
           "</div>"
         );
       }).join("");
@@ -4500,7 +4497,7 @@
       });
       if (els.wsChsHead) {
         els.wsChsHead.className = "asset-table-head ws-native-cols";
-        els.wsChsHead.innerHTML = "<span>Native Symbol</span><span>Status / Unit</span><span>64-bit Hash</span><span>Arguments &amp; Binary Notes</span><span>1-Click Copy</span>";
+        els.wsChsHead.innerHTML = "<span>Native symbol</span><span>Status / unit</span><span>64-bit hash</span><span>Arguments &amp; binary notes</span><span>Copy</span>";
       }
       const label = view === "camera" ? "CAMERA::" : (view === "hud_map" ? "HUD & MAP::" : "STREAMING::");
       if (els.wsChsSummary) {
@@ -4533,7 +4530,7 @@
       });
       if (els.wsChsHead) {
         els.wsChsHead.className = "asset-table-head ws-pm-cols";
-        els.wsChsHead.innerHTML = "<span>Cracked Name / Symbol</span><span>Kind &amp; Status</span><span>JOAAT32 Hash</span><span>Binary Proof / Xref</span><span>1-Click Copy</span>";
+        els.wsChsHead.innerHTML = "<span>Cracked name / symbol</span><span>Kind &amp; status</span><span>JOAAT32 hash</span><span>Binary proof / xref</span><span>Copy</span>";
       }
       if (els.wsChsSummary) {
         els.wsChsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(allHashes.length) + "</strong> Camera, Color &amp; Blip JOAAT32 hashes (10 cracked <code>COLOR_*</code>/<code>BLIP_*</code> + 3 Camera + 6 .rdata + 14 uncracked)";
@@ -4577,7 +4574,7 @@
     });
     if (els.wsChsHead) {
       els.wsChsHead.className = "asset-table-head ws-removed-cols";
-      els.wsChsHead.innerHTML = "<span>Subsystem</span><span>Removed Classic GTA V Native</span><span>1.0.2.1 Migration Guidance</span><span>1-Click Copy</span>";
+      els.wsChsHead.innerHTML = "<span>Subsystem</span><span>Removed classic GTA V native</span><span>1.0.2.1 migration guidance</span><span>Copy</span>";
     }
     if (els.wsChsSummary) {
       els.wsChsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> classic GTA V Camera, HUD &amp; Streaming natives absent in <code>1.0.2.1</code>";
@@ -4617,7 +4614,7 @@
           "</div>" +
           '<p class="ws-trap-detail">' + escapeHtml(t.detail || "") + "</p>" +
           (t.hash ? '<div class="copy-actions-group"><button class="mini-copy mini-copy-accent" type="button" data-copy-raw="' + escapeHtml(t.hash) + '" data-copy-label="native hash">' + escapeHtml(t.hash) + "</button>" +
-            (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect Native</button>' : "") + "</div>" : "") +
+            (t.native ? '<button class="mini-copy" type="button" data-jump-native-hash="' + escapeHtml(t.hash) + '" data-jump-native-name="' + escapeHtml(t.native) + '">Inspect native</button>' : "") + "</div>" : "") +
         "</div>"
       );
     }).join("");
@@ -4631,7 +4628,7 @@
     });
     if (headEl) {
       headEl.className = "asset-table-head ws-native-cols";
-      headEl.innerHTML = colsHeader || "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Notes</span><span>1-Click Copy</span>";
+      headEl.innerHTML = colsHeader || "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>Arguments &amp; binary notes</span><span>Copy</span>";
     }
     if (summaryEl) {
       summaryEl.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber((src || []).length) + "</strong> " + label;
@@ -4653,11 +4650,11 @@
     if (els.wsVpCallouts) {
       els.wsVpCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">Normalized [0.0..1.0] Health &amp; Dirt Scale</span><span class="status-chip chip-high">' + formatNumber(s.audited || 90) + " AUDITED &middot; " + formatNumber(s.classes || 30) + " CLASSES</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Normalized [0.0..1.0] health &amp; dirt scale</span><span class="status-chip chip-high">' + formatNumber(s.audited || 90) + " AUDITED &middot; " + formatNumber(s.classes || 30) + " CLASSES</span></div>" +
           "<p>Engine health, body health, and dirt level use normalized <code>[0.0..1.0]</code> (not GTA V's <code>0..1000</code> / <code>0..15</code>). Headlight modes are <code>1/2</code> only; <code>" + formatNumber(s.stubbed_total || 5) + "</code> legacy tow/deform natives are NOOP stubs.</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">CVehicleECS_C12 Powertrain, Nitrous &amp; Fuel</span><span class="status-chip chip-veh">' + formatNumber(s.profile_total || 699) + " VEHICLE:: NATIVES</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">CVehicleECS_C12 powertrain, nitrous &amp; fuel</span><span class="status-chip chip-veh">' + formatNumber(s.profile_total || 699) + " VEHICLE:: NATIVES</span></div>" +
           "<p><code>CVehicleECS_C12</code> backs nitrous level, fuel capacity, engine RPM, and powertrain telemetry across <strong>" + formatNumber((vp.layouts || []).length) + "</strong> verified vehicle struct layouts.</p>" +
         "</div>";
     }
@@ -4677,7 +4674,7 @@
         vp.natives || [], rawQ,
         "<code>VEHICLE::</code> deep-disassembled natives",
         "Health &amp; dirt normalized <code>[0.0..1.0]</code> &middot; Lights modes <code>1/2</code> only &middot; <code>CVehicleECS_C12</code> nitrous/fuel",
-        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>ABI Notes &amp; GTA V Diff</span><span>1-Click Copy</span>"
+        "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>ABI notes &amp; GTA V diff</span><span>Copy</span>"
       );
       return;
     }
@@ -4695,7 +4692,7 @@
       });
       if (els.wsVpHead) {
         els.wsVpHead.className = "asset-table-head ws-ea-cols";
-        els.wsVpHead.innerHTML = "<span>ID / Value</span><span>Enum Entry</span><span>parEnum Table</span><span>JOAAT32 Hash</span><span>1-Click Copy</span>";
+        els.wsVpHead.innerHTML = "<span>ID / value</span><span>Enum entry</span><span>parEnum table</span><span>JOAAT32 hash</span><span>Copy</span>";
       }
       if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> vehicle <code>parEnum</code> entries across <strong>" + formatNumber((vp.enums || []).length) + "</strong> enums";
       if (els.wsVpHint) els.wsVpHint.innerHTML = "Includes <code>eVehicleClass</code> (30 classes), <code>eDoorId</code>, light/window/seat enums directly from <code>.rdata</code>";
@@ -4738,7 +4735,7 @@
       });
       if (els.wsVpHead) {
         els.wsVpHead.className = "asset-table-head ws-struct-cols";
-        els.wsVpHead.innerHTML = "<span>Offset</span><span>Field Name</span><span>Struct / ECS</span><span>Type &amp; Proof</span><span>1-Click Copy</span>";
+        els.wsVpHead.innerHTML = "<span>Offset</span><span>Field name</span><span>Struct / ECS</span><span>Type &amp; proof</span><span>Copy</span>";
       }
       if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> verified fields across <strong>" + formatNumber((vp.layouts || []).length) + "</strong> vehicle layouts";
       if (els.wsVpHint) els.wsVpHint.innerHTML = "<code>CVehicle</code>, <code>CVehicleECS_C12</code> powertrain/nitrous/fuel, and handling component offsets";
@@ -4771,7 +4768,7 @@
       });
       if (els.wsVpHead) {
         els.wsVpHead.className = "asset-table-head ws-removed-cols";
-        els.wsVpHead.innerHTML = "<span>Table</span><span>Script Index &rarr; Bone ID</span><span>Bone / Part Symbol</span><span>1-Click Copy</span>";
+        els.wsVpHead.innerHTML = "<span>Table</span><span>Script index &rarr; bone ID</span><span>Bone / part symbol</span><span>Copy</span>";
       }
       if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Wheel &amp; Window lookup entries";
       if (els.wsVpHint) els.wsVpHint.innerHTML = (lk.seat_formula ? "Seats: <code>" + escapeHtml(lk.seat_formula) + "</code>" : "Wheel &amp; window script index &rarr; skeleton bone mapping");
@@ -4802,7 +4799,7 @@
     });
     if (els.wsVpHead) {
       els.wsVpHead.className = "asset-table-head ws-removed-cols";
-      els.wsVpHead.innerHTML = "<span>Status</span><span>Native Symbol</span><span>1.0.2.1 Notes / Replacement</span><span>1-Click Copy</span>";
+      els.wsVpHead.innerHTML = "<span>Status</span><span>Native symbol</span><span>1.0.2.1 notes / replacement</span><span>Copy</span>";
     }
     if (els.wsVpSummary) els.wsVpSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> stubbed NOOPs &amp; removed GTA V vehicle natives";
     if (!filtered.length) {
@@ -4828,11 +4825,11 @@
     if (els.wsIcCallouts) {
       els.wsIcCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">Carry Limits (2L / 2S / 1C, Max 50) &amp; Wallet Buckets</span><span class="status-chip chip-high">' + escapeHtml(s.currency_name || "CURRENCY_CASH") + " &middot; " + escapeHtml(s.currency_hash || "0x7C407083") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Carry limits (2L / 2S / 1C, max 50) &amp; wallet buckets</span><span class="status-chip chip-high">' + escapeHtml(s.currency_name || "CURRENCY_CASH") + " &middot; " + escapeHtml(s.currency_hash || "0x7C407083") + "</span></div>" +
           "<p><strong>" + formatNumber(s.inv_total || 97) + "</strong> <code>INVENTORY::</code> &amp; <strong>" + formatNumber(s.weapon_total || 169) + "</strong> <code>WEAPON::</code> natives. " + escapeHtml(s.anti_tamper || "") + "</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">Persistent Cheat Bits &amp; Damage Modifiers</span><span class="status-chip chip-ped">' + formatNumber((ic.cheat_bits || []).length) + " CHEAT BITS</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Persistent cheat bits &amp; damage modifiers</span><span class="status-chip chip-ped">' + formatNumber((ic.cheat_bits || []).length) + " CHEAT BITS</span></div>" +
           "<p>Explosive Ammo (bit 0) and Fire Ammo (bit 1) persist in <code>CPlayerInfo+0x10A</code>; watch <code>WEAPON::SET_AMMO_IN_CLIP</code> (takes <code>Guid*</code>, not <code>weaponHash</code>).</p>" +
         "</div>";
     }
@@ -4848,12 +4845,12 @@
 
     if (view === "inventory" || view === "weapons" || view === "combat") {
       const src = view === "inventory" ? (ic.inventory_natives || []) : (view === "weapons" ? (ic.weapon_natives || []) : (ic.combat_natives || []));
-      const label = view === "inventory" ? "<code>INVENTORY::</code> &amp; Money natives" : (view === "weapons" ? "<code>WEAPON::</code> &amp; Clip ABI natives" : "Damage Modifier &amp; Cheat natives");
+      const label = view === "inventory" ? "<code>INVENTORY::</code> &amp; money natives" : (view === "weapons" ? "<code>WEAPON::</code> &amp; clip ABI natives" : "Damage modifier &amp; cheat natives");
       renderWsNativeSection(
         els.wsIcHead, els.wsIcSummary, els.wsIcHint, els.wsIcList,
         src, rawQ, label,
         "Carry cap <code>2L / 2S / 1C</code> (max 50) &middot; <code>CURRENCY_CASH</code> <code>0x7C407083</code> &middot; Persistent cheat bits @ <code>CPlayerInfo+0x10A</code>",
-        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>ABI Signature &amp; Notes</span><span>1-Click Copy</span>"
+        "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>ABI signature &amp; notes</span><span>Copy</span>"
       );
       return;
     }
@@ -4871,7 +4868,7 @@
       });
       if (els.wsIcHead) {
         els.wsIcHead.className = "asset-table-head ws-struct-cols";
-        els.wsIcHead.innerHTML = "<span>Hash / Offset</span><span>Symbol / Field</span><span>Subsystem</span><span>Role &amp; Proof</span><span>1-Click Copy</span>";
+        els.wsIcHead.innerHTML = "<span>Hash / offset</span><span>Symbol / field</span><span>Subsystem</span><span>Role &amp; proof</span><span>Copy</span>";
       }
       if (els.wsIcSummary) els.wsIcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Inventory, Wallet, Slot, Cheat-Bit &amp; Damage definitions";
       if (!filtered.length) {
@@ -4899,7 +4896,7 @@
     });
     if (els.wsIcHead) {
       els.wsIcHead.className = "asset-table-head ws-removed-cols";
-      els.wsIcHead.innerHTML = "<span>Status</span><span>Removed Native</span><span>1.0.2.1 Replacement</span><span>1-Click Copy</span>";
+      els.wsIcHead.innerHTML = "<span>Status</span><span>Removed native</span><span>1.0.2.1 replacement</span><span>Copy</span>";
     }
     if (els.wsIcSummary) els.wsIcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed GTA V / RDR2 weapon &amp; inventory natives";
     if (!filtered.length) {
@@ -4925,7 +4922,7 @@
     if (els.wsWtwCallouts) {
       els.wsWtwCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">100% JOAAT32 Weather ABI &amp; Beaufort [-1..12] Ocean</span><span class="status-chip chip-high">CWeather ' + escapeHtml(s.cweather_va || "0x14AB45E80") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">100% JOAAT32 weather ABI &amp; Beaufort [-1..12] ocean</span><span class="status-chip chip-high">CWeather ' + escapeHtml(s.cweather_va || "0x14AB45E80") + "</span></div>" +
           "<p>" + escapeHtml(s.weather_abi || "") + " Global water height offset @ <code>" + escapeHtml(s.water_offset_rva || "0x02E799E0") + "</code>.</p>" +
         "</div>" +
         '<div class="ws-callout">' +
@@ -4962,7 +4959,7 @@
       });
       if (els.wsWtwHead) {
         els.wsWtwHead.className = "asset-table-head ws-pm-cols";
-        els.wsWtwHead.innerHTML = "<span>Weather Symbol</span><span>Type</span><span>JOAAT32 Hash</span><span>Binary Proof</span><span>1-Click Copy</span>";
+        els.wsWtwHead.innerHTML = "<span>Weather symbol</span><span>Type</span><span>JOAAT32 hash</span><span>Binary proof</span><span>Copy</span>";
       }
       if (els.wsWtwSummary) els.wsWtwSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> binary-verified <code>1.0.2.1</code> weather hashes";
       if (!filtered.length) {
@@ -4993,7 +4990,7 @@
     });
     if (els.wsWtwHead) {
       els.wsWtwHead.className = "asset-table-head ws-removed-cols";
-      els.wsWtwHead.innerHTML = "<span>Subsystem</span><span>Removed Classic GTA V Native</span><span>Status in 1.0.2.1</span><span>1-Click Copy</span>";
+      els.wsWtwHead.innerHTML = "<span>Subsystem</span><span>Removed classic GTA V native</span><span>Status in 1.0.2.1</span><span>Copy</span>";
     }
     if (els.wsWtwSummary) els.wsWtwSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed classic GTA V Weather / Clock / Water natives";
     if (!filtered.length) {
@@ -5023,7 +5020,7 @@
           "<p>Complete <code>parEnum</code> bitsets extracted from <code>game_scarlett_master.exe</code> (default wander driving mask: <code>" + escapeHtml(String(s.default_wander_mask || "0xC00AB")) + "</code>).</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">100% JOAAT32 Anim Dicts &amp; Clip Sets</span><span class="status-chip chip-high">NO STRING OVERLOADS</span></div>' +
+          '<div class="ws-callout-head"><span class="ws-callout-title">100% JOAAT32 anim dicts &amp; clip sets</span><span class="status-chip chip-high">NO STRING OVERLOADS</span></div>' +
           "<p><code>REQUEST_ANIM_DICT</code>, <code>REQUEST_CLIP_SET</code>, and <code>TASK::</code> anim helpers take 32-bit <code>JOAAT32</code> hashes; watch 80B packed struct &amp; skipped-cell task ABIs.</p>" +
         "</div>";
     }
@@ -5052,7 +5049,7 @@
       });
       if (els.wsPfHead) {
         els.wsPfHead.className = "asset-table-head ws-ea-cols";
-        els.wsPfHead.innerHTML = "<span>ID / Index</span><span>Flag / Enum Symbol</span><span>parEnum Table</span><span>atLiteralHashValue (JOAAT32)</span><span>1-Click Copy</span>";
+        els.wsPfHead.innerHTML = "<span>ID / index</span><span>Flag / enum symbol</span><span>parEnum table</span><span>atLiteralHashValue (JOAAT32)</span><span>Copy</span>";
       }
       if (els.wsPfSummary) {
         els.wsPfSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> verified " + (view === "script_flags" ? "<code>ePedScriptConfigFlags</code>" : "Combat, Ragdoll, Anim &amp; Driving") + " enum entries";
@@ -5097,7 +5094,7 @@
     });
     if (els.wsPfHead) {
       els.wsPfHead.className = "asset-table-head ws-removed-cols";
-      els.wsPfHead.innerHTML = "<span>ECS / Status</span><span>Component / Native</span><span>Details &amp; Replacement</span><span>1-Click Copy</span>";
+      els.wsPfHead.innerHTML = "<span>ECS / status</span><span>Component / native</span><span>Details &amp; replacement</span><span>Copy</span>";
     }
     if (els.wsPfSummary) els.wsPfSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Ped ECS components &amp; removed legacy natives";
     if (!filtered.length) {
@@ -5127,7 +5124,7 @@
           "<p><code>g_PaintCatalog</code> @ <code>" + escapeHtml(s.paint_catalog_rva || "0x0A922F70") + "</code> &middot; <code>CPlateData::SetPlateText</code> @ <code>" + escapeHtml(s.plate_set_rva || "0x038A34C0") + "</code> (max <code>" + escapeHtml(String(s.plate_max_chars || 8)) + "</code> chars) &middot; <strong>" + formatNumber(s.anomalies || 7) + "</strong> cosmetic ABI anomalies.</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">Classic GTA V Paint/Neon Natives Replaced by Mod Items</span><span class="status-chip chip-high">' + formatNumber(s.removed_count || 58) + " CLASSIC REMOVED</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Classic GTA V paint/neon natives replaced by mod items</span><span class="status-chip chip-high">' + formatNumber(s.removed_count || 58) + " CLASSIC REMOVED</span></div>" +
           "<p><code>SET_VEHICLE_COLOURS</code> is removed; GTA VI <code>1.0.2.1</code> resolves paint/livery/plate/tint state via catalog mod item hashes and <code>" + formatNumber(s.mod_traits || 126) + "</code> mod traits.</p>" +
         "</div>";
     }
@@ -5147,7 +5144,7 @@
         pc.natives || [], rawQ,
         "cosmetic <code>VEHICLE::</code> natives",
         "<code>g_PaintCatalog</code> <code>0x0A922F70</code> &middot; <code>CPlateData::SetPlateText</code> <code>0x038A34C0</code> (8 chars) &middot; 21 light-group hashes",
-        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Proof</span><span>1-Click Copy</span>"
+        "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>Arguments &amp; Binary Proof</span><span>Copy</span>"
       );
       return;
     }
@@ -5160,7 +5157,7 @@
       });
       if (els.wsPcHead) {
         els.wsPcHead.className = "asset-table-head ws-pm-cols";
-        els.wsPcHead.innerHTML = "<span>Light Group Role</span><span>RVA</span><span>JOAAT32 Hash</span><span>Binary Proof / Xrefs</span><span>1-Click Copy</span>";
+        els.wsPcHead.innerHTML = "<span>Light group role</span><span>RVA</span><span>JOAAT32 hash</span><span>Binary proof / xrefs</span><span>Copy</span>";
       }
       if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> vehicle light-group hashes";
       if (!filtered.length) {
@@ -5193,7 +5190,7 @@
       });
       if (els.wsPcHead) {
         els.wsPcHead.className = "asset-table-head ws-struct-cols";
-        els.wsPcHead.innerHTML = "<span>Hash / RVA</span><span>Symbol / Struct</span><span>Kind</span><span>Role &amp; Fields</span><span>1-Click Copy</span>";
+        els.wsPcHead.innerHTML = "<span>Hash / RVA</span><span>Symbol / struct</span><span>Kind</span><span>Role &amp; fields</span><span>Copy</span>";
       }
       if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> paint slots, mod traits, catalogs &amp; structs";
       if (!filtered.length) {
@@ -5227,7 +5224,7 @@
       });
       if (els.wsPcHead) {
         els.wsPcHead.className = "asset-table-head ws-ea-cols";
-        els.wsPcHead.innerHTML = "<span>Value</span><span>Enum Entry</span><span>parEnum Table</span><span>JOAAT32 Hash</span><span>1-Click Copy</span>";
+        els.wsPcHead.innerHTML = "<span>Value</span><span>Enum entry</span><span>parEnum table</span><span>JOAAT32 hash</span><span>Copy</span>";
       }
       if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(flat.length) + "</strong> cosmetic <code>parEnum</code> entries";
       if (!filtered.length) {
@@ -5257,7 +5254,7 @@
     });
     if (els.wsPcHead) {
       els.wsPcHead.className = "asset-table-head ws-removed-cols";
-      els.wsPcHead.innerHTML = "<span>Status</span><span>Removed Classic GTA V Native</span><span>1.0.2.1 Migration</span><span>1-Click Copy</span>";
+      els.wsPcHead.innerHTML = "<span>Status</span><span>Removed classic GTA V native</span><span>1.0.2.1 migration</span><span>Copy</span>";
     }
     if (els.wsPcSummary) els.wsPcSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed classic GTA V cosmetic natives";
     if (!filtered.length) {
@@ -5284,11 +5281,11 @@
     if (els.wsPsCallouts) {
       els.wsPsCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">Async Ped Spawning &amp; 3x Traffic Multiplier Cap</span><span class="status-chip chip-high">ASYNC MGR ' + escapeHtml(s.async_mgr_rva || "0x0AAD3CD0") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">Async ped spawning &amp; 3x traffic multiplier cap</span><span class="status-chip chip-high">ASYNC MGR ' + escapeHtml(s.async_mgr_rva || "0x0AAD3CD0") + "</span></div>" +
           "<p><code>PED::CREATE_PED</code> is removed; use async <code>_CREATE_PED_OUTFIT</code> (heading in <code>" + escapeHtml(s.heading_units || "RADIANS") + "</code>). Vehicle cap RVA: <code>" + escapeHtml(s.veh_cap_rva || "0x0A4A7D1C") + "</code> (unlocks up to 3x traffic).</p>" +
         "</div>" +
         '<div class="ws-callout">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">16B CPedGroup (Max ' + escapeHtml(String(s.max_group_members || 19)) + ' Members) &amp; Relationships</span><span class="status-chip chip-ped">PCF_NeverLeavesGroup = ' + escapeHtml(String(s.never_leaves_flag || 222)) + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">16B CPedGroup (max ' + escapeHtml(String(s.max_group_members || 19)) + ' Members) &amp; Relationships</span><span class="status-chip chip-ped">PCF_NeverLeavesGroup = ' + escapeHtml(String(s.never_leaves_flag || 222)) + "</span></div>" +
           "<p><strong>" + formatNumber(s.rel_groups || 11) + "</strong> relationship groups, <strong>" + formatNumber(s.pop_globals || 14) + "</strong> population globals, and 4-cell <code>CLEAR_AREA</code> ABI.</p>" +
         "</div>";
     }
@@ -5309,7 +5306,7 @@
         els.wsPsHead, els.wsPsSummary, els.wsPsHint, els.wsPsList,
         src, rawQ, label,
         "<code>_SET_VEHICLE_DENSITY_MULTIPLIER_CAP</code> 3x chaos &middot; 16B <code>CPedGroup</code> (19 max) &middot; <code>PCF_NeverLeavesGroup=222</code> &middot; 4-cell <code>CLEAR_AREA</code>",
-        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Proof</span><span>1-Click Copy</span>"
+        "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>Arguments &amp; Binary Proof</span><span>Copy</span>"
       );
       return;
     }
@@ -5329,7 +5326,7 @@
       });
       if (els.wsPsHead) {
         els.wsPsHead.className = "asset-table-head ws-struct-cols";
-        els.wsPsHead.innerHTML = "<span>Hash / RVA</span><span>Symbol / Value</span><span>Category</span><span>Binary Proof &amp; Notes</span><span>1-Click Copy</span>";
+        els.wsPsHead.innerHTML = "<span>Hash / RVA</span><span>Symbol / value</span><span>Category</span><span>Binary proof &amp; notes</span><span>Copy</span>";
       }
       if (els.wsPsSummary) els.wsPsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Relationship Groups, Population Globals &amp; Enums";
       if (!filtered.length) {
@@ -5357,7 +5354,7 @@
     });
     if (els.wsPsHead) {
       els.wsPsHead.className = "asset-table-head ws-removed-cols";
-      els.wsPsHead.innerHTML = "<span>Status</span><span>Removed Legacy Native</span><span>1.0.2.1 Replacement</span><span>1-Click Copy</span>";
+      els.wsPsHead.innerHTML = "<span>Status</span><span>Removed legacy native</span><span>1.0.2.1 replacement</span><span>Copy</span>";
     }
     if (els.wsPsSummary) els.wsPsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed legacy ped-spawning natives";
     if (!filtered.length) {
@@ -5383,7 +5380,7 @@
     if (els.wsZpsCallouts) {
       els.wsZpsCallouts.innerHTML =
         '<div class="ws-callout callout-danger">' +
-          '<div class="ws-callout-head"><span class="ws-callout-title">RAGE 9 Script VM &amp; Zones Architecture</span><span class="status-chip chip-high">VISE HOOK ' + escapeHtml(s.vise_hook_rva || "0x03DE2550") + "</span></div>" +
+          '<div class="ws-callout-head"><span class="ws-callout-title">RAGE 9 script VM &amp; zones architecture</span><span class="status-chip chip-high">VISE HOOK ' + escapeHtml(s.vise_hook_rva || "0x03DE2550") + "</span></div>" +
           "<p>Two-object VM: <code>scrVmContext*</code> (<code>gs:[0x58]-&gt;[0]+0x1478</code>) &rarr; <code>GtaThread*</code> (<code>[+0x08]</code>). Classic <code>ZONE::</code> &amp; <code>CUTSCENE::</code> are 100% removed (replaced by <code>g_mapZones</code> <code>" + escapeHtml(s.g_map_zones_va || "0x14A9EC5A8") + "</code> &amp; <code>ANIMSCENE::</code>).</p>" +
         "</div>" +
         '<div class="ws-callout">' +
@@ -5420,7 +5417,7 @@
         els.wsZpsHead, els.wsZpsSummary, els.wsZpsHint, els.wsZpsList,
         src, rawQ, label,
         "<code>g_mapZones</code> replaces <code>ZONE::</code> &middot; mixed <code>PATH::</code> heading units &middot; <code>scrVmContext</code>/<code>GtaThread</code> VM layouts &middot; <code>SETTIMERA</code> trap",
-        "<span>Native Symbol</span><span>Status / ABI</span><span>64-bit Hash</span><span>Arguments &amp; Binary Proof</span><span>1-Click Copy</span>"
+        "<span>Native symbol</span><span>Status / ABI</span><span>64-bit hash</span><span>Arguments &amp; Binary Proof</span><span>Copy</span>"
       );
       return;
     }
@@ -5458,7 +5455,7 @@
       });
       if (els.wsZpsHead) {
         els.wsZpsHead.className = "asset-table-head ws-struct-cols";
-        els.wsZpsHead.innerHTML = "<span>Hash / Offset / Name</span><span>Symbol / Value</span><span>Category</span><span>Binary Proof &amp; Notes</span><span>1-Click Copy</span>";
+        els.wsZpsHead.innerHTML = "<span>Hash / offset / name</span><span>Symbol / value</span><span>Category</span><span>Binary proof &amp; notes</span><span>Copy</span>";
       }
       if (els.wsZpsSummary) els.wsZpsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(rows.length) + "</strong> Zone Hashes, Script VM Struct Fields &amp; Engine Globals";
       if (!filtered.length) {
@@ -5486,7 +5483,7 @@
     });
     if (els.wsZpsHead) {
       els.wsZpsHead.className = "asset-table-head ws-removed-cols";
-      els.wsZpsHead.innerHTML = "<span>Status</span><span>Removed Legacy Native</span><span>1.0.2.1 Replacement</span><span>1-Click Copy</span>";
+      els.wsZpsHead.innerHTML = "<span>Status</span><span>Removed legacy native</span><span>1.0.2.1 replacement</span><span>Copy</span>";
     }
     if (els.wsZpsSummary) els.wsZpsSummary.innerHTML = "Showing <strong>" + formatNumber(filtered.length) + "</strong> of <strong>" + formatNumber(src.length) + "</strong> removed legacy ZONE / PATHFIND / SCRIPT natives";
     if (!filtered.length) {
