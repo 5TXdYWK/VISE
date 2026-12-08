@@ -115,6 +115,7 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 | :--- | :--- | :--- |
 | `vise.log` | `vise.log(message)` | Logs an info message to the host console or `vise.log` (truncated to `256` bytes). |
 | `vise.on_tick` | `vise.on_tick(function(dt) ... end)` | Registers a tick handler during top-level init. Handlers run in registration order. |
+| `vise.on_unload` | `vise.on_unload(function(reason) ... end)` | Registers a cleanup handler at any time. Handlers run once, newest first, when the script is replaced by a reload (`"reload"`), leaves the scripts folder (`"removed"`), or the plugin stops (`"shutdown"`). Natives work for `"reload"` and `"removed"`, which run on the script tick. |
 | `WAIT` / `vise.wait` | `WAIT(ms)` or `vise.wait(ms)` | Yields the active tick handler for `0` to `60000` ms of positive finite host time. `WAIT(0)` yields until the next tick. |
 | `vise.joaat` | `vise.joaat(text): number` | Case-insensitive ASCII 32-bit Jenkins One-At-A-Time hash, matching `vise::core::joaat`. |
 | `vise.version` | `vise.version(): {version, abi_major, abi_minor, engine}` | Returns VISE runtime version, C ABI major/minor (`1.1`), and Luau engine identifier. |
@@ -178,6 +179,7 @@ end)
 - **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers keep ticking.
 - **Files over the source limit**: A `.luau` file larger than `max_source_bytes` is not loaded and the log names it and the limit once. If a version of the script is already running it keeps running, unless the folder is at its `max_scripts` limit and a loadable file needs the slot.
 - **Clean replacement**: Valid edits replace the script with a fresh interpreter and automatically clean up prior `vise.events` subscriptions and timers.
+- **Unload handlers**: Before the previous version is released, its `vise.on_unload` handlers run so it can delete what it spawned and put game state back. A rejected edit runs no handlers: the running version stays as it is.
 
 ### Sandbox Limits
 
@@ -187,6 +189,7 @@ The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `r
 | :--- | :--- |
 | Script source size (`VISE_LUAU_MAX_SOURCE_BYTES`) | `64 KiB` (`65,536` bytes) |
 | Tick handlers per script | `8` (`vise.on_tick` allowed during init only) |
+| Unload handlers per script | `8` (`vise.on_unload` allowed at any time) |
 | Interpreter memory quota | `8 MiB` per script VM (counts Luau's object pages, not only live data) |
 | Execution budget | `20,000` VM safepoints per init or handler resume |
 | `WAIT(ms)` / `vise.wait(ms)` range | `0` to `60,000` ms (finite number) |

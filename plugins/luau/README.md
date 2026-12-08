@@ -121,6 +121,18 @@ ticks and UI dispatches internally.
 - `vise.wait(ms)` and `WAIT(ms)` pause the running handler for 0 to 60,000
   milliseconds of positive host tick time. A waiting handler resumes where
   it yielded. `WAIT(0)` still waits for the next tick.
+- `vise.on_unload(function(reason) ... end)` registers a cleanup handler, at
+  any time, up to eight per script. Handlers run once, newest first, when the
+  running script goes away. `reason` is `"reload"` (a new version initialized
+  and is taking over), `"removed"` (the file left the watched directory), or
+  `"shutdown"` (the plugin is stopping). `"reload"` and `"removed"` run on the
+  script tick, so `vise.native.call` works and a script can delete what it
+  spawned; at `"shutdown"` natives report `unavailable`. A handler cannot
+  wait. An error in one is logged and the others still run. A candidate that
+  fails to initialize never runs its handlers, and neither does the version
+  it failed to replace. During a `"reload"` in a watched directory the new
+  version already owns the storage file, so `vise.storage` writes from the
+  handler return `false`.
 - `vise.joaat(text)` returns the case-insensitive ASCII Jenkins One-At-A-Time
   unsigned 32-bit hash as a Luau number.
 - `vise.native.available()` returns `true` when the host advertises the ABI 1.1
@@ -182,7 +194,8 @@ Syntax and init errors reject the candidate and preserve the running script.
 A handler error retires that handler and its timer while other handlers
 continue. A successful replacement starts a fresh interpreter.
 
-Each script can register up to eight handlers. Each interpreter has an
+Each script can register up to eight tick handlers and eight unload
+handlers. Each interpreter has an
 8 MiB allocator quota (it counts Luau's 16 or 32 KiB object pages, not live
 data) and a budget of 20,000 VM safepoints per init or resume.
 The input source is capped at 64 KiB. Each script can emit up to 16 log

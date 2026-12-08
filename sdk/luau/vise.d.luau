@@ -7359,6 +7359,10 @@ type ViseApi = {
     log: (message: string) -> (),
     -- Registers a coroutine tick handler during script initialization (up to 8 per script).
     on_tick: (callback: (dt_seconds: number) -> ()) -> (),
+    -- Registers a cleanup handler (up to 8 per script, at any time). Handlers run once, newest first,
+    -- when the script is replaced by a reload, removed from the scripts folder, or released at shutdown.
+    -- Natives work for "reload" and "removed" (both run on the script tick), not for "shutdown".
+    on_unload: (callback: (reason: "reload" | "removed" | "shutdown") -> ()) -> (),
     -- Yields the current tick handler for 0..60000 ms of positive host tick time.
     wait: (ms: number) -> (),
     -- Computes the case-insensitive ASCII Jenkins One-At-A-Time uint32 hash (RAGE convention).

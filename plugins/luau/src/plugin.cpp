@@ -958,6 +958,7 @@ public:
     {
         menu_handlers_.fill(LUA_NOREF);
         hud_handlers_.fill(LUA_NOREF);
+        unload_handlers_.fill(LUA_NOREF);
         if (shared_storage) {
             storage_ = shared_storage;
         } else if (owned_storage_path) {
@@ -978,9 +979,14 @@ public:
     Script(const Script&) = delete;
     Script& operator=(const Script&) = delete;
 
+    // Why a running script is being released. `reload` and `removed` happen on the script
+    // tick; `shutdown` does not, so natives stay unavailable there.
+    enum class UnloadReason { reload, removed, shutdown };
+
     bool load(const std::string& source, const char* chunk = "=offline Luau");
     void activate();
     void tick(double dt);
+    void unload(UnloadReason reason);
     void dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge);
     void invoke_event_listener(int fn_ref, const vise::luau::DataValue& payload,
                                bool allow_natives, bool same_script);
@@ -1024,6 +1030,11 @@ private:
         const vise::luau::DataValue* payload = nullptr;
     };
 
+    struct UnloadCallContext {
+        int fn_ref = LUA_NOREF;
+        std::string_view reason;
+    };
+
     struct Timer {
         uint64_t id = 0;
         int fn_ref = LUA_NOREF;
@@ -1045,6 +1056,7 @@ private:
     static int require_module(lua_State*);
     static int log(lua_State*);
     static int register_tick(lua_State*);
+    static int register_unload(lua_State*);
     static int wait(lua_State*);
     static int joaat(lua_State*);
     static int joaat_lit(lua_State*);
@@ -1092,6 +1104,7 @@ private:
     static int ui_draw_line(lua_State*);
     static int prepare_thread(lua_State*);
     static int call_event_trampoline(lua_State*);
+    static int call_unload_trampoline(lua_State*);
     const vise_luau_ui_bridge_v1& require_ui_bridge(lua_State* vm, const char* fn_name) const;
     void step(Handler& handler, double dt);
     void tick_timers(double elapsed_ms);
@@ -1121,6 +1134,10 @@ private:
     std::size_t menu_handler_count_ = 0;
     std::array<int, handler_limit> hud_handlers_{};
     std::size_t hud_handler_count_ = 0;
+    std::array<int, handler_limit> unload_handlers_{};
+    std::size_t unload_handler_count_ = 0;
+    bool unloading_ = false;
+    bool storage_frozen_ = false;
     Handler* current_ = nullptr;
     bool in_tick_event_ = false;
     unsigned interrupts_ = 0;
@@ -1289,6 +1306,8 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "log");
     lua_pushcfunction(vm, register_tick, "vise.on_tick");
     lua_setfield(vm, -2, "on_tick");
+    lua_pushcfunction(vm, register_unload, "vise.on_unload");
+    lua_setfield(vm, -2, "on_unload");
     lua_pushcfunction(vm, wait, "WAIT");
     lua_pushvalue(vm, -1);
     lua_setglobal(vm, "WAIT");
@@ -1456,6 +1475,20 @@ int Script::register_tick(lua_State* vm)
 
     self.handlers_[self.handler_count_].function = lua_ref(vm, 1);
     ++self.handler_count_;
+    return 0;
+}
+
+int Script::register_unload(lua_State* vm)
+{
+    auto& self = script(vm);
+    luaL_checktype(vm, 1, LUA_TFUNCTION);
+    if (self.unloading_)
+        luaL_errorL(vm, "unload handlers cannot be registered while unloading");
+    if (self.unload_handler_count_ == self.unload_handlers_.size())
+        luaL_errorL(vm, "Luau unload handler limit exceeded");
+
+    self.unload_handlers_[self.unload_handler_count_] = lua_ref(vm, 1);
+    ++self.unload_handler_count_;
     return 0;
 }
 
@@ -2079,7 +2112,7 @@ int Script::storage_set(lua_State* vm)
     const std::string_view key(key_ptr, key_len);
     if (!vise::luau::is_valid_storage_key(key))
         luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
-    if (!self.storage_) {
+    if (!self.storage_ || self.storage_frozen_) {
         lua_pushboolean(vm, 0);
         return 1;
     }
@@ -2107,7 +2140,8 @@ int Script::storage_remove(lua_State* vm)
     const std::string_view key(key_ptr, key_len);
     if (!vise::luau::is_valid_storage_key(key))
         luaL_argerror(vm, 1, "storage key must be 1..128 bytes without NUL");
-    const bool removed = self.storage_ ? self.storage_->remove(key) : false;
+    const bool removed =
+        (self.storage_ && !self.storage_frozen_) ? self.storage_->remove(key) : false;
     lua_pushboolean(vm, removed ? 1 : 0);
     return 1;
 }
@@ -2115,7 +2149,7 @@ int Script::storage_remove(lua_State* vm)
 int Script::storage_clear(lua_State* vm)
 {
     auto& self = script(vm);
-    const bool ok = self.storage_ ? self.storage_->clear() : false;
+    const bool ok = (self.storage_ && !self.storage_frozen_) ? self.storage_->clear() : false;
     lua_pushboolean(vm, ok ? 1 : 0);
     return 1;
 }
@@ -2650,6 +2684,64 @@ void Script::tick_timers(double elapsed_ms)
     compact_timers();
 }
 
+int Script::call_unload_trampoline(lua_State* vm)
+{
+    const auto& ctx = *static_cast<const UnloadCallContext*>(lua_touserdata(vm, 1));
+    lua_getref(vm, ctx.fn_ref);
+    lua_pushlstring(vm, ctx.reason.data(), ctx.reason.size());
+    lua_call(vm, 1, 0);
+    return 0;
+}
+
+void Script::unload(UnloadReason reason)
+{
+    // A script that never finished initializing was never running: nothing to clean up.
+    if (!vm_ || loading_ || unloading_)
+        return;
+    unloading_ = true;
+
+    std::string_view reason_name = "shutdown";
+    if (reason == UnloadReason::reload)
+        reason_name = "reload";
+    else if (reason == UnloadReason::removed)
+        reason_name = "removed";
+
+    // On a reload in a watched folder the next version has already loaded the storage file
+    // into its own copy. A write from here would be overwritten by that copy's next write,
+    // so refuse it instead of losing it silently.
+    storage_frozen_ = reason == UnloadReason::reload && owned_storage_ &&
+                      storage_ == &*owned_storage_ && owned_storage_->disk_backed();
+
+    auto* vm = vm_.get();
+    const bool prev_in_tick_event = in_tick_event_;
+    in_tick_event_ = reason != UnloadReason::shutdown;
+    tick_log_count_ = 0;
+
+    // Newest first, like deferred cleanup: later registrations may depend on earlier ones.
+    for (std::size_t i = unload_handler_count_; i-- > 0;) {
+        const int fn_ref = std::exchange(unload_handlers_[i], LUA_NOREF);
+        if (fn_ref == LUA_NOREF)
+            continue;
+        reset_execution();
+        const int saved_top = lua_gettop(vm);
+        UnloadCallContext ctx{fn_ref, reason_name};
+        if (lua_cpcall(vm, call_unload_trampoline, &ctx) != LUA_OK)
+            report(vm, "Luau unload failed");
+        lua_settop(vm, saved_top);
+        lua_unref(vm, fn_ref);
+    }
+    unload_handler_count_ = 0;
+
+    // The cleanup is done, but the VM lives until every script leaving in this pass has
+    // unloaded. Stop listening now, so an event a later script emits from its own handler
+    // cannot restart work here that nothing would clean up.
+    if (event_bus_)
+        event_bus_->unsubscribe_owner(this);
+
+    in_tick_event_ = prev_in_tick_event;
+    storage_frozen_ = false;
+}
+
 void Script::tick(double dt)
 {
     tick_log_count_ = 0;
@@ -2828,6 +2920,11 @@ struct Runtime {
         if (!candidate->load(source, chunk))
             return false;
 
+        // The candidate initialized, so the running version is going away: let it clean up
+        // while its VM, timers and event subscriptions are still intact.
+        if (script)
+            script->unload(Script::UnloadReason::reload);
+
         // Destroy the prior VM first so its event subscriptions are unregistered
         // before activating the replacement and flushing queued init events.
         script.reset();
@@ -2858,6 +2955,13 @@ struct Runtime {
         const bool keep_oversized = sources->size() + kept_count <= directory->max_scripts();
         report_oversized(oversized, keep_oversized);
 
+        for (auto& entry : watched) {
+            if (!entry.second.active || sources->contains(entry.first))
+                continue;
+            if (keep_oversized && oversized.contains(entry.first))
+                continue;
+            entry.second.active->unload(Script::UnloadReason::removed);
+        }
         std::erase_if(watched, [&](const auto& entry) {
             if (sources->contains(entry.first))
                 return false;
@@ -2922,6 +3026,16 @@ struct Runtime {
             line += " (raise max_source_bytes in vise.ini or move code into require() modules)";
             host.log(VISE_LOG_WARN, line);
             oversized_reported.insert_or_assign(name, kept);
+        }
+    }
+
+    void unload_all(Script::UnloadReason reason) noexcept
+    {
+        if (active)
+            active->unload(reason);
+        for (auto& entry : watched) {
+            if (entry.second.active)
+                entry.second.active->unload(reason);
         }
     }
 
@@ -3113,8 +3227,10 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     vise::Host(host).unregister_tick(tick_handle);
     {
         ScopedLock lock(runtime_mutex);
-        if (runtime && runtime->host.get() == host)
+        if (runtime && runtime->host.get() == host) {
+            runtime->unload_all(Script::UnloadReason::shutdown);
             runtime.reset();
+        }
     }
     vise::luau::shutdown_input_backend();
 }
