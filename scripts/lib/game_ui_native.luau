@@ -430,7 +430,8 @@ local function build(g: NativeTable): any
         end
         local key, why = picture_key(g, opts.icon)
         if why ~= nil then
-            return false, why
+            -- No picture path in this build: still add the app, without an icon.
+            key = nil
         end
         local id, err = call(g.phone.app_add, tostring(name), opts.label, key)
         if id == false or id == nil then
