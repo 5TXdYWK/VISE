@@ -19,7 +19,7 @@ required by this bridge.
 | Pictures (`picture_load`, `picture_release`) | implemented | WIC decode, the title's texture/dictionary/TxdStore insertion, card picture pair and holder-guarded release; see the Pictures section. |
 | Pages (`page_show`, `page_update`, `page_poll`, `page_close`) | implemented | Alert screen with our text-hook heading and button labels, a literal body, stock background presets and A/B/X/Y/fifth polling. |
 | Phone (app, reminder, message, feed, wallpaper, picture) | partial | Wallpaper (M0) and one grid app (M1) are implemented; the rest need their own item writers. |
-| Radio station/tile (`radio.station_add/remove/tile_set`) | implemented | Appends a station to a rebuilt `StationList` table and sets its text label and tile picture; byte-checked, not run. |
+| Radio station/tile (`radio.station_add/remove/tile_set`) | implemented | Replaces a visible stock slot in the wheel's registry with a station of ours (WKTT index 20 first) and sets its text label and tile picture; byte-checked. |
 | Pause rows (`pause.row_add/row_remove`) | implemented | Up to four rows cloned from Settings' layout source; A opens one alert page per row. Byte-checked, not run. |
 | Settings section/rows (`settings.section_add/remove`, `row_add/remove`) | implemented | One section at the end of Display with up to eight bool-switch rows lent from the tab's own rows; `settings_row_poll` reports changes. Byte-checked, not run. |
 
@@ -400,21 +400,24 @@ are implemented, byte-checked and fake-tested, not yet run in game.
 - **The wheel draws from the audio registry, not the parsed `StationList`.** The wheel reads
   `audRadioAudioEntity` at `[image_base + 0x0AB5CDF8]`: a 256-entry pointer table at `+0x40`,
   u32 station count at `+0x840` (stock `141`) and u32 unlocked count at `+0x964` (stock `22`).
-  Appending past `unlocked` never draws. `radio.station_add` therefore builds a station object the
-  way the working radio mod does and publishes it into the registry:
-  - read the stock station at `table[unlocked]`, copy its 80-byte descriptor from `station+0x360`
-    (class id `+0` must be `0x10`), clear the broadcast category bits (`flags &= ~0x3C` in the
-    descriptor);
+  Only indices below `unlocked` draw, and appending past `unlocked` never draws. `radio.station_add`
+  therefore builds a station object the way the working radio mod does and **replaces a visible
+  stock slot**, leaving `count` and `unlocked` unchanged:
+  - the first add replaces index 20 (WKTT), each further add walks down (19, 18...), so up to 21
+    custom stations use distinct broadcast slots;
+  - read the replaced stock station, copy its 80-byte descriptor from `station+0x360`
+    (class id `+0` must be `0x10`, category bits `flags & 0x3C` must be `0` — i.e. a visible
+    broadcast slot — and the key `+0x8` non-zero);
   - allocate the descriptor copy and a `0x660`-byte station through `0x14F97130`, then call the
     constructor `0x141984410` (station, descriptor) and initializer `0x14242ECB0` (station);
   - hold the title lock (`[0x14AAD44E0]` with `0x140004B40` / `0x144D9DAB0`), re-check the
-    manager, count and slot pointer, write `table[unlocked] = station`, then `unlocked += 1`.
-    `count` (141) is never changed and no write leaves `table[0..count)`.
+    manager, count, unlocked and slot pointer, then write `table[slot] = station`. `count` (141)
+    and `unlocked` (22) are never changed and no write leaves `table[0..count)`.
 - **Byte checks before any write:** the registry's allocator, constructor, initializer, lock and
   unlock are byte-checked as their own 5/5 table; the manager global must be inside the image; at
-  publish time `count == 141`, `22 <= unlocked < count`, every `table[0..count)` pointer non-null,
-  and the replaced station's metadata class id is `0x10`. A mismatch answers `NOT_SUPPORTED` and
-  writes nothing; a fault turns radio off until restart.
+  publish time `count == 141`, the chosen slot is below `unlocked`, every `table[0..count)` pointer
+  non-null, and the replaced station's metadata class id is `0x10`. A mismatch answers
+  `NOT_SUPPORTED` and writes nothing; a fault turns radio off until restart.
 - **Display name:** the descriptor's key (`+0x8`) is our text-hook hash while the page/text hook is
   active (`page_ready`). If the text hook is not installed, the replaced stock station's own key is
   kept so a visible label is guaranteed. This assumes the wheel's label lookup is the title text
@@ -426,12 +429,13 @@ are implemented, byte-checked and fake-tested, not yet run in game.
   inside `runtime.radio_stations`. It is our bookkeeping and id/duplicate source, **not** the wheel's
   draw source; the old storage is never modified or freed. Its reader `0x2462970` is byte-checked but
   not called.
-- Bounds: at most 16 stations of ours, 64 parsed entries, 141 registry entries (never past
-  `count`); a full table or allocation failure refuses the add and rolls back. A duplicate label
-  returns the existing station id.
-- Known limits: `station_remove` clears our list and the parsed table but cannot safely unlink a
-  published registry slot, and `tile_set` updates only parsed entry fields, so a removed station and
-  a changed tile still show the published registry object until restart. Audio for a new station is
+- Bounds: at most 16 stations of ours and 21 replaceable visible slots (indices 20 down to 0, 64
+  parsed entries, 141 registry entries — never past `count`); a full table or allocation failure
+  refuses the add and rolls back. A duplicate label returns the existing station id.
+- Known limits: a published station takes over a stock broadcast station's wheel slot (WKTT first),
+  `station_remove` clears our list and the parsed table but cannot safely unlink a published
+  registry slot, and `tile_set` updates only parsed entry fields, so a removed station and a
+  changed tile still show the published registry object until restart. Audio for a new station is
   not implemented (the decoder does not know its samples), so a live press can select the station
   but stay silent.
 
@@ -495,7 +499,7 @@ decimal or `0x` string (a Lua number loses precision above 2^53). `picture_load`
 string key; if pictures or decoding are unavailable it returns `false, "not_supported..."`. A stub
 returns `false, "not_supported"`.
 
-Examples: `scripts/examples/game_ui_notice.luau` posts a tip and a prompt; 
+Examples: `scripts/examples/game_ui_notice.luau` posts a tip and a prompt;
 `scripts/examples/game_ui_picture.luau` loads the 2x2 quadrant picture, posts a card and releases it.
 
 ## Threading

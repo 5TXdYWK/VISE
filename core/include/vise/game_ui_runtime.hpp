@@ -274,6 +274,7 @@ struct GameUiRuntime {
     uint32_t radio_title_count = 0u;
     void* radio_object = nullptr;
     bool radio_registry_ok = false; // audRadioAudioEntity symbols verified
+    uint32_t radio_published = 0u;  // registry slots replaced by our stations
 
     std::array<char, 768> status_text{};
     uint32_t status_hud_verified = 0u;

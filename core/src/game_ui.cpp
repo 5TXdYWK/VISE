@@ -2610,9 +2610,10 @@ bool find_picture_by_key(
 bool rebuild_radio_table_locked(GameUiRuntime& runtime) noexcept;
 
 // One publish attempt against audRadioAudioEntity's station table. The title
-// lock is held by the caller; this thunk allocates a copy of a stock station's
-// 80-byte descriptor, constructs a station object and swaps it into the slot
-// at `unlocked`, then bumps `unlocked`. `count` is never changed.
+// lock is held by the caller. The wheel only draws indices below `unlocked`,
+// so this thunk replaces a visible stock slot (count and unlocked unchanged)
+// exactly like the working radio mod does; appending past `unlocked` never
+// draws. Each add walks down one broadcast slot, WKTT (index 20) first.
 struct RadioPublishCall {
     enum class Outcome { ok, unavailable, not_supported, out_of_memory };
 
@@ -2643,8 +2644,10 @@ void radio_publish_thunk(void* user)
     uint32_t unlocked = 0u;
     std::memcpy(&count, bytes + radio_manager_count_offset, sizeof(count));
     std::memcpy(&unlocked, bytes + radio_manager_unlocked_offset, sizeof(unlocked));
-    if (count != radio_stock_count || unlocked < radio_stock_unlocked ||
-        unlocked >= count || unlocked >= radio_manager_table_capacity) {
+    constexpr uint32_t first_slot = radio_stock_unlocked - 2u;
+    if (count != radio_stock_count || unlocked > radio_manager_table_capacity ||
+        runtime.radio_published > first_slot ||
+        first_slot - runtime.radio_published >= unlocked) {
         call.outcome = RadioPublishCall::Outcome::not_supported;
         return;
     }
@@ -2657,7 +2660,7 @@ void radio_publish_thunk(void* user)
         }
     }
 
-    const uint32_t slot = unlocked;
+    const uint32_t slot = first_slot - runtime.radio_published;
     void* const original = table[slot];
     void* metadata = nullptr;
     std::memcpy(&metadata, static_cast<uint8_t*>(original) + radio_station_metadata_offset,
@@ -2676,20 +2679,18 @@ void radio_publish_thunk(void* user)
     std::array<uint8_t, radio_metadata_size> descriptor{};
     std::memcpy(descriptor.data(), metadata, descriptor.size());
     uint32_t flags = 0u;
-    uint32_t template_key = 0u;
+    uint32_t stock_key = 0u;
     std::memcpy(&flags, descriptor.data() + radio_metadata_flags_offset, sizeof(flags));
-    std::memcpy(&template_key, descriptor.data() + radio_metadata_key_offset,
-                sizeof(template_key));
-    if (template_key == 0u) {
+    std::memcpy(&stock_key, descriptor.data() + radio_metadata_key_offset, sizeof(stock_key));
+    // Only a visible broadcast slot (the same check the mod makes) is replaced.
+    if (stock_key == 0u || (flags & radio_metadata_category_mask) != 0u) {
         call.outcome = RadioPublishCall::Outcome::not_supported;
         return;
     }
-    flags &= ~radio_metadata_category_mask;
     // The wheel resolves the label through the title's text lookup. Our hash is
     // served there only while the text hook is installed; otherwise keep the
     // replaced stock station's own key so a visible name is guaranteed.
-    const uint32_t key = call.text_ready ? call.display_hash : template_key;
-    std::memcpy(descriptor.data() + radio_metadata_flags_offset, &flags, sizeof(flags));
+    const uint32_t key = call.text_ready ? call.display_hash : stock_key;
     std::memcpy(descriptor.data() + radio_metadata_key_offset, &key, sizeof(key));
 
     void* const descriptor_copy =
@@ -2723,8 +2724,7 @@ void radio_publish_thunk(void* user)
     }
 
     table[slot] = station;
-    const uint32_t next = unlocked + 1u;
-    std::memcpy(bytes + radio_manager_unlocked_offset, &next, sizeof(next));
+    ++runtime.radio_published;
 
     call.slot = slot;
     call.outcome = RadioPublishCall::Outcome::ok;
@@ -2764,7 +2764,8 @@ vise_status_t radio_registry_publish(
         return VISE_ERR_OUT_OF_MEMORY;
     case RadioPublishCall::Outcome::not_supported:
     default:
-        runtime.radio_registry_ok = false;
+        // Not ready yet (registry still initializing) or a layout mismatch. No
+        // write happened, so keep the surface enabled and let a later add try.
         return VISE_ERR_NOT_SUPPORTED;
     }
 }
@@ -5117,6 +5118,7 @@ void game_ui_set_radio_ready(GameUiRuntime& runtime, bool hook_installed) noexce
         std::lock_guard<std::mutex> guard(runtime.radio_mutex);
         runtime.radio_stations.fill({});
         runtime.next_radio_id = 1u;
+        runtime.radio_published = 0u;
     }
 }
 

@@ -21,11 +21,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `settings.section_add` and the phone add/send/feed bindings now call first, store the status, then
   push. `radio.station_add` also publishes into the registry the wheel actually draws
   (`audRadioAudioEntity` at `[image_base + 0x0AB5CDF8]`, table `+0x40`, count `+0x840`, unlocked
-  `+0x964`), not just the parsed `StationList`: it copies a stock station's 80-byte descriptor,
-  allocates/constructs a `0x660` station through `0x14F97130`/`0x141984410`/`0x14242ECB0`, and under
-  the title lock (`[0x14AAD44E0]`) replaces `table[unlocked]` and increments `unlocked`, leaving
-  `count` at 141. Allocator, constructor, initializer and lock are byte-checked 5/5; counts, table
-  pointers and metadata class id are checked before the write; a mismatch is `NOT_SUPPORTED`.
+  `+0x964`), not just the parsed `StationList`: it copies a visible stock station's 80-byte
+  descriptor, allocates/constructs a `0x660` station through
+  `0x14F97130`/`0x141984410`/`0x14242ECB0`, and under the title lock (`[0x14AAD44E0]`) replaces a
+  visible slot below `unlocked` (WKTT index 20 first, then 19, 18...), leaving `count` at 141 and
+  `unlocked` at 22, the same scheme the working radio mod uses; appending past `unlocked` never
+  drew. Allocator, constructor, initializer and lock are byte-checked 5/5; counts, table
+  pointers, the slot's broadcast category and metadata class id are checked before the write; a
+  mismatch is `NOT_SUPPORTED`.
   Registry and parsing details are in `docs/game-ui-native-bridge.md`.
 
 ---

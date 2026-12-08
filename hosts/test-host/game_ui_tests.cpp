@@ -1600,16 +1600,17 @@ bool test_radio()
     std::memcpy(&display, storage + 2u * 0x18u + 4u, sizeof(display));
     CHECK(display == game_ui_text_add("VISE Radio"));
 
-    // The registry append is what the wheel draws: slot 22 replaced, unlocked 23.
+    // The registry replace is what the wheel draws: a visible slot replaced,
+    // count and unlocked unchanged (the mod's proven scheme).
     CHECK(g_registry.stations_used == 1);
     uint32_t count = 0u;
     uint32_t unlocked = 0u;
     std::memcpy(&count, g_registry.manager.data() + 0x840u, sizeof(count));
     std::memcpy(&unlocked, g_registry.manager.data() + 0x964u, sizeof(unlocked));
     CHECK(count == 141u);
-    CHECK(unlocked == 23u);
-    void* published_station = g_registry.manager.data() + 0x40u;
-    std::memcpy(&published_station, g_registry.manager.data() + 0x40u + 22u * sizeof(void*),
+    CHECK(unlocked == 22u);
+    void* published_station = nullptr;
+    std::memcpy(&published_station, g_registry.manager.data() + 0x40u + 20u * sizeof(void*),
                 sizeof(published_station));
     CHECK(published_station == g_registry.created_stations[0].data());
     const void* metadata = nullptr;
@@ -1619,8 +1620,16 @@ bool test_radio()
     std::memcpy(&key, static_cast<const uint8_t*>(metadata) + 8u, sizeof(key));
     CHECK(key == display);
 
+    // A second station takes the next visible slot, not the same one.
+    uint32_t second_id = 0u;
+    CHECK(api->radio_station_add(api->ctx, "VISE Radio 2", 0u, &second_id) == VISE_OK);
+    std::memcpy(&published_station, g_registry.manager.data() + 0x40u + 19u * sizeof(void*),
+                sizeof(published_station));
+    CHECK(published_station == g_registry.created_stations[1].data());
+
     CHECK(api->radio_tile_set(api->ctx, id, 0u) == VISE_OK);
     CHECK(api->radio_station_remove(api->ctx, id) == VISE_OK);
+    CHECK(api->radio_station_remove(api->ctx, second_id) == VISE_OK);
     CHECK(*reinterpret_cast<uint16_t*>(g_fake_radio.object + 0x10u) == 2u);
 
     CHECK(api->radio_station_add(api->ctx, "", 0u, &id) == VISE_ERR_INVALID_ARG);
@@ -1633,7 +1642,7 @@ bool test_radio()
     CHECK(api->radio_station_add(api->ctx, "Refused", 0u, &id) == VISE_ERR_NOT_SUPPORTED);
     CHECK(id == 0u);
     std::memcpy(&unlocked, g_registry.manager.data() + 0x964u, sizeof(unlocked));
-    CHECK(unlocked == 23u);
+    CHECK(unlocked == 22u);
 
     game_ui_set_radio_ready(runtime, false);
     return true;
