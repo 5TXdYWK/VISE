@@ -48,7 +48,7 @@ local function add_message()
     elseif added then
         log("added; open the thread to see it")
     else
-        log("not added: refused, and nothing the phone shows changed")
+        log("not added: refused")
     end
 end
 

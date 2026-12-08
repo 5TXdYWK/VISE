@@ -707,7 +707,7 @@ end)
 - **The message is delivered for good.** It is written into the game's saved messages as well (the phone reads the two together), so from the game's next save on, autosaves included, it is in that thread whenever the save is loaded, as a message that was read. No native takes it out again: keep a copy of your save while you try things out.
 - What the game does when its story later sends a message that is already in the thread has not been tried. A message of a thread the story is done with is the careful choice.
 - A message's words are a text label, so `VISE::_SET_TEXT_LABEL` can give it your own. For most messages the label is the message's own hash.
-- After a fault in the game's code the native turns itself off until the game restarts; calls then raise an error.
+- After a fault in the game's code the native turns itself off until the game restarts; calls then raise an error. A fault while a message is being written can leave its saved slot written without the thread's list (the slot is written first), which a refusal never does.
 - Offered when the game's profile has `hooks.text_messages` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
 
 A runnable version is [`scripts/examples/text_message.luau`](../scripts/examples/text_message.luau).
