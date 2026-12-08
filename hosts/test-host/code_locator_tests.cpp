@@ -7,6 +7,7 @@
 #include <vise/interaction_text.hpp>
 #include <vise/pattern_scanner.hpp>
 #include <vise/profile.hpp>
+#include <vise/text_labels.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -372,14 +373,17 @@ bool test_profile_locators_find_their_layout()
     CHECK(loaded.profile.script_context.has_value());
     CHECK(loaded.profile.hud_hint.has_value());
     CHECK(loaded.profile.interaction_text.has_value());
+    CHECK(loaded.profile.text_labels.has_value());
     const std::span<const LocatorStep> context_locator = loaded.profile.script_context->locate;
     const std::span<const LocatorStep> hint_locator = loaded.profile.hud_hint->locate;
     const std::span<const LocatorStep> text_locator = loaded.profile.interaction_text->locate;
+    const std::span<const LocatorStep> labels_locator = loaded.profile.text_labels->locate;
     CHECK(check_locator(context_locator).empty());
     CHECK(check_locator(hint_locator).empty());
     CHECK(check_locator(text_locator).empty());
+    CHECK(check_locator(labels_locator).empty());
 
-    for (const auto locator : {context_locator, hint_locator, text_locator}) {
+    for (const auto locator : {context_locator, hint_locator, text_locator, labels_locator}) {
         Image image(0x80000u, 0x1000u, 0x60000u);
         const auto placed = lay_out(locator, image, 0x2000u, 0x70000u);
         const auto result = locate_code(locator, image.view());
@@ -448,6 +452,21 @@ bool test_profile_locators_find_their_layout()
     CHECK(!interaction_text_from_located(partial, text_hook));
     LocatorResult failed{};
     CHECK(!interaction_text_from_located(failed, text_hook));
+
+    // The text labels' results fill every TextLabelsHook field.
+    Image labels_image(0x80000u, 0x1000u, 0x60000u);
+    const auto labels_placed = lay_out(labels_locator, labels_image, 0x2000u, 0x70000u);
+    const auto labels_located = locate_code(labels_locator, labels_image.view());
+    TextLabelsHook labels_hook{};
+    CHECK(text_labels_from_located(labels_located, labels_hook));
+    CHECK(labels_hook.text_lock == labels_placed.find("text_lock")->second);
+    CHECK(labels_hook.lock == labels_placed.find("lock")->second);
+    CHECK(labels_hook.unlock == labels_placed.find("unlock")->second);
+    CHECK(labels_hook.find_entry == labels_placed.find("find_entry")->second);
+    CHECK(labels_hook.get_words == labels_placed.find("get_words")->second);
+    CHECK(labels_hook.text_lock >= 0x70000u); // data, outside the code
+    CHECK(!text_labels_from_located(partial, labels_hook));
+    CHECK(!text_labels_from_located(failed, labels_hook));
 
     CHECK(context_locator.size() == 1u);
     CHECK(context_locator[0].name == script_context_locate_step);

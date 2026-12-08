@@ -942,7 +942,8 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
             return make_error(ProfileError::invalid_field, "field 'hooks' must be an object");
 
         for (const auto& entry : hooks_val->object_val) {
-            if (entry.first == "hud_hint" || entry.first == "interaction_text")
+            if (entry.first == "hud_hint" || entry.first == "interaction_text" ||
+                entry.first == "text_labels")
                 continue;
             if (entry.first != "script_tick" && entry.first != "script_context") {
                 return make_error(ProfileError::unknown_field,
@@ -1234,6 +1235,38 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                 }
             }
             profile.interaction_text = std::move(text);
+        }
+
+        if (const auto* tl_val = find_member(*hooks_val, "text_labels")) {
+            if (tl_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.text_labels' must be an object");
+            }
+            for (const auto& entry : tl_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.text_labels." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*tl_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field, "'hooks.text_labels' needs locate");
+            }
+            TextLabelsHook labels{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.text_labels.locate",
+                                                          labels.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"text_lock", "lock", "unlock", "find_entry", "get_words"}) {
+                if (!locator_has_step(labels.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.text_labels.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.text_labels = std::move(labels);
         }
     }
 

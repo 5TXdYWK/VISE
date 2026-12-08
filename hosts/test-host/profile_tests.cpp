@@ -123,6 +123,11 @@ bool test_load_sample_profile()
     CHECK(p.interaction_text->locate.size() == 6u);
     CHECK(p.interaction_text->locate.front().name == "set_text");
     CHECK(p.interaction_text->locate.back().name == "unlock");
+    CHECK(p.text_labels.has_value());
+    CHECK(p.text_labels->find_entry == 0u);
+    CHECK(p.text_labels->locate.size() == 7u);
+    CHECK(p.text_labels->locate.front().name == "exists");
+    CHECK(p.text_labels->locate.back().name == "get_words");
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -427,6 +432,50 @@ bool test_parse_full_optional_fields()
           ProfileError::unknown_field);
     CHECK(with_text(R"({"locate": []})").error == ProfileError::invalid_field);
     CHECK(with_text(R"([1])").error == ProfileError::invalid_field);
+
+    // hooks.text_labels: code patterns only, a step for each of the five
+    // address fields.
+    CHECK(!empty_hooks.profile.text_labels.has_value());
+    const auto with_labels = [](std::string_view labels_json) {
+        std::string json = R"json({
+            "schema": "vise.profile.v1",
+            "build": "2.0.0.4",
+            "executable": "game_test.exe",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "pe_image_size": 4096,
+            "coff_timestamp": "0x0000123a",
+            "validation": {"identity": "unverified", "integration": "not_verified"},
+            "host": {"adapter": null, "approved_runner_builds": []},
+            "capabilities": [],
+            "hooks": {"text_labels": )json";
+        json += labels_json;
+        json += "}}";
+        return parse_profile_json(json);
+    };
+    const auto label_steps = [](std::string_view skip) {
+        std::string steps = R"({"name": "h", "scan": "56 57 53 48"})";
+        for (const char* field : {"text_lock", "lock", "unlock", "find_entry", "get_words"}) {
+            if (field != skip)
+                steps += std::string(R"(, {"name": ")") + field + R"(", "from": "h", "rel32": 1})";
+        }
+        return steps;
+    };
+    const auto located_labels = with_labels(R"({"locate": [)" + label_steps("") + "]}");
+    CHECK(located_labels.error == ProfileError::none);
+    CHECK(located_labels.profile.text_labels.has_value());
+    CHECK(located_labels.profile.text_labels->locate.size() == 6u);
+    CHECK(located_labels.profile.text_labels->find_entry == 0u);
+    CHECK(!located_labels.profile.interaction_text.has_value());
+    for (const char* field : {"text_lock", "lock", "unlock", "find_entry", "get_words"}) {
+        CHECK(with_labels(R"({"locate": [)" + label_steps(field) + "]}").error ==
+              ProfileError::missing_field);
+    }
+    CHECK(with_labels("{}").error == ProfileError::missing_field);
+    CHECK(with_labels(R"({"find_entry": "0x10"})").error == ProfileError::unknown_field);
+    CHECK(with_labels(R"({"locate": [)" + label_steps("") + R"(], "code_checks": []})").error ==
+          ProfileError::unknown_field);
+    CHECK(with_labels(R"({"locate": []})").error == ProfileError::invalid_field);
+    CHECK(with_labels(R"([1])").error == ProfileError::invalid_field);
     return true;
 }
 

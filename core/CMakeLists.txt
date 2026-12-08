@@ -11,6 +11,7 @@ add_library(vise_offline_core STATIC
     src/pattern_scanner.cpp
     src/process_scanner.cpp
     src/profile.cpp
+    src/text_labels.cpp
 )
 add_library(vise::offline_core ALIAS vise_offline_core)
 set_target_properties(vise_offline_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

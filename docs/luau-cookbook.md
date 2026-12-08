@@ -422,7 +422,36 @@ A runnable version is [`scripts/examples/interaction_prompt.luau`](../scripts/ex
 
 ---
 
-## 6. Packaging a Luau Mod ZIP for Ignition / VISE
+## 6. Game Text Labels
+
+Any of the game's text labels can show your own words: everywhere the game shows that label (prompts, menus, help text), it shows yours instead, until you clear it. A label is the joaat hash of its name (`vise.joaat("INTERACT_GREET")`).
+
+```luau
+local LABEL = vise.joaat("INTERACT_GREET") -- the lock-on prompt's "Greet"
+
+local function words_buffer(text: string): buffer
+    local b = buffer.create(#text + 1) -- zero-filled, so the last byte is the NUL
+    buffer.writestring(b, 0, text)
+    return b
+end
+
+-- true when the label exists and now shows the words; setting again replaces them
+local shown = vise.native.call("VISE::_SET_TEXT_LABEL", "u32,buf->b", LABEL, words_buffer("Say hi"))
+-- later: the game's own words again (true when the label had words set)
+local had = vise.native.call("VISE::_CLEAR_TEXT_LABEL", "u32->b", LABEL)
+```
+
+- Words are UTF-8, 1 to 255 bytes, no control characters, in a buffer that ends with a NUL byte (the call gets no length). Anything else is refused with an error.
+- Words stay until a script clears them or the game exits, whichever script set them, and VISE has no unload hook: clear your labels when your mod turns off, and clear them once when your script loads, so a hot reload never leaves words behind.
+- When the game reloads its text tables, VISE points the label at your words again within about a second. A label the game no longer has is dropped (clear then returns false).
+- VISE keeps every set of words it is given for as long as the game runs (the game may still read one after it changes); the same words reuse one copy. In all, words take up to 64 KiB, and up to 64 labels can have words at once; past that, set returns false.
+- Offered when the game's profile has `hooks.text_labels` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
+
+A runnable version is [`scripts/examples/text_label.luau`](../scripts/examples/text_label.luau).
+
+---
+
+## 7. Packaging a Luau Mod ZIP for Ignition / VISE
 
 Package your mod so users or launchers (Ignition, CNF-Larp, `vise-manage.py`) can extract it directly into `<runner-bin-dir>/` without overwriting VISE core files or user configs.
 

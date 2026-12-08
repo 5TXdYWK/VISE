@@ -299,6 +299,8 @@ RUNTIME_SLOT_TYPES: dict[str, tuple[int, int]] = {
 VISE_BUILTIN_NATIVES: dict[str, str] = {
     "VISE::_SHOW_HINT": "buf,buf,f32,u32,u32,u32,u32->i32",
     "VISE::_SET_INTERACTION_PROMPT_TEXT": "i32,buf->",
+    "VISE::_SET_TEXT_LABEL": "u32,buf->b",
+    "VISE::_CLEAR_TEXT_LABEL": "u32->b",
 }
 
 # Same-slot spellings, folded to one form when comparing signatures.

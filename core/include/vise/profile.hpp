@@ -91,6 +91,22 @@ struct InteractionTextHook {
     std::vector<LocatorStep> locate;
 };
 
+// What VISE::_SET_TEXT_LABEL and VISE::_CLEAR_TEXT_LABEL need to change the
+// words of a game text label: the lock the game holds while it looks a label
+// up (`text_lock`, data; `lock`, `unlock`), the lookup that returns a label's
+// text entry (`find_entry`), and the plain text entry's "get words" method
+// (`get_words`), which tells that entry type apart from others. Given only as
+// code patterns: `locate` (see vise/code_locator.hpp) needs a step named after
+// each field, and VISE fills the fields in from the running game.
+struct TextLabelsHook {
+    uint32_t text_lock = 0;
+    uint32_t lock = 0;
+    uint32_t unlock = 0;
+    uint32_t find_entry = 0;
+    uint32_t get_words = 0;
+    std::vector<LocatorStep> locate;
+};
+
 struct Profile {
     std::string schema;
     std::string build;
@@ -108,6 +124,7 @@ struct Profile {
     std::optional<ScriptContextProbe> script_context;
     std::optional<HudHintHook> hud_hint;
     std::optional<InteractionTextHook> interaction_text;
+    std::optional<TextLabelsHook> text_labels;
 };
 
 enum class ProfileError {
