@@ -5186,24 +5186,45 @@ void Trainer::configure_bodyguard(vise::NativeHandle player_ped, vise::NativeHan
         inv_.call<void>(natives::hash::SET_PED_CAN_TELEPORT_TO_LEADER, guard_ped, group, true);
     }
 
-    // Match player's live relationship group (no hardcoded GTA V strings needed).
+    // Match player's live relationship group AND override the ped's default group
+    // (otherwise COP/SWAT peds revert to their default law group when a crime triggers!).
     const uint32_t player_rel = inv_.call<uint32_t>(
         natives::hash::GET_PED_RELATIONSHIP_GROUP_HASH, player_ped);
     if (player_rel != 0u) {
+        inv_.call<void>(natives::hash::SET_PED_RELATIONSHIP_GROUP_DEFAULT, guard_ped, player_rel);
         inv_.call<void>(natives::hash::SET_PED_RELATIONSHIP_GROUP_HASH, guard_ped, player_rel);
     }
 
-    // Verified 1.0.2.1 ePedScriptConfigFlags (replaces removed SET_PED_NEVER_LEAVES_GROUP).
+    // Verified 1.0.2.1 ePedScriptConfigFlags (replaces removed SET_PED_NEVER_LEAVES_GROUP)
+    // plus law/friendly-fire guards so SWAT/police bodyguards never turn on you during crimes.
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::DONT_INFLUENCE_WANTED_LEVEL, true);
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::CAN_ATTACK_FRIENDLY, false);
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::DONT_ENTER_VEHICLES_IN_PLAYERS_GROUP, false);
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::LAW_WILL_ONLY_ATTACK_IF_WANTED, false);
+    inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
+                    natives::ped_config_flag::DISABLE_EXPLOSION_REACTIONS, true);
     inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
                     natives::ped_config_flag::NEVER_LEAVES_GROUP, true);
     inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, guard_ped,
                     natives::ped_config_flag::KEEP_RELATIONSHIP_GROUP_AFTER_CLEANUP, true);
     inv_.call<void>(natives::hash::SET_PED_KEEP_TASK, guard_ped, true);
+    inv_.call<void>(natives::hash::SET_PED_FLEE_ATTRIBUTES, guard_ped, static_cast<int32_t>(0), false);
 
     // Verified 1.0.2.1 combat attributes, ability & accuracy (100 auto-sets PerfectAccuracy).
+    // Also explicitly clear AlwaysFlee (8) & FleeWhilstInVehicle (65) and disable entry/bullet
+    // panic reactions (36, 38, 42) so bodyguards never flee when you carjack or start a fight.
     inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(6), true);
     inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(7), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(8), false);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(36), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(38), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(42), true);
     inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(43), true);
+    inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(65), false);
     inv_.call<void>(natives::hash::SET_PED_COMBAT_ATTRIBUTES, guard_ped, static_cast<int32_t>(107), true);
     inv_.call<void>(natives::hash::SET_PED_COMBAT_ABILITY, guard_ped, static_cast<int32_t>(2));
     inv_.call<void>(natives::hash::SET_PED_ACCURACY, guard_ped, static_cast<int32_t>(100));
@@ -5218,7 +5239,6 @@ void Trainer::configure_bodyguard(vise::NativeHandle player_ped, vise::NativeHan
 }
 
 void Trainer::apply_bodyguards_tick(vise::NativeHandle ped) {
-    (void)ped;
     if (bodyguards_.empty()) {
         bodyguard_count_cached_.store(0u, std::memory_order_release);
         return;
@@ -5229,9 +5249,21 @@ void Trainer::apply_bodyguards_tick(vise::NativeHandle ped) {
         std::lock_guard<std::mutex> lk(state_mutex_);
         bg_god = bodyguard_cfg_.god_mode;
     }
-    if (bg_god) {
-        for (const auto& bg : bodyguards_) {
+    const uint32_t player_rel = ped.valid()
+        ? inv_.call<uint32_t>(natives::hash::GET_PED_RELATIONSHIP_GROUP_HASH, ped)
+        : 0u;
+    for (const auto& bg : bodyguards_) {
+        if (bg_god) {
             inv_.call<void>(natives::hash::SET_ENTITY_INVINCIBLE, bg.handle, true);
+        }
+        if (player_rel != 0u) {
+            inv_.call<void>(natives::hash::SET_PED_RELATIONSHIP_GROUP_DEFAULT, bg.handle, player_rel);
+            inv_.call<void>(natives::hash::SET_PED_RELATIONSHIP_GROUP_HASH, bg.handle, player_rel);
+            inv_.call<void>(natives::hash::SET_PED_CONFIG_FLAG, bg.handle,
+                            natives::ped_config_flag::CAN_ATTACK_FRIENDLY, false);
+        }
+        if (inv_.call<bool>(natives::hash::IS_PED_FLEEING, bg.handle)) {
+            inv_.call<void>(natives::hash::CLEAR_PED_TASKS_IMMEDIATELY, bg.handle, false, false);
         }
     }
 }

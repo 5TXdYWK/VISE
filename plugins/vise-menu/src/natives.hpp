@@ -144,6 +144,8 @@ inline constexpr uint64_t IS_PED_SPRINTING                   = 0xD3F03E97A81BA83
 inline constexpr uint64_t IS_PED_RAGDOLL                     = 0xA7E3A4AAB81B1688ULL; // (Ped) -> b (2 -> 1, 0x04BD1410)
 inline constexpr uint64_t IS_PED_FALLING                     = 0x0E3B205C046D5EFDULL; // (Ped) -> b (2 -> 1, 0x04BD0500)
 inline constexpr uint64_t IS_PED_SWIMMING                    = 0xED6A4B3D621CD89CULL; // (Ped) -> b (2 -> 1, 0x04BD1AB0)
+inline constexpr uint64_t IS_PED_FLEEING                     = 0xC7E07B7D44331FF4ULL; // (Ped) -> b (2 -> 1, 0x04BD05E0)
+inline constexpr uint64_t SET_PED_FLEE_ATTRIBUTES            = 0x837128368F5D2EECULL; // (Ped, i32, b) -> void (4 -> 0, 0x04BD8D60)
 inline constexpr uint64_t SET_BLOCKING_OF_NON_TEMPORARY_EVENTS = 0x9268240B607556B2ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t IS_PED_SHOOTING                    = 0x32F80E5ECB9E97D7ULL; // (Ped) -> b (2 -> 1)
 // Outgoing damage modifiers (CPedDamageModifier+0xE0, damageType 0..18).
@@ -175,6 +177,7 @@ inline constexpr uint64_t SET_PED_CAN_TELEPORT_TO_LEADER     = 0x4C0DB9B8D1D0BDB
 inline constexpr uint64_t SET_PED_KEEP_TASK                  = 0xF043FD1068E2C789ULL; // (Ped, b) -> void (3 -> 0)
 inline constexpr uint64_t GET_PED_RELATIONSHIP_GROUP_HASH    = 0x9D26A0FB82422FB7ULL; // (Ped) -> u32 (2 -> 1)
 inline constexpr uint64_t SET_PED_RELATIONSHIP_GROUP_HASH    = 0x7D62226D37F58B53ULL; // (Ped, u32) -> void (3 -> 0)
+inline constexpr uint64_t SET_PED_RELATIONSHIP_GROUP_DEFAULT = 0xAE786617524C0DF9ULL; // (Ped, u32) -> void (3 -> 0, 0x04BDA570)
 inline constexpr uint64_t SET_PED_COMBAT_ATTRIBUTES          = 0xF86A1FE660886B8CULL; // (Ped, i32 attr, b) -> void (4 -> 0)
 inline constexpr uint64_t SET_PED_COMBAT_ABILITY             = 0xC94D0257389DD3F2ULL; // (Ped, i32 0..3) -> void (3 -> 0)
 inline constexpr uint64_t SET_PED_ACCURACY                   = 0xE2B62149851047A3ULL; // (Ped, i32 0..100) -> void (3 -> 0)
@@ -528,7 +531,12 @@ inline constexpr uint64_t PATH_GET_APPROX_HEIGHT_FOR_POINT   = 0x12754704D63DB40
 // NEVER pass GTA V ped config flag IDs — flag IDs were renumbered (and some inverted) in 1.0.2.1.
 namespace ped_config_flag {
 inline constexpr int32_t DISABLE_EXIT_THROUGH_WINDSCREEN       = 6;   // PCF_DisableExitThroughWindscreen (0xC65DF32A): true = seatbelt ON (inverted vs GTA V 32)
+inline constexpr int32_t DONT_INFLUENCE_WANTED_LEVEL           = 7;   // PCF_DontInfluenceWantedLevel (0xB2080C90, stops cop/SWAT bodyguards reporting player)
 inline constexpr int32_t KEEP_RELATIONSHIP_GROUP_AFTER_CLEANUP = 31;  // PCF_KeepRelationshipGroupAfterCleanUp (bodyguards)
+inline constexpr int32_t CAN_ATTACK_FRIENDLY                   = 33;  // PCF_CanAttackFriendly (0x20C49C00, false = never attack player)
+inline constexpr int32_t DONT_ENTER_VEHICLES_IN_PLAYERS_GROUP  = 41;  // PCF_DontEnterVehiclesInPlayersGroup (0x65D96BEC, false = ride with player)
+inline constexpr int32_t LAW_WILL_ONLY_ATTACK_IF_WANTED        = 50;  // PCF_LawWillOnlyAttackIfPlayerIsWanted (0x886B5D90)
+inline constexpr int32_t DISABLE_EXPLOSION_REACTIONS           = 59;  // PCF_DisableExplosionReactions (0x88B9AC1C)
 inline constexpr int32_t PREVENT_AUTO_SHUFFLE_TO_DRIVERS_SEAT  = 51;  // PCF_PreventAutoShuffleToDriversSeat (0xB4330555, was 184 in GTA V)
 inline constexpr int32_t NO_CRITICAL_HITS                      = 209; // PCF_NoCriticalHits (0xC897B948, replaces removed SET_PED_SUFFERS_CRITICAL_HITS)
 inline constexpr int32_t DROWNS_IN_WATER                       = 211; // PCF_DrownsInWater (0xBFDE5149, false = never drown, true = default)
