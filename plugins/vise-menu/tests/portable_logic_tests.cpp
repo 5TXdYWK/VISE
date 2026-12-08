@@ -1,4 +1,5 @@
 #include "explosion_catalog.hpp"
+#include "first_person_controller.hpp"
 #include "input_nav.hpp"
 #include "leonida_landmarks.hpp"
 #include "luau_script_manager.hpp"
@@ -8,6 +9,7 @@
 #include "vehicle_favorites.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -242,6 +244,283 @@ void test_clock_pause_route() {
     CHECK(select_clock_pause_route(true, false, true) == ClockPauseRoute::DirectGlobalFlag);
 }
 
+struct FakeCameraComponent {
+    std::uint64_t vtable = 0u;
+    std::uint8_t pad0[0x90]{};
+    std::int32_t mode = 0;      // +0x98
+    std::uint8_t pad1[0x0C]{};
+    std::int32_t req = -1;      // +0xA8
+};
+static_assert(offsetof(FakeCameraComponent, mode) == vise_menu::scarlett::kFpModeOff);
+static_assert(offsetof(FakeCameraComponent, req) == vise_menu::scarlett::kFpRequestOff);
+
+struct FakeFpHarness {
+    static constexpr std::uintptr_t kFakeBase = 0x140000000ull;
+
+    bool verify_ok = true;
+    bool arm_ok = true;
+    bool fail_reads = false;
+    bool fail_writes = false;
+    std::uintptr_t captured_slot = 0u;
+
+    int verify_calls = 0;
+    int arm_calls = 0;
+    int disarm_calls = 0;
+    int read_i32_calls = 0;
+    int write_i32_calls = 0;
+
+    vise_menu::scarlett::FirstPersonControllerOps ops() noexcept {
+        vise_menu::scarlett::FirstPersonControllerOps o{};
+        o.ctx = this;
+        o.verify_binary = [](void* ctx, std::uintptr_t* out_base, const char** out_why) noexcept -> bool {
+            auto& h = *static_cast<FakeFpHarness*>(ctx);
+            ++h.verify_calls;
+            if (!h.verify_ok) {
+                *out_why = "mock signature mismatch";
+                return false;
+            }
+            *out_base = kFakeBase;
+            *out_why = "";
+            return true;
+        };
+        o.arm_hook = [](void* ctx, const char** out_why) noexcept -> bool {
+            auto& h = *static_cast<FakeFpHarness*>(ctx);
+            ++h.arm_calls;
+            if (!h.arm_ok) {
+                *out_why = "mock arm failed";
+                return false;
+            }
+            return true;
+        };
+        o.disarm_hook = [](void* ctx) noexcept -> bool {
+            auto& h = *static_cast<FakeFpHarness*>(ctx);
+            ++h.disarm_calls;
+            return true;
+        };
+        o.read_captured_component = [](void* ctx) noexcept -> std::uintptr_t {
+            return static_cast<const FakeFpHarness*>(ctx)->captured_slot;
+        };
+        o.read_u64 = [](void* ctx, std::uintptr_t addr, std::uint64_t& out) noexcept -> bool {
+            const auto& h = *static_cast<const FakeFpHarness*>(ctx);
+            if (h.fail_reads || addr == 0u) {
+                return false;
+            }
+            out = *reinterpret_cast<const std::uint64_t*>(addr);
+            return true;
+        };
+        o.read_i32 = [](void* ctx, std::uintptr_t addr, std::int32_t& out) noexcept -> bool {
+            auto& h = *static_cast<FakeFpHarness*>(ctx);
+            ++h.read_i32_calls;
+            if (h.fail_reads || addr == 0u) {
+                return false;
+            }
+            out = *reinterpret_cast<const std::int32_t*>(addr);
+            return true;
+        };
+        o.write_i32 = [](void* ctx, std::uintptr_t addr, std::int32_t val) noexcept -> bool {
+            auto& h = *static_cast<FakeFpHarness*>(ctx);
+            ++h.write_i32_calls;
+            if (h.fail_writes || addr == 0u) {
+                return false;
+            }
+            *reinterpret_cast<std::int32_t*>(addr) = val;
+            return true;
+        };
+        return o;
+    }
+};
+
+void test_first_person_controller() {
+    using namespace vise_menu::scarlett;
+
+    // 1. Normal acquire -> apply -> toggle off -> two-step restore (-1 via 0).
+    {
+        FakeFpHarness h{};
+        const auto ops = h.ops();
+        FakeCameraComponent comp{};
+        comp.vtable = static_cast<std::uint64_t>(FakeFpHarness::kFakeBase + kFpVtableRva);
+        comp.mode = kFpModeThird;
+        comp.req = kFpReqNone;
+
+        FirstPersonController ctrl{};
+        CHECK(ctrl.supported(ops));
+        CHECK(h.verify_calls == 1);
+        CHECK(std::string_view(ctrl.status(true, false, false, ops)) == "Binding Camera...");
+
+        // First active tick arms the hook.
+        ctrl.tick(true, false, 1.0, ops);
+        CHECK(ctrl.patched && h.arm_calls == 1 && ctrl.component == 0u);
+
+        // Game thread captures the component; next tick disarms, adopts, and writes +0xA8 = 2.
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        ctrl.tick(true, false, 1.1, ops);
+        CHECK(!ctrl.patched && h.disarm_calls == 1);
+        CHECK(ctrl.component == reinterpret_cast<std::uintptr_t>(&comp));
+        CHECK(ctrl.applied && ctrl.saved_req == kFpReqNone);
+        CHECK(comp.req == kFpModeFirst);
+        CHECK(std::string_view(ctrl.status(true, false, false, ops)) == "Switching...");
+
+        comp.mode = kFpModeFirst;
+        CHECK(std::string_view(ctrl.status(true, false, false, ops)) == "Active (1.0.2.1)");
+
+        // Toggle off: put_back writes 0 (third person) and enters restoring state.
+        ctrl.tick(false, false, 2.0, ops);
+        CHECK(!ctrl.applied && ctrl.restoring);
+        CHECK(comp.req == kFpModeThird);
+
+        // Before engine leaves mode 2 and before 2.0s timeout, stay restoring at 0.
+        ctrl.tick(false, false, 3.0, ops);
+        CHECK(ctrl.restoring && comp.req == kFpModeThird);
+
+        // Once engine transitions to third person, finish_restore restores saved_req (-1).
+        comp.mode = kFpModeThird;
+        ctrl.tick(false, false, 3.1, ops);
+        CHECK(!ctrl.restoring && comp.req == kFpReqNone);
+    }
+
+    // 2. put_back() and finish_restore() reject recycled/mismatched vtables without writing +0xA8.
+    {
+        FakeFpHarness h{};
+        const auto ops = h.ops();
+        FakeCameraComponent comp{};
+        comp.vtable = static_cast<std::uint64_t>(FakeFpHarness::kFakeBase + kFpVtableRva);
+        comp.mode = kFpModeFirst;
+        comp.req = kFpReqNone;
+
+        FirstPersonController ctrl{};
+        ctrl.tick(true, false, 1.0, ops);
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        ctrl.tick(true, false, 1.1, ops);
+        CHECK(ctrl.applied && comp.req == kFpModeFirst);
+
+        // Simulate UAF/object recycling: vtable no longer matches camera component.
+        comp.vtable = 0xDEADBEEFCAFEBABEull;
+        comp.req = kFpModeFirst;
+        const int writes_before = h.write_i32_calls;
+        const int reads_before = h.read_i32_calls;
+
+        // mode() must refuse to read +0x98 from recycled object.
+        CHECK(ctrl.mode(ops) == -1);
+        CHECK(h.read_i32_calls == reads_before);
+
+        // put_back() must not read or write +0xA8 and must reset stale state safely.
+        ctrl.put_back(2.0, ops);
+        CHECK(h.write_i32_calls == writes_before);
+        CHECK(h.read_i32_calls == reads_before);
+        CHECK(comp.req == kFpModeFirst);
+        CHECK(ctrl.component == 0u && !ctrl.applied && !ctrl.restoring && !ctrl.faulted);
+    }
+
+    // 3. shutdown() disarms, restores saved_req == -1 (never stuck at 0), and resets state cleanly.
+    {
+        FakeFpHarness h{};
+        const auto ops = h.ops();
+        FakeCameraComponent comp{};
+        comp.vtable = static_cast<std::uint64_t>(FakeFpHarness::kFakeBase + kFpVtableRva);
+        comp.mode = kFpModeFirst;
+        comp.req = kFpReqNone;
+
+        FirstPersonController ctrl{};
+        ctrl.tick(true, false, 1.0, ops);
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        ctrl.tick(true, false, 1.1, ops);
+        CHECK(ctrl.applied && comp.req == kFpModeFirst && ctrl.saved_req == kFpReqNone);
+
+        // Trigger periodic verify window so hook is also armed when shutdown() runs.
+        h.captured_slot = 0u;
+        ctrl.tick(true, false, 5.0, ops);
+        CHECK(ctrl.patched);
+
+        const int disarms_before = h.disarm_calls;
+        ctrl.shutdown(ops);
+        CHECK(!ctrl.patched && h.disarm_calls == disarms_before + 1);
+        CHECK(comp.req == kFpReqNone); // restored directly to -1, not stuck at 0
+        CHECK(ctrl.component == 0u && !ctrl.applied && !ctrl.restoring);
+        CHECK(ctrl.next_verify == 0.0 && ctrl.restore_by == 0.0 && ctrl.saved_req == kFpReqNone);
+
+        // Clean hot-reload: next active tick re-arms and re-acquires component.
+        const int arms_before_reload = h.arm_calls;
+        ctrl.tick(true, false, 0.5, ops);
+        CHECK(ctrl.patched && h.arm_calls == arms_before_reload + 1);
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        ctrl.tick(true, false, 0.6, ops);
+        CHECK(!ctrl.patched && ctrl.applied && comp.req == kFpModeFirst);
+
+        // Case B: shutdown() while mid-restore (restoring == true, +0xA8 == 0, saved_req == -1).
+        ctrl.tick(false, false, 1.0, ops);
+        CHECK(!ctrl.applied && ctrl.restoring && comp.req == kFpModeThird);
+        ctrl.shutdown(ops);
+        CHECK(comp.req == kFpReqNone);
+        CHECK(ctrl.component == 0u && !ctrl.applied && !ctrl.restoring && ctrl.next_verify == 0.0);
+
+        // Case C: shutdown() with recycled component still disarms without touching +0xA8.
+        ctrl.tick(true, false, 2.0, ops);
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        ctrl.tick(true, false, 2.1, ops);
+        h.captured_slot = 0u;
+        ctrl.tick(true, false, 6.0, ops); // re-arm for periodic verify
+        CHECK(ctrl.patched && ctrl.applied);
+        comp.vtable = 0xBAD0000012345678ull;
+        const int writes_before_recycled_sd = h.write_i32_calls;
+        ctrl.shutdown(ops);
+        CHECK(!ctrl.patched);
+        CHECK(h.write_i32_calls == writes_before_recycled_sd);
+        CHECK(ctrl.component == 0u && !ctrl.applied && !ctrl.restoring);
+    }
+
+    // 4. paused == true never triggers arm() even past next_verify, and finishes restore cleanly.
+    {
+        FakeFpHarness h{};
+        const auto ops = h.ops();
+        FakeCameraComponent comp{};
+        comp.vtable = static_cast<std::uint64_t>(FakeFpHarness::kFakeBase + kFpVtableRva);
+        comp.mode = kFpModeFirst;
+        comp.req = kFpReqNone;
+
+        FirstPersonController ctrl{};
+        ctrl.tick(true, false, 1.0, ops);
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        ctrl.tick(true, false, 1.1, ops);
+        CHECK(ctrl.applied && !ctrl.patched && h.arm_calls == 1);
+        CHECK(ctrl.next_verify > 4.0);
+
+        // Pause well past next_verify (t = 10.0, 20.0, 100.0): must NEVER call arm().
+        ctrl.tick(true, true, 10.0, ops);
+        CHECK(h.arm_calls == 1 && !ctrl.patched && !ctrl.applied && ctrl.restoring);
+        CHECK(comp.req == kFpModeThird);
+
+        ctrl.tick(true, true, 12.5, ops); // past 2.0s restore timeout
+        CHECK(h.arm_calls == 1 && !ctrl.patched && !ctrl.restoring);
+        CHECK(comp.req == kFpReqNone);
+
+        ctrl.tick(true, true, 100.0, ops);
+        CHECK(h.arm_calls == 1 && !ctrl.patched);
+
+        // Also verify paused when component == 0u never calls arm().
+        ctrl.shutdown(ops);
+        ctrl.tick(true, true, 200.0, ops);
+        CHECK(h.arm_calls == 1 && !ctrl.patched && ctrl.component == 0u);
+    }
+
+    // 5. Write fault disables controller for session and disarms cleanly.
+    {
+        FakeFpHarness h{};
+        const auto ops = h.ops();
+        FakeCameraComponent comp{};
+        comp.vtable = static_cast<std::uint64_t>(FakeFpHarness::kFakeBase + kFpVtableRva);
+        comp.mode = kFpModeThird;
+        comp.req = kFpReqNone;
+
+        FirstPersonController ctrl{};
+        ctrl.tick(true, false, 1.0, ops);
+        h.captured_slot = reinterpret_cast<std::uintptr_t>(&comp);
+        h.fail_writes = true;
+        ctrl.tick(true, false, 1.1, ops);
+        CHECK(ctrl.faulted && !ctrl.applied && !ctrl.patched && ctrl.component == 0u);
+        CHECK(!ctrl.supported(ops));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -253,11 +532,12 @@ int main() {
     test_vehicle_catalog();
     test_explosion_catalog();
     test_clock_pause_route();
+    test_first_person_controller();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (8/8 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (9/9 suites)\n");
     return EXIT_SUCCESS;
 }

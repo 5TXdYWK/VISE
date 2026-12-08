@@ -1,4 +1,5 @@
 #include "scarlett_runtime.hpp"
+#include "first_person_controller.hpp"
 #include "ped_catalog_data.hpp"
 #include "wardrobe_catalog_data.hpp"
 
@@ -4218,15 +4219,6 @@ WardrobeEquipStatus equip_wardrobe_inventory_item(const natives::Invoker& inv,
 
 namespace {
 
-constexpr uintptr_t kFpCallSiteRva = 0x04224457u; // call rel32 -> view-mode switch (rcx = camera component)
-constexpr uintptr_t kFpSwitchRva   = 0x00AA00F0u; // void (component*)
-constexpr uintptr_t kFpVtableRva   = 0x065B7D70u; // camera component vtable
-constexpr uintptr_t kFpUpdateRva   = 0x042240E0u; // vtable slot 5 (per-frame update)
-constexpr uintptr_t kFpModeOff     = 0x98u;       // current view mode (0 third person, 2 first person)
-constexpr uintptr_t kFpRequestOff  = 0xA8u;       // requested view mode (-1 none, 0 third, 2 first)
-constexpr int32_t   kFpModeFirst   = 2;
-constexpr int32_t   kFpModeThird   = 0;
-
 struct FpSig {
     uintptr_t rva;
     uint8_t len;
@@ -4243,23 +4235,14 @@ constexpr FpSig kFpSigs[] = {
     {kFpSwitchRva + 0x41u, 7u, {0x83, 0xBE, 0x98, 0x00, 0x00, 0x00, 0x02}},
 };
 
-struct FirstPersonNativeState {
-    int check_state = 0;         // 0 = unchecked, 1 = verified, -1 = unavailable
-    bool faulted = false;
-    bool patched = false;
-    bool applied = false;
-    bool restoring = false;
+struct FirstPersonWin32Backend {
     int32_t orig_rel = 0;
-    int32_t saved_req = -1;
     uintptr_t base = 0u;
-    uint8_t* stub = nullptr;     // Allocated near game image; intentionally never freed to avoid dangling call
-    uintptr_t component = 0u;
-    double next_verify = 0.0;
-    double restore_by = 0.0;
-    const char* why = "";
+    uint8_t* stub = nullptr; // Allocated near game image; intentionally never freed to avoid dangling call
 };
 
-FirstPersonNativeState g_fp{};
+FirstPersonWin32Backend g_fp_backend{};
+FirstPersonController g_fp{};
 
 bool seh_fp_write_rel32(uintptr_t addr, int32_t rel) noexcept {
     void* target = reinterpret_cast<void*>(addr);
@@ -4268,11 +4251,15 @@ bool seh_fp_write_rel32(uintptr_t addr, int32_t rel) noexcept {
         return false;
     }
     bool ok = true;
+#if defined(_MSC_VER)
     __try {
         *static_cast<volatile int32_t*>(target) = rel;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         ok = false;
     }
+#else
+    *static_cast<volatile int32_t*>(target) = rel;
+#endif
     DWORD tmp = 0u;
     VirtualProtect(target, 4u, old_prot, &tmp);
     FlushInstructionCache(GetCurrentProcess(), target, 4u);
@@ -4280,12 +4267,17 @@ bool seh_fp_write_rel32(uintptr_t addr, int32_t rel) noexcept {
 }
 
 bool seh_fp_write_i32(uintptr_t addr, int32_t val) noexcept {
+#if defined(_MSC_VER)
     __try {
         *reinterpret_cast<volatile int32_t*>(addr) = val;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+#else
+    *reinterpret_cast<volatile int32_t*>(addr) = val;
+    return true;
+#endif
 }
 
 uint8_t* fp_alloc_near(uintptr_t target_addr) noexcept {
@@ -4317,12 +4309,12 @@ uint8_t* fp_alloc_near(uintptr_t target_addr) noexcept {
     return nullptr;
 }
 
-bool fp_build_stub() noexcept {
-    if (g_fp.stub != nullptr) {
+bool fp_build_stub(FirstPersonWin32Backend& backend) noexcept {
+    if (backend.stub != nullptr) {
         return true;
     }
-    g_fp.stub = fp_alloc_near(g_fp.base + kFpCallSiteRva);
-    if (g_fp.stub == nullptr) {
+    backend.stub = fp_alloc_near(backend.base + kFpCallSiteRva);
+    if (backend.stub == nullptr) {
         return false;
     }
     // mov [rip+0x39], rcx (stores rcx into stub+0x40); jmp qword ptr [rip+0]; dq target
@@ -4330,189 +4322,113 @@ bool fp_build_stub() noexcept {
         0x48, 0x89, 0x0D, 0x39, 0x00, 0x00, 0x00,
         0xFF, 0x25, 0x00, 0x00, 0x00, 0x00,
     };
-    std::memcpy(g_fp.stub, kStubCode, sizeof(kStubCode));
-    const uint64_t switch_va = static_cast<uint64_t>(g_fp.base + kFpSwitchRva);
-    std::memcpy(g_fp.stub + sizeof(kStubCode), &switch_va, sizeof(switch_va));
-    std::memset(g_fp.stub + 0x40u, 0, 8u);
-    FlushInstructionCache(GetCurrentProcess(), g_fp.stub, 0x48u);
+    std::memcpy(backend.stub, kStubCode, sizeof(kStubCode));
+    const uint64_t switch_va = static_cast<uint64_t>(backend.base + kFpSwitchRva);
+    std::memcpy(backend.stub + sizeof(kStubCode), &switch_va, sizeof(switch_va));
+    std::memset(backend.stub + 0x40u, 0, 8u);
+    FlushInstructionCache(GetCurrentProcess(), backend.stub, 0x48u);
     return true;
 }
 
-volatile uint64_t* fp_slot_ptr() noexcept {
-    return reinterpret_cast<volatile uint64_t*>(g_fp.stub + 0x40u);
+std::atomic_ref<uint64_t> fp_slot_ptr(const FirstPersonWin32Backend& backend) noexcept {
+    return std::atomic_ref<uint64_t>(*reinterpret_cast<uint64_t*>(backend.stub + 0x40u));
 }
 
-void fp_disarm() noexcept {
-    if (!g_fp.patched) {
-        return;
-    }
-    if (seh_fp_write_rel32(g_fp.base + kFpCallSiteRva + 1u, g_fp.orig_rel)) {
-        g_fp.patched = false;
-    }
-}
-
-bool fp_arm() noexcept {
-    if (g_fp.patched) {
-        return true;
-    }
-    if (!fp_build_stub()) {
-        g_fp.why = "no free page near game image for camera stub";
-        return false;
-    }
-    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(g_fp.stub)) -
-                        static_cast<int64_t>(g_fp.base + kFpCallSiteRva + 5u);
-    if (rel < INT32_MIN || rel > INT32_MAX) {
-        g_fp.why = "camera capture stub out of rel32 range";
-        return false;
-    }
-    *fp_slot_ptr() = 0u;
-    if (!seh_fp_write_rel32(g_fp.base + kFpCallSiteRva + 1u, static_cast<int32_t>(rel))) {
-        g_fp.why = "camera call site not writable";
-        return false;
-    }
-    g_fp.patched = true;
-    return true;
-}
-
-bool fp_is_component(uintptr_t comp) noexcept {
-    uint64_t vtable = 0u;
-    return comp > 0x10000u &&
-           safe_read(comp, vtable) &&
-           vtable == static_cast<uint64_t>(g_fp.base + kFpVtableRva);
-}
-
-void fp_fault() noexcept {
-    g_fp.faulted = true;
-    g_fp.applied = false;
-    g_fp.restoring = false;
-    g_fp.component = 0u;
-    fp_disarm();
-    g_fp.why = "camera memory access faulted; disabled for session";
-}
-
-bool fp_check() noexcept {
-    if (g_fp.check_state != 0) {
-        return g_fp.check_state > 0;
-    }
-    g_fp.check_state = -1;
-    g_fp.base = game_image_base();
-    if (g_fp.base == 0u) {
-        g_fp.why = "GTA VI 1.0.2.1 image not mapped";
+bool fp_win32_verify_binary(void* ctx, uintptr_t* out_base, const char** out_why) noexcept {
+    auto& backend = *static_cast<FirstPersonWin32Backend*>(ctx);
+    backend.base = game_image_base();
+    if (backend.base == 0u) {
+        *out_why = "GTA VI 1.0.2.1 image not mapped";
         return false;
     }
     for (const auto& sig : kFpSigs) {
         uint8_t buf[24]{};
-        if (!safe_read_bytes(g_fp.base + sig.rva, buf, sig.len) ||
+        if (!safe_read_bytes(backend.base + sig.rva, buf, sig.len) ||
             std::memcmp(buf, sig.bytes, sig.len) != 0) {
-            g_fp.why = (sig.rva == kFpCallSiteRva - 3u)
+            *out_why = (sig.rva == kFpCallSiteRva - 3u)
                 ? "camera call site already modified by another plugin"
                 : "camera code signature mismatch";
             return false;
         }
     }
     uint64_t slot5 = 0u;
-    if (!safe_read(g_fp.base + kFpVtableRva + 5u * 8u, slot5) ||
-        slot5 != static_cast<uint64_t>(g_fp.base + kFpUpdateRva)) {
-        g_fp.why = "camera component vtable mismatch";
+    if (!safe_read(backend.base + kFpVtableRva + 5u * 8u, slot5) ||
+        slot5 != static_cast<uint64_t>(backend.base + kFpUpdateRva)) {
+        *out_why = "camera component vtable mismatch";
         return false;
     }
-    if (!safe_read(g_fp.base + kFpCallSiteRva + 1u, g_fp.orig_rel)) {
-        g_fp.why = "unable to read original camera call offset";
+    if (!safe_read(backend.base + kFpCallSiteRva + 1u, backend.orig_rel)) {
+        *out_why = "unable to read original camera call offset";
         return false;
     }
-    g_fp.check_state = 1;
-    g_fp.why = "";
+    *out_base = backend.base;
+    *out_why = "";
     return true;
 }
 
-void fp_adopt(uintptr_t comp) noexcept {
-    g_fp.component = comp;
-    g_fp.applied = false;
-    g_fp.restoring = false;
-    int32_t req = -1;
-    (void)safe_read(comp + kFpRequestOff, req);
-    g_fp.saved_req = (req == kFpModeFirst) ? -1 : req;
+bool fp_win32_arm_hook(void* ctx, const char** out_why) noexcept {
+    auto& backend = *static_cast<FirstPersonWin32Backend*>(ctx);
+    if (!fp_build_stub(backend)) {
+        *out_why = "no free page near game image for camera stub";
+        return false;
+    }
+    const int64_t rel = static_cast<int64_t>(reinterpret_cast<uintptr_t>(backend.stub)) -
+                        static_cast<int64_t>(backend.base + kFpCallSiteRva + 5u);
+    if (rel < INT32_MIN || rel > INT32_MAX) {
+        *out_why = "camera capture stub out of rel32 range";
+        return false;
+    }
+    fp_slot_ptr(backend).store(0u, std::memory_order_release);
+    if (!seh_fp_write_rel32(backend.base + kFpCallSiteRva + 1u, static_cast<int32_t>(rel))) {
+        *out_why = "camera call site not writable";
+        return false;
+    }
+    return true;
 }
 
-uintptr_t fp_acquire_component(double now_seconds) noexcept {
-    if (g_fp.component != 0u && !fp_is_component(g_fp.component)) {
-        g_fp.component = 0u;
-        g_fp.applied = false;
-        g_fp.restoring = false;
-    }
-    if (g_fp.patched) {
-        const uintptr_t caught = static_cast<uintptr_t>(*fp_slot_ptr());
-        if (caught != 0u && fp_is_component(caught)) {
-            fp_disarm();
-            g_fp.next_verify = now_seconds + 3.0;
-            if (caught != g_fp.component) {
-                fp_adopt(caught);
-            }
-        }
-    } else if (g_fp.component == 0u || now_seconds >= g_fp.next_verify) {
-        if (fp_arm()) {
-            // Wait for camera update on next frame(s).
-        } else if (g_fp.component != 0u) {
-            g_fp.next_verify = now_seconds + 30.0;
-        }
-    }
-    return g_fp.component;
+bool fp_win32_disarm_hook(void* ctx) noexcept {
+    auto& backend = *static_cast<FirstPersonWin32Backend*>(ctx);
+    return seh_fp_write_rel32(backend.base + kFpCallSiteRva + 1u, backend.orig_rel);
 }
 
-void fp_put_back(double now_seconds) noexcept {
-    if (!g_fp.applied || g_fp.component == 0u) {
-        g_fp.applied = false;
-        return;
+uintptr_t fp_win32_read_captured_component(void* ctx) noexcept {
+    const auto& backend = *static_cast<const FirstPersonWin32Backend*>(ctx);
+    if (backend.stub == nullptr) {
+        return 0u;
     }
-    g_fp.applied = false;
-    int32_t cur = 0;
-    if (!safe_read(g_fp.component + kFpRequestOff, cur)) {
-        fp_fault();
-        return;
-    }
-    if (cur != kFpModeFirst) {
-        return;
-    }
-    const int32_t target = (g_fp.saved_req >= 0 && g_fp.saved_req != kFpModeFirst)
-        ? g_fp.saved_req
-        : kFpModeThird;
-    if (!seh_fp_write_i32(g_fp.component + kFpRequestOff, target)) {
-        fp_fault();
-        return;
-    }
-    g_fp.restoring = (target != g_fp.saved_req);
-    g_fp.restore_by = now_seconds + 2.0;
+    return static_cast<uintptr_t>(fp_slot_ptr(backend).load(std::memory_order_acquire));
 }
 
-void fp_finish_restore(double now_seconds) noexcept {
-    if (!g_fp.restoring) {
-        return;
-    }
-    if (g_fp.component == 0u || !fp_is_component(g_fp.component)) {
-        g_fp.restoring = false;
-        return;
-    }
-    int32_t mode = 0;
-    int32_t req = 0;
-    if (!safe_read(g_fp.component + kFpModeOff, mode) ||
-        !safe_read(g_fp.component + kFpRequestOff, req)) {
-        fp_fault();
-        return;
-    }
-    if (mode == kFpModeFirst && now_seconds < g_fp.restore_by) {
-        return;
-    }
-    if (req == kFpModeThird && !seh_fp_write_i32(g_fp.component + kFpRequestOff, g_fp.saved_req)) {
-        fp_fault();
-        return;
-    }
-    g_fp.restoring = false;
+bool fp_win32_read_u64(void* /*ctx*/, uintptr_t addr, uint64_t& out) noexcept {
+    return safe_read(addr, out);
+}
+
+bool fp_win32_read_i32(void* /*ctx*/, uintptr_t addr, int32_t& out) noexcept {
+    return safe_read(addr, out);
+}
+
+bool fp_win32_write_i32(void* /*ctx*/, uintptr_t addr, int32_t val) noexcept {
+    return seh_fp_write_i32(addr, val);
+}
+
+FirstPersonControllerOps fp_win32_ops() noexcept {
+    FirstPersonControllerOps ops{};
+    ops.ctx = &g_fp_backend;
+    ops.verify_binary = &fp_win32_verify_binary;
+    ops.arm_hook = &fp_win32_arm_hook;
+    ops.disarm_hook = &fp_win32_disarm_hook;
+    ops.read_captured_component = &fp_win32_read_captured_component;
+    ops.read_u64 = &fp_win32_read_u64;
+    ops.read_i32 = &fp_win32_read_i32;
+    ops.write_i32 = &fp_win32_write_i32;
+    return ops;
 }
 
 } // namespace
 
 bool firstperson_native_supported(std::string* out_why) noexcept {
-    const bool ok = !g_fp.faulted && fp_check();
+    const auto ops = fp_win32_ops();
+    const bool ok = g_fp.supported(ops);
     if (out_why != nullptr) {
         try {
             *out_why = ok ? std::string() : std::string(g_fp.why ? g_fp.why : "");
@@ -4523,82 +4439,21 @@ bool firstperson_native_supported(std::string* out_why) noexcept {
 }
 
 void firstperson_native_tick(bool want_on, bool paused, double now_seconds) noexcept {
-    if (g_fp.faulted) {
-        return;
-    }
-    if (!want_on) {
-        if (g_fp.check_state > 0) {
-            fp_put_back(now_seconds);
-            fp_disarm();
-            fp_finish_restore(now_seconds);
-        }
-        return;
-    }
-    if (!fp_check()) {
-        return;
-    }
-    fp_finish_restore(now_seconds);
-    const uintptr_t comp = fp_acquire_component(now_seconds);
-    if (comp == 0u) {
-        return;
-    }
-    if (paused) {
-        fp_put_back(now_seconds);
-        return;
-    }
-    g_fp.restoring = false;
-    int32_t req = 0;
-    if (!safe_read(comp + kFpRequestOff, req)) {
-        fp_fault();
-        return;
-    }
-    if (req != kFpModeFirst) {
-        if (!g_fp.applied) {
-            g_fp.saved_req = req;
-        }
-        if (!seh_fp_write_i32(comp + kFpRequestOff, kFpModeFirst)) {
-            fp_fault();
-            return;
-        }
-    }
-    g_fp.applied = true;
+    g_fp.tick(want_on, paused, now_seconds, fp_win32_ops());
 }
 
 void firstperson_native_shutdown() noexcept {
-    if (g_fp.check_state > 0 && !g_fp.faulted) {
-        fp_put_back(0.0);
-        g_fp.restoring = false;
-        fp_disarm();
-    }
+    g_fp.shutdown(fp_win32_ops());
 }
 
 int firstperson_native_mode() noexcept {
-    if (g_fp.component == 0u || g_fp.faulted) {
-        return -1;
-    }
-    int32_t mode = -1;
-    return safe_read(g_fp.component + kFpModeOff, mode) ? static_cast<int>(mode) : -1;
+    return g_fp.mode(fp_win32_ops());
 }
 
 const char* firstperson_native_status(bool want_on,
                                       bool paused_freecam,
                                       bool paused_vehicle) noexcept {
-    if (!firstperson_native_supported(nullptr)) {
-        return "Scripted Fallback";
-    }
-    if (!want_on) {
-        return "Off";
-    }
-    if (paused_freecam) {
-        return "Paused (Freecam)";
-    }
-    if (paused_vehicle) {
-        return "Paused (Vehicle)";
-    }
-    if (g_fp.component == 0u) {
-        return "Binding Camera...";
-    }
-    return (firstperson_native_mode() == kFpModeFirst) ? "Active (1.0.2.1)" : "Switching...";
+    return g_fp.status(want_on, paused_freecam, paused_vehicle, fp_win32_ops());
 }
 
 } // namespace vise_menu::scarlett

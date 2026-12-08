@@ -1707,6 +1707,7 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         return;
     }
 
+    fp_clock_sec_ += (std::isfinite(dt) && dt > 0.0) ? dt : 0.016;
     if (prev_first_person_ || fp_cam_handle_ >= 0 || fp_using_script_cam_) {
         stop_first_person_unconditionally(false);
     } else {
