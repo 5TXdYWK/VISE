@@ -97,6 +97,15 @@ source leaves that VM and its timers in place. A stable deletion retires
 the script and its timers. An unreadable or oversized snapshot keeps the last
 working scripts active.
 
+A `.luau` file over the source size limit is not loaded, and the log says so
+once, naming the file and the limit: `Luau script not loaded: big.luau is over
+the 65536-byte source limit (raise max_source_bytes in vise.ini or move code
+into require() modules)`. If a version of that script is already running, it
+keeps running, the same as after an edit that fails to load (`Luau script not
+reloaded: ...; its last working version keeps running`). The one exception is
+a directory at its `max_scripts` limit: there the kept version is retired so
+a loadable file can have its slot (`Luau script unloaded: ...`).
+
 For custom script menus and always-on HUD overlays, an overlay-capable host can
 bind a size-tagged `vise_luau_ui_bridge_v1` function table via
 `vise_luau_set_ui_bridge` (pass `NULL` to detach) and call

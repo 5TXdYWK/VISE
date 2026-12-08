@@ -176,6 +176,7 @@ end)
 - **Syntax or initialization errors**: Candidate edits compile and initialize inside an isolated VM before committing. On error, the candidate is discarded and the previously running VM and its timers continue uninterrupted.
 - **Undo preservation**: Restoring the exact previously running source after a rejected edit keeps the active VM and its in-flight timers intact without resetting.
 - **Per-handler fault isolation**: A runtime error inside one tick handler retires only that handler and its timer; peer handlers keep ticking.
+- **Files over the source limit**: A `.luau` file larger than `max_source_bytes` is not loaded and the log names it and the limit once. If a version of the script is already running it keeps running, unless the folder is at its `max_scripts` limit and a loadable file needs the slot.
 - **Clean replacement**: Valid edits replace the script with a fresh interpreter and automatically clean up prior `vise.events` subscriptions and timers.
 
 ### Sandbox Limits

@@ -60,6 +60,7 @@ Every edit compiles and initializes inside a fresh, isolated candidate VM **befo
 - **Syntax or init error**: The broken edit is rejected and logged to `vise.log`. Your previously running VM, tick handlers, and timers keep running uninterrupted.
 - **Undo preservation**: Reverting the file back to the exact last-good source keeps the active VM and in-flight timers alive without resetting state.
 - **Per-handler isolation**: A runtime error inside one `vise.on_tick` handler retires only that handler; sibling handlers and other scripts continue normally.
+- **File over the size limit**: A script that grows past `max_source_bytes` (default `64 KiB`) is treated like a broken edit. Its last working version keeps running and `vise.log` names the file and the limit once (`Luau script not reloaded: my_mod.luau is over the 65536-byte source limit; its last working version keeps running ...`). A new file that is already too large logs `Luau script not loaded: ...` instead. Raise `max_source_bytes` in `vise.ini` or move code into `require()` modules under `scripts/lib/`.
 
 ### Enable VS Code IntelliSense & Static Validation
 
