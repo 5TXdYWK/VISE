@@ -22,19 +22,26 @@ constexpr std::size_t max_entry_classes = 512u;
 // Objects that look like the holder of the saved slots, in one search.
 constexpr std::size_t max_save_holders = 16u;
 
+// No address the native reads or writes is zero: each one was found inside
+// the script heap. The check is for GCC: a sanitizer puts a null check in
+// front of memcpy, and the path that check leaves, with the address zero,
+// makes GCC warn about a copy to or from address zero (-Wstringop-overflow).
 template <class T>
 T load(uint64_t address) noexcept
 {
-    T value;
-    std::memcpy(&value, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)),
-                sizeof(value));
+    T value{};
+    if (address != 0u)
+        std::memcpy(&value, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)),
+                    sizeof(value));
     return value;
 }
 
 template <class T>
 void store(uint64_t address, T value) noexcept
 {
-    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(address)), &value, sizeof(value));
+    if (address != 0u)
+        std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(address)), &value,
+                    sizeof(value));
 }
 
 uint64_t address_of(const void* object) noexcept

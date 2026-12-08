@@ -877,7 +877,7 @@ void fake_new_object(void* out, void* object_class)
                                                                  : address_of(made));
     }
     g.last_object = at;
-    std::memcpy(out, &at, sizeof(at));
+    std::memcpy(at_address(address_of(out)), &at, sizeof(at));
 }
 
 bool fake_thread_ready() noexcept
