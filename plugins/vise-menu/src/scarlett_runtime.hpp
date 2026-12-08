@@ -176,6 +176,37 @@ inline constexpr uint32_t kPersCharLucia = 0xD058819Fu; // joaat32("player_lucia
 [[nodiscard]] bool read_player_switch_in_progress(uint8_t& out_in_progress) noexcept;
 
 // ---------------------------------------------------------------------------
+// Clock Pause Safety Wrapper (GTA VI 1.0.2.1 CLOCK::PAUSE_CLOCK guard)
+// CLOCK::PAUSE_CLOCK (0x03CD53C0 -> 0x03CE0480 -> 0x029974E0) acquires the
+// global native mutex (0x14AAD44E0), calls GetCurrentGtaScriptHandler
+// (0x00A54D90), and dereferences [handler + 0x123] at +0x29974E8 WITHOUT a
+// null check. Calling it when 0x00A54D90 returns nullptr faults (0xC0000005
+// reading 0x123) and leaks the native lock.
+// ---------------------------------------------------------------------------
+enum class ClockPauseRoute : uint8_t {
+    Native = 0,           // Valid script handler present (or offline/non-1.0.2.1 host)
+    DirectGlobalFlag = 1, // 1.0.2.1 mapped, but script handler is null/unavailable: write g_clockPaused (0x092E0031)
+};
+
+[[nodiscard]] constexpr ClockPauseRoute select_clock_pause_route(
+    bool game_image_mapped,
+    bool script_handler_probe_ready,
+    bool has_script_handler) noexcept {
+    if (!game_image_mapped) {
+        return ClockPauseRoute::Native;
+    }
+    if (script_handler_probe_ready && has_script_handler) {
+        return ClockPauseRoute::Native;
+    }
+    return ClockPauseRoute::DirectGlobalFlag;
+}
+
+// Safely pauses or resumes the in-game clock. Calls CLOCK::PAUSE_CLOCK when a
+// valid GtaScriptHandler is active (or on offline/non-1.0.2.1 hosts); otherwise
+// writes g_clockPaused (game_scarlett_master.exe + 0x092E0031) directly under SEH.
+[[nodiscard]] bool set_clock_paused_safe(const natives::Invoker& inv, bool paused) noexcept;
+
+// ---------------------------------------------------------------------------
 // Vehicle Mod Parts (GTA VI 1.0.2.1 binary-verified slot & item JOAAT32 hashes)
 // ---------------------------------------------------------------------------
 inline constexpr uint32_t kNitrousCategoryHash = 0xCF237743u; // joaat32("BOOST")
