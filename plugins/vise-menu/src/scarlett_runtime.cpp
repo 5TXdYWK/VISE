@@ -2,6 +2,7 @@
 #include "first_person_controller.hpp"
 #include "ped_catalog_data.hpp"
 #include "wardrobe_catalog_data.hpp"
+#include "wardrobe_logic.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -870,8 +871,8 @@ struct alignas(16) WardrobeInvRecord {
 constexpr uint32_t kWardrobeCharacterItem = 0x4F31C2D3u;
 constexpr uint32_t kWardrobeContainerItem = 0x350BCC77u;
 constexpr uint32_t kWardrobeContainerSlot = 0x3DABBFA7u;
-constexpr uint32_t kWardrobeBodyMaleItem  = 0x28B9713Fu;
-constexpr uint32_t kWardrobeBodyFemaleItem = 0xF31883A7u;
+using wardrobe_logic::kWardrobeBodyMaleItem;
+using wardrobe_logic::kWardrobeBodyFemaleItem;
 
 bool inv_get_record(const natives::Invoker& inv,
                     int32_t inv_id,
@@ -3113,7 +3114,11 @@ bool submit_give_item_task_impl(const natives::Invoker& inv,
         format_bad_task_ptr_reason(out_reason, task);
         return false;
     }
-    (void)seh_pin_task(base, out_task.holder, task);
+    if (!seh_pin_task(base, out_task.holder, task)) {
+        out_task = {};
+        assign_diag_reason(out_reason, "pin_failed");
+        return false;
+    }
     const uint32_t strong = static_cast<uint32_t>(out_task.holder[0]);
     out_task.active = true;
     out_task.is_item_task = true;
@@ -3213,47 +3218,9 @@ namespace {
 constexpr uint64_t kModelJasonHash64 = 0xB7431D4F0C0A634FULL;
 constexpr uint64_t kModelLuciaHash64 = 0xA6B910D64A400959ULL;
 
-bool is_full_body_wardrobe_category(uint16_t cat) noexcept {
-    return cat == 7u || cat == 8u || cat == 9u || cat == 29u;
-}
-
-bool is_top_or_bottom_wardrobe_category(uint16_t cat) noexcept {
-    return (cat <= 6u) || (cat >= 10u && cat <= 14u);
-}
-
-bool wardrobe_category_matches_strip_tag(uint32_t tag_hash, uint16_t cat) noexcept {
-    if (tag_hash == natives::joaat32("outfits")) {
-        return is_full_body_wardrobe_category(cat);
-    }
-    if (tag_hash == natives::joaat32("hats")) {
-        return cat == 17u || cat == 18u;
-    }
-    if (tag_hash == natives::joaat32("eyewear")) {
-        return cat == 20u;
-    }
-    if (tag_hash == natives::joaat32("masks")) {
-        return cat == 19u;
-    }
-    if (tag_hash == natives::joaat32("shirts_full")) {
-        return cat == 0u || cat == 1u || cat == 2u || cat == 3u || cat == 6u;
-    }
-    if (tag_hash == natives::joaat32("coats")) {
-        return cat == 4u || cat == 5u;
-    }
-    if (tag_hash == natives::joaat32("pants")) {
-        return cat >= 10u && cat <= 14u;
-    }
-    if (tag_hash == natives::joaat32("boots")) {
-        return cat == 15u || cat == 16u;
-    }
-    if (tag_hash == natives::joaat32("accessories")) {
-        return cat == 21u || cat == 26u || cat == 27u || cat == 28u;
-    }
-    if (tag_hash == natives::joaat32("jewelry")) {
-        return cat >= 22u && cat <= 25u;
-    }
-    return false;
-}
+using wardrobe_logic::is_full_body_wardrobe_category;
+using wardrobe_logic::is_top_or_bottom_wardrobe_category;
+using wardrobe_logic::wardrobe_category_matches_strip_tag;
 
 bool clear_story_outfit_overrides_for_ped(const natives::Invoker& inv,
                                           vise::NativeHandle ped,
@@ -3331,10 +3298,10 @@ bool load_player_wardrobe(const natives::Invoker& inv,
         std::memcpy(root_guid, rec.b + 0x14u, 16u);
     }
 
-    int target_male = want_male;
-    if (target_male < 0) {
+    bool resolved_is_male = true;
+    if (want_male < 0) {
         const uint32_t ch = resolve_ped_perschar_hash(inv, ped);
-        target_male = (ch == kPersCharLucia) ? 0 : 1;
+        resolved_is_male = (ch != kPersCharLucia);
     }
 
     WardrobeInvRecord root_rec{};
@@ -3386,18 +3353,12 @@ bool load_player_wardrobe(const natives::Invoker& inv,
                 found.push_back(std::move(state));
             }
         }
-        if (found.empty()) {
+        const auto selected = wardrobe_logic::select_wardrobe_container_index(
+            found, want_male, resolved_is_male);
+        if (!selected.has_value()) {
             return false;
         }
-        size_t best_idx = 0u;
-        const bool want_is_male = (target_male != 0);
-        for (size_t i = 0u; i < found.size(); ++i) {
-            if (found[i].is_male == want_is_male) {
-                best_idx = i;
-                break;
-            }
-        }
-        out_state = std::move(found[best_idx]);
+        out_state = std::move(found[*selected]);
         return true;
     } catch (...) {
         out_state = {};
@@ -3439,53 +3400,30 @@ bool strip_wardrobe_inventory_slot(const natives::Invoker& inv,
     }
 
     const uint32_t char_hash = state.is_male ? kPersCharJason : kPersCharLucia;
-    size_t unequipped = 0u;
-
-    for (const auto& existing : state.items) {
-        if (!existing.worn) {
-            continue;
-        }
-        if (existing.item_hash == kWardrobeBodyMaleItem ||
-            existing.item_hash == kWardrobeBodyFemaleItem) {
-            continue;
-        }
-        const auto* cat = wardrobe_catalog::find_wardrobe_item(existing.item_hash);
-        if (cat != nullptr && wardrobe_category_matches_strip_tag(tag_hash, cat->category_idx)) {
-            (void)set_wardrobe_guid_equipped(inv, state.inventory_id, existing.guid, false, 0u);
-            ++unequipped;
-        }
+    wardrobe_logic::WardrobeStripPlan plan{};
+    try {
+        plan = wardrobe_logic::plan_wardrobe_strip(
+            state.items,
+            tag_hash,
+            clear_story_overrides,
+            [](uint32_t item_hash) noexcept -> std::optional<uint16_t> {
+                const auto* cat = wardrobe_catalog::find_wardrobe_item(item_hash);
+                return (cat != nullptr) ? std::optional<uint16_t>(cat->category_idx) : std::nullopt;
+            });
+    } catch (...) {
+        return false;
     }
 
-    // If stripping Full Outfit / Jumpsuit, or stripping Shirt / Pants while wearing a full-body
-    // outfit (such as Lucia's LDC prison jumpsuit), also unequip worn full-body outfits and clear
-    // story outfit overrides so the slot actually comes off visually.
-    const bool affects_full_body =
-        (tag_hash == natives::joaat32("outfits")) ||
-        (tag_hash == natives::joaat32("shirts_full")) ||
-        (tag_hash == natives::joaat32("pants"));
-
-    if (affects_full_body && unequipped == 0u) {
-        for (const auto& existing : state.items) {
-            if (!existing.worn) {
-                continue;
-            }
-            if (existing.item_hash == kWardrobeBodyMaleItem ||
-                existing.item_hash == kWardrobeBodyFemaleItem) {
-                continue;
-            }
-            const auto* cat = wardrobe_catalog::find_wardrobe_item(existing.item_hash);
-            if (cat != nullptr && is_full_body_wardrobe_category(cat->category_idx)) {
-                (void)set_wardrobe_guid_equipped(inv, state.inventory_id, existing.guid, false, 0u);
-                ++unequipped;
-            }
-        }
+    size_t unequipped = 0u;
+    for (const size_t idx : plan.item_indices) {
+        (void)set_wardrobe_guid_equipped(inv, state.inventory_id, state.items[idx].guid, false, 0u);
+        ++unequipped;
     }
 
     bool cleared_preset = false;
-    if (clear_story_overrides && (unequipped > 0u || affects_full_body)) {
+    if (plan.should_clear_story_overrides) {
         cleared_preset = clear_story_outfit_overrides_for_ped(inv, ped, char_hash);
     }
-    (void)char_hash;
 
     if (out_unequipped != nullptr) {
         *out_unequipped = unequipped;

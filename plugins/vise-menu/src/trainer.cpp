@@ -1087,6 +1087,15 @@ void Trainer::on_script_tick(double dt_seconds) {
         }
     }
 
+    // PersChar despawn/respawn phases operate on pending_wardrobe_op_.perschar while the
+    // protagonist ped is despawned, so they must advance before the !ped.valid() early return.
+    bool wardrobe_perschar_advanced = false;
+    if (pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingPersCharDespawn ||
+        pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingPersCharRespawn) {
+        advance_wardrobe_op(vise::NativeHandle{}, dt);
+        wardrobe_perschar_advanced = true;
+    }
+
     const auto ped = get_player_ped();
     advance_outfit_strip(ped, dt);
     if (!ped.valid()) {
@@ -1135,7 +1144,9 @@ void Trainer::on_script_tick(double dt_seconds) {
     advance_object_spawn(ped, dt);
     advance_ped_morph(ped, dt);
     advance_bodyguard_spawn(ped, dt);
-    advance_wardrobe_op(ped, dt);
+    if (!wardrobe_perschar_advanced) {
+        advance_wardrobe_op(ped, dt);
+    }
     advance_cannon_vehicle(ped, dt);
     apply_self_tick(ped, dt);
     apply_camera_tick(ped, dt);
@@ -6079,6 +6090,28 @@ void Trainer::shutdown_restore() {
     original_protagonist_model_hash_ = 0u;
     original_protagonist_perschar_hash_ = 0u;
     original_protagonist_hidden_ = false;
+    if ((pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingPersCharDespawn ||
+         pending_wardrobe_op_.phase == WardrobeOpPhase::WaitingPersCharRespawn) &&
+        pending_wardrobe_op_.perschar.valid() &&
+        inv_.call<bool>(natives::hash::PERSCHAR_IS_PERSISTENT_CHAR_VALID, pending_wardrobe_op_.perschar)) {
+        vise::NativeHandle respawned = inv_.call<vise::NativeHandle>(
+            natives::hash::PERSCHAR_FORCE_SPAWN, pending_wardrobe_op_.perschar);
+        if (!respawned.valid()) {
+            respawned = inv_.call<vise::NativeHandle>(
+                natives::hash::GET_PERSCHAR_PED_INDEX, pending_wardrobe_op_.perschar);
+        }
+        if (respawned.valid() &&
+            inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, respawned) &&
+            !handles_equal(get_player_ped(), respawned)) {
+            (void)inv_.call<bool>(
+                natives::hash::CHANGE_PLAYER_TO_PED,
+                static_cast<int32_t>(0),
+                respawned,
+                true,
+                false,
+                false);
+        }
+    }
     pending_wardrobe_op_ = {};
     release_pending_outfit_strip();
 
@@ -15753,8 +15786,7 @@ void Trainer::reset_default_protagonist_outfit() {
             notify("Local player not ready");
             return;
         }
-        uint32_t perschar = inv_.call<uint32_t>(
-            natives::hash::GET_PLAYER_CHARACTER_HASH, static_cast<int32_t>(0));
+        uint32_t perschar = scarlett::resolve_ped_perschar_hash(inv_, ped);
         if (perschar != scarlett::kPersCharJason && perschar != scarlett::kPersCharLucia) {
             perschar = scarlett::kPersCharJason;
         }

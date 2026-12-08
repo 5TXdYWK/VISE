@@ -12,6 +12,7 @@
 #include "vehicle_catalog.hpp"
 #include "vehicle_favorites.hpp"
 #include "wardrobe_catalog_data.hpp"
+#include "wardrobe_logic.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -962,6 +963,141 @@ void test_wardrobe_and_ped_catalog_data() {
     }
 }
 
+void test_wardrobe_logic() {
+    using namespace vise_menu;
+    using namespace vise_menu::wardrobe_logic;
+
+    // 1. Container selection: Lucia requested when only Jason exists must fail cleanly.
+    struct MockContainer {
+        bool is_male = true;
+    };
+    const std::vector<MockContainer> empty_containers{};
+    CHECK(!select_wardrobe_container_index(empty_containers, 0, false).has_value());
+    CHECK(!select_wardrobe_container_index(empty_containers, 1, true).has_value());
+    CHECK(!select_wardrobe_container_index(empty_containers, -1, true).has_value());
+
+    const std::vector<MockContainer> jason_only{{true}};
+    CHECK(!select_wardrobe_container_index(jason_only, /*want_male=*/0, /*resolved_is_male=*/false).has_value());
+    const auto jason_exact = select_wardrobe_container_index(jason_only, /*want_male=*/1, /*resolved_is_male=*/false);
+    CHECK(jason_exact.has_value() && *jason_exact == 0u);
+    const auto auto_fallback = select_wardrobe_container_index(jason_only, /*want_male=*/-1, /*resolved_is_male=*/false);
+    CHECK(auto_fallback.has_value() && *auto_fallback == 0u);
+
+    const std::vector<MockContainer> lucia_only{{false}};
+    CHECK(!select_wardrobe_container_index(lucia_only, /*want_male=*/1, /*resolved_is_male=*/true).has_value());
+    const auto lucia_exact = select_wardrobe_container_index(lucia_only, /*want_male=*/0, /*resolved_is_male=*/true);
+    CHECK(lucia_exact.has_value() && *lucia_exact == 0u);
+
+    const std::vector<MockContainer> both_protags{{true}, {false}};
+    const auto pick_lucia = select_wardrobe_container_index(both_protags, /*want_male=*/0, /*resolved_is_male=*/true);
+    CHECK(pick_lucia.has_value() && *pick_lucia == 1u);
+    const auto pick_jason = select_wardrobe_container_index(both_protags, /*want_male=*/1, /*resolved_is_male=*/false);
+    CHECK(pick_jason.has_value() && *pick_jason == 0u);
+    const auto auto_lucia = select_wardrobe_container_index(both_protags, /*want_male=*/-1, /*resolved_is_male=*/false);
+    CHECK(auto_lucia.has_value() && *auto_lucia == 1u);
+
+    // 2. Layered shirt + full-body jumpsuit stripping (no unequipped==0 gate, no duplicates, body protected).
+    struct MockItem {
+        uint32_t item_hash = 0u;
+        bool worn = false;
+    };
+    constexpr uint32_t kShirtHash    = 0x11110001u;
+    constexpr uint32_t kJumpsuitHash = 0x11110002u;
+    constexpr uint32_t kPantsHash    = 0x11110003u;
+    constexpr uint32_t kHatHash      = 0x11110004u;
+    constexpr uint32_t kUnwornShirt  = 0x11110005u;
+
+    const auto lookup_cat = [](uint32_t h) noexcept -> std::optional<uint16_t> {
+        switch (h) {
+            case kShirtHash:    return static_cast<uint16_t>(0u);  // T-Shirts & Tops
+            case kJumpsuitHash: return static_cast<uint16_t>(8u);  // Dresses & Jumpsuits (full-body)
+            case kPantsHash:    return static_cast<uint16_t>(10u); // Pants
+            case kHatHash:      return static_cast<uint16_t>(17u); // Hats & Caps
+            case kUnwornShirt:  return static_cast<uint16_t>(1u);  // Shirts
+            default:            return std::nullopt;
+        }
+    };
+
+    const std::vector<MockItem> layered_items{
+        {kWardrobeBodyFemaleItem, true}, // idx 0: body (must never be stripped)
+        {kShirtHash,              true}, // idx 1: layered shirt
+        {kJumpsuitHash,           true}, // idx 2: full-body jumpsuit
+        {kPantsHash,              true}, // idx 3: pants
+        {kHatHash,                true}, // idx 4: hat
+        {kUnwornShirt,           false}, // idx 5: unworn shirt
+    };
+
+    const auto strip_shirt = plan_wardrobe_strip(layered_items, natives::joaat32("shirts_full"), true, lookup_cat);
+    CHECK(strip_shirt.affects_full_body);
+    CHECK(strip_shirt.should_clear_story_overrides);
+    CHECK(strip_shirt.item_indices.size() == 2u);
+    CHECK(strip_shirt.item_indices[0] == 1u && strip_shirt.item_indices[1] == 2u);
+
+    const auto strip_pants = plan_wardrobe_strip(layered_items, natives::joaat32("pants"), true, lookup_cat);
+    CHECK(strip_pants.affects_full_body);
+    CHECK(strip_pants.item_indices.size() == 2u);
+    CHECK(strip_pants.item_indices[0] == 2u && strip_pants.item_indices[1] == 3u);
+
+    const auto strip_outfits = plan_wardrobe_strip(layered_items, natives::joaat32("outfits"), true, lookup_cat);
+    CHECK(strip_outfits.affects_full_body);
+    CHECK(strip_outfits.item_indices.size() == 1u && strip_outfits.item_indices[0] == 2u);
+
+    const auto strip_hats = plan_wardrobe_strip(layered_items, natives::joaat32("hats"), true, lookup_cat);
+    CHECK(!strip_hats.affects_full_body);
+    CHECK(strip_hats.should_clear_story_overrides);
+    CHECK(strip_hats.item_indices.size() == 1u && strip_hats.item_indices[0] == 4u);
+
+    const std::vector<MockItem> body_only{{kWardrobeBodyMaleItem, true}};
+    const auto strip_hat_empty = plan_wardrobe_strip(body_only, natives::joaat32("hats"), true, lookup_cat);
+    CHECK(strip_hat_empty.item_indices.empty() && !strip_hat_empty.should_clear_story_overrides);
+    const auto strip_outfit_empty = plan_wardrobe_strip(body_only, natives::joaat32("outfits"), true, lookup_cat);
+    CHECK(strip_outfit_empty.item_indices.empty() && strip_outfit_empty.should_clear_story_overrides);
+    const auto strip_outfit_noclear = plan_wardrobe_strip(body_only, natives::joaat32("outfits"), false, lookup_cat);
+    CHECK(strip_outfit_noclear.item_indices.empty() && !strip_outfit_noclear.should_clear_story_overrides);
+
+    // 3. kWardrobeStripTags category mapping coverage and invariants.
+    CHECK(kWardrobeStripTags.size() == 10u);
+    std::unordered_set<uint32_t> seen_tags;
+    for (const auto& entry : kWardrobeStripTags) {
+        CHECK(entry.tag_name != nullptr && entry.display_name != nullptr);
+        CHECK(entry.tag_hash == natives::joaat32(entry.tag_name));
+        CHECK(seen_tags.insert(entry.tag_hash).second);
+
+        int matched_clothing = 0;
+        for (uint16_t cat = 0u; cat <= 29u; ++cat) {
+            if (wardrobe_category_matches_strip_tag(entry.tag_hash, cat)) {
+                ++matched_clothing;
+            }
+        }
+        CHECK(matched_clothing > 0);
+
+        // Hair & body categories (31..42) must never be matched by clothing strip tags.
+        for (uint16_t cat = 31u; cat <= 42u; ++cat) {
+            CHECK(!wardrobe_category_matches_strip_tag(entry.tag_hash, cat));
+            CHECK(!wardrobe_category_should_strip(entry.tag_hash, cat));
+        }
+    }
+
+    // Every clothing category 0..29 maps to exactly one kWardrobeStripTags entry.
+    for (uint16_t cat = 0u; cat <= 29u; ++cat) {
+        int owners = 0;
+        for (const auto& entry : kWardrobeStripTags) {
+            if (wardrobe_category_matches_strip_tag(entry.tag_hash, cat)) {
+                ++owners;
+            }
+        }
+        CHECK(owners == 1);
+    }
+
+    CHECK(strip_tag_affects_full_body(natives::joaat32("outfits")));
+    CHECK(strip_tag_affects_full_body(natives::joaat32("shirts_full")));
+    CHECK(strip_tag_affects_full_body(natives::joaat32("pants")));
+    CHECK(!strip_tag_affects_full_body(natives::joaat32("hats")));
+    CHECK(!strip_tag_affects_full_body(natives::joaat32("coats")));
+    CHECK(!wardrobe_category_matches_strip_tag(0u, 0u));
+    CHECK(!wardrobe_category_matches_strip_tag(natives::joaat32("unknown_slot"), 8u));
+}
+
 } // namespace
 
 int main() {
@@ -978,11 +1114,12 @@ int main() {
     test_saved_locations();
     test_object_ped_catalog();
     test_wardrobe_and_ped_catalog_data();
+    test_wardrobe_logic();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (13/13 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (14/14 suites)\n");
     return EXIT_SUCCESS;
 }
