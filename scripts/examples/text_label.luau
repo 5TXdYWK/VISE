@@ -47,12 +47,19 @@ local function clear_words()
     end
 end
 
--- Words stay until cleared, even after this script is gone: start clean, so
--- a hot reload never leaves words behind that no script owns.
-clear_words()
 log("loaded; Numpad4 = Greet reads \"" .. WORDS .. "\", Numpad5 = the game's words")
 
+-- Words stay until cleared, even after this script is gone: start clean, so
+-- a hot reload never leaves words behind that no script owns. Natives only
+-- work inside a tick, so this happens on the first one, not at load.
+local started = false
+
 vise.on_tick(function(_dt: number)
+    if not started then
+        started = true
+        clear_words()
+    end
+
     if vise.input.just_pressed("NUMPAD4") then
         set_words()
     elseif vise.input.just_pressed("NUMPAD5") then

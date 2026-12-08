@@ -435,14 +435,28 @@ local function words_buffer(text: string): buffer
     return b
 end
 
--- true when the label exists and now shows the words; setting again replaces them
-local shown = vise.native.call("VISE::_SET_TEXT_LABEL", "u32,buf->b", LABEL, words_buffer("Say hi"))
--- later: the game's own words again (true when the label had words set)
-local had = vise.native.call("VISE::_CLEAR_TEXT_LABEL", "u32->b", LABEL)
+-- Like every native, these only work inside a tick.
+local started = false
+vise.on_tick(function(_dt: number)
+    if not started then
+        started = true
+        -- start clean, so a hot reload never leaves words behind
+        vise.native.call("VISE::_CLEAR_TEXT_LABEL", "u32->b", LABEL)
+    end
+    if vise.input.just_pressed("NUMPAD4") then
+        -- true when the label exists and now shows the words; setting again replaces them
+        local shown = vise.native.call("VISE::_SET_TEXT_LABEL", "u32,buf->b", LABEL, words_buffer("Say hi"))
+        vise.log("shown: " .. tostring(shown))
+    elseif vise.input.just_pressed("NUMPAD5") then
+        -- the game's own words again (true when the label had words set)
+        local had = vise.native.call("VISE::_CLEAR_TEXT_LABEL", "u32->b", LABEL)
+        vise.log("had words: " .. tostring(had))
+    end
+end)
 ```
 
 - Words are UTF-8, 1 to 255 bytes, no control characters, in a buffer that ends with a NUL byte (the call gets no length). Anything else is refused with an error.
-- Words stay until a script clears them or the game exits, whichever script set them, and VISE has no unload hook: clear your labels when your mod turns off, and clear them once when your script loads, so a hot reload never leaves words behind.
+- Words stay until a script clears them or the game exits, whichever script set them, and VISE has no unload hook: clear your labels when your mod turns off, and clear them once on your script's first tick (natives don't work at load), so a hot reload never leaves words behind.
 - When the game reloads its text tables, VISE points the label at your words again within about a second. A label the game no longer has is dropped (clear then returns false).
 - VISE keeps every set of words it is given for as long as the game runs (the game may still read one after it changes); the same words reuse one copy. In all, words take up to 64 KiB, and up to 64 labels can have words at once; past that, set returns false.
 - Offered when the game's profile has `hooks.text_labels` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
