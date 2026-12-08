@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iterator>
@@ -35,19 +36,28 @@ namespace sv = vise::core::text_message_save;
         }                                                                         \
     } while (false)
 
+// Nothing of the fake heap is at address zero. Stopping there also keeps a
+// null check a sanitizer puts in front of memcpy from leaving GCC a path that
+// copies to address zero, which it then warns about.
+inline void* at_address(uint64_t address)
+{
+    if (address == 0u)
+        std::abort();
+    return reinterpret_cast<void*>(static_cast<uintptr_t>(address));
+}
+
 template <class T>
 T get(uint64_t address)
 {
     T value{};
-    std::memcpy(&value, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)),
-                sizeof(value));
+    std::memcpy(&value, at_address(address), sizeof(value));
     return value;
 }
 
 template <class T>
 void put(uint64_t address, T value)
 {
-    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(address)), &value, sizeof(value));
+    std::memcpy(at_address(address), &value, sizeof(value));
 }
 
 // A class as the script runtime lays it out: the type id at +0x10.
@@ -337,8 +347,7 @@ uint64_t make_save_owner(uint64_t save, int32_t version = data_version)
 uint64_t copy_save(int heap = 2, Place place = Place::large)
 {
     const uint64_t copy = make_save(heap, place);
-    std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(copy + sh::array_elements)),
-                reinterpret_cast<const void*>(static_cast<uintptr_t>(g.save + sh::array_elements)),
+    std::memcpy(at_address(copy + sh::array_elements), at_address(g.save + sh::array_elements),
                 sv::slot_size * save_slots);
     return copy;
 }
