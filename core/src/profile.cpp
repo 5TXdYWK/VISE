@@ -1005,7 +1005,7 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                 if (name_val->kind != JsonValue::Kind::string || name_val->str_val.empty() ||
                     name_val->str_val.size() > 128u) {
                     return make_error(ProfileError::invalid_field,
-                                      "field '" + where + ".name' must be a non-empty string");
+                                      "field '" + where + ".name' must be a string of 1 to 128 bytes");
                 }
                 watch.name = name_val->str_val;
                 if (!parse_nonzero_rva_u32(*rva_val, watch.rva)) {

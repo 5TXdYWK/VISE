@@ -34,8 +34,8 @@ namespace vise::core {
 // suspended while it is written, and install retries (50 times, each after a
 // Sleep(1), so up to about 0.8 s at the default timer resolution; then fails)
 // while one of them is stopped inside those 5 bytes, where it would
-// resume in the middle of the jump. A thread started during the install is not
-// covered. Uninstall restores only those 5 bytes, and only while they still
+// resume in the middle of the jump. If a live thread can't be suspended,
+// install fails. A thread started during the install is not covered. Uninstall restores only those 5 bytes, and only while they still
 // hold this hook's jump. The stub memory is never freed: a thread may still be
 // inside the detour or trampoline after uninstall.
 class NearHook {

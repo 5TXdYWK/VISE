@@ -1340,7 +1340,14 @@ bool native_watch_log_call(NativeWatchState& w, Gta6NativeCallCtx* ctx, uint32_t
     if (w.last_fingerprint.exchange(print, std::memory_order_relaxed) == print &&
         w.dumps.load(std::memory_order_relaxed) > 0u)
         return false;
-    const uint32_t dump_no = w.dumps.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    // Take a dump slot only while one is left, so calls on several threads at
+    // once can't go past the limit.
+    uint32_t taken = w.dumps.load(std::memory_order_relaxed);
+    do {
+        if (taken >= kNativeWatchMaxDumps)
+            return false;
+    } while (!w.dumps.compare_exchange_weak(taken, taken + 1u, std::memory_order_relaxed));
+    const uint32_t dump_no = taken + 1u;
 
     WatchDump d{};
     d.w = &w;
@@ -1418,9 +1425,20 @@ uint64_t native_watch_detour(Gta6NativeCallCtx* ctx, NativeWatchState* w)
     return rax;
 }
 
-// Removes the watches and waits briefly for calls still inside a detour. If a
-// hook stays in place or a call is still inside, vise_core pins itself: the
-// game could otherwise jump into an unloaded module after shutdown.
+// Keeps vise_core loaded until the game exits. Taken before the first watch
+// goes live: a game thread can be inside a hook's stub or detour at any time,
+// even outside the in-flight count, so the module must never unload after.
+bool pin_vise_core() noexcept
+{
+    HMODULE self = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                              reinterpret_cast<LPCWSTR>(&native_watch_detour), &self) != 0;
+}
+
+// Removes the watches and waits briefly for calls still inside a detour, so
+// their logging is done before shutdown goes on. vise_core is already pinned
+// (see pin_vise_core), so a thread still on its way through never runs
+// unloaded code.
 void remove_native_watches(std::vector<NativeWatchState*>& watches) noexcept
 {
     if (watches.empty())
@@ -1449,16 +1467,9 @@ void remove_native_watches(std::vector<NativeWatchState*>& watches) noexcept
     const bool drained = g_native_watch_in_flight.load(std::memory_order_acquire) == 0u;
     if (all_removed && drained)
         return;
-    HMODULE self = nullptr;
-    const bool pinned =
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                           reinterpret_cast<LPCWSTR>(&native_watch_detour), &self) != 0;
     log_runtime_message(VISE_LOG_WARN,
-                        std::string_view(pinned
-                                             ? "native watch: a hook or a call is still in place; "
-                                               "vise_core stays loaded until the game exits"
-                                             : "native watch: a hook or a call is still in place "
-                                               "and vise_core could not pin itself"));
+                        std::string_view("native watch: a hook or a call is still in place; "
+                                         "vise_core stays loaded until the game exits"));
 }
 
 // Removes the watches when the worker leaves their scope by any path.
@@ -2194,6 +2205,7 @@ private:
             // guard removes them if the worker leaves by an exception.
             native_watches.reserve(matched_profile->native_watch.size());
             NativeWatchRemoval native_watch_removal{native_watches};
+            bool vise_core_pinned = false;
             for (const auto& entry : matched_profile->native_watch) {
                 const std::string where = entry.name + " (rva=" + format_hex_u32(entry.rva) + ")";
                 if (entry.rva >= match->identity.image_size ||
@@ -2208,6 +2220,15 @@ private:
                     log(VISE_LOG_WARN, "native watch skipped: the code of " + where +
                                            " does not match the profile");
                     continue;
+                }
+                if (!vise_core_pinned) {
+                    vise_core_pinned = pin_vise_core();
+                    if (!vise_core_pinned) {
+                        log(VISE_LOG_WARN,
+                            "native watches skipped: vise_core could not keep itself loaded "
+                            "until the game exits, which a live hook needs");
+                        break;
+                    }
                 }
                 auto* state = new NativeWatchState();
                 state->name = entry.name;

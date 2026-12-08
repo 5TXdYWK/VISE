@@ -147,7 +147,7 @@ public:
     OtherThreadsSuspended(const OtherThreadsSuspended&) = delete;
     OtherThreadsSuspended& operator=(const OtherThreadsSuspended&) = delete;
 
-    // false: the threads could not all be listed; none is left suspended.
+    // false: a thread could not be listed or suspended; none is left suspended.
     bool suspend() noexcept
     {
         const DWORD pid = GetCurrentProcessId();
@@ -161,19 +161,9 @@ public:
         if (Thread32First(snapshot, &entry)) {
             do {
                 if (entry.th32OwnerProcessID == pid && entry.th32ThreadID != self) {
-                    if (count_ == threads_.size()) {
+                    if (count_ == threads_.size() || !suspend_one(pid, entry.th32ThreadID)) {
                         listed = false;
                         break;
-                    }
-                    HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
-                                                   THREAD_QUERY_LIMITED_INFORMATION,
-                                               FALSE, entry.th32ThreadID);
-                    // A thread that can't be opened or suspended has exited.
-                    if (thread != nullptr) {
-                        if (SuspendThread(thread) != static_cast<DWORD>(-1))
-                            threads_[count_++] = thread;
-                        else
-                            (void)CloseHandle(thread);
                     }
                 }
                 entry.dwSize = sizeof(entry);
@@ -216,6 +206,32 @@ public:
     }
 
 private:
+    // Suspends one of this process's threads and records it. True also when
+    // the thread has exited since the snapshot; false when a live thread could
+    // not be suspended, so the patch must not go in.
+    bool suspend_one(DWORD pid, DWORD id) noexcept
+    {
+        HANDLE thread = OpenThread(SYNCHRONIZE | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                       THREAD_QUERY_LIMITED_INFORMATION,
+                                   FALSE, id);
+        if (thread == nullptr)
+            return GetLastError() == ERROR_INVALID_PARAMETER; // no thread has this id now
+        const DWORD owner = GetProcessIdOfThread(thread);
+        if (owner != pid) {
+            // Another process's thread reusing the id means ours has exited;
+            // 0 means the owner is unknown, so it can't be skipped safely.
+            (void)CloseHandle(thread);
+            return owner != 0u;
+        }
+        if (SuspendThread(thread) != static_cast<DWORD>(-1)) {
+            threads_[count_++] = thread;
+            return true;
+        }
+        const bool exited = WaitForSingleObject(thread, 0) == WAIT_OBJECT_0;
+        (void)CloseHandle(thread);
+        return exited;
+    }
+
     std::array<HANDLE, 2048> threads_{};
     std::size_t count_ = 0;
 };

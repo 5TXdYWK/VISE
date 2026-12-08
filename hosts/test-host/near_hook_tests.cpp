@@ -2,12 +2,14 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <span>
 #include <string>
+#include <thread>
 
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 #  define VISE_TEST_WIN64 1
@@ -283,20 +285,36 @@ bool test_win64_thread_inside_patch_refused()
     (void)WaitForSingleObject(thread, INFINITE);
     (void)CloseHandle(thread);
     CHECK(refused);
-    CHECK(error.find("thread") != std::string::npos);
+    // Refused for the parked thread itself, not because suspending failed.
+    CHECK(error == "a thread stayed inside the near hook target's first 5 bytes");
     CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
     return true;
 }
 
-std::atomic<void*> g_busy_trampoline{nullptr};
+// One per install, passed as the hook's context and given to install() as the
+// place to publish the trampoline, so a cycle never sees an earlier one's.
+struct BusyCycle {
+    std::atomic<void*> trampoline{nullptr};
+    std::atomic<uint64_t> detoured{0u};
+};
+constexpr int busy_cycles = 50;
+BusyCycle g_busy_cycles[busy_cycles];
 std::atomic<bool> g_busy_stop{false};
 std::atomic<uint64_t> g_busy_calls{0u};
 std::atomic<uint64_t> g_busy_wrong{0u};
+std::atomic<uint64_t> g_busy_no_trampoline{0u};
 
-int64_t detour_busy(int64_t x, void*)
+int64_t detour_busy(int64_t x, void* context)
 {
-    const auto original = reinterpret_cast<TargetFn>(g_busy_trampoline.load(std::memory_order_acquire));
-    return (original != nullptr ? original(x) : x + 7) + 100;
+    auto& cycle = *static_cast<BusyCycle*>(context);
+    const auto original = reinterpret_cast<TargetFn>(cycle.trampoline.load(std::memory_order_acquire));
+    if (original == nullptr) {
+        // The jump went live before install published the trampoline.
+        g_busy_no_trampoline.fetch_add(1u, std::memory_order_relaxed);
+        return 0;
+    }
+    cycle.detoured.fetch_add(1u, std::memory_order_relaxed);
+    return original(x) + 100;
 }
 
 DWORD WINAPI busy_caller(void* target)
@@ -315,30 +333,45 @@ bool test_win64_install_while_called()
 {
     // Another thread calls the target without pause while it is hooked and
     // unhooked 50 times: every call returns the original's or the detour's
-    // result, none lands inside a half-written jump. (Each install often waits
-    // for that thread to leave the patched bytes, ~15 ms a time.)
+    // result, none lands inside a half-written jump, and calls do go through
+    // the detour and trampoline. Each hook stays in place until a call has gone
+    // through it or 200 ms have passed (on a busy CPU the caller may not run
+    // in time), and at least one must have. (Each install often waits for that
+    // thread to leave the patched bytes, ~15 ms a time.)
     CodePage page;
     CHECK(load_code(page, 0u));
     auto* target = static_cast<uint8_t*>(page.ptr);
     g_busy_stop = false;
     g_busy_calls = 0u;
     g_busy_wrong = 0u;
+    g_busy_no_trampoline = 0u;
     HANDLE thread = CreateThread(nullptr, 0, &busy_caller, target, 0, nullptr);
     CHECK(thread != nullptr);
     bool all_ok = true;
-    for (int i = 0; i < 50 && all_ok; ++i) {
+    for (int i = 0; i < busy_cycles && all_ok; ++i) {
+        BusyCycle& cycle = g_busy_cycles[i];
         NearHook hook;
-        all_ok = hook.install(target, reinterpret_cast<void*>(&detour_busy), nullptr,
+        all_ok = hook.install(target, reinterpret_cast<void*>(&detour_busy), &cycle,
                               std::span<const uint8_t>(synthetic_code, 12u), 5u, nullptr,
-                              &g_busy_trampoline) &&
-                 hook.uninstall();
+                              &cycle.trampoline);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+        while (all_ok && cycle.detoured.load(std::memory_order_relaxed) == 0u &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        all_ok = all_ok && hook.uninstall();
     }
+    uint64_t detoured = 0u;
+    for (const BusyCycle& cycle : g_busy_cycles)
+        detoured += cycle.detoured.load(std::memory_order_relaxed);
     g_busy_stop = true;
     (void)WaitForSingleObject(thread, INFINITE);
     (void)CloseHandle(thread);
     CHECK(all_ok);
     CHECK(g_busy_calls.load() > 0u);
     CHECK(g_busy_wrong.load() == 0u);
+    CHECK(detoured > 0u);
+    CHECK(g_busy_no_trampoline.load() == 0u);
     CHECK(std::memcmp(target, synthetic_code, sizeof(synthetic_code)) == 0);
     return true;
 }

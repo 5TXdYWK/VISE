@@ -268,6 +268,14 @@ bool test_parse_full_optional_fields()
     CHECK(one(R"("name": "N", "rva": "0x10", "move_len": 5, "prologue": "56 48 83 EC 30")") ==
           ProfileError::invalid_field);
     CHECK(one(R"("name": "", "rva": "0x10", "move_len": 5, )" + b) == ProfileError::invalid_field);
+    // Names are 1 to 128 bytes, and the error says so.
+    const std::string name_128(128u, 'N');
+    CHECK(one("\"name\": \"" + name_128 + "\", \"rva\": \"0x10\", \"move_len\": 5, " + b) ==
+          ProfileError::none);
+    const auto long_name =
+        with_watch("[{\"name\": \"" + name_128 + "N\", \"rva\": \"0x10\", \"move_len\": 5, " + b + "}]");
+    CHECK(long_name.error == ProfileError::invalid_field);
+    CHECK(long_name.message.find("1 to 128 bytes") != std::string::npos);
     CHECK(one(R"("name": "N", "rva": 0, "move_len": 5, )" + b) == ProfileError::invalid_field);
     CHECK(one(R"("name": "N", "rva": "0x10", "move_len": "5", )" + b) == ProfileError::invalid_field);
     CHECK(one(R"("rva": "0x10", "move_len": 5, )" + b) == ProfileError::missing_field);
