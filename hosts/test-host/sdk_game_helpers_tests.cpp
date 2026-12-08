@@ -383,6 +383,8 @@ struct MockHostState {
     vise::NativeHandle perschar_handle{0x4444555566667777ULL, 0x88889999AAAABBBBULL};
     vise::NativeHandle obj_handle{0x5555666677778888ULL, 0x9999AAAABBBBCCCCULL};
     vise::NativeHandle ped_group_handle{0x6666777788889999ULL, 0xAAAABBBBCCCCDDDDULL};
+    vise::NativeHandle thread_guid_handle{0x777788889999AAAAULL, 0xBBBBCCCCDDDDEEEEULL};
+    vise::NativeHandle propset_handle{0x88889999AAAABBBBULL, 0xCCCCDDDDEEEEFFFFULL};
 
     std::vector<RecordedCall> calls;
 
@@ -1027,6 +1029,69 @@ struct MockHostState {
                 *reinterpret_cast<uint64_t*>(static_cast<std::uintptr_t>(call_ctx->args[2])) = 0xAABBCCDDEEFF0011ULL;
             }
             call_ctx->return_count = 0u;
+            break;
+        case SCRIPT::DOES_SCRIPT_EXIST:
+        case SCRIPT::DOES_SCRIPT_WITH_NAME_HASH_EXIST:
+        case SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED:
+        case SCRIPT::IS_THREAD_ACTIVE:
+        case SCRIPT::IS_THREAD_EXIT_REQUESTED:
+        case PERSCHAR::_IS_PERSISTENT_CHARACTER_VALID:
+        case PROPSET::_REQUEST_PROP_SET_2:
+        case PROPSET::_HAS_PROP_SET_LOADED_2:
+        case PROPSET::_ARE_VEHICLE_PROP_SETS_LOADED:
+            write_return_u64(call_ctx, 1u);
+            break;
+        case SCRIPT::_REQUEST_SCRIPT_WITH_NAME_HASH_ASYNC:
+            write_return_u64(call_ctx, 0xA1B2C3D4E5F60718ULL);
+            break;
+        case SCRIPT::GET_ID_OF_THIS_THREAD:
+            write_return_u64(call_ctx, 101u);
+            break;
+        case SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME:
+            write_return_u64(call_ctx, 0x13579BDFu);
+            break;
+        case SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID:
+            write_return_u64(call_ctx, 0x2468ACE0u);
+            break;
+        case SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID:
+            write_return_u64(call_ctx, 202u);
+            break;
+        case SCRIPT::_GET_SCRIPT_THREAD_GUID:
+            write_return_handle(call_ctx, self->thread_guid_handle);
+            break;
+        case SCRIPT::_FIND_SCRIPT_HANDLER_THREAD:
+            write_return_u64(call_ctx, 303u);
+            break;
+        case PERSCHAR::_CREATE_PERSISTENT_CHARACTER:
+        case PERSCHAR::_GET_PERSCHAR_INDEX_FROM_PED_INDEX:
+            write_return_handle(call_ctx, self->perschar_handle);
+            break;
+        case PERSCHAR::_GET_PERSCHAR_INFO_HASH:
+            write_return_u64(call_ctx, 0xDEADBEEFu);
+            break;
+        case PERSCHAR::_GET_PERSCHAR_MODEL_NAME:
+            write_return_u64(call_ctx, 0x0123456789ABCDEFULL);
+            break;
+        case PERSCHAR::_GET_PERSCHAR_NAME:
+            write_return_u64(call_ctx, 0xFEEDFACEu);
+            break;
+        case PERSCHAR::_GET_PERSCHAR_TYPE:
+            write_return_u64(call_ctx, 7u);
+            break;
+        case PERSCHAR::_FORCE_SPAWN_PERSCHAR:
+            write_return_handle(call_ctx, self->partner_ped_handle);
+            break;
+        case PERSCHAR::_FORCE_SPAWN_PERSCHAR_ASYNC:
+            write_return_u64(call_ctx, 0x9988776655443322ULL);
+            break;
+        case PROPSET::_GET_NUM_VEHICLE_PROP_SETS:
+            write_return_u64(call_ctx, 8u);
+            break;
+        case PROPSET::_GET_VEHICLE_PROP_SET:
+            write_return_handle(call_ctx, self->propset_handle);
+            break;
+        case PROPSET::_GET_ENTITIES_FROM_PROP_SET:
+            write_return_u64(call_ctx, 12u);
             break;
         default:
             // Generic test hash used by test_native_invoker
@@ -4277,6 +4342,208 @@ bool test_wave9_law_path_interior_wrappers()
     return true;
 }
 
+
+bool test_wave10_script_perschar_propset_wrappers()
+{
+    MockHostState mock{};
+    const auto api = mock.api();
+    const NativeInvoker inv(&api);
+    const Script script(inv);
+    const PersChar perschar(inv);
+    const PropSet propset(inv);
+    const auto ped = mock.ped_handle;
+    const auto veh = mock.veh_handle;
+    const auto pc = mock.perschar_handle;
+    const auto ps = mock.propset_handle;
+    const auto same_handle = [](vise::NativeHandle a, vise::NativeHandle b) noexcept {
+        return a.lo == b.lo && a.hi == b.hi;
+    };
+
+    // --- 1. Script (`SCRIPT::`, 20 binary-verified 1.0.2.1 natives) ---
+    const uint32_t scr_hash = joaat32("freemode_script");
+    CHECK(script.does_script_exist("freemode_script"));
+    CHECK(mock.calls.back().hash == vise::natives::SCRIPT::DOES_SCRIPT_EXIST);
+    CHECK(mock.calls.back().hash == 0xA30F4C78C1697E9DULL);
+    CHECK(mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == scr_hash);
+
+    CHECK(script.does_script_with_name_hash_exist("freemode_script"));
+    CHECK(mock.calls.back().hash == 0x609D7D7B5CB1768BULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == scr_hash);
+
+    CHECK(script.has_script_loaded("freemode_script"));
+    CHECK(mock.calls.back().hash == 0xBB37C9E0E033A2A5ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == scr_hash);
+
+    CHECK(script.request_script_async("freemode_script", 0x55AAULL, 42) == 0xA1B2C3D4E5F60718ULL);
+    CHECK(mock.calls.back().hash == 0xC1D326E309B1F532ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == scr_hash && mock.calls.back().args[1] == 0x55AAULL && mock.calls.back().args[2] == 42u);
+
+    CHECK(script.set_script_as_no_longer_needed("freemode_script"));
+    CHECK(mock.calls.back().hash == 0x9837C9E1AF8DC5EAULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == scr_hash);
+
+    CHECK(script.this_thread_id() == 101);
+    CHECK(mock.calls.back().hash == 0x9410969FAAADA3CBULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(script.is_thread_active(101, true));
+    CHECK(mock.calls.back().hash == 0x27059BE8B91651C9ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 101u && mock.calls.back().args[1] == 1u);
+
+    CHECK(script.terminate_thread(101));
+    CHECK(mock.calls.back().hash == 0xBF15E5AD7812AD51ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 101u);
+
+    CHECK(script.is_thread_exit_requested());
+    CHECK(mock.calls.back().hash == 0x1CF8044161B109EAULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(script.request_thread_exit(101));
+    CHECK(mock.calls.back().hash == 0xA8529B93821B9BCEULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 101u);
+
+    CHECK(script.this_script_name_hash() == 0x13579BDFu);
+    CHECK(mock.calls.back().hash == 0xA3D9B69F43D36D80ULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(script.script_name_hash_for_thread(101) == 0x2468ACE0u);
+    CHECK(mock.calls.back().hash == 0xCA4D7C2F8DB34762ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 101u);
+
+    CHECK(script.reset_thread_iterator());
+    CHECK(mock.calls.back().hash == 0x232797B2C6C7D147ULL && mock.calls.back().arg_count == 0u);
+
+    CHECK(script.next_thread_id() == 202);
+    CHECK(mock.calls.back().hash == 0x817C8283C31C04E9ULL && mock.calls.back().arg_count == 0u);
+
+    const auto tguid = script.thread_guid(101);
+    CHECK(same_handle(tguid, mock.thread_guid_handle));
+    CHECK(mock.calls.back().hash == 0x6FBAC3921B05138FULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 101u);
+
+    CHECK(script.set_thread_priority(101, uint8_t{3u}));
+    CHECK(mock.calls.back().hash == 0x8CABC09D884F1D98ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == 101u && mock.calls.back().args[1] == 3u);
+
+    CHECK(script.set_global_block_accessible(0x10u));
+    CHECK(mock.calls.back().hash == 0x052867662CC3A791ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 0x10u);
+
+    CHECK(script.set_no_loading_screen(true));
+    CHECK(mock.calls.back().hash == 0x55FC706AA347CEA9ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == 1u);
+
+    CHECK(script.shutdown_loading_screen());
+    CHECK(mock.calls.back().hash == 0x7779252003E86281ULL && mock.calls.back().arg_count == 0u);
+
+    const uint32_t handler_hash = joaat32("mission_handler");
+    CHECK(script.find_script_handler_thread("mission_handler") == 303);
+    CHECK(mock.calls.back().hash == 0x8EF2A9CC2B86553BULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == handler_hash);
+
+    // --- 2. PersChar (`PERSCHAR::`, 14 binary-verified 1.0.2.1 natives) ---
+    const uint32_t pc_hash = joaat32("p_jason");
+    const uint64_t mod_hash64 = model_hash64("p_m_jason");
+    const uint32_t outfit_hash = joaat32("outfit_beach_01");
+
+    CHECK(same_handle(perschar.create("p_jason"), pc));
+    CHECK(mock.calls.back().hash == 0x9A7C26AEB0891C98ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pc_hash);
+
+    CHECK(same_handle(perschar.query_from_name("p_jason"), pc));
+    CHECK(mock.calls.back().hash == 0xCFF4391AEED220A9ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pc_hash);
+
+    CHECK(same_handle(perschar.from_ped(ped), pc));
+    CHECK(mock.calls.back().hash == 0xC2AFEF69CD5E1C47ULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == ped.lo && mock.calls.back().args[1] == ped.hi);
+
+    CHECK(same_handle(perschar.ped_handle(pc), mock.partner_ped_handle));
+    CHECK(mock.calls.back().hash == 0x9351E011CE38F58EULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == pc.lo && mock.calls.back().args[1] == pc.hi);
+
+    CHECK(perschar.info_hash(pc) == 0xDEADBEEFu);
+    CHECK(mock.calls.back().hash == 0xE14D40F7F7B2B95DULL && mock.calls.back().arg_count == 2u);
+
+    CHECK(perschar.model_hash("p_jason") == 0x0123456789ABCDEFULL);
+    CHECK(mock.calls.back().hash == 0x39FE8C2E5FF208F9ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pc_hash);
+
+    CHECK(perschar.name_hash("p_jason") == 0xFEEDFACEu);
+    CHECK(mock.calls.back().hash == 0x45651669594B90BAULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pc_hash);
+
+    CHECK(perschar.type("p_jason") == 7u);
+    CHECK(mock.calls.back().hash == 0x383FE10E9DA2DA5CULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pc_hash);
+
+    CHECK(perschar.is_valid(pc));
+    CHECK(mock.calls.back().hash == 0x6ECCAA0C7FF20C03ULL && mock.calls.back().arg_count == 2u);
+
+    CHECK(perschar.is_entity_ready("p_jason"));
+    CHECK(mock.calls.back().hash == 0xCD0642905E055F22ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == pc_hash);
+
+    CHECK(same_handle(perschar.force_spawn(pc), mock.partner_ped_handle));
+    CHECK(mock.calls.back().hash == 0x88668B8DF3523C56ULL && mock.calls.back().arg_count == 2u);
+
+    CHECK(perschar.force_spawn_async(pc, 0xCAFEULL, 9) == 0x9988776655443322ULL);
+    CHECK(mock.calls.back().hash == 0x6938061DC7C7076CULL && mock.calls.back().arg_count == 4u);
+    CHECK(mock.calls.back().args[0] == pc.lo && mock.calls.back().args[1] == pc.hi && mock.calls.back().args[2] == 0xCAFEULL && mock.calls.back().args[3] == 9u);
+
+    CHECK(perschar.set_model("p_jason", "p_m_jason"));
+    CHECK(mock.calls.back().hash == 0xB5A5A173743AAAFCULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == pc_hash && mock.calls.back().args[1] == mod_hash64);
+
+    CHECK(perschar.set_outfit("p_jason", "outfit_beach_01"));
+    CHECK(mock.calls.back().hash == 0x12E2F421D207632DULL && mock.calls.back().arg_count == 2u);
+    CHECK(mock.calls.back().args[0] == pc_hash && mock.calls.back().args[1] == outfit_hash);
+
+    // --- 3. PropSet (`PROPSET::`, 9 binary-verified 1.0.2.1 natives) ---
+    const uint32_t ps_hash = joaat32("pg_veh_luggage_01");
+
+    CHECK(propset.request("pg_veh_luggage_01"));
+    CHECK(mock.calls.back().hash == 0xA70C535418D0A6E6ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == ps_hash);
+
+    CHECK(propset.has_loaded("pg_veh_luggage_01"));
+    CHECK(mock.calls.back().hash == 0xB29582692F6F5410ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == ps_hash);
+
+    CHECK(propset.modify_objects("pg_veh_luggage_01"));
+    CHECK(mock.calls.back().hash == 0x91076E7ED67819C1ULL && mock.calls.back().arg_count == 1u && mock.calls.back().args[0] == ps_hash);
+
+    CHECK(propset.add_for_vehicle(veh, "pg_veh_luggage_01"));
+    CHECK(mock.calls.back().hash == 0x65D1A91527F0506EULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == veh.lo && mock.calls.back().args[1] == veh.hi && mock.calls.back().args[2] == ps_hash);
+
+    CHECK(propset.are_vehicle_prop_sets_loaded(veh));
+    CHECK(mock.calls.back().hash == 0xBEC8F63383D6598DULL && mock.calls.back().arg_count == 2u);
+
+    CHECK(propset.num_vehicle_prop_sets(veh) == 8);
+    CHECK(mock.calls.back().hash == 0xA95B3C2418E398C3ULL && mock.calls.back().arg_count == 2u);
+
+    CHECK(same_handle(propset.vehicle_prop_set(veh, 7), ps));
+    CHECK(mock.calls.back().hash == 0x9FD7FC1A31D53290ULL && mock.calls.back().arg_count == 3u && mock.calls.back().args[2] == 7u);
+
+    CHECK(propset.delete_prop_set(ps, true));
+    CHECK(mock.calls.back().hash == 0xAA26284BA753E8C5ULL && mock.calls.back().arg_count == 3u);
+    CHECK(mock.calls.back().args[0] == ps.lo && mock.calls.back().args[1] == ps.hi && mock.calls.back().args[2] == 1u);
+
+    CHECK(propset.entities_from_prop_set(ps, 5, 0xFF00ULL, true, false) == 12);
+    CHECK(mock.calls.back().hash == 0x9F01F96A8C7D8E49ULL && mock.calls.back().arg_count == 6u);
+    CHECK(mock.calls.back().args[0] == ps.lo && mock.calls.back().args[1] == ps.hi);
+    CHECK(mock.calls.back().args[2] == 5u && mock.calls.back().args[3] == 0xFF00ULL && mock.calls.back().args[4] == 1u && mock.calls.back().args[5] == 0u);
+
+    // --- 4. Invalid-input guards (zero native calls) ---
+    mock.clear();
+    CHECK(!script.does_script_exist(uint32_t{0u}) && !script.does_script_exist(""));
+    CHECK(!script.does_script_with_name_hash_exist(uint32_t{0u}) && !script.has_script_loaded(uint32_t{0u}));
+    CHECK(script.request_script_async(uint32_t{0u}) == 0u && script.request_script_async(scr_hash, 0u, -1) == 0u);
+    CHECK(!script.set_script_as_no_longer_needed(uint32_t{0u}));
+    CHECK(!script.is_thread_active(0) && !script.is_thread_active(-5));
+    CHECK(!script.terminate_thread(0) && !script.request_thread_exit(0));
+    CHECK(script.script_name_hash_for_thread(0) == 0u && !script.thread_guid(0).valid());
+    CHECK(!script.set_thread_priority(0, 1u) && !script.set_global_block_accessible(0u));
+    CHECK(script.find_script_handler_thread(uint32_t{0u}) == 0);
+
+    CHECK(!perschar.create(uint32_t{0u}).valid() && !perschar.query_from_hash(0u).valid());
+    CHECK(!perschar.from_ped({}).valid() && !perschar.ped_handle({}).valid());
+    CHECK(perschar.info_hash({}) == 0u && perschar.model_hash(uint32_t{0u}) == 0u);
+    CHECK(perschar.name_hash(uint32_t{0u}) == 0u && perschar.type(uint32_t{0u}) == 0u);
+    CHECK(!perschar.is_valid({}) && !perschar.is_entity_ready(uint32_t{0u}));
+    CHECK(!perschar.force_spawn({}).valid() && perschar.force_spawn_async({}) == 0u && perschar.force_spawn_async(pc, 0u, -1) == 0u);
+    CHECK(!perschar.set_model(uint32_t{0u}, mod_hash64) && !perschar.set_model(pc_hash, uint64_t{0u}));
+    CHECK(!perschar.set_outfit(uint32_t{0u}, outfit_hash) && !perschar.set_outfit(pc_hash, uint32_t{0u}));
+
+    CHECK(!propset.request(uint32_t{0u}) && !propset.has_loaded(uint32_t{0u}) && !propset.modify_objects(uint32_t{0u}));
+    CHECK(!propset.add_for_vehicle({}, ps_hash) && !propset.add_for_vehicle(veh, uint32_t{0u}));
+    CHECK(!propset.are_vehicle_prop_sets_loaded({}) && propset.num_vehicle_prop_sets({}) == 0);
+    CHECK(!propset.vehicle_prop_set({}, 0).valid() && !propset.vehicle_prop_set(veh, -1).valid() && !propset.vehicle_prop_set(veh, 8).valid());
+    CHECK(!propset.delete_prop_set({}) && propset.entities_from_prop_set({}, 0) == 0 && propset.entities_from_prop_set(ps, -1) == 0);
+    CHECK(mock.calls.empty());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -4324,6 +4591,8 @@ int main()
     if (!test_blips_safe_entity_and_ground_z_helpers())
         return 1;
     if (!test_wave9_law_path_interior_wrappers())
+        return 1;
+    if (!test_wave10_script_perschar_propset_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

@@ -87,7 +87,13 @@
  *    (preferred over SET_ENTITY_COMPLETELY_DISABLE_COLLISION),
  *    Entity::freeze_entity_position, 2-cell Entity::is_entity_dead, 16B-aligned
  *    Entity::delete_entity_safe (ENTITY::DELETE_ENTITY 0x42E65B68B32C7387),
- *    and 16B-aligned World::get_ground_z_and_normal.
+ *    and 16B-aligned World::get_ground_z_and_normal, plus binary-verified
+ *    vise::game::Script (JOAAT32 DOES_SCRIPT_EXIST, 2-cell lockless
+ *    IS_THREAD_ACTIVE, u32-hash GET_NAME_OF_SCRIPT_WITH_THIS_ID, 16B thread
+ *    GUIDs, thread iterator & async script requests), vise::game::PersChar
+ *    (16B scrGuid persistent characters, JOAAT32 persChar/outfit hashes vs
+ *    MM3-64 model hashes, sync/async force-spawn), and vise::game::PropSet
+ *    (32-bit JOAAT32 streaming, 0..7 vehicle slot bounds, ItemSet queries).
  */
 
 #include "vise.hpp"
@@ -5399,6 +5405,251 @@ public:
     bool retain_entity(vise::NativeHandle e, int32_t id) const noexcept { return (e.valid() && id > 0) && inv_.invoke_void(vise::natives::INTERIOR::RETAIN_ENTITY_IN_INTERIOR, e, id); }
     [[nodiscard]] uint32_t room_key_from_entity(vise::NativeHandle e) const noexcept { return e.valid() ? inv_.call<uint32_t>(vise::natives::INTERIOR::GET_ROOM_KEY_FROM_ENTITY, e) : 0u; }
     [[nodiscard]] int32_t room_key_for_game_viewport() const noexcept { return inv_.call<int32_t>(vise::natives::INTERIOR::GET_ROOM_KEY_FOR_GAME_VIEWPORT); }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Script Thread & VM Subsystem (`SCRIPT::`).
+ * Key 1.0.2.1 breaking changes encoded here:
+ *  - DOES_SCRIPT_EXIST takes a 32-bit JOAAT32 hash (NOT const char*).
+ *  - IS_THREAD_ACTIVE is a 2-cell lockless stub (+0x08 BOOL includeExitingOrPaused).
+ *  - GET_NAME_OF_SCRIPT_WITH_THIS_ID returns a 32-bit JOAAT32 hash (NOT const char*).
+ *  - _GET_SCRIPT_THREAD_GUID returns a 16-byte NativeHandle (scrGuid). */
+class Script {
+public:
+    Script() noexcept = default;
+    explicit Script(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit Script(vise::Host host) noexcept : inv_(host) {}
+    explicit Script(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Program existence & streaming (JOAAT32 scriptNameHash; zero hash rejected). */
+    [[nodiscard]] bool does_script_exist(uint32_t script_name_hash) const noexcept
+    { return script_name_hash != 0u && inv_.call<bool>(vise::natives::SCRIPT::DOES_SCRIPT_EXIST, script_name_hash); }
+    [[nodiscard]] bool does_script_exist(std::string_view script_name) const noexcept
+    { return does_script_exist(joaat32(script_name)); }
+
+    [[nodiscard]] bool does_script_with_name_hash_exist(uint32_t script_name_hash) const noexcept
+    { return script_name_hash != 0u && inv_.call<bool>(vise::natives::SCRIPT::DOES_SCRIPT_WITH_NAME_HASH_EXIST, script_name_hash); }
+    [[nodiscard]] bool does_script_with_name_hash_exist(std::string_view script_name) const noexcept
+    { return does_script_with_name_hash_exist(joaat32(script_name)); }
+
+    [[nodiscard]] bool has_script_loaded(uint32_t script_name_hash) const noexcept
+    { return script_name_hash != 0u && inv_.call<bool>(vise::natives::SCRIPT::HAS_SCRIPT_WITH_NAME_HASH_LOADED, script_name_hash); }
+    [[nodiscard]] bool has_script_loaded(std::string_view script_name) const noexcept
+    { return has_script_loaded(joaat32(script_name)); }
+
+    /* SCRIPT::_REQUEST_SCRIPT_WITH_NAME_HASH_ASYNC (0xC1D326E309B1F532, 3 cells -> u64). */
+    [[nodiscard]] uint64_t request_script_async(uint32_t script_name_hash, uint64_t callback_or_handle = 0u, int32_t script_resource_id = 0) const noexcept
+    {
+        if (script_name_hash == 0u || script_resource_id < 0) return 0u;
+        return inv_.call<uint64_t>(vise::natives::SCRIPT::_REQUEST_SCRIPT_WITH_NAME_HASH_ASYNC, script_name_hash, callback_or_handle, script_resource_id);
+    }
+    [[nodiscard]] uint64_t request_script_async(std::string_view script_name, uint64_t callback_or_handle = 0u, int32_t script_resource_id = 0) const noexcept
+    { return request_script_async(joaat32(script_name), callback_or_handle, script_resource_id); }
+
+    bool set_script_as_no_longer_needed(uint32_t script_name_hash) const noexcept
+    { return script_name_hash != 0u && inv_.invoke_void(vise::natives::SCRIPT::SET_SCRIPT_WITH_NAME_HASH_AS_NO_LONGER_NEEDED, script_name_hash); }
+    bool set_script_as_no_longer_needed(std::string_view script_name) const noexcept
+    { return set_script_as_no_longer_needed(joaat32(script_name)); }
+
+    /* Thread lifecycle, identity, priority & iteration. */
+    [[nodiscard]] int32_t this_thread_id() const noexcept
+    { return inv_.call<int32_t>(vise::natives::SCRIPT::GET_ID_OF_THIS_THREAD); }
+
+    /* SCRIPT::IS_THREAD_ACTIVE (0x27059BE8B91651C9, 2-cell lockless stub). */
+    [[nodiscard]] bool is_thread_active(int32_t thread_id, bool include_exiting_or_paused = false) const noexcept
+    { return thread_id > 0 && inv_.call<bool>(vise::natives::SCRIPT::IS_THREAD_ACTIVE, thread_id, include_exiting_or_paused); }
+
+    bool terminate_thread(int32_t thread_id) const noexcept
+    { return thread_id > 0 && inv_.invoke_void(vise::natives::SCRIPT::TERMINATE_THREAD, thread_id); }
+
+    [[nodiscard]] bool is_thread_exit_requested() const noexcept
+    { return inv_.call<bool>(vise::natives::SCRIPT::IS_THREAD_EXIT_REQUESTED); }
+
+    bool request_thread_exit(int32_t thread_id) const noexcept
+    { return thread_id > 0 && inv_.invoke_void(vise::natives::SCRIPT::_REQUEST_THREAD_EXIT, thread_id); }
+
+    [[nodiscard]] uint32_t this_script_name_hash() const noexcept
+    { return inv_.call<uint32_t>(vise::natives::SCRIPT::GET_HASH_OF_THIS_SCRIPT_NAME); }
+
+    /* SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID (0xCA4D7C2F8DB34762): returns u32 JOAAT32 hash. */
+    [[nodiscard]] uint32_t script_name_hash_for_thread(int32_t thread_id) const noexcept
+    { return thread_id > 0 ? inv_.call<uint32_t>(vise::natives::SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID, thread_id) : 0u; }
+
+    bool reset_thread_iterator() const noexcept
+    { return inv_.invoke_void(vise::natives::SCRIPT::SCRIPT_THREAD_ITERATOR_RESET); }
+
+    [[nodiscard]] int32_t next_thread_id() const noexcept
+    { return inv_.call<int32_t>(vise::natives::SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID); }
+
+    [[nodiscard]] vise::NativeHandle thread_guid(int32_t thread_id) const noexcept
+    { return thread_id > 0 ? inv_.call<vise::NativeHandle>(vise::natives::SCRIPT::_GET_SCRIPT_THREAD_GUID, thread_id) : vise::NativeHandle{}; }
+
+    bool set_thread_priority(int32_t thread_id, uint8_t priority) const noexcept
+    { return thread_id > 0 && inv_.invoke_void(vise::natives::SCRIPT::_SET_SCRIPT_THREAD_PRIORITY, thread_id, priority); }
+
+    /* Global block access, loading screen & script handler lookup. */
+    bool set_global_block_accessible(uint32_t block_bitmask) const noexcept
+    { return block_bitmask != 0u && inv_.invoke_void(vise::natives::SCRIPT::SET_GLOBAL_BLOCK_CAN_BE_ACCESSED, block_bitmask); }
+
+    bool set_no_loading_screen(bool disable) const noexcept
+    { return inv_.invoke_void(vise::natives::SCRIPT::SET_NO_LOADING_SCREEN, disable); }
+
+    bool shutdown_loading_screen() const noexcept
+    { return inv_.invoke_void(vise::natives::SCRIPT::SHUTDOWN_LOADING_SCREEN); }
+
+    [[nodiscard]] int32_t find_script_handler_thread(uint32_t handler_hash) const noexcept
+    { return handler_hash != 0u ? inv_.call<int32_t>(vise::natives::SCRIPT::_FIND_SCRIPT_HANDLER_THREAD, handler_hash) : 0; }
+    [[nodiscard]] int32_t find_script_handler_thread(std::string_view handler_name) const noexcept
+    { return find_script_handler_thread(joaat32(handler_name)); }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 Persistent Character Subsystem (`PERSCHAR::`).
+ * Live PersChar and Ped handles are 16-byte NativeHandle (scrGuid). PersChar IDs and
+ * outfit hashes use 32-bit joaat32; model hashes use 64-bit model_hash64 (MM3-64). */
+class PersChar {
+public:
+    PersChar() noexcept = default;
+    explicit PersChar(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit PersChar(vise::Host host) noexcept : inv_(host) {}
+    explicit PersChar(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Creation & handle resolution (16B scrGuid handles). */
+    [[nodiscard]] vise::NativeHandle create(uint32_t pers_char_hash) const noexcept
+    { return pers_char_hash != 0u ? inv_.call<vise::NativeHandle>(vise::natives::PERSCHAR::_CREATE_PERSISTENT_CHARACTER, pers_char_hash) : vise::NativeHandle{}; }
+    [[nodiscard]] vise::NativeHandle create(std::string_view pers_char_name) const noexcept
+    { return create(joaat32(pers_char_name)); }
+
+    [[nodiscard]] vise::NativeHandle query_from_hash(uint32_t pers_char_hash) const noexcept
+    { return pers_char_hash != 0u ? inv_.call<vise::NativeHandle>(vise::natives::PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH, pers_char_hash) : vise::NativeHandle{}; }
+    [[nodiscard]] vise::NativeHandle query_from_name(std::string_view pers_char_name) const noexcept
+    { return query_from_hash(joaat32(pers_char_name)); }
+
+    [[nodiscard]] vise::NativeHandle from_ped(vise::NativeHandle ped) const noexcept
+    { return ped.valid() ? inv_.call<vise::NativeHandle>(vise::natives::PERSCHAR::_GET_PERSCHAR_INDEX_FROM_PED_INDEX, ped) : vise::NativeHandle{}; }
+
+    [[nodiscard]] vise::NativeHandle ped_handle(vise::NativeHandle pers_char) const noexcept
+    { return pers_char.valid() ? inv_.call<vise::NativeHandle>(vise::natives::PERSCHAR::_GET_PERSCHAR_PED_INDEX, pers_char) : vise::NativeHandle{}; }
+
+    /* Metadata & readiness queries. */
+    [[nodiscard]] uint32_t info_hash(vise::NativeHandle pers_char) const noexcept
+    { return pers_char.valid() ? inv_.call<uint32_t>(vise::natives::PERSCHAR::_GET_PERSCHAR_INFO_HASH, pers_char) : 0u; }
+
+    /* PERSCHAR::_GET_PERSCHAR_MODEL_NAME (0x39FE8C2E5FF208F9): returns 64-bit MM3-64 model hash. */
+    [[nodiscard]] uint64_t model_hash(uint32_t pers_char_hash) const noexcept
+    { return pers_char_hash != 0u ? inv_.call<uint64_t>(vise::natives::PERSCHAR::_GET_PERSCHAR_MODEL_NAME, pers_char_hash) : 0u; }
+    [[nodiscard]] uint64_t model_hash(std::string_view pers_char_name) const noexcept
+    { return model_hash(joaat32(pers_char_name)); }
+
+    [[nodiscard]] uint32_t name_hash(uint32_t pers_char_hash) const noexcept
+    { return pers_char_hash != 0u ? inv_.call<uint32_t>(vise::natives::PERSCHAR::_GET_PERSCHAR_NAME, pers_char_hash) : 0u; }
+    [[nodiscard]] uint32_t name_hash(std::string_view pers_char_name) const noexcept
+    { return name_hash(joaat32(pers_char_name)); }
+
+    [[nodiscard]] uint32_t type(uint32_t pers_char_hash) const noexcept
+    { return pers_char_hash != 0u ? inv_.call<uint32_t>(vise::natives::PERSCHAR::_GET_PERSCHAR_TYPE, pers_char_hash) : 0u; }
+    [[nodiscard]] uint32_t type(std::string_view pers_char_name) const noexcept
+    { return type(joaat32(pers_char_name)); }
+
+    [[nodiscard]] bool is_valid(vise::NativeHandle pers_char) const noexcept
+    { return pers_char.valid() && inv_.call<bool>(vise::natives::PERSCHAR::_IS_PERSISTENT_CHARACTER_VALID, pers_char); }
+
+    [[nodiscard]] bool is_entity_ready(uint32_t pers_char_hash) const noexcept
+    { return pers_char_hash != 0u && inv_.call<bool>(vise::natives::PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY, pers_char_hash); }
+    [[nodiscard]] bool is_entity_ready(std::string_view pers_char_name) const noexcept
+    { return is_entity_ready(joaat32(pers_char_name)); }
+
+    /* Spawning & config mutations. */
+    [[nodiscard]] vise::NativeHandle force_spawn(vise::NativeHandle pers_char) const noexcept
+    { return pers_char.valid() ? inv_.call<vise::NativeHandle>(vise::natives::PERSCHAR::_FORCE_SPAWN_PERSCHAR, pers_char) : vise::NativeHandle{}; }
+
+    /* PERSCHAR::_FORCE_SPAWN_PERSCHAR_ASYNC (0x6938061DC7C7076C, 4 cells -> u64). */
+    [[nodiscard]] uint64_t force_spawn_async(vise::NativeHandle pers_char, uint64_t callback_or_handle = 0u, int32_t script_resource_id = 0) const noexcept
+    {
+        if (!pers_char.valid() || script_resource_id < 0) return 0u;
+        return inv_.call<uint64_t>(vise::natives::PERSCHAR::_FORCE_SPAWN_PERSCHAR_ASYNC, pers_char, callback_or_handle, script_resource_id);
+    }
+
+    /* PERSCHAR::_SET_PERSCHAR_MODEL (0xB5A5A173743AAAFC): u32 persCharHash + u64 MM3-64 modelHash. */
+    bool set_model(uint32_t pers_char_hash, uint64_t model_hash64_val) const noexcept
+    { return (pers_char_hash != 0u && model_hash64_val != 0u) && inv_.invoke_void(vise::natives::PERSCHAR::_SET_PERSCHAR_MODEL, pers_char_hash, model_hash64_val); }
+    bool set_model(std::string_view pers_char_name, std::string_view model_name) const noexcept
+    { return set_model(joaat32(pers_char_name), model_hash64(model_name)); }
+
+    /* PERSCHAR::_SET_PERSCHAR_OUTFIT (0x12E2F421D207632D): u32 persCharHash + u32 JOAAT32 outfitHash. */
+    bool set_outfit(uint32_t pers_char_hash, uint32_t outfit_hash) const noexcept
+    { return (pers_char_hash != 0u && outfit_hash != 0u) && inv_.invoke_void(vise::natives::PERSCHAR::_SET_PERSCHAR_OUTFIT, pers_char_hash, outfit_hash); }
+    bool set_outfit(std::string_view pers_char_name, std::string_view outfit_name) const noexcept
+    { return set_outfit(joaat32(pers_char_name), joaat32(outfit_name)); }
+
+private:
+    NativeInvoker inv_{};
+};
+
+/* Binary-verified GTA VI 1.0.2.1 PropSet Subsystem (`PROPSET::`).
+ * PropSet identifiers are 32-bit JOAAT32 hashes (NOT 64-bit). Vehicle PropSets use
+ * 0..7 slot indices, and live PropSet handles are 16-byte NativeHandle (scrGuid). */
+class PropSet {
+public:
+    static constexpr int32_t kMinVehicleSlot = 0;
+    static constexpr int32_t kMaxVehicleSlot = 7;
+
+    [[nodiscard]] static constexpr bool is_valid_vehicle_slot(int32_t slot) noexcept
+    { return slot >= kMinVehicleSlot && slot <= kMaxVehicleSlot; }
+
+    PropSet() noexcept = default;
+    explicit PropSet(NativeInvoker inv) noexcept : inv_(inv) {}
+    explicit PropSet(vise::Host host) noexcept : inv_(host) {}
+    explicit PropSet(const vise_host_api_v1* host) noexcept : inv_(host) {}
+
+    /* Streaming & prop modification (32-bit JOAAT32 propsetHash). */
+    [[nodiscard]] bool request(uint32_t propset_hash) const noexcept
+    { return propset_hash != 0u && inv_.call<bool>(vise::natives::PROPSET::_REQUEST_PROP_SET_2, propset_hash); }
+    [[nodiscard]] bool request(std::string_view propset_name) const noexcept
+    { return request(joaat32(propset_name)); }
+
+    [[nodiscard]] bool has_loaded(uint32_t propset_hash) const noexcept
+    { return propset_hash != 0u && inv_.call<bool>(vise::natives::PROPSET::_HAS_PROP_SET_LOADED_2, propset_hash); }
+    [[nodiscard]] bool has_loaded(std::string_view propset_name) const noexcept
+    { return has_loaded(joaat32(propset_name)); }
+
+    bool modify_objects(uint32_t propset_hash) const noexcept
+    { return propset_hash != 0u && inv_.invoke_void(vise::natives::PROPSET::_MODIFY_OBJECTS_IN_PROP_SET, propset_hash); }
+    bool modify_objects(std::string_view propset_name) const noexcept
+    { return modify_objects(joaat32(propset_name)); }
+
+    /* Vehicle PropSet attachment & slot queries (slots 0..7). */
+    bool add_for_vehicle(vise::NativeHandle vehicle, uint32_t propset_hash) const noexcept
+    { return (vehicle.valid() && propset_hash != 0u) && inv_.invoke_void(vise::natives::PROPSET::_ADD_PROP_SET_FOR_VEHICLE, vehicle, propset_hash); }
+    bool add_for_vehicle(vise::NativeHandle vehicle, std::string_view propset_name) const noexcept
+    { return add_for_vehicle(vehicle, joaat32(propset_name)); }
+
+    [[nodiscard]] bool are_vehicle_prop_sets_loaded(vise::NativeHandle vehicle) const noexcept
+    { return vehicle.valid() && inv_.call<bool>(vise::natives::PROPSET::_ARE_VEHICLE_PROP_SETS_LOADED, vehicle); }
+
+    [[nodiscard]] int32_t num_vehicle_prop_sets(vise::NativeHandle vehicle) const noexcept
+    { return vehicle.valid() ? inv_.call<int32_t>(vise::natives::PROPSET::_GET_NUM_VEHICLE_PROP_SETS, vehicle) : 0; }
+
+    [[nodiscard]] vise::NativeHandle vehicle_prop_set(vise::NativeHandle vehicle, int32_t slot_index) const noexcept
+    {
+        if (!vehicle.valid() || !is_valid_vehicle_slot(slot_index)) return {};
+        return inv_.call<vise::NativeHandle>(vise::natives::PROPSET::_GET_VEHICLE_PROP_SET, vehicle, slot_index);
+    }
+
+    /* Lifecycle & ItemSet population (16B PropSet handle). */
+    bool delete_prop_set(vise::NativeHandle propset, bool force_or_flag = false) const noexcept
+    { return propset.valid() && inv_.invoke_void(vise::natives::PROPSET::_DELETE_PROP_SET, propset, force_or_flag); }
+
+    [[nodiscard]] int32_t entities_from_prop_set(vise::NativeHandle propset, int32_t item_set_id,
+                                                 uint64_t filter_mask = 0u, bool p3 = false, bool p4 = false) const noexcept
+    {
+        if (!propset.valid() || item_set_id < 0) return 0;
+        return inv_.call<int32_t>(vise::natives::PROPSET::_GET_ENTITIES_FROM_PROP_SET, propset, item_set_id, filter_mask, p3, p4);
+    }
 
 private:
     NativeInvoker inv_{};
