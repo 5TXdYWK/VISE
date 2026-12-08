@@ -2494,20 +2494,20 @@ private:
                 "plugin directory load complete: loaded=" + std::to_string(report.loaded) +
                     ", failed=" + std::to_string(report.failures.size()));
 
+            std::filesystem::path scripts_dir =
+                root_path / utf8_to_path(config.scripts_dir);
+            if (!scripts_dir.is_absolute()) {
+                std::error_code abs_ec;
+                const auto abs_scripts = std::filesystem::absolute(scripts_dir, abs_ec);
+                if (!abs_ec && !abs_scripts.empty())
+                    scripts_dir = abs_scripts;
+            }
+
             if (config.enable_luau_watch) {
                 const auto watch_dir =
                     manager.find_loaded_symbol<vise_luau_watch_directory_fn>(
                         "vise_luau_watch_directory");
                 if (watch_dir != nullptr) {
-                    std::filesystem::path scripts_dir =
-                        root_path / utf8_to_path(config.scripts_dir);
-                    if (!scripts_dir.is_absolute()) {
-                        std::error_code abs_ec;
-                        const auto abs_scripts = std::filesystem::absolute(scripts_dir, abs_ec);
-                        if (!abs_ec && !abs_scripts.empty())
-                            scripts_dir = abs_scripts;
-                    }
-
                     std::error_code scripts_ec;
                     if (std::filesystem::is_directory(scripts_dir, scripts_ec) && !scripts_ec) {
                         const std::string utf8_scripts_dir = path_to_utf8(scripts_dir);
@@ -2566,6 +2566,7 @@ private:
                     }
                 });
                 if (luau_set_ui_bridge != nullptr && luau_dispatch_ui != nullptr) {
+                    overlay.set_asset_root(scripts_dir);
                     const auto imgui_bridge = vise::core::make_imgui_ui_draw_bridge();
                     luau_ui_bridge.size = sizeof(vise_luau_ui_bridge_v1);
                     luau_ui_bridge.ctx = imgui_bridge.ctx;
@@ -2583,6 +2584,7 @@ private:
                     luau_ui_bridge.draw_rect = imgui_bridge.draw_rect;
                     luau_ui_bridge.draw_text = imgui_bridge.draw_text;
                     luau_ui_bridge.draw_line = imgui_bridge.draw_line;
+                    luau_ui_bridge.draw_image = imgui_bridge.draw_image;
                     if (luau_set_ui_bridge(&luau_ui_bridge) == VISE_OK) {
                         luau_ui_bound = true;
                         overlay.set_hud_fn([&overlay, luau_dispatch_ui]() {

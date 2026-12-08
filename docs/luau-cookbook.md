@@ -449,6 +449,35 @@ end)
 
 ---
 
+## Images on the Overlay
+
+Inside `vise.ui.on_hud` / `vise.ui.on_menu` callbacks, `vise.ui.draw_image` loads a PNG, JPEG, BMP or GIF once, caches the texture, and draws it into the HUD foreground:
+
+```luau
+vise.ui.on_hud(function()
+    vise.ui.draw_image("earnedit_icons/1.png", 24, 24, 32, 32, 1, 1, 1, 1)
+end)
+```
+
+The path is relative to the runner's `scripts` directory and must stay inside it, so `"earnedit_icons/1.png"` means `<scripts>/earnedit_icons/1.png`. It returns `true` when drawn, `false` when the file, overlay, or texture is unavailable.
+
+## Sounds
+
+`vise.audio.play(path)` plays a WAV file, relative to `<scripts_dir>`, through
+Windows WinMM. It is asynchronous and callable from `vise.on_tick` or a UI
+callback; a second call replaces the first. Keep sounds short and mono for a
+small package.
+
+```luau
+vise.audio.play("earnedit_sounds/steam.wav")
+```
+
+The path is sandboxed like images; only `.wav` is accepted. It returns `false`
+for a missing file, a path outside `scripts`, a non-WAV file, on Linux, or when
+Windows rejects the file.
+
+---
+
 ## 5. Custom Interaction Prompts
 
 The game's own world prompt (the "**Y**  BUY GUMBALL ($1)" kind) can carry your own words, at a world position or on any entity (an object, vehicle or ped), with [`scripts/lib/prompt_helpers.luau`](../scripts/lib/prompt_helpers.luau). Every call goes inside `vise.on_tick`.

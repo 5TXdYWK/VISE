@@ -12,14 +12,36 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <limits>
+#include <mutex>
 #include <utility>
+
+#include <objbase.h>
+#include <wincodec.h>
 
 namespace vise::core {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+IWICImagingFactory* wic_factory() noexcept
+{
+    static IWICImagingFactory* factory = nullptr;
+    static std::once_flag once;
+    std::call_once(once, []() noexcept {
+        // RPC_E_CHANGED_MODE (COM already initialized as STA) is harmless here.
+        (void)CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        IWICImagingFactory* created = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                       CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&created))))
+            factory = created;
+    });
+    return factory;
+}
+#endif
 
 constexpr UINT kTempWidth = 64u;
 constexpr UINT kTempHeight = 64u;
@@ -577,6 +599,15 @@ void VISE_CALL bridge_draw_line(void*, float x1, float y1, float x2, float y2,
     dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), color, thickness);
 }
 
+int VISE_CALL bridge_draw_image(void*, const char* path,
+                                float x, float y, float w, float h,
+                                float r, float g, float b, float a)
+{
+    if (path == nullptr || g_active_overlay == nullptr)
+        return 0;
+    return g_active_overlay->draw_image_texture(path, x, y, w, h, r, g, b, a) ? 1 : 0;
+}
+
 #else
 
 int VISE_CALL bridge_begin_window(void*, const char*, float, float, float, float, uint32_t) { return 0; }
@@ -593,6 +624,8 @@ void VISE_CALL bridge_pop_style_color(void*, int) {}
 void VISE_CALL bridge_draw_rect(void*, float, float, float, float, float, float, float, float, float) {}
 void VISE_CALL bridge_draw_text(void*, float, float, const char*, float, float, float, float) {}
 void VISE_CALL bridge_draw_line(void*, float, float, float, float, float, float, float, float, float) {}
+int VISE_CALL bridge_draw_image(void*, const char*, float, float, float, float,
+                                float, float, float, float) { return 0; }
 
 #endif // VISE_HAS_IMGUI_OVERLAY
 
@@ -617,6 +650,7 @@ ViseUiDrawBridge make_imgui_ui_draw_bridge() noexcept
     bridge.draw_rect = &bridge_draw_rect;
     bridge.draw_text = &bridge_draw_text;
     bridge.draw_line = &bridge_draw_line;
+    bridge.draw_image = &bridge_draw_image;
     return bridge;
 }
 
@@ -944,6 +978,11 @@ Dx12ImGuiOverlay::Config Dx12ImGuiOverlay::config() const noexcept
     return out;
 }
 
+void Dx12ImGuiOverlay::set_asset_root(const std::filesystem::path& root)
+{
+    asset_root_ = root;
+}
+
 HRESULT Dx12ImGuiOverlay::install_auto_hook(const Config& config) noexcept
 {
     set_config(config);
@@ -1001,6 +1040,239 @@ HWND Dx12ImGuiOverlay::window() const noexcept
     return hwnd_;
 }
 
+bool Dx12ImGuiOverlay::draw_image_texture(const std::string& relative_path,
+                                          float x, float y, float w, float h,
+                                          float r, float g, float b, float a)
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    (void)relative_path; (void)x; (void)y; (void)w; (void)h;
+    (void)r; (void)g; (void)b; (void)a;
+    return false;
+#else
+    if (relative_path.empty() || asset_root_.empty() || !srv_heap_ || !device_)
+        return false;
+    if (ImGui::GetCurrentContext() == nullptr)
+        return false;
+
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::weakly_canonical(asset_root_, ec);
+    if (ec || root.empty())
+        return false;
+    const std::filesystem::path target =
+        std::filesystem::weakly_canonical(root / std::filesystem::path(relative_path), ec);
+    if (ec)
+        return false;
+
+    const std::filesystem::path rel = std::filesystem::relative(target, root, ec);
+    if (ec || rel.empty() || rel.is_absolute())
+        return false;
+    for (const auto& part : rel) {
+        if (part == std::filesystem::path(L".."))
+            return false;
+    }
+
+    std::string ext = target.extension().string();
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" &&
+        ext != ".bmp" && ext != ".gif")
+        return false;
+
+    const std::string key = target.string();
+    auto found = images_.find(key);
+    if (found == images_.end()) {
+        IWICImagingFactory* factory = wic_factory();
+        if (factory == nullptr)
+            return false;
+
+        ComPtr<IWICBitmapDecoder> decoder;
+        HRESULT hr = factory->CreateDecoderFromFilename(
+            target.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+        if (FAILED(hr) || !decoder)
+            return false;
+
+        ComPtr<IWICBitmapFrameDecode> frame;
+        hr = decoder->GetFrame(0u, &frame);
+        if (FAILED(hr) || !frame)
+            return false;
+
+        UINT width = 0u;
+        UINT height = 0u;
+        hr = frame->GetSize(&width, &height);
+        if (FAILED(hr) || width == 0u || height == 0u ||
+            width > 4096u || height > 4096u ||
+            static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > 16u * 1024u * 1024u)
+            return false;
+
+        ComPtr<IWICFormatConverter> converter;
+        hr = factory->CreateFormatConverter(&converter);
+        if (FAILED(hr) || !converter)
+            return false;
+        hr = converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA,
+                                   WICBitmapDitherTypeNone, nullptr, 0.0,
+                                   WICBitmapPaletteTypeCustom);
+        if (FAILED(hr))
+            return false;
+
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = width;
+        desc.Height = height;
+        desc.DepthOrArraySize = 1u;
+        desc.MipLevels = 1u;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1u;
+        desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+        D3D12_HEAP_PROPERTIES default_heap{};
+        default_heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        default_heap.CreationNodeMask = 1u;
+        default_heap.VisibleNodeMask = 1u;
+
+        ComPtr<ID3D12Resource> resource;
+        hr = device_->CreateCommittedResource(
+            &default_heap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&resource));
+        if (FAILED(hr) || !resource)
+            return false;
+
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+        UINT num_rows = 0u;
+        UINT64 row_size = 0u;
+        UINT64 total_size = 0u;
+        device_->GetCopyableFootprints(&desc, 0u, 1u, 0u, &footprint,
+                                       &num_rows, &row_size, &total_size);
+        if (row_size < static_cast<UINT64>(width) * 4u || num_rows < height ||
+            total_size == 0u)
+            return false;
+
+        D3D12_RESOURCE_DESC upload_desc{};
+        upload_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        upload_desc.Width = total_size;
+        upload_desc.Height = 1u;
+        upload_desc.DepthOrArraySize = 1u;
+        upload_desc.MipLevels = 1u;
+        upload_desc.Format = DXGI_FORMAT_UNKNOWN;
+        upload_desc.SampleDesc.Count = 1u;
+        upload_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+        D3D12_HEAP_PROPERTIES upload_heap{};
+        upload_heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        upload_heap.CreationNodeMask = 1u;
+        upload_heap.VisibleNodeMask = 1u;
+
+        ComPtr<ID3D12Resource> upload;
+        hr = device_->CreateCommittedResource(
+            &upload_heap, D3D12_HEAP_FLAG_NONE, &upload_desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&upload));
+        if (FAILED(hr) || !upload)
+            return false;
+
+        void* mapped = nullptr;
+        hr = upload->Map(0u, nullptr, &mapped);
+        if (FAILED(hr) || mapped == nullptr)
+            return false;
+        hr = converter->CopyPixels(nullptr, footprint.Footprint.RowPitch,
+                                   static_cast<UINT>(footprint.Footprint.RowPitch) * height,
+                                   static_cast<BYTE*>(mapped));
+        upload->Unmap(0u, nullptr);
+        if (FAILED(hr))
+            return false;
+
+        ComPtr<ID3D12CommandQueue> copy_queue;
+        ComPtr<ID3D12CommandAllocator> copy_allocator;
+        ComPtr<ID3D12GraphicsCommandList> copy_list;
+        ComPtr<ID3D12Fence> copy_fence;
+
+        D3D12_COMMAND_QUEUE_DESC queue_desc{};
+        queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        hr = device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&copy_queue));
+        if (FAILED(hr) || !copy_queue)
+            return false;
+        hr = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                             IID_PPV_ARGS(&copy_allocator));
+        if (FAILED(hr) || !copy_allocator)
+            return false;
+        hr = device_->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                        copy_allocator.Get(), nullptr,
+                                        IID_PPV_ARGS(&copy_list));
+        if (FAILED(hr) || !copy_list)
+            return false;
+
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource = resource.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.SubresourceIndex = 0u;
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource = upload.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint = footprint;
+        copy_list->CopyTextureRegion(&dst, 0u, 0u, 0u, &src, nullptr);
+
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition.pResource = resource.Get();
+        barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        copy_list->ResourceBarrier(1u, &barrier);
+
+        hr = copy_list->Close();
+        if (FAILED(hr))
+            return false;
+        ID3D12CommandList* lists[] = {copy_list.Get()};
+        copy_queue->ExecuteCommandLists(1u, lists);
+
+        hr = device_->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copy_fence));
+        if (FAILED(hr) || !copy_fence)
+            return false;
+        HANDLE copy_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (copy_event == nullptr)
+            return false;
+        hr = copy_queue->Signal(copy_fence.Get(), 1u);
+        if (SUCCEEDED(hr))
+            hr = copy_fence->SetEventOnCompletion(1u, copy_event);
+        if (SUCCEEDED(hr) && WaitForSingleObject(copy_event, INFINITE) != WAIT_OBJECT_0)
+            hr = E_FAIL;
+        CloseHandle(copy_event);
+        if (FAILED(hr))
+            return false;
+
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+        ImGui_ImplDX12_InitInfo info{};
+        info.UserData = this;
+        alloc_srv_descriptor(&info, &cpu, &gpu);
+        if (cpu.ptr == 0u)
+            return false;
+
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srv.Texture2D.MipLevels = 1u;
+        device_->CreateShaderResourceView(resource.Get(), &srv, cpu);
+
+        CachedTexture cached{};
+        cached.resource = resource;
+        cached.cpu = cpu;
+        cached.gpu = gpu;
+        cached.width = static_cast<int>(width);
+        cached.height = static_cast<int>(height);
+        found = images_.emplace(key, std::move(cached)).first;
+    }
+
+    ImDrawList* draw_list = ImGui::GetForegroundDrawList();
+    if (draw_list == nullptr)
+        return false;
+    draw_list->AddImage(static_cast<ImTextureID>(found->second.gpu.ptr),
+                        ImVec2(x, y), ImVec2(x + w, y + h),
+                        ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
+                        ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a)));
+    return true;
+#endif
+}
+
 bool Dx12ImGuiOverlay::matches_swap_chain(IDXGISwapChain* swap_chain) const noexcept
 {
     if (swap_chain == nullptr)
@@ -1030,9 +1302,8 @@ void Dx12ImGuiOverlay::alloc_srv_descriptor(ImGui_ImplDX12_InitInfo* info,
         return;
 
     for (uint32_t i = 0u; i < srv_heap_capacity; ++i) {
-        const uint64_t bit = uint64_t{1u} << i;
-        if ((self->srv_used_mask_ & bit) == 0u) {
-            self->srv_used_mask_ |= bit;
+        if (!self->srv_used_mask_.test(i)) {
+            self->srv_used_mask_.set(i);
             if (out_cpu != nullptr) {
                 D3D12_CPU_DESCRIPTOR_HANDLE cpu =
                     self->srv_heap_->GetCPUDescriptorHandleForHeapStart();
@@ -1075,7 +1346,7 @@ void Dx12ImGuiOverlay::free_srv_descriptor(ImGui_ImplDX12_InitInfo* info,
     const SIZE_T offset = cpu.ptr - base;
     const SIZE_T index = offset / static_cast<SIZE_T>(self->srv_descriptor_size_);
     if (index < srv_heap_capacity)
-        self->srv_used_mask_ &= ~(uint64_t{1u} << index);
+        self->srv_used_mask_.reset(index);
 #else
     (void)info;
     (void)cpu;
@@ -1263,7 +1534,7 @@ HRESULT Dx12ImGuiOverlay::initialize_renderer(IDXGISwapChain3* swap_chain,
         device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     srv_descriptor_size_ =
         device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    srv_used_mask_ = 0u;
+    srv_used_mask_.reset();
 
     D3D12_DESCRIPTOR_HEAP_DESC srv_desc{};
     srv_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -1722,6 +1993,7 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
     }
 
     imgui_frame_fences_.fill(0u);
+    images_.clear();
     rtv_heap_.Reset();
     srv_heap_.Reset();
     device_.Reset();
@@ -1731,7 +2003,7 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
     next_fence_value_ = 0u;
     rtv_descriptor_size_ = 0u;
     srv_descriptor_size_ = 0u;
-    srv_used_mask_ = 0u;
+    srv_used_mask_.reset();
     rtv_format_ = DXGI_FORMAT_UNKNOWN;
     buffer_count_ = 0u;
     imgui_frames_in_flight_ = 0u;

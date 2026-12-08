@@ -298,6 +298,7 @@ struct PluginTestState {
     unsigned observed_offline_ui = 0u;
     unsigned c_render_callbacks = 0u;
     unsigned cpp_render_callbacks = 0u;
+    bool image_drawn = false; // temporary local image smoke test
 };
 
 void log_sink(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
@@ -408,11 +409,15 @@ int run()
     overlay.set_status(initial_status);
     overlay.set_core(&core, observe_tab, &state);
     overlay.set_render_callback(&c_render_callback, &state);
-    overlay.set_render_fn([&state]() {
+    overlay.set_asset_root(std::filesystem::path(VISE_IMAGE_TEST_ROOT));
+    overlay.set_render_fn([&state, &overlay]() {
         ++state.cpp_render_callbacks;
         ImGui::Separator();
         ImGui::Text("C++ callback frame #%u", state.cpp_render_callbacks);
         (void)ImGui::Button("Test Action");
+        if (!state.image_drawn)
+            state.image_drawn = overlay.draw_image_texture("vise-menu-preview.png", 0.0f, 0.0f,
+                                                           32.0f, 32.0f, 1.0f, 1.0f, 1.0f, 1.0f);
     });
 
     // Install via probe_dx12_vtables auto-discovery (does not receive swap_chain
@@ -489,8 +494,15 @@ int run()
         const Dx12ImGuiStats s = overlay.stats();
         if (s.frames_rendered != 1u || FAILED(s.last_hr) ||
             state.c_render_callbacks != 1u || state.cpp_render_callbacks != 1u ||
-            state.observed_offline_ui != 1u || state.frame_logs != 1u) {
-            return fail("unexpected counts after visible ImGui frame 1");
+            state.observed_offline_ui != 1u || state.frame_logs != 1u || !state.image_drawn) {
+            std::fprintf(stderr,
+                         "frame1: frames=%llu last_hr=0x%08lX c=%u cpp=%u offline=%u logs=%u image=%d\n",
+                         static_cast<unsigned long long>(s.frames_rendered),
+                         static_cast<unsigned long>(s.last_hr),
+                         state.c_render_callbacks, state.cpp_render_callbacks,
+                         state.observed_offline_ui, state.frame_logs,
+                         state.image_drawn ? 1 : 0);
+            return fail("unexpected counts after visible ImGui frame 1 or draw_image failed");
         }
     }
 

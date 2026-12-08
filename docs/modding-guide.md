@@ -51,7 +51,7 @@ VISE's first-party Luau `0.748` runtime (`vise-luau.asi` with a **`KERNEL32.dll`
 2. Copy [`sdk/vscode/settings.recommended.json`](../sdk/vscode/settings.recommended.json) into `.vscode/settings.json` (sets `*.luau` association, strict diagnostics, inlay hints, and `"luau-lsp.types.definitionFiles": ["sdk/luau/vise.d.luau"]`).
 3. Copy [`sdk/vscode/vise-luau.code-snippets`](../sdk/vscode/vise-luau.code-snippets) and [`sdk/vscode/vise-cpp.code-snippets`](../sdk/vscode/vise-cpp.code-snippets) into `.vscode/` for ready-made VISE Luau and C++20 snippets.
 
-`sdk/luau/vise.d.luau` provides full hover docs, type checking, and autocomplete for `vise.log`, `vise.on_tick`, `vise.wait`/`WAIT`, `require`, `vise.joaat`, `vise.joaat_lit`, `vise.mm3_64`, `vise.version`, `vise.platform`, `vise.stats`, `vise.timer.*`, `vise.events.*`, `vise.storage.*`, `vise.menu.*`, `vise.input.*`, `vise.native.*`, `vise.ui.*`, and all **6,829** verified GTA VI `1.0.2.1` natives across **58** namespaces (callable by canonical name or `"0x..."` 64-bit hash at runtime).
+`sdk/luau/vise.d.luau` provides full hover docs, type checking, and autocomplete for `vise.log`, `vise.on_tick`, `vise.wait`/`WAIT`, `require`, `vise.joaat`, `vise.joaat_lit`, `vise.mm3_64`, `vise.version`, `vise.platform`, `vise.stats`, `vise.timer.*`, `vise.events.*`, `vise.storage.*`, `vise.audio.play`, `vise.menu.*`, `vise.input.*`, `vise.native.*`, `vise.ui.*`, and all **6,829** verified GTA VI `1.0.2.1` natives across **58** namespaces (callable by canonical name or `"0x..."` 64-bit hash at runtime).
 
 ### Static Luau Script Validator & Offline Catalog Lookup (`validate-luau-scripts.py` / `vise-manage`)
 
@@ -130,7 +130,7 @@ Every `.luau` file runs inside its own isolated VM initialized with only the VIS
 | `vise.native.handle_valid` | `vise.native.handle_valid(handle): boolean` | Returns `true` iff `handle` is a 16-byte raw string with at least one non-zero byte. |
 | `vise.native.call` | `vise.native.call(target, sig, ...)` | Invokes a native on the active script tick by `"0x..."` hex hash or canonical name using `"<args>-><rets>"` (`i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle`, `v3`/`vec3`, and, for arguments only, `buf`/`buffer`: a non-empty Luau `buffer` passed as the address of its bytes, valid for the call). `u64` returns `"0x%016llX"` to preserve full 64-bit precision. Non-`VISE_OK` raises a contained Luau error catchable with `pcall`. |
 | `vise.native.interface_call` | `vise.native.interface_call(type_id, slot, sig, ...)` | Invokes a typed interface virtual-slot method on the active script tick with the same signature marshaling. |
-| `vise.ui.on_menu` / `vise.ui.on_hud` | `vise.ui.on_menu(fn)` / `vise.ui.on_hud(fn)` | Registers overlay menu or always-on screen-space HUD draw callbacks (`window`, `text`, `button`, `checkbox`, `slider_float`, `slider_int`, `draw_rect`, `draw_text`, `draw_line` — see [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau)). Never call `vise.native.*` inside UI callbacks; exchange state/flags with `vise.on_tick`. |
+| `vise.ui.on_menu` / `vise.ui.on_hud` | `vise.ui.on_menu(fn)` / `vise.ui.on_hud(fn)` | Registers overlay menu or always-on screen-space HUD draw callbacks (`window`, `text`, `button`, `checkbox`, `slider_float`, `slider_int`, `draw_rect`, `draw_text`, `draw_line`, `draw_image` - see [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau)). Never call `vise.native.*` inside UI callbacks; exchange state/flags with `vise.on_tick`. |
 
 #### Calling Natives, Friendly Input, Storage & Events in Luau
 

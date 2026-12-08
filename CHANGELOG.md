@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`vise.audio.play` (WAV Sounds from Luau):** New tick/UI-callable API that plays a `.wav` file relative to the runner's `scripts` folder through WinMM `PlaySoundW` (`SND_ASYNC`), with the same path sandbox and strict extension check as `draw_image`. A new call replaces the sound already playing; missing/outside-scripts/non-WAV paths, Linux and rejected files return `false`. Types, README and cookbook entries added.
+- **`vise.ui.draw_image` (Full-Quality Images in the Luau Overlay):** New Luau UI call `vise.ui.draw_image(path, x, y, w, h, r, g, b, a)` loads a PNG/JPEG/BMP/GIF once from a path relative to the runner's `scripts` folder (max 4096 px, 16M pixels), caches it as a D3D12 texture and draws it into the HUD/menu foreground draw list. WIC decodes the image; an upload buffer and one-shot copy queue move it to a DEFAULT-heap texture, then an SRV is allocated from the overlay's shared ImGui descriptor heap (raised from 64 to 128 slots). Paths are sandboxed to the scripts folder. Returns `true` when drawn, `false` when the overlay, path, format or descriptor is unavailable. New `vise.offline.dx12_imgui_overlay` image check (WARP), `vise.offline.luau_ui` bridge checks, types and cookbook docs.
+
 ## [0.3.1] - 2026-12-08
 
 ### Added

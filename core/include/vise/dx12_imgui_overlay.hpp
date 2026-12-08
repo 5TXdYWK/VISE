@@ -7,11 +7,14 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 #ifdef _WIN32
 
@@ -61,6 +64,9 @@ struct ViseUiDrawBridge {
                                 float r, float g, float b, float a) = nullptr;
     void (VISE_CALL* draw_line)(void* ctx, float x1, float y1, float x2, float y2,
                                 float r, float g, float b, float a, float thickness) = nullptr;
+    int (VISE_CALL* draw_image)(void* ctx, const char* path,
+                                float x, float y, float w, float h,
+                                float r, float g, float b, float a) = nullptr;
 };
 
 // Returns a populated Dear ImGui-backed ViseUiDrawBridge (safe no-op if
@@ -100,7 +106,7 @@ struct Dx12ImGuiStats {
 class Dx12ImGuiOverlay {
 public:
     static constexpr uint32_t max_buffers = Dx12OverlayHost::max_buffers;
-    static constexpr uint32_t srv_heap_capacity = 64u;
+    static constexpr uint32_t srv_heap_capacity = 128u;
     static constexpr std::size_t present_vtable_slot = Dx12SwapChainHook::present_vtable_slot;
     static constexpr std::size_t resize_buffers_vtable_slot = Dx12SwapChainHook::resize_buffers_vtable_slot;
     static constexpr std::size_t execute_lists_vtable_slot = Dx12VtableDiscovery::command_queue_execute_lists_slot;
@@ -126,6 +132,9 @@ public:
     // Applies overlay configuration (toggle key behavior, window chrome).
     void set_config(const Config& config) noexcept;
     Config config() const noexcept;
+
+    // Directory that vise.ui.draw_image paths are resolved under.
+    void set_asset_root(const std::filesystem::path& root);
 
     // Discovers DX12 COM vtables via probe_dx12_vtables and installs Present,
     // ResizeBuffers, and ExecuteCommandLists hooks process-wide.
@@ -165,12 +174,24 @@ public:
     Dx12ImGuiStats stats() const noexcept;
     HWND window() const noexcept;
 
+    // Loads (once) and draws a texture from a path relative to the asset root.
+    bool draw_image_texture(const std::string& relative_path, float x, float y,
+                            float w, float h, float r, float g, float b, float a);
+
 private:
     struct FrameSlot {
         Microsoft::WRL::ComPtr<ID3D12Resource> render_target;
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator> command_allocator;
         D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle{};
         UINT64 fence_value = 0u;
+    };
+
+    struct CachedTexture {
+        Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu{};
+        int width = 0;
+        int height = 0;
     };
 
     using PresentFn = HRESULT(WINAPI*)(IDXGISwapChain* swap_chain,
@@ -251,7 +272,7 @@ private:
     UINT64 next_fence_value_ = 0u;
     UINT rtv_descriptor_size_ = 0u;
     UINT srv_descriptor_size_ = 0u;
-    uint64_t srv_used_mask_ = 0u;
+    std::bitset<srv_heap_capacity> srv_used_mask_{};
     DXGI_FORMAT rtv_format_ = DXGI_FORMAT_UNKNOWN;
     std::array<FrameSlot, max_buffers> buffers_{};
     std::array<UINT64, max_buffers> imgui_frame_fences_{};
@@ -282,6 +303,9 @@ private:
     vise::offline::Core* core_ = nullptr;
     vise::offline::Core::UiTabObserver core_observer_ = nullptr;
     void* core_observer_ctx_ = nullptr;
+
+    std::unordered_map<std::string, CachedTexture> images_{};
+    std::filesystem::path asset_root_{};
 
     std::atomic<bool> installed_{false};
     std::atomic<bool> renderer_ready_{false};

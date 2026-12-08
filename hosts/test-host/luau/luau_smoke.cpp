@@ -891,6 +891,18 @@ struct MockUiBridge {
         float thickness = 0.0f;
     };
 
+    struct DrawImageCall {
+        std::string path;
+        float x = 0.0f;
+        float y = 0.0f;
+        float w = 0.0f;
+        float h = 0.0f;
+        float r = 0.0f;
+        float g = 0.0f;
+        float b = 0.0f;
+        float a = 0.0f;
+    };
+
     bool window_open = true;
     int window_depth = 0;
     int begin_count = 0;
@@ -915,6 +927,7 @@ struct MockUiBridge {
     std::vector<RectCall> rects;
     std::vector<DrawTextCall> draw_texts;
     std::vector<LineCall> lines;
+    std::vector<DrawImageCall> images;
 
     void clear_frame()
     {
@@ -924,6 +937,7 @@ struct MockUiBridge {
         rects.clear();
         draw_texts.clear();
         lines.clear();
+        images.clear();
         separator_count = 0;
         same_line_count = 0;
     }
@@ -947,6 +961,7 @@ struct MockUiBridge {
         b.draw_rect = &MockUiBridge::draw_rect;
         b.draw_text = &MockUiBridge::draw_text;
         b.draw_line = &MockUiBridge::draw_line;
+        b.draw_image = &MockUiBridge::draw_image;
         return b;
     }
 
@@ -1071,6 +1086,14 @@ struct MockUiBridge {
         auto& self = *static_cast<MockUiBridge*>(ctx);
         self.lines.push_back({x1, y1, x2, y2, r, g, b, a, thickness});
     }
+
+    static int VISE_CALL draw_image(void* ctx, const char* path, float x, float y, float w,
+                                    float h, float r, float g, float b, float a)
+    {
+        auto& self = *static_cast<MockUiBridge*>(ctx);
+        self.images.push_back({path ? path : "", x, y, w, h, r, g, b, a});
+        return 1;
+    }
 };
 
 bool ui()
@@ -1177,6 +1200,8 @@ bool ui()
                 vise.ui.draw_rect(10, 20, 150, 40, 0.1, 0.1, 0.2, 0.8, 6.0)
                 vise.ui.draw_text(18, 28, "HUD OK", 1.0, 1.0, 1.0, 1.0)
                 vise.ui.draw_line(10, 62, 160, 62, 0.9, 0.2, 0.6, 1.0, 2.5)
+                local img_ok = vise.ui.draw_image("earnedit_icons/1.png", 12, 70, 32, 32, 1, 1, 1, 1)
+                if img_ok then vise.log("img=true") else vise.log("img=false") end
             end)
         )") == VISE_OK);
 
@@ -1194,6 +1219,9 @@ bool ui()
         CHECK(mock.rects.size() == 1u && mock.rects[0].rounding == 6.0f);
         CHECK(mock.draw_texts.size() == 1u && mock.draw_texts[0].text == "HUD OK");
         CHECK(mock.lines.size() == 1u && mock.lines[0].thickness == 2.5f);
+        CHECK(mock.images.size() == 1u && mock.images[0].path == "earnedit_icons/1.png" &&
+              mock.images[0].w == 32.0f);
+        CHECK(host.logs.last() == "img=true");
         CHECK(mock.window_depth == 0 && mock.color_depth == 0);
 
         // Overlay open: both on_menu and on_hud run.
@@ -1217,6 +1245,16 @@ bool ui()
 
         CHECK(host.core.dispatch(0.016) == VISE_OK);
         CHECK(host.logs.last() == "avail=true menu=1 hud=2 clicks=1");
+
+        // Without a draw_image entry point the call returns false.
+        mock.clear_frame();
+        auto no_image_bridge = bridge;
+        no_image_bridge.draw_image = nullptr;
+        CHECK(host.set_ui_bridge(&no_image_bridge) == VISE_OK);
+        CHECK(host.dispatch_ui(0) == VISE_OK);
+        CHECK(mock.images.empty());
+        CHECK(host.logs.last() == "img=false");
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
 
         // When begin_window returns 0 (collapsed), body is skipped but end_window still balances.
         mock.clear_frame();
