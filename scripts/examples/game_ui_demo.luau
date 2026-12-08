@@ -18,7 +18,9 @@ end
 
 local function result(name: string, ok: any, err: any)
     local state = if ok == true or (type(ok) == "number" and ok > 0) then "PASS" else "SKIP/FAIL"
-    local suffix = if err ~= nil then " - " .. tostring(err) else ""
+    local suffix = if err ~= nil then " - " .. tostring(err)
+        elseif state == "SKIP/FAIL" then " - (no reason)"
+        else ""
     log(string.format("%-18s %s%s", name, state, suffix))
 end
 
@@ -75,6 +77,8 @@ end
 local active_prompt: any = nil
 local label_set = false
 local image_until = 0.0
+local map_until = 0.0
+local map_ids: { number } = {}
 
 local function close_prompt()
     if active_prompt ~= nil then
@@ -83,9 +87,18 @@ local function close_prompt()
     end
 end
 
+local function clear_demo_pois()
+    for _, id in ipairs(map_ids) do
+        GameUI.map.remove_poi(id)
+    end
+    map_ids = {}
+    map_until = 0.0
+end
+
 local function close_all()
     close_prompt()
     GameUI.close_all()
+    clear_demo_pois()
     if label_set then
         GameUI.clear_label("INTERACT_OPEN")
         label_set = false
@@ -218,13 +231,58 @@ local function demo_phone_post()
 end
 
 local function demo_phone_wallpaper()
-    local ok, err = GameUI.phone.wallpaper({ path = "examples/game_ui_demo/icon.png" })
+    -- Load under the stock wallpaper asset name so the asset override answers
+    -- the phone's own wallpaper lookup. The blurred copy is loaded too.
+    if type(vise.gameui) == "table" and type(vise.gameui.picture_load) == "function" then
+        vise.gameui.picture_load("examples/game_ui_demo/wallpaper.png",
+            "phone_home_background_01_blurred")
+    end
+    local ok, err = GameUI.phone.wallpaper({
+        path = "examples/game_ui_demo/wallpaper.png",
+        name = "phone_home_background_01",
+    })
     result("phone wallpaper", ok, err)
 end
 
 local function demo_phone_picture()
     local id, err = GameUI.phone.picture({ path = "examples/game_ui_demo/icon.png", name = "GameUI Demo" })
     result("phone picture", id, err)
+end
+
+-- Log every phone call at the native table, plus the reported capabilities and
+-- the core status line, so a failing surface says why.
+local function demo_phone_probe()
+    local engine = if type(vise.gameui) == "table" then vise.gameui else nil
+    local available = engine ~= nil and type(engine.available) == "function" and engine.available()
+    log("phone probe: available=" .. tostring(available))
+    if engine ~= nil and type(engine.status) == "function" then
+        log("phone probe status: " .. tostring(engine.status()))
+    end
+    log(string.format(
+        "phone probe caps: phone=%s apps=%s reminders=%s messages=%s feed=%s wallpaper=%s pictures=%s",
+        capability("phone"), capability("phone_apps"), capability("phone_reminders"),
+        capability("phone_messages"), capability("phone_feed"), capability("phone_wallpaper"),
+        capability("phone_pictures")))
+    local phone = if engine ~= nil then engine.phone else nil
+    if type(phone) ~= "table" then
+        log("phone probe: vise.gameui.phone missing")
+        return
+    end
+    local function probe(name: string, f: any, ...)
+        if type(f) ~= "function" then
+            log("phone probe " .. name .. ": missing")
+            return
+        end
+        local ok, a, b = pcall(f, ...)
+        log(string.format("phone probe %s: ok=%s a=%s (%s) b=%s (%s)",
+            name, tostring(ok), tostring(a), type(a), tostring(b), type(b)))
+    end
+    probe("app_add", phone.app_add, "game_ui_demo", "GameUI Demo", nil)
+    probe("reminder_add", phone.reminder_add, "GameUI Demo", "A reminder from the demo.")
+    probe("message_send", phone.message_send, "GameUI", "A WhatUp message.")
+    probe("feed_post", phone.feed_post, "GameUI Demo", "A social post.", nil)
+    probe("wallpaper_set", phone.wallpaper_set, "0x1")
+    probe("picture_set", phone.picture_set, "0x1")
 end
 
 local function demo_pause_row()
@@ -255,10 +313,23 @@ end
 local function demo_radio_add()
     local id, err = GameUI.radio.add_station({ name = "GameUI Demo", genre = 0, icon = "examples/game_ui_demo/icon.png" })
     result("radio station", id, err)
-    if type(id) == "number" then
-        local ok, tile_err = GameUI.radio.set_tile(id, { picture = "examples/game_ui_demo/icon.png", label = "GameUI Demo" })
-        result("radio tile", ok, tile_err)
+    if type(id) ~= "number" or id <= 0 then
+        -- Separate the facade/adapter from the core: call the native directly.
+        if type(vise.gameui) == "table" and type(vise.gameui.radio) == "table" then
+            local raw, why = vise.gameui.radio.station_add("GameUI Demo", nil)
+            log(string.format("radio probe: raw=%s type=%s why=%s",
+                tostring(raw), type(raw), tostring(why)))
+            log("radio probe status: " .. tostring(vise.gameui.status()))
+        end
+        return
     end
+    GameUI.hint("GAMEUI DEMO", "Radio station added. Open the radio wheel and cycle to the end.")
+    -- The registry slot keeps the stock WKTT key; relabel that hash so the
+    -- station shows our name instead of WKTT.
+    local label_ok, label_err = GameUI.set_label(0x8AA15692, "GameUI Demo")
+    result("radio label", label_ok, label_err)
+    local ok, tile_err = GameUI.radio.set_tile(id, { picture = "examples/game_ui_demo/icon.png", label = "GameUI Demo" })
+    result("radio tile", ok, tile_err)
 end
 
 local function demo_blip()
@@ -277,28 +348,71 @@ local function demo_label()
     result("label", ok, err)
 end
 
+-- Every blip style hash this demo knows or can name. The game draws only the
+-- styles present in its metadata table; the rest create a handle with no icon.
+-- The first two are the observed-visible waypoint styles.
+local BLIP_STYLE_TOUR = {
+    "BLIP_STYLE_WAYPOINT",
+    "BLIP_STYLE_PLAYER_WAYPOINT",
+    "BLIP_STYLE_NORTH",
+    "BLIP_STYLE_DEBUG_PINK",
+    "BLIP_STYLE_PLAYER",
+    "BLIP_STYLE_COMPANION",
+    "BLIP_STYLE_SHOP",
+    "BLIP_STYLE_SERVICE",
+    "BLIP_STYLE_ACTIVITY",
+    "BLIP_STYLE_COLLECTIBLE",
+    "BLIP_STYLE_MISSION",
+    "BLIP_STYLE_OBJECTIVE",
+    "BLIP_STYLE_POI",
+    "BLIP_STYLE_AMBIENT",
+    "BLIP_STYLE_CUSTOM",
+    "BLIP_STYLE_DEFAULT",
+    "BLIP_STYLE_PROPERTY",
+    "BLIP_STYLE_VEHICLE",
+    "BLIP_STYLE_HIDEOUT",
+    "BLIP_STYLE_BOUNTY",
+    "BLIP_STYLE_EVENT",
+    "BLIP_STYLE_RADIUS",
+}
+
+-- One blip per known style in a line through the player, 25 m apart.
 local function demo_map()
     local x, y, z = player_pos()
     if x == nil then
-        result("map pois", false, "player position unavailable")
+        result("map styles", false, "player position unavailable")
         return
     end
-    local categories = GameUI.map.list_categories()
-    log("map categories: " .. table.concat(categories, ", "))
-    for i, category in ipairs(categories) do
-        local id, err = GameUI.map.poi("Demo " .. category,
-            { x = x + i * 2, y = y, z = z }, category)
-        result("map poi " .. category, id, err)
-    end
-    local pois = GameUI.map.list_pois()
-    log(string.format("map POIs: %d", #pois))
-    for _, poi in ipairs(pois) do
-        log(string.format("map POI %d %s %s", poi.id, poi.name, poi.category))
+    clear_demo_pois()
+    local count = #BLIP_STYLE_TOUR
+    for i, style_name in ipairs(BLIP_STYLE_TOUR) do
+        local style = vise.joaat(style_name)
+        local category = string.lower(style_name)
+        local ok, category_err = GameUI.map.category(category, { style = style })
+        if not ok then
+            log("map style " .. style_name .. ": " .. tostring(category_err))
+            continue
+        end
+        local offset = (i - (count + 1) / 2) * 25
+        local id, err = GameUI.map.poi(style_name, { x = x + offset, y = y, z = z },
+            category, { persist = false })
+        if id == nil then
+            log("map style " .. style_name .. ": " .. tostring(err))
+        else
+            map_ids[#map_ids + 1] = id
+        end
     end
     local open_ok, open_err = GameUI.map.open()
-    result("map open", open_ok, open_err)
-    local clear_ok, clear_err = GameUI.map.clear()
-    result("map clear", clear_ok, clear_err)
+    log(string.format("map tour: %d styles, %d POIs, 25 m apart; open: %s",
+        count, #map_ids, tostring(open_ok)))
+    log("map open: " .. tostring(open_err))
+    if #map_ids == 0 then
+        GameUI.hud.show("toast", "GAMEUI MAP", "Map blips are not available in this build.")
+        return
+    end
+    map_until = 45.0
+    GameUI.hud.show("toast", "GAMEUI MAP", string.format(
+        "%d blip styles in a line, 25 m apart, for 45 s.", #map_ids))
 end
 
 local function demo_image()
@@ -402,7 +516,8 @@ end
 
 local function open_phone()
     open_list("Phone", {
-        "App", "Reminder", "WhatUp message", "Feed post", "Wallpaper", "Picture", "Back",
+        "App", "Reminder", "WhatUp message", "Feed post", "Wallpaper", "Picture",
+        "Probe (log every phone call)", "Back",
     }, function(index: number)
         if index == 1 then demo_phone_app()
         elseif index == 2 then demo_phone_reminder()
@@ -410,19 +525,21 @@ local function open_phone()
         elseif index == 4 then demo_phone_post()
         elseif index == 5 then demo_phone_wallpaper()
         elseif index == 6 then demo_phone_picture()
-        elseif index == 7 then open_main()
+        elseif index == 7 then demo_phone_probe()
+        elseif index == 8 then open_main()
         end
     end)
 end
 
 local function open_world_ui()
     open_list("Pause / Settings / radio", {
-        "Pause row", "Settings section + row", "Add radio station", "Radio read", "Back",
+        "Add radio station", "Radio read (current station)", "Pause row",
+        "Settings section + row", "Back",
     }, function(index: number)
-        if index == 1 then demo_pause_row()
-        elseif index == 2 then demo_settings()
-        elseif index == 3 then demo_radio_add()
-        elseif index == 4 then demo_radio_read()
+        if index == 1 then demo_radio_add()
+        elseif index == 2 then demo_radio_read()
+        elseif index == 3 then demo_pause_row()
+        elseif index == 4 then demo_settings()
         elseif index == 5 then open_main()
         end
     end)
@@ -431,7 +548,8 @@ end
 open_main = function()
     open_list("GameUI Demo", {
         "Capabilities", "Basics", "Notice kinds", "HUD / group / page",
-        "Phone", "Pause / Settings / radio", "Map", "Run self-test", "Close everything",
+        "Phone", "Pause / Settings / radio", "Add radio station", "Map blips",
+        "Run self-test", "Close everything",
     }, function(index: number)
         if index == 1 then report_capabilities()
         elseif index == 2 then open_basics()
@@ -439,9 +557,10 @@ open_main = function()
         elseif index == 4 then open_native_ui()
         elseif index == 5 then open_phone()
         elseif index == 6 then open_world_ui()
-        elseif index == 7 then demo_map()
-        elseif index == 8 then self_test()
-        elseif index == 9 then close_everything()
+        elseif index == 7 then demo_radio_add()
+        elseif index == 8 then demo_map()
+        elseif index == 9 then self_test()
+        elseif index == 10 then close_everything()
         end
     end)
 end
@@ -452,10 +571,28 @@ if type(vise.on_unload) == "function" then
     end)
 end
 
+local boot_probed = false
 vise.on_tick(function(_dt: number)
+    if not boot_probed then
+        boot_probed = true
+        if type(vise.gameui) == "table" and type(vise.gameui.radio) == "table" then
+            local raw, why = vise.gameui.radio.station_add("GameUI Demo", nil)
+            log(string.format("radio boot probe: raw=%s type=%s why=%s",
+                tostring(raw), type(raw), tostring(why)))
+        else
+            log("radio boot probe: vise.gameui.radio missing")
+        end
+    end
     GameUI.update()
     if image_until > 0.0 then
         image_until = math.max(0.0, image_until - _dt)
+    end
+    if map_until > 0.0 then
+        map_until = math.max(0.0, map_until - _dt)
+        if map_until == 0.0 then
+            clear_demo_pois()
+            log("map blips cleared")
+        end
     end
     if vise.input.just_pressed("F7") then
         if GameUI.is_menu_open() then

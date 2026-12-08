@@ -70,7 +70,7 @@ end
 -- A picture option is an asset path or an already loaded key. Paths go through
 -- `picture_load` when the native pictures phase is installed; otherwise the
 -- caller gets a reason instead of a path being read as a number.
-local function picture_key(g: NativeTable, value: any): (any, string?)
+local function picture_key(g: NativeTable, value: any, name: string?): (any, string?)
     if value == nil then
         return nil, nil
     end
@@ -88,7 +88,7 @@ local function picture_key(g: NativeTable, value: any): (any, string?)
     if type(load) ~= "function" then
         return nil, "native pictures are not installed; pass a picture key instead of a path"
     end
-    local key, err = call(load, text)
+    local key, err = call(load, text, name)
     if key == false or key == nil then
         return nil, err or "the native bridge could not load the picture"
     end
@@ -502,7 +502,8 @@ local function build(g: NativeTable): any
 
     function provider.phone_wallpaper(opts: any): (boolean, string?)
         local value = if type(opts) == "table" then opts.path else opts
-        local key, why = picture_key(g, value)
+        local name = if type(opts) == "table" then opts.name else nil
+        local key, why = picture_key(g, value, name)
         if why ~= nil then
             return false, why
         end
