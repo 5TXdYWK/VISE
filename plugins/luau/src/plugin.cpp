@@ -3,6 +3,7 @@
 
 #include "directory_watch.hpp"
 #include "input_keys.hpp"
+#include "input_pad.hpp"
 #include "luau_config.hpp"
 #include "storage.hpp"
 
@@ -542,6 +543,17 @@ int resolve_lua_vk_arg(lua_State* vm, int idx)
     luaL_typeerror(vm, idx, "number or string");
 }
 
+// A gamepad button or axis name. Unknown names are not an error: the caller answers
+// false / 0 for them, the same as an unknown key name.
+std::string_view check_lua_pad_name(lua_State* vm, int idx)
+{
+    if (lua_type(vm, idx) != LUA_TSTRING)
+        luaL_typeerror(vm, idx, "string");
+    std::size_t len = 0;
+    const char* name = lua_tolstring(vm, idx, &len);
+    return std::string_view(name, len);
+}
+
 bool lua_to_data_value(lua_State* vm, int idx, vise::luau::DataValue& out, std::size_t depth,
                        std::size_t& nodes, std::size_t max_string_bytes,
                        const char*& err_msg)
@@ -1072,6 +1084,10 @@ private:
     static int input_is_key_down(lua_State*);
     static int input_is_down(lua_State*);
     static int input_just_pressed(lua_State*);
+    static int input_pad_connected(lua_State*);
+    static int input_pad_is_down(lua_State*);
+    static int input_pad_just_pressed(lua_State*);
+    static int input_pad_axis(lua_State*);
     static int events_on(lua_State*);
     static int events_off(lua_State*);
     static int events_emit(lua_State*);
@@ -1147,6 +1163,9 @@ private:
     std::array<uint8_t, 256> input_watched_{};
     std::array<uint8_t, 256> input_prev_{};
     std::array<uint8_t, 256> input_curr_{};
+    bool pad_watched_ = false;
+    uint32_t pad_prev_ = 0;
+    uint32_t pad_curr_ = 0;
     std::vector<QueuedEvent> init_events_;
     std::vector<Timer> timers_;
     uint64_t next_timer_id_ = 0;
@@ -1346,6 +1365,14 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "is_down");
     lua_pushcfunction(vm, input_just_pressed, "vise.input.just_pressed");
     lua_setfield(vm, -2, "just_pressed");
+    lua_pushcfunction(vm, input_pad_connected, "vise.input.pad_connected");
+    lua_setfield(vm, -2, "pad_connected");
+    lua_pushcfunction(vm, input_pad_is_down, "vise.input.pad_is_down");
+    lua_setfield(vm, -2, "pad_is_down");
+    lua_pushcfunction(vm, input_pad_just_pressed, "vise.input.pad_just_pressed");
+    lua_setfield(vm, -2, "pad_just_pressed");
+    lua_pushcfunction(vm, input_pad_axis, "vise.input.pad_axis");
+    lua_setfield(vm, -2, "pad_axis");
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "input");
 
@@ -1909,6 +1936,54 @@ int Script::input_just_pressed(lua_State* vm)
     }
     const bool pressed = (self.input_curr_[idx] != 0u) && (self.input_prev_[idx] == 0u);
     lua_pushboolean(vm, pressed ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_connected(lua_State* vm)
+{
+    vise::luau::request_pad_polling();
+    lua_pushboolean(vm, vise::luau::current_pad_state().connected ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_is_down(lua_State* vm)
+{
+    const uint32_t mask = vise::luau::resolve_pad_button(check_lua_pad_name(vm, 1));
+    vise::luau::request_pad_polling();
+    lua_pushboolean(vm, (vise::luau::current_pad_state().buttons & mask) != 0u ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_just_pressed(lua_State* vm)
+{
+    auto& self = script(vm);
+    const uint32_t mask = vise::luau::resolve_pad_button(check_lua_pad_name(vm, 1));
+    vise::luau::request_pad_polling();
+    if (mask == 0u || self.loading_) {
+        lua_pushboolean(vm, 0);
+        return 1;
+    }
+    // Buttons are sampled once per tick for each script that asks, so a press is seen by
+    // every script and stays "just pressed" for the whole tick.
+    if (!self.pad_watched_) {
+        self.pad_watched_ = true;
+        self.pad_prev_ = 0u;
+        self.pad_curr_ = vise::luau::current_pad_state().buttons;
+    }
+    const bool pressed = (self.pad_curr_ & mask) != 0u && (self.pad_prev_ & mask) == 0u;
+    lua_pushboolean(vm, pressed ? 1 : 0);
+    return 1;
+}
+
+int Script::input_pad_axis(lua_State* vm)
+{
+    const int axis = vise::luau::resolve_pad_axis(check_lua_pad_name(vm, 1));
+    vise::luau::request_pad_polling();
+    const double value =
+        axis < 0 ? 0.0
+                 : static_cast<double>(
+                       vise::luau::current_pad_state().axes[static_cast<std::size_t>(axis)]);
+    lua_pushnumber(vm, value);
     return 1;
 }
 
@@ -2752,6 +2827,10 @@ void Script::tick(double dt)
                 vise::luau::is_virtual_key_down_foreground(static_cast<int>(vk)) ? 1u : 0u;
         }
     }
+    if (pad_watched_) {
+        pad_prev_ = pad_curr_;
+        pad_curr_ = vise::luau::current_pad_state().buttons;
+    }
     const double elapsed = std::isfinite(dt) && dt > 0 ? dt : 0;
     tick_timers(elapsed * 1000.0);
     for (std::size_t i = 0; i < handler_count_; ++i)
@@ -3167,6 +3246,7 @@ void VISE_CALL Runtime::tick(void* userdata, double dt) noexcept
     if (!runtime || runtime.get() != userdata || runtime->shutting_down)
         return;
     vise::luau::poll_input_backend();
+    vise::luau::poll_pad_backend();
     runtime->tick_locked(dt);
 }
 
@@ -3233,6 +3313,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
         }
     }
     vise::luau::shutdown_input_backend();
+    vise::luau::shutdown_pad_backend();
 }
 
 VISE_LUAU_QUEUE_SOURCE(vise_str_view_t source)
