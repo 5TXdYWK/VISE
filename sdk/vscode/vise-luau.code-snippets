@@ -1,7 +1,10 @@
 {
   "VISE Luau Mod Boilerplate": {
     "scope": "luau,lua",
-    "prefix": ["vise-mod", "vise-luau-mod"],
+    "prefix": [
+      "vise-mod",
+      "vise-luau-mod"
+    ],
     "description": "Complete offline-safe VISE GTA VI 1.0.2.1 Luau mod with storage, events, hotkey, menu, and HUD",
     "body": [
       "-- ${1:My VISE Mod} - GTA VI 1.0.2.1 Hot-Reloadable Luau Mod",
@@ -82,7 +85,10 @@
   },
   "VISE Events Pub/Sub": {
     "scope": "luau,lua",
-    "prefix": ["vise-events", "vise-event-on"],
+    "prefix": [
+      "vise-events",
+      "vise-event-on"
+    ],
     "description": "Subscribe to and broadcast cross-script VISE events via vise.events",
     "body": [
       "local ${1:sub_token} = vise.events.on(\"${2:mod.event_name}\", function(payload)",
@@ -100,7 +106,10 @@
   },
   "VISE Persistent Storage": {
     "scope": "luau,lua",
-    "prefix": ["vise-storage", "vise-store"],
+    "prefix": [
+      "vise-storage",
+      "vise-store"
+    ],
     "description": "Load and persist typed settings in the sandboxed per-script JSON KV store",
     "body": [
       "local ${1:setting_value}: ${2:boolean} = ${3:true}",
@@ -120,7 +129,11 @@
   },
   "VISE Timer (after / every)": {
     "scope": "luau,lua",
-    "prefix": ["vise-timer", "vise-timer-after", "vise-timer-every"],
+    "prefix": [
+      "vise-timer",
+      "vise-timer-after",
+      "vise-timer-every"
+    ],
     "description": "Schedule one-shot or recurring script-tick callbacks via vise.timer (auto-cleaned on reload)",
     "body": [
       "local ${1:timer_id}: number? = nil",
@@ -142,7 +155,11 @@
   },
   "VISE Hash Helpers (joaat / joaat_lit / mm3_64)": {
     "scope": "luau,lua",
-    "prefix": ["vise-hash", "vise-joaat", "vise-mm3"],
+    "prefix": [
+      "vise-hash",
+      "vise-joaat",
+      "vise-mm3"
+    ],
     "description": "Compute GTA VI 1.0.2.1 32-bit JOAAT, literal JOAAT, and 64-bit MurmurHash3 model hashes",
     "body": [
       "-- Case-insensitive ASCII JOAAT32 (weather, weapon, stat, and RAGE keys):",
@@ -156,7 +173,11 @@
   },
   "VISE Runtime Diagnostics (version / platform / stats)": {
     "scope": "luau,lua",
-    "prefix": ["vise-stats", "vise-version", "vise-diag"],
+    "prefix": [
+      "vise-stats",
+      "vise-version",
+      "vise-diag"
+    ],
     "description": "Inspect VISE runtime version, ABI, platform, and live tick/timer/storage telemetry",
     "body": [
       "local info = vise.version()",
@@ -180,7 +201,11 @@
   },
   "VISE Input Hotkey": {
     "scope": "luau,lua",
-    "prefix": ["vise-input", "vise-hotkey", "vise-key"],
+    "prefix": [
+      "vise-input",
+      "vise-hotkey",
+      "vise-key"
+    ],
     "description": "Rising-edge and held-key checks using vise.input.just_pressed / is_down",
     "body": [
       "if vise.input.just_pressed(\"${1:F4}\") then",
@@ -191,10 +216,14 @@
   },
   "VISE Native Invoke (ABI 1.1)": {
     "scope": "luau,lua",
-    "prefix": ["vise-native-invoke", "vise-native-call", "vise-native"],
+    "prefix": [
+      "vise-native-invoke",
+      "vise-native-call",
+      "vise-native"
+    ],
     "description": "Invoke a GTA VI 1.0.2.1 native safely via pcall(vise.native.call, ...) inside vise.on_tick",
     "body": [
-      "-- ABI 1.1 slot tokens: i32, u32, b, f32, i64, u64 (\"0x%016X\" hex string), h (16B handle), v3",
+      "-- ABI 1.1 slot tokens: i32, u32, b, f32, i64, u64 (\"0x%016X\" hex string), h (16B handle), v3, buf (non-empty Luau buffer ptr)",
       "local ok, ${1:result} = pcall(vise.native.call, \"${2:PLAYER::PLAYER_PED_ID}\", \"${3:->h}\"${4})",
       "if ok then",
       "\t$0",
@@ -203,7 +232,10 @@
   },
   "VISE Safe Teleport": {
     "scope": "luau,lua",
-    "prefix": ["vise-teleport", "vise-tp"],
+    "prefix": [
+      "vise-teleport",
+      "vise-tp"
+    ],
     "description": "Collision-safe teleport helper for player ped or current vehicle (heading in radians)",
     "body": [
       "local function safe_teleport(x: number, y: number, z: number, heading_rad: number?): boolean",
@@ -246,7 +278,10 @@
   },
   "VISE Vehicle Check": {
     "scope": "luau,lua",
-    "prefix": ["vise-vehicle", "vise-veh-check"],
+    "prefix": [
+      "vise-vehicle",
+      "vise-veh-check"
+    ],
     "description": "Query and validate the local player's current 16-byte vehicle handle (GTA VI 1.0.2.1)",
     "body": [
       "local function get_player_vehicle(): string?",
@@ -276,7 +311,10 @@
   },
   "VISE HUD Tick Pattern": {
     "scope": "luau,lua",
-    "prefix": ["vise-hud-tick", "vise-hud"],
+    "prefix": [
+      "vise-hud-tick",
+      "vise-hud"
+    ],
     "description": "Thread-safe pattern: sample natives in vise.on_tick and draw cached state in vise.ui.on_hud",
     "body": [
       "local hud_visible = true",
@@ -310,7 +348,10 @@
   },
   "VISE Gameplay Camera Forward (Radians)": {
     "scope": "luau,lua",
-    "prefix": ["vise-cam-forward", "vise-cam-rot"],
+    "prefix": [
+      "vise-cam-forward",
+      "vise-cam-rot"
+    ],
     "description": "Compute forward vector from CAMERA::GET_GAMEPLAY_CAM_ROT (returns RADIANS in GTA VI 1.0.2.1)",
     "body": [
       "-- GTA VI 1.0.2.1 CAMERA::GET_GAMEPLAY_CAM_ROT returns Euler angles in RADIANS (do not call math.rad).",
@@ -326,7 +367,10 @@
   },
   "VISE 64-bit Model Streaming Loop": {
     "scope": "luau,lua",
-    "prefix": ["vise-stream-model", "vise-request-model"],
+    "prefix": [
+      "vise-stream-model",
+      "vise-request-model"
+    ],
     "description": "Stream a 64-bit MurmurHash3 model key (via vise.mm3_64) with coroutine WAIT(0) and cleanup",
     "body": [
       "local function stream_model64(model_hash64: string, max_frames: number?): boolean",
@@ -351,7 +395,11 @@
   },
   "VISE Math Helpers Module (require)": {
     "scope": "luau,lua",
-    "prefix": ["vise-math-helpers", "vise-require-math", "vise-math"],
+    "prefix": [
+      "vise-math-helpers",
+      "vise-require-math",
+      "vise-math"
+    ],
     "description": "Import scripts/lib/math_helpers.luau via require('math_helpers') for clamp, lerp, remap, smoothstep, and Vec3 helpers",
     "body": [
       "local Math = require(\"math_helpers\")",
@@ -365,7 +413,11 @@
   },
   "VISE Custom Menu Bridge (require menu_bridge)": {
     "scope": "luau,lua",
-    "prefix": ["vise-menu-bridge", "vise-require-menu", "vise-custom-menu"],
+    "prefix": [
+      "vise-menu-bridge",
+      "vise-require-menu",
+      "vise-custom-menu"
+    ],
     "description": "Register a custom vise-menu Extensions submenu via require('menu_bridge') (uses vise.menu.sync / vise.menu.poll_cmd)",
     "body": [
       "local MenuBridge = require(\"menu_bridge\")",
@@ -397,7 +449,11 @@
   },
   "VISE Storage Config Store (vise.storage)": {
     "scope": "luau,lua",
-    "prefix": ["vise-storage-config", "vise-storage-table", "vise-persist"],
+    "prefix": [
+      "vise-storage-config",
+      "vise-storage-table",
+      "vise-persist"
+    ],
     "description": "Load, update, enumerate, and reset persisted mod settings via vise.storage (get/set/remove/clear/keys)",
     "body": [
       "local CONFIG_KEY = \"${1:config}\"",
@@ -430,6 +486,30 @@
       "",
       "-- Inspect or wipe all stored keys: vise.storage.keys() / vise.storage.clear()",
       "$0"
+    ]
+  },
+  "VISE Native Buffer Pointer (buf)": {
+    "scope": "luau,lua",
+    "prefix": [
+      "vise-native-buf",
+      "vise-buf",
+      "vise-buffer"
+    ],
+    "description": "Pass a non-empty Luau buffer as a native pointer argument (buf/buffer token, e.g. 16-byte weapon Guid*)",
+    "body": [
+      "-- Script tick only: allocate a non-empty Luau buffer for pointer/out-param natives.",
+      "local ${1:guid} = buffer.create(${2:16})",
+      "local ok_guid, got = pcall(",
+      "\tvise.native.call,",
+      "\t\"WEAPON::_GET_CURRENT_PED_WEAPON_GUID\",",
+      "\t\"h,buf->b\",",
+      "\t${3:ped},",
+      "\t${1:guid}",
+      ")",
+      "if ok_guid and got then",
+      "\tpcall(vise.native.call, \"WEAPON::SET_AMMO_IN_CLIP\", \"h,buf,i32->b\", ${3:ped}, ${1:guid}, ${4:30})",
+      "\t$0",
+      "end"
     ]
   }
 }

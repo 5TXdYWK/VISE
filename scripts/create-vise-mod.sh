@@ -1022,10 +1022,16 @@ EOF
     "${DEFS_PATH}"
   ],
   "luau-lsp.diagnostics.workspace": true,
+  "luau-lsp.diagnostics.strictDatamodelTypes": true,
+  "luau-lsp.diagnostics.includeDependents": true,
   "luau-lsp.completion.enabled": true,
   "luau-lsp.completion.autocompleteEnd": true,
   "luau-lsp.completion.suggestImports": false,
-  "luau-lsp.hover.enabled": true
+  "luau-lsp.hover.enabled": true,
+  "luau-lsp.hover.showTableKinds": true,
+  "luau-lsp.hover.strictDatamodelTypes": true,
+  "luau-lsp.inlayHints.functionReturnTypes": true,
+  "luau-lsp.inlayHints.parameterNames": "literals"
 }
 EOF
 

@@ -4240,12 +4240,15 @@ def _install_vscode_kit(out_dir: Path, vise_root: Optional[str]) -> List[str]:
     if kit_src is None:
         raise CliError("VS Code Modder Kit directory 'sdk/vscode' not found.")
 
+    resolved_root = kit_src.parent.parent.resolve()
+    is_standalone_mod = out_dir.resolve() != resolved_root
+    vise_root_posix = resolved_root.as_posix().rstrip("/")
+
     vscode_dir = out_dir / ".vscode"
     vscode_dir.mkdir(parents=True, exist_ok=True)
 
     copied: List[str] = []
     for filename in (
-        "tasks.json",
         "vise.ini.schema.json",
         "vise-luau.code-snippets",
         "vise-cpp.code-snippets",
@@ -4256,10 +4259,54 @@ def _install_vscode_kit(out_dir: Path, vise_root: Optional[str]) -> List[str]:
             shutil.copy2(src_file, dst_file)
             copied.append(str(dst_file))
 
+    tasks_src = kit_src / "tasks.json"
+    if tasks_src.is_file():
+        tasks_dst = vscode_dir / "tasks.json"
+        if is_standalone_mod:
+            tasks_doc = json.loads(tasks_src.read_text(encoding="utf-8"))
+            for task in tasks_doc.get("tasks", []):
+                if not isinstance(task, dict):
+                    continue
+                for key in ("command",):
+                    val = task.get(key)
+                    if isinstance(val, str) and val.startswith("${workspaceFolder}/build/"):
+                        task[key] = f"{vise_root_posix}/{val[len('${workspaceFolder}/'):]}"
+                for plat in ("windows", "linux", "osx"):
+                    plat_cfg = task.get(plat)
+                    if isinstance(plat_cfg, dict):
+                        cmd_val = plat_cfg.get("command")
+                        if isinstance(cmd_val, str) and cmd_val.startswith("${workspaceFolder}/build/"):
+                            plat_cfg["command"] = f"{vise_root_posix}/{cmd_val[len('${workspaceFolder}/'):]}"
+                args_list = task.get("args")
+                if isinstance(args_list, list):
+                    rewritten: List[Any] = []
+                    for arg in args_list:
+                        if arg == "${workspaceFolder}/scripts/vise-manage.py":
+                            rewritten.append(f"{vise_root_posix}/scripts/vise-manage.py")
+                        elif arg == "${workspaceFolder}/scripts":
+                            rewritten.append("${workspaceFolder}")
+                        else:
+                            rewritten.append(arg)
+                    task["args"] = rewritten
+            tasks_dst.write_text(json.dumps(tasks_doc, indent=2) + "\n", encoding="utf-8")
+        else:
+            shutil.copy2(tasks_src, tasks_dst)
+        copied.append(str(tasks_dst))
+
     recommended_settings = kit_src / "settings.recommended.json"
     target_settings = vscode_dir / "settings.json"
     if recommended_settings.is_file() and not target_settings.exists():
-        shutil.copy2(recommended_settings, target_settings)
+        if is_standalone_mod:
+            settings_doc = json.loads(recommended_settings.read_text(encoding="utf-8"))
+            defs = settings_doc.get("luau-lsp.types.definitionFiles")
+            if isinstance(defs, list):
+                settings_doc["luau-lsp.types.definitionFiles"] = [
+                    f"{vise_root_posix}/sdk/luau/vise.d.luau" if item == "sdk/luau/vise.d.luau" else item
+                    for item in defs
+                ]
+            target_settings.write_text(json.dumps(settings_doc, indent=2) + "\n", encoding="utf-8")
+        else:
+            shutil.copy2(recommended_settings, target_settings)
         copied.append(str(target_settings))
 
     return copied

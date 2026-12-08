@@ -10,7 +10,7 @@ Running [`scripts/sync-vi-natives.py`](../scripts/sync-vi-natives.py) cross-refe
 | --- | --- | --- |
 | [`profiles/natives.1.0.2.1.json`](../profiles/natives.1.0.2.1.json) | Runtime `vise.native_map.v1` catalog loaded by `vise_core.dll` | 6,829 verified natives across 58 namespaces |
 | [`sdk/include/vise_natives.hpp`](../sdk/include/vise_natives.hpp) | Header-only C++20 `inline constexpr std::uint64_t` constants | 6,829 canonical constants + 4 compatibility aliases |
-| [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau) | Luau Language Server (`luau-lsp`) global API & native autocomplete | Full `vise.*` / `WAIT` API + 2,273 high-confidence native names across 18 namespaces |
+| [`sdk/luau/vise.d.luau`](../sdk/luau/vise.d.luau) | Luau Language Server (`luau-lsp`) global API & native autocomplete | Full `vise.*` / `WAIT` / `require` API + all 6,829 verified 1.0.2.1 natives across 58 namespaces |
 
 Every entry emitted into `profiles/natives.1.0.2.1.json` is gated on two verification layers:
 

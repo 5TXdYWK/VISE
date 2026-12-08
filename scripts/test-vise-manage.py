@@ -1116,8 +1116,48 @@ class ViseManageTests(unittest.TestCase):
                 for entry in luau_snips.values()
                 for p in (entry.get("prefix") if isinstance(entry.get("prefix"), list) else [entry.get("prefix")])
             }
-            for expected_prefix in ("vise-math-helpers", "vise-menu-bridge", "vise-storage-config"):
+            for expected_prefix in (
+                "vise-math-helpers",
+                "vise-menu-bridge",
+                "vise-storage-config",
+                "vise-native-buf",
+            ):
                 self.assertIn(expected_prefix, all_prefixes)
+
+            # Standalone mod tasks.json must use --watch (not --scripts-dir) and resolve VISE root paths.
+            demo_tasks = [t for t in tasks_doc.get("tasks", []) if "Offline Luau Demo" in t.get("label", "")]
+            self.assertEqual(len(demo_tasks), 1)
+            self.assertIn("--watch", demo_tasks[0].get("args", []))
+            self.assertNotIn("--scripts-dir", demo_tasks[0].get("args", []))
+            self.assertIn("${workspaceFolder}", demo_tasks[0].get("args", []))
+
+            val_tasks = [t for t in tasks_doc.get("tasks", []) if "Validate" in t.get("label", "")]
+            self.assertEqual(len(val_tasks), 1)
+            self.assertTrue(val_tasks[0]["args"][0].endswith("/scripts/vise-manage.py"))
+            self.assertFalse(val_tasks[0]["args"][0].startswith("${workspaceFolder}"))
+
+            # Scaffolded .vscode/settings.json must match sdk/vscode/settings.recommended.json keys.
+            rec_settings = json.loads((Path(__file__).resolve().parent.parent / "sdk" / "vscode" / "settings.recommended.json").read_text(encoding="utf-8"))
+            mod_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(mod_settings.keys()), set(rec_settings.keys()))
+
+            # C++ mod with --with-vscode must also resolve vise.d.luau to the VISE root.
+            cpp_mod_dir = Path(tmp) / "vscode_kit_cpp_mod"
+            res_cpp = run_cli(
+                "new-mod",
+                "VsCodeCppMod",
+                "--template",
+                "cpp",
+                "--out",
+                str(cpp_mod_dir),
+                "--with-vscode",
+            )
+            self.assertEqual(res_cpp.returncode, 0, res_cpp.stdout + res_cpp.stderr)
+            cpp_settings = json.loads((cpp_mod_dir / ".vscode" / "settings.json").read_text(encoding="utf-8"))
+            self.assertTrue(
+                cpp_settings["luau-lsp.types.definitionFiles"][0].endswith("/sdk/luau/vise.d.luau")
+            )
+            self.assertNotEqual(cpp_settings["luau-lsp.types.definitionFiles"][0], "sdk/luau/vise.d.luau")
 
     def test_vise_ini_luau_limits_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
