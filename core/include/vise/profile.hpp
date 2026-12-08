@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vise/code_locator.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -29,10 +31,17 @@ struct ScriptTickHook {
 // such as ITEMSETS::CREATE_ITEMSET dereference that container, so when the
 // profile names this function the live tick waits for a script that has one.
 // The prologue bytes are checked before the function is ever called.
+// Instead of rva and prologue, `locate` can give code patterns (see
+// vise/code_locator.hpp) with a step named "function"; VISE then finds the
+// function in the running game and the pattern stands in for the prologue.
 struct ScriptContextProbe {
     uint32_t rva = 0;
     std::vector<uint8_t> prologue;
+    std::vector<LocatorStep> locate;
 };
+
+// The step of hooks.script_context.locate that gives the function.
+inline constexpr std::string_view script_context_locate_step = "function";
 
 struct Profile {
     std::string schema;

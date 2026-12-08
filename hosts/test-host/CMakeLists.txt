@@ -82,6 +82,13 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.inline_hook COMMAND vise_inline_hook_tests)
     set_tests_properties(vise.offline.core.inline_hook PROPERTIES TIMEOUT 15)
 
+    add_executable(vise_code_locator_tests code_locator_tests.cpp)
+    target_include_directories(vise_code_locator_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+    target_link_libraries(vise_code_locator_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_code_locator_tests)
+    add_test(NAME vise.offline.core.code_locator COMMAND vise_code_locator_tests)
+    set_tests_properties(vise.offline.core.code_locator PROPERTIES TIMEOUT 15)
+
     add_executable(vise_fiber_scheduler_tests fiber_scheduler_tests.cpp)
     target_link_libraries(vise_fiber_scheduler_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_fiber_scheduler_tests)

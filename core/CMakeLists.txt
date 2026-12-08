@@ -1,4 +1,5 @@
 add_library(vise_offline_core STATIC
+    src/code_locator.cpp
     src/core_config.cpp
     src/fault_guard.cpp
     src/fiber_scheduler.cpp

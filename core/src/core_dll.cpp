@@ -1,4 +1,5 @@
 #include <vise/core_config.hpp>
+#include <vise/code_locator.hpp>
 #include <vise/core_runtime.h>
 #include <vise/fault_guard.hpp>
 #include <vise/inline_hook.hpp>
@@ -40,6 +41,7 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1026,6 +1028,120 @@ std::string format_hex_u64(uint64_t value)
     return out;
 }
 
+struct CodeHeaderCopy {
+    const void* src = nullptr;
+    void* dst = nullptr;
+    std::size_t length = 0u;
+};
+
+void copy_code_headers_thunk(void* user)
+{
+    auto& copy = *static_cast<CodeHeaderCopy*>(user);
+    std::memcpy(copy.dst, copy.src, copy.length);
+}
+
+// Appends the readable runs of [rva, rva + size): committed, readable, no
+// guard page. Neighbouring readable regions are one run even when their
+// protections differ (a hooked page), so a pattern isn't cut in two.
+void append_readable_runs(uint64_t image_base, uint32_t rva, uint32_t size,
+                          std::vector<vise::core::CodeRange>& out)
+{
+    constexpr DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                               PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                               PAGE_EXECUTE_WRITECOPY;
+    const uint64_t end = image_base + rva + size;
+    uint64_t cursor = image_base + rva;
+    uint64_t run_start = 0u;
+    bool in_run = false;
+    const auto close_run = [&](uint64_t run_end) {
+        if (in_run && run_end > run_start) {
+            out.push_back(vise::core::CodeRange{static_cast<uint32_t>(run_start - image_base),
+                                                static_cast<uint32_t>(run_end - run_start)});
+        }
+        in_run = false;
+    };
+    while (cursor < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(cursor)), &mbi,
+                         sizeof(mbi)) == 0)
+            break;
+        const uint64_t region_end = std::min<uint64_t>(
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)) + mbi.RegionSize,
+            end);
+        if (region_end <= cursor)
+            break;
+        const bool ok = mbi.State == MEM_COMMIT &&
+                        (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u &&
+                        (mbi.Protect & readable) != 0u;
+        if (ok && !in_run) {
+            run_start = cursor;
+            in_run = true;
+        } else if (!ok) {
+            close_run(cursor);
+        }
+        cursor = region_end;
+    }
+    close_run(cursor);
+}
+
+// The game's executable code, for the profile's code patterns: the readable
+// parts of the executable sections its headers list. Empty, with `problem`
+// set, when the headers can't be read or no code can.
+std::vector<vise::core::CodeRange> game_code_ranges(uint64_t image_base, uint32_t image_size,
+                                                    std::string& problem)
+{
+    constexpr std::size_t header_bytes = 0x1000u;
+    std::array<std::byte, header_bytes> headers{};
+    CodeHeaderCopy copy{reinterpret_cast<const void*>(static_cast<uintptr_t>(image_base)),
+                        headers.data(), header_bytes};
+    if (image_size < header_bytes ||
+        !is_readable_addr(static_cast<uintptr_t>(image_base), header_bytes) ||
+        vise::core::invoke_guarded(copy_code_headers_thunk, &copy).faulted) {
+        problem = "the game's headers can't be read";
+        return {};
+    }
+    const auto sections = vise::core::executable_code_ranges(headers, image_size);
+    std::vector<vise::core::CodeRange> runs;
+    for (const auto& section : sections)
+        append_readable_runs(image_base, section.rva, section.size, runs);
+    if (runs.empty())
+        problem = sections.empty() ? "the game's headers list no executable code"
+                                   : "none of the game's code can be read";
+    return runs;
+}
+
+struct LocateCall {
+    std::span<const vise::core::LocatorStep> steps;
+    const vise::core::LocatorImage* image = nullptr;
+    vise::core::LocatorResult result{};
+};
+
+void locate_thunk(void* user)
+{
+    auto& call = *static_cast<LocateCall*>(user);
+    call.result = vise::core::locate_code(call.steps, *call.image);
+}
+
+// Runs a locator on the game's code, under the fault guard.
+vise::core::LocatorResult locate_in_game(std::span<const vise::core::LocatorStep> steps,
+                                         uint64_t image_base, uint32_t image_size,
+                                         std::span<const vise::core::CodeRange> code)
+{
+    const vise::core::LocatorImage image{
+        std::span<const std::byte>(
+            reinterpret_cast<const std::byte*>(static_cast<uintptr_t>(image_base)), image_size),
+        code};
+    LocateCall call{steps, &image, {}};
+    const auto report = vise::core::invoke_guarded(locate_thunk, &call);
+    if (report.faulted) {
+        vise::core::LocatorResult failed{};
+        failed.error = "reading the game's code faulted (" +
+                       vise::core::format_fault_report(report) + ")";
+        return failed;
+    }
+    return std::move(call.result);
+}
+
 std::string_view log_level_label(vise_log_level_t level) noexcept
 {
     switch (level) {
@@ -1513,6 +1629,55 @@ private:
                 }
             }
 
+            // Profile entries given as code patterns (`locate`, see
+            // vise/code_locator.hpp) are found here, before any hook changes the
+            // game's code, and become the same entries with fixed addresses.
+            std::optional<vise::core::ScriptContextProbe> script_context_cfg =
+                matched_profile->script_context;
+            if (matched_profile->script_tick.has_value() && script_context_cfg.has_value() &&
+                !script_context_cfg->locate.empty()) {
+                const auto search_start = std::chrono::steady_clock::now();
+                std::string code_problem;
+                const auto code_ranges =
+                    game_code_ranges(matched_base, match->identity.image_size, code_problem);
+                vise::core::LocatorResult context_located{};
+                if (code_ranges.empty()) {
+                    context_located.error = code_problem;
+                } else {
+                    context_located = locate_in_game(script_context_cfg->locate, matched_base,
+                                                     match->identity.image_size, code_ranges);
+                }
+                const auto search_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - search_start)
+                                           .count();
+                uint64_t code_bytes = 0u;
+                for (const auto& range : code_ranges)
+                    code_bytes += range.size;
+                log(VISE_LOG_INFO, "profile code patterns searched " +
+                                       std::to_string(code_bytes / (1024u * 1024u)) +
+                                       " MiB of code (" + std::to_string(code_ranges.size()) +
+                                       " readable runs) in " + std::to_string(search_ms) + " ms");
+                const auto rva = context_located.rva(vise::core::script_context_locate_step);
+                if (!context_located.ok || !rva.has_value()) {
+                    log(VISE_LOG_WARN,
+                        "script-context check off: its code pattern was not found (" +
+                            context_located.error + "); ticks run in any script context");
+                    script_context_cfg.reset();
+                } else if (!is_exec_in_image_bounds(
+                               static_cast<uintptr_t>(matched_base + *rva), matched_base,
+                               match->identity.image_size)) {
+                    // A step reached through rel32 or offset, with no expect,
+                    // can land anywhere in the image; the probe is called.
+                    log(VISE_LOG_WARN,
+                        "script-context check off: its code pattern led to rva=" +
+                            format_hex_u32(*rva) +
+                            ", which is not executable game code; ticks run in any script context");
+                    script_context_cfg.reset();
+                } else {
+                    script_context_cfg->rva = *rva;
+                }
+            }
+
             log(VISE_LOG_INFO,
                 "live native discovery complete: named=" + std::to_string(named_natives) +
                     ", pdata_total=" + std::to_string(pdata_discovered.size()) +
@@ -1701,8 +1866,8 @@ private:
                 g_script_bridge.reports = 0u;
                 g_script_bridge.waiting = false;
                 g_script_bridge.warned_waiting = false;
-                if (matched_profile->script_context.has_value()) {
-                    const auto& probe_cfg = *matched_profile->script_context;
+                if (script_context_cfg.has_value()) {
+                    const auto& probe_cfg = *script_context_cfg;
                     void* probe_addr = nullptr;
                     if (probe_cfg.rva < match->identity.image_size &&
                         probe_cfg.prologue.size() <=
@@ -1710,12 +1875,15 @@ private:
                         probe_addr = reinterpret_cast<void*>(
                             static_cast<uintptr_t>(matched_base + probe_cfg.rva));
                     }
-                    if (probe_addr && code_bytes_match(probe_addr, probe_cfg.prologue)) {
+                    // A located function was matched by its code pattern instead.
+                    const bool located = !probe_cfg.locate.empty();
+                    if (probe_addr && (located || code_bytes_match(probe_addr, probe_cfg.prologue))) {
                         g_script_bridge.context_probe.store(probe_addr, std::memory_order_relaxed);
                         log(VISE_LOG_INFO,
                             "script ticks wait for a game script with a resource container (check at " +
                                 format_hex_u64(matched_base + probe_cfg.rva) +
-                                ", rva=" + format_hex_u32(probe_cfg.rva) + ")");
+                                ", rva=" + format_hex_u32(probe_cfg.rva) +
+                                (located ? ", found by the profile's code pattern)" : ")"));
                     } else {
                         log(VISE_LOG_WARN,
                             "script-context check skipped: the code at rva=" +

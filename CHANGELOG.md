@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased] - v0.3.1
 
 ### Added
+- **Profile Code Patterns (`locate`):** `hooks.script_context` can give a `locate` list of code patterns (`vise::core::locate_code`, new `core/include/vise/code_locator.hpp`) in place of a fixed address, so the profile for the next game build can reuse the last build's patterns instead of re-deriving every address. Steps `scan` the game's executable code (hex + `??`, which must match exactly one place, optionally narrowed by `refs` to an earlier step), or start `from` an earlier step and follow a `rel32` displacement or an `offset`; any step can `expect` bytes there. Only executable sections are read, under the fault guard, before any hook is installed; a step that fails, or a function that lands outside executable game code, turns that feature off with a warning naming it. `profiles/1.0.2.1.json` now finds the script-context function this way. New `vise.offline.core.code_locator` CTest, which lays the shipped patterns out in a fake image with decoys.
 - **Core Runtime & Linux Parity (PR #11, PR #23 — `@iWebbIO`):**
   - Exported `vise_core_bootstrap_utf8` in `core/include/vise/core_runtime.h` with Windows parity, Linux `VISE_ROOT_DIR` precedence docs, and the `vise.adapter.linux_core_boot` Linux `dlopen` CTest (PR #11).
   - Implemented the Linux cooperative `FiberScheduler` backend (`core/src/fiber_scheduler.cpp`) and enabled the full CTest suite on Linux (PR #23).
@@ -47,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Startup Profile Schema Warnings:** Skipped `schema.json` / `*.schema.json` / `$schema` documents cleanly on both Windows and Linux.
 - **Instant Protagonist Restore:** Fixed story protagonist catalog re-select timeout by restoring the preserved protagonist immediately, and completed a full `shutdown_restore()` cleanup audit.
 - **Developer Portal & Tooling:** Repaired all 6 Wave-4..6 World & Systems explorer tabs in `site/app.js`, fixed PowerShell 5.1 compatibility in `scripts/smoke-offline-luau-starter.ps1`, and fixed `Install-VISE.cmd` under `pwsh` 7 (`PSModulePath` isolation + pure `.NET` SHA256 + CRLF).
-- **Script-Context Guard for Live Ticks (PR #13 — `@keiranross`):** Added the optional `hooks.script_context` profile entry (`rva` + 8–64 prologue bytes, checked before first use). With it, a due tick waits for a game script that has a resource container, so natives that dereference it (e.g. `ITEMSETS::CREATE_ITEMSET`) no longer fault on null and freeze the game. `profiles/1.0.2.1.json` names `0x00A54D90`.
+- **Script-Context Guard for Live Ticks (PR #13 — `@keiranross`):** Added the optional `hooks.script_context` profile entry (`rva` + 8–64 prologue bytes, checked before first use, or a `locate` list of code patterns). With it, a due tick waits for a game script that has a resource container, so natives that dereference it (e.g. `ITEMSETS::CREATE_ITEMSET`) no longer fault on null and freeze the game. `profiles/1.0.2.1.json` finds it with a code pattern (at `0x00A54D90` in 1.0.2.1).
 
 ---
 

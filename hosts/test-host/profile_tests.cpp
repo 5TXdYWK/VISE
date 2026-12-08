@@ -108,10 +108,10 @@ bool test_load_sample_profile()
     };
     CHECK(p.script_tick->prologue == expected_prologue);
     CHECK(p.script_context.has_value());
-    CHECK(p.script_context->rva == 0x00A54D90u);
-    CHECK(p.script_context->prologue.size() == 37u);
-    CHECK(p.script_context->prologue.front() == 0x56u);
-    CHECK(p.script_context->prologue.back() == 0x00u);
+    CHECK(p.script_context->rva == 0u);
+    CHECK(p.script_context->prologue.empty());
+    CHECK(p.script_context->locate.size() == 1u);
+    CHECK(p.script_context->locate[0].name == "function");
 
     const auto missing = load_profile_file(path.parent_path() / "does-not-exist-profile.json");
     CHECK(missing.error == ProfileError::io_error);
@@ -222,6 +222,55 @@ bool test_parse_full_optional_fields()
     CHECK(with_context(R"({"rva": "0x10", "prologue": "56 48 83 EC 30 48 8D 74", "x": 1})").error ==
           ProfileError::unknown_field);
     CHECK(with_context(R"("0x10")").error == ProfileError::invalid_field);
+
+    // `locate` code patterns (vise/code_locator.hpp) in place of fixed addresses.
+    const auto located_context =
+        with_context(R"({"locate": [{"name": "function", "scan": "56 48 83 EC ?? 48"}]})");
+    CHECK(located_context.error == ProfileError::none);
+    CHECK(located_context.profile.script_context.has_value());
+    CHECK(located_context.profile.script_context->rva == 0u);
+    CHECK(located_context.profile.script_context->locate.size() == 1u);
+    CHECK(located_context.profile.script_context->locate[0].scan == "56 48 83 EC ?? 48");
+    const auto chained = with_context(R"({"locate": [
+        {"name": "a", "scan": "E8 ?? ?? ?? ?? C3"},
+        {"name": "function", "scan": "E8 ?? ?? ?? ??", "refs": [{"rel32": 1, "to": "a"}]},
+        {"name": "b", "from": "a", "rel32": "0x1", "expect": "C3"},
+        {"name": "c", "from": "a", "offset": 5}]})");
+    CHECK(chained.error == ProfileError::none);
+    CHECK(chained.profile.script_context->locate.size() == 4u);
+    CHECK(chained.profile.script_context->locate[1].refs[0].rel32 == 1u);
+    CHECK(chained.profile.script_context->locate[1].refs[0].to == "a");
+    CHECK(chained.profile.script_context->locate[1].refs[1].to.empty());
+    CHECK(chained.profile.script_context->locate[2].from == "a");
+    CHECK(chained.profile.script_context->locate[2].rel32 == 1u);
+    CHECK(chained.profile.script_context->locate[2].expect == "C3");
+    CHECK(chained.profile.script_context->locate[3].offset == 5u);
+    CHECK(with_context(R"({"locate": [{"name": "other", "scan": "56 48"}]})").error ==
+          ProfileError::missing_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "scan": "56 48"}], "rva": "0x10"})")
+              .error == ProfileError::unknown_field);
+    CHECK(with_context(R"({"locate": []})").error == ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": "56 48"})").error == ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": ["56 48"]})").error == ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "scan": "5G"}]})").error ==
+          ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "scan": "56", "x": 1}]})").error ==
+          ProfileError::unknown_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "from": "nowhere", "rel32": 1}]})")
+              .error == ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "scan": "56", "refs": [{"rel32": 1}]}]})")
+              .error == ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "scan": "56", "rel32": 0}]})").error ==
+          ProfileError::invalid_field);
+    CHECK(with_context(R"({"locate": [{"name": "function", "scan": ""}]})").error ==
+          ProfileError::invalid_field);
+    {
+        std::string many = R"({"locate": [{"name": "function", "scan": "56"})";
+        for (int i = 0; i < 32; ++i)
+            many += R"(, {"name": "s)" + std::to_string(i) + R"(", "from": "function", "offset": 1})";
+        many += "]}";
+        CHECK(with_context(many).error == ProfileError::invalid_field);
+    }
     return true;
 }
 
