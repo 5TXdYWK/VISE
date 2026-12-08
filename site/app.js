@@ -2162,8 +2162,11 @@
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Flat water backdrop matching the page surfaces
-    ctx.fillStyle = isMidnight ? "#0a0c11" : "#0e0f11";
+    // Water backdrop: a small tone shift inside one neutral, darkest at the edges
+    const bgGrad = ctx.createRadialGradient(cssW * 0.55, cssH * 0.45, 30, cssW * 0.5, cssH * 0.5, Math.max(cssW, cssH) * 0.78);
+    bgGrad.addColorStop(0, isMidnight ? "#11151c" : "#16171a");
+    bgGrad.addColorStop(1, isMidnight ? "#07080b" : "#09090b");
+    ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, cssW, cssH);
 
     // Playable bounds rectangle
@@ -2172,7 +2175,8 @@
     const rectW = br.x - tl.x;
     const rectH = br.y - tl.y;
 
-    ctx.fillStyle = "rgba(236, 237, 240, 0.02)";
+    // Playable area reads as the island block: accent-tinted fill
+    ctx.fillStyle = isMidnight ? "rgba(122, 167, 245, 0.06)" : "rgba(240, 138, 75, 0.06)";
     ctx.fillRect(tl.x, tl.y, rectW, rectH);
 
     // Subtle landmass region contours (stylized orientation zones around verified anchors)
@@ -2240,9 +2244,9 @@
     ctx.restore();
 
     // Playable bounds border
-    ctx.strokeStyle = "rgba(236, 237, 240, 0.28)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = isMidnight ? "rgba(122, 167, 245, 0.6)" : "rgba(240, 138, 75, 0.6)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
     ctx.strokeRect(tl.x, tl.y, rectW, rectH);
     ctx.setLineDash([]);
 
