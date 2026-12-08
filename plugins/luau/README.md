@@ -144,8 +144,10 @@ ticks and UI dispatches internally.
 - `vise.native.call(target, sig, ...)` invokes a native by `"0x..."` 64-bit hex
   hash or canonical name on the active script tick using `"<args>-><rets>"`
   slot signatures (`i32`, `u32`, `b`/`bool`, `f32`, `i64`, `u64`, `h`/`handle`,
-  `v3`/`vec3`). `u64` returns an uppercase `"0x%016llX"` hex string to avoid
-  53-bit double precision loss. Non-`VISE_OK` host statuses raise a contained
+  `v3`/`vec3`, `str`/`string`, and for arguments `buf`/`buffer`). `u64` returns
+  an uppercase `"0x%016llX"` hex string to avoid 53-bit double precision loss.
+  `str` passes a Luau string as NUL-terminated text and reads a returned
+  `const char*` as a string, or `nil` when there is no readable text behind it. Non-`VISE_OK` host statuses raise a contained
   Luau error naming the status so `pcall` catches them cleanly.
 - `vise.native.interface_call(type_id, method_slot, sig, ...)` invokes a typed
   interface virtual slot through the same marshaler.

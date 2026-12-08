@@ -2,6 +2,7 @@
 #include <vise_luau.h>
 
 #include "directory_watch.hpp"
+#include "guarded_read.hpp"
 #include "input_keys.hpp"
 #include "input_pad.hpp"
 #include "luau_config.hpp"
@@ -375,6 +376,9 @@ std::string_view trim_ascii(std::string_view text) noexcept
 //   - v3 / vec3 spans 2 consecutive 64-bit slots (lo = x|y<<32, hi = z|0<<32; 3 Lua numbers).
 //   - buf / buffer (arguments only) is a non-empty Luau buffer; its slot holds the address of
 //     the buffer's bytes, valid for the duration of the call (game strings, structs, out-arrays).
+//   - str / string is text. As an argument, a Luau string; its slot holds the address of a
+//     private NUL-terminated copy, valid for the duration of the call. As a return, the slot
+//     is read as a `const char*`: a Luau string, or nil when it points at nothing readable.
 enum class NativeSlotType : uint8_t {
     i32,
     u32,
@@ -385,6 +389,7 @@ enum class NativeSlotType : uint8_t {
     handle,
     vec3,
     buffer,
+    string,
 };
 
 struct ParsedSignature {
@@ -452,6 +457,12 @@ bool parse_slot_type(std::string_view token, NativeSlotType& out, std::size_t& o
     }
     if (token == "buf" || token == "buffer") {
         out = NativeSlotType::buffer;
+        out_slots = 1u;
+        out_lua_values = 1u;
+        return true;
+    }
+    if (token == "str" || token == "string") {
+        out = NativeSlotType::string;
         out_slots = 1u;
         out_lua_values = 1u;
         return true;
@@ -1751,6 +1762,25 @@ void pack_native_args(lua_State* vm, const ParsedSignature& sig, int first_arg,
             arg_idx += 1;
             break;
         }
+        case NativeSlotType::string: {
+            // Numbers are not coerced: a count passed where text belongs is a mistake.
+            if (lua_type(vm, arg_idx) != LUA_TSTRING)
+                luaL_typeerror(vm, arg_idx, "string");
+            std::size_t len = 0;
+            const char* text = lua_tolstring(vm, arg_idx, &len);
+            if (std::memchr(text, 0, len) != nullptr)
+                luaL_argerror(vm, arg_idx, "str argument must not contain a NUL byte");
+            // The native gets its own copy, in a Luau buffer left on the stack: it stays
+            // alive and in place until the native returns, it counts against the script's
+            // memory limit, and a native that writes to it cannot reach the Luau string.
+            luaL_checkstack(vm, 1, "native string argument");
+            auto* copy = static_cast<char*>(lua_newbuffer(vm, len + 1u));
+            std::memcpy(copy, text, len);
+            copy[len] = '\0';
+            call.push_u64(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(copy)));
+            arg_idx += 1;
+            break;
+        }
         }
     }
 }
@@ -1811,6 +1841,18 @@ int push_native_returns(lua_State* vm, const ParsedSignature& sig, const vise::N
             // parse_signature() rejects buf returns.
             slot += 1u;
             break;
+        case NativeSlotType::string: {
+            // The cell is whatever the native left there; read it without trusting it.
+            std::array<char, vise::luau::max_native_string_bytes> text;
+            const vise::luau::CStringRead read =
+                vise::luau::read_c_string(call.return_u64(slot), text.data(), text.size());
+            if (read.ok)
+                lua_pushlstring(vm, text.data(), read.length);
+            else
+                lua_pushnil(vm);
+            slot += 1u;
+            break;
+        }
         }
     }
     return static_cast<int>(sig.ret_lua_count);
