@@ -6,14 +6,18 @@
 -- 1.0.2.1 (VISE C ABI 1.1).
 -- Loadable via `local ListMenu = require("list_menu_helpers")`.
 --
---   ListMenu.open({ "Wave", "Sit down", "Leave" })  -- your words; row 1 highlighted
---   local event, row = ListMenu.update()            -- every tick, open or not
---   if event == "picked" then ... end               -- A on `row` (1-based); the list closed
---   if event == "back" then ... end                 -- B; the list closed
---   ListMenu.close()                                -- close it yourself any time
+--   ListMenu.open({ "Wave", { text = "Sit down", enabled = false }, "Leave" })
+--   local event, row = ListMenu.update()  -- every tick, open or not
+--   if event == "picked" then ... end     -- A on `row` (1-based); the list closed
+--   if event == "back" then ... end       -- B; the list closed
+--   if event == "blocked" then ... end    -- A on a greyed `row`; the list stays open
+--   ListMenu.set_enabled(2, true)         -- grey (false) or un-grey a row while open
+--   ListMenu.close()                      -- close it yourself any time
 --
 -- A row is your own words (a string), or a game text label (its joaat hash, a
--- number) shown with the game's words. Options for ListMenu.open:
+-- number) shown with the game's words, or a table { text = words or label,
+-- enabled = false } for a greyed row (enabled defaults to true). Options for
+-- ListMenu.open:
 --   highlight = n      start on row n (default 1)
 --   stay_open = true   A reports the pick and leaves the list open; B closes it
 --   x, y, z            pin the list to a world position (see below)
@@ -25,7 +29,8 @@
 -- How it works (natives, in order):
 --   TASK::_TASK_CLEAR_LIST_MENU_ITEMS(): empties the game's list.
 --   Per row: HUD::_CREATE_LOCALIZED_TEXT(0, label, 0) -> text, then
---       HUD::_INSERT_LIST_MENU_ITEM(text, true, true, true, -1) appends it.
+--       HUD::_INSERT_LIST_MENU_ITEM(text, true, enabled, true, -1) appends it
+--       (enabled false draws it greyed).
 --   HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT(row - 1): the highlighted row.
 --   HUD::_OPEN_LIST_MENU_AT_COORDS(x, y, z, 0, 0): shows it. At 0, 0, 0 it is
 --       a plain list in mid-screen. At a world position the list scrolls so
@@ -33,6 +38,8 @@
 --       put rows off screen.
 --   PAD::IS_CONTROL_JUST_PRESSED(0, INPUT_GAME_MENU_UP / _DOWN / _ACCEPT /
 --       _CANCEL): the buttons. Gameplay input is off while the list is open.
+--   HUD::_UPDATE_LIST_MENU_ITEM_STATE(enabled, row - 1): greys a row of the
+--       open list or makes it white again (ListMenu.set_enabled).
 --   HUD::_CLOSE_LIST_MENU(): takes it away. The game never closes the list on
 --       A or B by itself; this module does.
 --
@@ -56,6 +63,13 @@
 -- press, 5 after opening and 10 after a pick that leaves the list open (the
 -- tick of the press counts as the first). That puts the game back in step if
 -- it ever missed a press.
+--
+-- Greyed rows: the game draws a greyed row in grey (a grey (A) when it is
+-- highlighted, a grey dot when not), but the highlight still stops on it and
+-- A on it still reaches the script, so the module reports that A as
+-- "blocked" (with the row) and leaves the list open. The module keeps its own
+-- record of which rows are greyed (ListMenu.is_enabled); the game's own,
+-- HUD::_GET_IS_UI_LIST_MENU_ITEM_ENABLED, reads row n (0-based) at index n + 2.
 --
 -- Good to know:
 --   * The game has one list: opening one replaces whatever list is on screen,
@@ -87,7 +101,11 @@ ListMenu.LABEL_POOL = {
     "INTERACT_GIVE", "INTERACT_HELP", "INTERACT_BUY", "INTERACT_DRINK",
 }
 
-export type Row = string | number
+export type RowSpec = {
+    text: string | number,
+    enabled: boolean?,
+}
+export type Row = string | number | RowSpec
 export type Options = {
     highlight: number?,
     stay_open: boolean?,
@@ -113,6 +131,7 @@ local is_open = false
 local row_count = 0
 local highlight = 0 -- the game's row number (0-based)
 local stays_open = false
+local enabled: { boolean } = {} -- per row (1-based) of the open list, or the last one
 local sync_in = -1 -- ticks until the highlight is set again; -1 = none
 local lent: { number } = {} -- labels lent to the open list's rows
 local cleaned_up = false
@@ -203,17 +222,33 @@ function ListMenu.open(rows: { Row }, options: Options?): (boolean, string?)
         return false, "highlight is not one of the rows"
     end
     local game_labels: { [number]: boolean } = {}
+    local texts: { string | number } = {}
+    local states: { boolean } = {}
     for i, row in rows do
-        if type(row) == "number" then
-            game_labels[row] = true
-        elseif type(row) == "string" then
-            local bad = words_error(row)
+        local text: unknown = row
+        local state: unknown = true
+        if type(row) == "table" then
+            text = row.text
+            if row.enabled ~= nil then
+                state = row.enabled
+            end
+        end
+        if type(state) ~= "boolean" then
+            return false, string.format("row %d: enabled is not true or false", i)
+        end
+        if type(text) == "number" then
+            game_labels[text] = true
+            texts[i] = text
+        elseif type(text) == "string" then
+            local bad = words_error(text)
             if bad then
                 return false, string.format("row %d: %s", i, bad)
             end
+            texts[i] = text
         else
             return false, string.format("row %d is neither words nor a label", i)
         end
+        states[i] = state
     end
     if not vise.native.available() then
         return false, "natives are not available here"
@@ -224,11 +259,11 @@ function ListMenu.open(rows: { Row }, options: Options?): (boolean, string?)
     -- Each row's label: a game label as given, or a lent one with the words.
     local labels: { number } = {}
     local pool_index = 1
-    for i, row in rows do
-        if type(row) == "number" then
-            labels[i] = row
+    for i, text in texts do
+        if type(text) == "number" then
+            labels[i] = text
         else
-            local words = row :: string
+            local words = text
             local label: number? = nil
             while label == nil and pool_index <= #ListMenu.LABEL_POOL do
                 local candidate = vise.joaat(ListMenu.LABEL_POOL[pool_index])
@@ -265,7 +300,7 @@ function ListMenu.open(rows: { Row }, options: Options?): (boolean, string?)
             return abandon(string.format("row %d: the game made no text", i))
         end
         local inserted, insert_err = pcall(vise.native.call, "HUD::_INSERT_LIST_MENU_ITEM", "u64,b,b,b,i32->", text,
-            true, true, true, -1)
+            true, states[i], true, -1)
         if not inserted then
             return abandon(string.format("row %d: %s", i, tostring(insert_err)))
         end
@@ -280,14 +315,17 @@ function ListMenu.open(rows: { Row }, options: Options?): (boolean, string?)
     row_count = count
     highlight = first - 1
     stays_open = opts.stay_open == true
+    enabled = states
     -- A set just before opening is sometimes ignored: set it again soon.
     sync_in = QUIET_AFTER_OPEN
     return true, nil
 end
 
 -- Call once every tick. Returns "picked" and the row (1-based) when the player
--- presses A, "back" and the highlighted row when they press B, or nil. A pick
--- closes the list unless it was opened with stay_open; B always closes it.
+-- presses A, "blocked" and the row when they press A on a greyed row, "back"
+-- and the highlighted row when they press B, or nil. A pick closes the list
+-- unless it was opened with stay_open; a blocked A leaves it open; B always
+-- closes it.
 function ListMenu.update(): (string?, number?)
     clean_up_once()
     if not is_open then
@@ -303,10 +341,14 @@ function ListMenu.update(): (string?, number?)
     local event: string? = nil
     local row = highlight + 1
     if just_pressed(ACCEPT) then
-        event = "picked"
-        if stays_open then
+        if enabled[row] == false then
+            event = "blocked" -- the game lets A through on a greyed row
             sync_in = QUIET_AFTER_PICK -- an A may move the game's highlight
+        elseif stays_open then
+            event = "picked"
+            sync_in = QUIET_AFTER_PICK
         else
+            event = "picked"
             ListMenu.close()
         end
     elseif just_pressed(CANCEL) then
@@ -324,6 +366,33 @@ function ListMenu.update(): (string?, number?)
         return nil, nil
     end
     return event, row
+end
+
+-- Greys row `row` (1-based) of the open list (false) or makes it white again
+-- (true). The highlight still stops on a greyed row; A on it is "blocked".
+-- Returns true, or false and why not.
+function ListMenu.set_enabled(row: number, on: boolean): (boolean, string?)
+    if not is_open then
+        return false, "the list is not open"
+    end
+    if type(row) ~= "number" or row < 1 or row > row_count or row ~= math.floor(row) then
+        return false, string.format("row %s is not one of the rows", tostring(row))
+    end
+    if type(on) ~= "boolean" then
+        return false, "enabled is not true or false"
+    end
+    local ok, err = pcall(vise.native.call, "HUD::_UPDATE_LIST_MENU_ITEM_STATE", "b,i32->", on, row - 1)
+    if not ok then
+        return false, tostring(err)
+    end
+    enabled[row] = on
+    return true, nil
+end
+
+-- True when row `row` (1-based) of the open list is not greyed; after the list
+-- closes, as it was when it closed. False for a row the list does not have.
+function ListMenu.is_enabled(row: number): boolean
+    return enabled[row] == true
 end
 
 -- True while this module has the list open.

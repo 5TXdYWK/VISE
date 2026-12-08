@@ -3034,11 +3034,24 @@ vise_status_t mock_list_insert(void* user, vise::core::NativeCallContext& ctx) n
         st.calls.push_back("row from an unknown text");
         return VISE_OK;
     }
-    if (ctx.arg_u64(1u) != 1u || ctx.arg_u64(2u) != 1u || ctx.arg_u64(3u) != 1u || ctx.arg_i32(4u) != -1)
+    const uint64_t enabled = ctx.arg_u64(2u);
+    if (ctx.arg_u64(1u) != 1u || enabled > 1u || ctx.arg_u64(3u) != 1u || ctx.arg_i32(4u) != -1)
         st.calls.push_back("row with unexpected arguments");
-    // The row shows the label's words as they are now.
+    // The row shows the label's words as they are now; "(grey)" when inserted
+    // greyed (the third argument false).
     const auto words = st.words.find(text->second);
-    st.calls.push_back("row " + (words != st.words.end() ? words->second : st.name_of(text->second)));
+    st.calls.push_back("row " + (words != st.words.end() ? words->second : st.name_of(text->second)) +
+                       (enabled == 0u ? " (grey)" : ""));
+    return VISE_OK;
+}
+
+vise_status_t mock_list_item_state(void* user, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& st = list_mock(user);
+    const uint64_t enabled = ctx.arg_u64(0u);
+    if (enabled > 1u)
+        st.calls.push_back("state with unexpected arguments");
+    st.calls.push_back("state " + std::to_string(ctx.arg_i32(1u)) + (enabled != 0u ? " on" : " off"));
     return VISE_OK;
 }
 
@@ -3103,6 +3116,15 @@ local function try(rows, options)
     end
 end
 
+local function set(row, on)
+    local ok, why = ListMenu.set_enabled(row, on)
+    if ok then
+        vise.log("SET ok")
+    else
+        vise.log("SET fail: " .. tostring(why))
+    end
+end
+
 local commands = {
     [1] = function() try(ROWS) end,
     [2] = function() try(ROWS, { highlight = ListMenu.highlighted(), stay_open = true }) end,
@@ -3128,6 +3150,18 @@ local commands = {
         vise.log("CLOSED")
     end,
     [10] = function() try({ vise.joaat("INTERACT_DEFUSE"), "Alpha" }) end,
+    [11] = function()
+        try({ "Alpha", { text = "Beta", enabled = false }, { text = OPEN_LABEL, enabled = false } })
+    end,
+    [12] = function() set(2, true) end,
+    [13] = function() set(1, false) end,
+    [14] = function() set(4, true) end,
+    [15] = function()
+        vise.log(string.format("ENABLED %s %s %s %s", tostring(ListMenu.is_enabled(1)),
+            tostring(ListMenu.is_enabled(2)), tostring(ListMenu.is_enabled(3)), tostring(ListMenu.is_enabled(4))))
+    end,
+    [16] = function() try({ { text = "Alpha", enabled = "no" } }) end,
+    [17] = function() try({ { enabled = false } }) end,
 }
 
 vise.on_tick(function()
@@ -3225,6 +3259,7 @@ bool list_menu_helpers_tests()
     CHECK(reg.register_native(0x2C6E0E183E98C78FULL, mock_list_highlight, &st, "HUD::_SET_ENTITY_LIST_MENU_HIGHLIGHT") == VISE_OK);
     CHECK(reg.register_native(0x99E3B31A96BBCDB7ULL, mock_list_open, &st, "HUD::_OPEN_LIST_MENU_AT_COORDS") == VISE_OK);
     CHECK(reg.register_native(0x147BAA06E0592E15ULL, mock_list_close, &st, "HUD::_CLOSE_LIST_MENU") == VISE_OK);
+    CHECK(reg.register_native(0x9D63480FCE794239ULL, mock_list_item_state, &st, "HUD::_UPDATE_LIST_MENU_ITEM_STATE") == VISE_OK);
     CHECK(reg.register_native(0xE224B6D0A7FBE8EFULL, mock_list_just_pressed, &st, "PAD::IS_CONTROL_JUST_PRESSED") == VISE_OK);
     CHECK(reg.register_native(0x5445535400000001ULL, mock_list_command, &st, "TEST::_LIST_COMMAND") == VISE_OK);
 
@@ -3323,18 +3358,83 @@ bool list_menu_helpers_tests()
         CHECK(list_calls_are(st, "close 2", {"close", "clear INTERACT_INTIMIDATE"}));
         CHECK(list_quiet_ticks(host, st, 2));
 
+        // Greyed rows go in greyed. The highlight still stops on one, and A on
+        // it is "blocked": no pick, no close, the highlight set 10 ticks later.
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 11));
+        CHECK(list_logged(host, "OPEN ok"));
+        CHECK(list_calls_are(st, "open with greyed rows", {
+            "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Beta",
+            "items cleared", "row Alpha", "row Beta (grey)", "row INTERACT_OPEN (grey)", "highlight 0",
+            "open 0 0 0"}));
+        CHECK(list_quiet_ticks(host, st, 3));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after open with greyed rows", {"highlight 0"}));
+        CHECK(list_tick(host, st, 0u, 15));
+        CHECK(list_logged(host, "ENABLED true false false false"));
+        CHECK(list_tick(host, st, down));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT blocked 2"));
+        CHECK(!list_logged(host, "EVENT picked 2"));
+        CHECK(st.calls.empty());
+        CHECK(list_quiet_ticks(host, st, 8));
+        CHECK(list_tick(host, st));
+        CHECK(list_calls_are(st, "after a blocked A", {"highlight 1"}));
+        // set_enabled un-greys row 2 of the open list; A on it is a pick then.
+        CHECK(list_tick(host, st, 0u, 12));
+        CHECK(list_logged(host, "SET ok"));
+        CHECK(list_calls_are(st, "un-grey row 2", {"state 1 on"}));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT picked 2"));
+        CHECK(list_calls_are(st, "pick after un-grey", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+        // Closed: set_enabled is refused; is_enabled keeps the last list's.
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 12));
+        CHECK(list_logged(host, "SET fail: the list is not open"));
+        CHECK(list_tick(host, st, 0u, 15));
+        CHECK(list_logged(host, "ENABLED true true false false"));
+        CHECK(st.calls.empty());
+        // Opening again starts from the rows given; set_enabled greys row 1
+        // and refuses a row the list does not have.
+        CHECK(list_tick(host, st, 0u, 11));
+        CHECK(list_calls_are(st, "open with greyed rows again", {
+            "set INTERACT_DEFUSE = Alpha", "set INTERACT_THREATEN missing", "set INTERACT_INTIMIDATE = Beta",
+            "items cleared", "row Alpha", "row Beta (grey)", "row INTERACT_OPEN (grey)", "highlight 0",
+            "open 0 0 0"}));
+        host.logs.infos.clear();
+        CHECK(list_tick(host, st, 0u, 13));
+        CHECK(list_logged(host, "SET ok"));
+        CHECK(list_calls_are(st, "grey row 1", {"state 0 off"}));
+        CHECK(list_tick(host, st, 0u, 14));
+        CHECK(list_logged(host, "SET fail: row 4 is not one of the rows"));
+        CHECK(st.calls.empty());
+        CHECK(list_tick(host, st, 0u, 15));
+        CHECK(list_logged(host, "ENABLED false false false false"));
+        CHECK(list_tick(host, st, accept));
+        CHECK(list_logged(host, "EVENT blocked 1"));
+        CHECK(st.calls.empty());
+        CHECK(list_tick(host, st, cancel));
+        CHECK(list_logged(host, "EVENT back 1"));
+        CHECK(list_calls_are(st, "back from greyed rows", {"close", "clear INTERACT_DEFUSE", "clear INTERACT_INTIMIDATE"}));
+        CHECK(list_quiet_ticks(host, st, 2));
+
         // Refused before any call: too many rows, empty words, a control
-        // character, a highlight that is not a row.
+        // character, a highlight that is not a row, an enabled that is not a
+        // boolean, a row table without text.
         host.logs.infos.clear();
         CHECK(list_tick(host, st, 0u, 4));
         CHECK(list_tick(host, st, 0u, 5));
         CHECK(list_tick(host, st, 0u, 6));
         CHECK(list_tick(host, st, 0u, 7));
+        CHECK(list_tick(host, st, 0u, 16));
+        CHECK(list_tick(host, st, 0u, 17));
         CHECK(st.calls.empty());
         CHECK(list_logged(host, "OPEN fail: 13 rows; at most 12"));
         CHECK(list_logged(host, "OPEN fail: row 1: words are empty"));
         CHECK(list_logged(host, "OPEN fail: row 1: words have a control character"));
         CHECK(list_logged(host, "OPEN fail: highlight is not one of the rows"));
+        CHECK(list_logged(host, "OPEN fail: row 1: enabled is not true or false"));
+        CHECK(list_logged(host, "OPEN fail: row 1 is neither words nor a label"));
         // Out of labels: nothing is left lent and the list is emptied.
         CHECK(list_tick(host, st, 0u, 8));
         CHECK(list_logged(host, "OPEN fail: no label left in ListMenu.LABEL_POOL for row 2"));
@@ -3373,7 +3473,8 @@ bool list_menu_helpers_tests()
         CHECK(host.watch(example_dir.path) == VISE_OK);
         for (int i = 0; i < 4; ++i)
             CHECK(host.core.dispatch(0.25) == VISE_OK);
-        CHECK(list_logged(host, "list_menu: loaded; Numpad+ = a list that closes on a pick, Numpad- = one that stays open"));
+        CHECK(list_logged(host, "list_menu: loaded; Numpad+ = a list that closes on a pick, Numpad- = one that stays open, "
+                                "Numpad* = grey a row"));
         CHECK(host.logs.tick_failures == 0u && host.logs.reload_failures == 0u);
         host.plugin.stop();
     }
