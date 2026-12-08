@@ -1913,9 +1913,12 @@ class ViseManageTests(unittest.TestCase):
             self.assertIn("script_context", res_plain.stdout)
             self.assertIn("reminder.luau", res_plain.stdout)
 
-            # Restore a fresh profile and remove demos, then plant a long log whose
-            # only in-tail fault is past the 64 KiB window plus a replaced bad byte.
+            # Restore a fresh locate-based profile (PR #17 format) and remove demos, then plant
+            # a long log whose only in-tail fault is past the 64 KiB window plus a replaced bad byte.
             fresh = json.loads(sample_profile_bytes().decode("utf-8"))
+            fresh["hooks"]["script_context"] = {
+                "locate": [{"name": "function", "scan": "56 48 83 EC 30"}]
+            }
             (target / "profiles" / "1.0.2.1.json").write_text(
                 json.dumps(fresh, indent=2) + "\n", encoding="utf-8"
             )

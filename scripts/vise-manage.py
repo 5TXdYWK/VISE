@@ -2426,7 +2426,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if isinstance(parsed_profile, dict):
             hooks = parsed_profile.get("hooks")
             script_context = hooks.get("script_context") if isinstance(hooks, dict) else None
-            if isinstance(script_context, dict) and script_context.get("rva"):
+            has_script_context = isinstance(script_context, dict) and (
+                bool(script_context.get("rva"))
+                or (isinstance(script_context.get("locate"), list) and len(script_context["locate"]) > 0)
+            )
+            if has_script_context:
                 add_check(
                     "profiles.script_context",
                     "ok",
