@@ -4485,7 +4485,7 @@ void Trainer::reset_atmosphere_to_live() {
     }
     inv_.call<void>(natives::hash::CLEAR_WETNESS_OVERRIDE);
     inv_.call<void>(natives::hash::SET_WIND_SPEED, -1.0f);
-    inv_.call<void>(natives::hash::PAUSE_CLOCK, false);
+    (void)scarlett::set_clock_paused_safe(inv_, false);
     inv_.call<void>(natives::hash::OVERRIDE_OCEAN_BEAUFORT_SCALE, static_cast<int32_t>(-1), false);
     notify("Atmosphere reset to live weather & clock");
 }
@@ -6344,8 +6344,15 @@ void Trainer::shutdown_restore() {
         orig_ms_per_game_minute_.reset();
     }
 
+    bool was_freeze_time = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        was_freeze_time = world_.freeze_time;
+    }
     inv_.call<void>(natives::hash::SET_TIME_SCALE, 1.0f);
-    inv_.call<void>(natives::hash::PAUSE_CLOCK, false);
+    if (was_freeze_time) {
+        (void)scarlett::set_clock_paused_safe(inv_, false);
+    }
     inv_.call<void>(natives::hash::SET_GAME_PAUSED, false);
     inv_.call<void>(natives::hash::SET_HUD_ENABLED, true);
     inv_.call<void>(natives::hash::SET_SHOW_MINIMAP_OVERRIDE, true);
@@ -10563,7 +10570,7 @@ MenuPage Trainer::build_camera_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
             enqueue([this, v]() {
-                inv_.call<void>(natives::hash::PAUSE_CLOCK, v);
+                (void)scarlett::set_clock_paused_safe(inv_, v);
                 notify(v ? "World time frozen" : "World time resumed");
             });
         }));
@@ -10697,7 +10704,7 @@ MenuPage Trainer::build_camera_freecam_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
             enqueue([this, v]() {
-                inv_.call<void>(natives::hash::PAUSE_CLOCK, v);
+                (void)scarlett::set_clock_paused_safe(inv_, v);
                 notify(v ? "World time frozen" : "World time resumed");
             });
         }));
@@ -12049,7 +12056,7 @@ MenuPage Trainer::build_time_page() {
         [this](bool v) {
             { std::lock_guard<std::mutex> lk(state_mutex_); world_.freeze_time = v; }
             enqueue([this, v]() {
-                inv_.call<void>(natives::hash::PAUSE_CLOCK, v);
+                (void)scarlett::set_clock_paused_safe(inv_, v);
                 notify(v ? "Clock paused" : "Clock resumed");
             });
         }));

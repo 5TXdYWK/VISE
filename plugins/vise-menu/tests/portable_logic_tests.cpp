@@ -3,6 +3,7 @@
 #include "leonida_landmarks.hpp"
 #include "luau_script_manager.hpp"
 #include "menu_settings.hpp"
+#include "scarlett_runtime.hpp"
 #include "vehicle_catalog.hpp"
 #include "vehicle_favorites.hpp"
 
@@ -221,6 +222,26 @@ void test_explosion_catalog() {
     }
 }
 
+void test_clock_pause_route() {
+    using namespace vise_menu::scarlett;
+
+    // Offline / mock / non-1.0.2.1 host always invokes CLOCK::PAUSE_CLOCK native.
+    CHECK(select_clock_pause_route(false, false, false) == ClockPauseRoute::Native);
+    CHECK(select_clock_pause_route(false, true, false) == ClockPauseRoute::Native);
+
+    // Mapped 1.0.2.1 image with verified script handler probe & non-null handler uses native safely.
+    CHECK(select_clock_pause_route(true, true, true) == ClockPauseRoute::Native);
+
+    // Mapped 1.0.2.1 image with null script handler (non-script thread or containerless script)
+    // MUST bypass CLOCK::PAUSE_CLOCK (which dereferences [handler + 0x123] at +0x29974E8 without
+    // a null check while holding mutex 0x14AAD44E0) and write g_clockPaused directly.
+    CHECK(select_clock_pause_route(true, true, false) == ClockPauseRoute::DirectGlobalFlag);
+
+    // Mapped 1.0.2.1 image where handler probe prologue check failed must also take the safe fallback.
+    CHECK(select_clock_pause_route(true, false, false) == ClockPauseRoute::DirectGlobalFlag);
+    CHECK(select_clock_pause_route(true, false, true) == ClockPauseRoute::DirectGlobalFlag);
+}
+
 } // namespace
 
 int main() {
@@ -231,11 +252,12 @@ int main() {
     test_leonida_landmarks();
     test_vehicle_catalog();
     test_explosion_catalog();
+    test_clock_pause_route();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_portable_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("vise_menu_portable_tests: PASS (7/7 suites)\n");
+    std::printf("vise_menu_portable_tests: PASS (8/8 suites)\n");
     return EXIT_SUCCESS;
 }

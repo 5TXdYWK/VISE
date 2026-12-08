@@ -65,6 +65,8 @@ constexpr uintptr_t kRvaWeatherCount         = 0x0AB45E80u;
 constexpr uintptr_t kRvaWeatherTable         = 0x0AB45EB8u;
 constexpr uintptr_t kRvaWeatherFrozen        = 0x0AB461D0u;
 constexpr uintptr_t kRvaPlayerSwitchInProg   = 0x0A9515A0u;
+constexpr uintptr_t kRvaGetCurrentScriptHandler = 0x00A54D90u; // CTheScripts::GetCurrentGtaScriptHandler ([scrThread+0x378])
+constexpr uintptr_t kRvaClockPaused             = 0x092E0031u; // u8 g_clockPaused (0x1492E0031; read by CLOCK::_IS_CLOCK_PAUSED)
 constexpr uintptr_t kRvaItemDatabaseBase     = 0x0AB83EC0u;
 constexpr uintptr_t kRvaModItemCatalog       = 0x0AB83EB8u;
 constexpr uintptr_t kRvaModelSlotArray       = 0x076D5C98u;
@@ -432,6 +434,19 @@ uintptr_t seh_call_u32_to_ptr(uintptr_t base, uintptr_t rva, uint32_t id) noexce
 #endif
         const auto fn = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + rva);
         return fn(id);
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0u;
+    }
+#endif
+}
+
+uintptr_t seh_call_void_to_ptr(uintptr_t base, uintptr_t rva) noexcept {
+#if defined(_MSC_VER)
+    __try {
+#endif
+        const auto fn = reinterpret_cast<uintptr_t (*)()>(base + rva);
+        return fn();
 #if defined(_MSC_VER)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0u;
@@ -1484,6 +1499,45 @@ bool read_player_switch_in_progress(uint8_t& out_in_progress) noexcept {
         return false;
     }
     return safe_read(base + kRvaPlayerSwitchInProg, out_in_progress);
+}
+
+// ---------------------------------------------------------------------------
+// Clock Pause Safety Wrapper (CLOCK::PAUSE_CLOCK null-handler crash guard)
+// ---------------------------------------------------------------------------
+
+bool set_clock_paused_safe(const natives::Invoker& inv, bool paused) noexcept {
+    const uintptr_t base = game_image_base();
+    if (base == 0u) {
+        if (!inv.ready()) {
+            return false;
+        }
+        inv.call<void>(natives::hash::PAUSE_CLOCK, paused);
+        return true;
+    }
+
+    static constexpr uint8_t kExpectedHandlerPrologue[13] = {
+        0x56u, 0x48u, 0x83u, 0xECu, 0x30u, 0x48u, 0x8Du,
+        0x74u, 0x24u, 0x2Cu, 0x48u, 0x89u, 0xF1u
+    };
+    bool probe_ready = false;
+    bool has_handler = false;
+    if (is_exec_rva(kRvaGetCurrentScriptHandler)) {
+        uint8_t actual[sizeof(kExpectedHandlerPrologue)]{};
+        if (safe_read_bytes(base + kRvaGetCurrentScriptHandler, actual, sizeof(actual)) &&
+            std::memcmp(actual, kExpectedHandlerPrologue, sizeof(actual)) == 0) {
+            probe_ready = true;
+            has_handler = (seh_call_void_to_ptr(base, kRvaGetCurrentScriptHandler) >= 0x10000u);
+        }
+    }
+
+    const ClockPauseRoute route = select_clock_pause_route(true, probe_ready, has_handler);
+    if (route == ClockPauseRoute::Native && inv.ready()) {
+        inv.call<void>(natives::hash::PAUSE_CLOCK, paused);
+        return true;
+    }
+
+    const uint8_t flag = paused ? 1u : 0u;
+    return safe_write(base + kRvaClockPaused, flag);
 }
 
 // ---------------------------------------------------------------------------
