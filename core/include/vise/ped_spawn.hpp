@@ -51,7 +51,14 @@ struct PedSpawnNative {
     // True on a thread where the game's functions may be called (the game
     // script thread). Required.
     bool (*thread_ready)() noexcept = nullptr;
-    // Told about a fault in one call ("request_model", "create_ped"). Optional.
+    // Pins the async task object returned by the create call into `holder`, so
+    // the collector keeps it alive until the spawn finishes. The title's own
+    // menu does the same; an unpinned task is collected while the async spawn
+    // still uses it and the next heap scan crashes. Optional: tests leave it
+    // null and skip pinning.
+    void (*pin_task)(void* holder, void* task) = nullptr;
+    // Told about a fault in one call ("request_model", "create_ped", "pin_task").
+    // Optional.
     void (*on_fault)(const char* step, const void* target,
                      const FaultReport& report) noexcept = nullptr;
     // Set after any fault: the native then refuses every call.

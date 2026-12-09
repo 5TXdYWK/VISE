@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace vise::core {
 namespace {
@@ -48,6 +49,45 @@ void call_handler_thunk(void* user)
 {
     auto& call = *static_cast<HandlerCall*>(user);
     call.handler(&call.ctx);
+}
+
+// The create call returns an async task object. Keep a bounded set of strong
+// handles alive for the life of the process: a spawn is rare, and an early
+// unpin is worse than a leaked handle (the collector must not free the task
+// while the game's spawn still uses it). The title's own menu keeps one holder
+// per task and unpins on completion; we never do, which is bounded by the
+// number of spawns.
+constexpr std::size_t kPinHolders = 32u;
+std::array<std::array<uint64_t, 4>, kPinHolders> g_pin_holders{};
+std::size_t g_pin_next = 0u;
+
+struct PinCall {
+    void (*fn)(void*, void*) = nullptr;
+    void* holder = nullptr;
+    void* task = nullptr;
+};
+
+void pin_thunk(void* user)
+{
+    auto& call = *static_cast<PinCall*>(user);
+    call.fn(call.holder, call.task);
+}
+
+bool pin_task_guarded(const PedSpawnNative& native, const char* step, void* task) noexcept
+{
+    if (!native.pin_task || !task)
+        return true;
+    auto& holder = g_pin_holders[g_pin_next % kPinHolders];
+    ++g_pin_next;
+    std::memset(holder.data(), 0, sizeof(holder));
+    PinCall call{native.pin_task, holder.data(), task};
+    const FaultReport report = invoke_guarded(pin_thunk, &call);
+    if (report.faulted) {
+        if (native.on_fault)
+            native.on_fault(step, reinterpret_cast<const void*>(native.pin_task), report);
+        return false;
+    }
+    return true;
 }
 
 bool call_handler(const PedSpawnNative& native, const char* step, void* handler,
@@ -135,6 +175,14 @@ vise_status_t ped_spawn_native(void* user, NativeCallContext& ctx) noexcept
     uint64_t task = 0u;
     if (!call_handler(native, "create_ped", native.game.create_ped,
                       create_args, 13u, &task)) {
+        native.disabled.store(true, std::memory_order_release);
+        return VISE_ERR_INTERNAL;
+    }
+    // The task object must stay reachable until the game finishes the spawn;
+    // dropping it was the crash (the collector freed it under the async
+    // spawn). Pin it like the title's own menu does.
+    if (task != 0u && !pin_task_guarded(native, "pin_task",
+                                        reinterpret_cast<void*>(static_cast<uintptr_t>(task)))) {
         native.disabled.store(true, std::memory_order_release);
         return VISE_ERR_INTERNAL;
     }

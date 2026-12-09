@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Game UI phone surfaces (remaining API only, NOT_SUPPORTED):** `vise.gameui.phone.reminder_add/message_send/feed_post/picture_set` and their C ABI entries validate arguments and return `NOT_SUPPORTED`; they need their own script-heap item writers. New `scripts/examples/game_ui_phone.luau` covers wallpaper and app add with an offline/no-bridge path.
 
 ### Fixed
+- **`VISE::_CREATE_PED` crashed the game seconds after a spawn:** the async task object returned by `PED::_CREATE_PED_OUTFIT` was dropped, so the collector freed it while the game's spawn still used it and the next script-heap scan hit the freed page (`larp-image+0x558f1ea`, page `0x284110000`). The task is now pinned into a bounded strong-handle holder before the native returns, using the same helper `vise-menu` uses (`image_base + 0x0381A110`); a pin fault turns the native off like any other fault. The test host fakes the pin and checks it runs once per accepted spawn and not for a refused one.
 - **Game UI bindings returned 0 for successful adds, and radio stations never reached the wheel:**
   Luau bindings passed an out-parameter and its value in one `push_gameui_id` call, so C++ evaluated
   the pre-call `id` (0) before the bridge filled it; `radio.station_add`, `pause.row_add`,

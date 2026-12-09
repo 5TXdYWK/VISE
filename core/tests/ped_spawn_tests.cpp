@@ -52,6 +52,23 @@ void fault_handler(Ctx*)
     *reinterpret_cast<volatile int*>(addr) = 1;
 }
 
+int g_pin_calls = 0;
+uint64_t g_pinned_task = 0u;
+void* g_pin_holder = nullptr;
+
+void fake_pin_task(void* holder, void* task)
+{
+    ++g_pin_calls;
+    g_pin_holder = holder;
+    g_pinned_task = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(task));
+}
+
+void fault_pin_task(void*, void*)
+{
+    const volatile uintptr_t addr = 0x40u;
+    *reinterpret_cast<volatile int*>(addr) = 1;
+}
+
 bool thread_ready() noexcept
 {
     return true;
@@ -70,6 +87,9 @@ void reset_fakes()
     for (auto& arg : g_create_args)
         arg = 0u;
     g_create_result = 0x1234u;
+    g_pin_calls = 0;
+    g_pinned_task = 0u;
+    g_pin_holder = nullptr;
 }
 
 vise::core::NativeCallContext valid_call(uint64_t model, float x, float y, float z, float heading)
@@ -90,6 +110,7 @@ void test_submits_both_natives_with_expected_cells()
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
+    native.pin_task = &fake_pin_task;
     native.thread_ready = &thread_ready;
 
     auto ctx = valid_call(0xAABBCCDDu, 12.5f, -4.25f, 30.0f, 1.5f);
@@ -111,6 +132,10 @@ void test_submits_both_natives_with_expected_cells()
     CHECK(g_create_args[10] == 0u);
     CHECK(g_create_args[11] == 0u);
     CHECK(g_create_args[12] == 0u);
+    // The async task must be pinned or the collector frees it under the spawn.
+    CHECK(g_pin_calls == 1);
+    CHECK(g_pinned_task == g_create_result);
+    CHECK(g_pin_holder != nullptr);
 }
 
 void test_rejects_bad_input_without_calling_the_game()
@@ -171,6 +196,7 @@ void test_reports_game_refusal()
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
+    native.pin_task = &fake_pin_task;
     native.thread_ready = &thread_ready;
 
     auto ctx = valid_call(1u, 0.0f, 0.0f, 30.0f, 0.0f);
@@ -178,6 +204,7 @@ void test_reports_game_refusal()
     CHECK(ctx.return_i32() == 0);
     CHECK(g_request_calls == 1);
     CHECK(g_create_calls == 1);
+    CHECK(g_pin_calls == 0);
 }
 
 void test_refuses_off_thread()
@@ -209,6 +236,21 @@ void test_a_fault_disables_the_native()
     CHECK(vise::core::ped_spawn_native(&native, second) == VISE_ERR_UNAVAILABLE);
 }
 
+void test_pin_fault_disables_the_native()
+{
+    reset_fakes();
+    vise::core::PedSpawnNative native{};
+    native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
+    native.pin_task = &fault_pin_task;
+    native.thread_ready = &thread_ready;
+
+    auto ctx = valid_call(1u, 0.0f, 0.0f, 30.0f, 0.0f);
+    CHECK(vise::core::ped_spawn_native(&native, ctx) == VISE_ERR_INTERNAL);
+    CHECK(native.disabled.load());
+    CHECK(g_create_calls == 1);
+}
+
 } // namespace
 
 int main()
@@ -219,6 +261,7 @@ int main()
     test_reports_game_refusal();
     test_refuses_off_thread();
     test_a_fault_disables_the_native();
+    test_pin_fault_disables_the_native();
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

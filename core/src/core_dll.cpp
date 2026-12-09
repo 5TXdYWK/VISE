@@ -838,15 +838,20 @@ std::string offer_ped_spawn(uint64_t image_base,
     // native rather than a call into whatever now sits at these RVAs.
     constexpr uint32_t create_ped_rva = 0x04BC8DC0u;   // PED::_CREATE_PED_OUTFIT
     constexpr uint32_t request_model_rva = 0x04461060u; // STREAMING::REQUEST_MODEL
+    constexpr uint32_t pin_task_rva = 0x0381A110u;      // strong-handle pin helper
     const uint64_t create_ped = image_base + create_ped_rva;
     const uint64_t request_model = image_base + request_model_rva;
+    const uint64_t pin_task = image_base + pin_task_rva;
     if (!is_exec_in_image_bounds(create_ped, image_base, image_size))
         return "PED::_CREATE_PED_OUTFIT is not executable game code";
     if (!is_exec_in_image_bounds(request_model, image_base, image_size))
         return "STREAMING::REQUEST_MODEL is not executable game code";
+    if (!is_exec_in_image_bounds(pin_task, image_base, image_size))
+        return "the task pin helper is not executable game code";
 
     state.game.create_ped = reinterpret_cast<void*>(create_ped);
     state.game.request_model = reinterpret_cast<void*>(request_model);
+    state.pin_task = reinterpret_cast<void (*)(void*, void*)>(pin_task);
     state.thread_ready = &has_valid_title_thread_tls;
     state.on_fault = &log_ped_spawn_fault;
     if (registry.contains(vise::core::ped_spawn_native_hash) ||
