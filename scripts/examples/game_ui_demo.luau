@@ -304,6 +304,12 @@ end
 
 local function demo_pause_row()
     local id, err = GameUI.pause.row({ text = "GameUI Demo", on_select = function() result("pause select", true) end })
+    -- The boot registration already added the row; adding the same body again
+    -- is refused, which is not a failure.
+    if id == nil and type(err) == "string" and string.find(err, "invalid_arg", 1, true) then
+        result("pause row", true, "already added")
+        return
+    end
     result("pause row", id, err)
 end
 
