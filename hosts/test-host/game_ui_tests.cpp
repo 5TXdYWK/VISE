@@ -1140,7 +1140,9 @@ bool test_settings_value_change_and_section_count()
     CHECK(api->settings_section_add(api->ctx, "LARP", &section) == VISE_OK);
     CHECK(api->settings_row_add(api->ctx, section, "Green mode", &row) == VISE_OK);
 
-    game_ui_settings_hook_install(nullptr, &fake_settings_value_change);
+    game_ui_settings_hook_install(
+        nullptr,
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_settings_value_change)));
     int32_t value = -1;
     int32_t changed = -1;
     CHECK(api->settings_row_poll(api->ctx, row, &value, &changed) == VISE_OK);
@@ -1181,7 +1183,9 @@ bool test_settings_value_change_and_section_count()
            reinterpret_cast<void*>(0x140000000ull + 0x61CAE80ull));
     std::memcpy(visual_row.data() + 0x40u, &g_ps.settings_reference[0], 0x18u);
     putptr(ours.data(), 0x8u, &our_rows[0]);
-    game_ui_settings_hook_install(&fake_settings_count, &fake_settings_value_change);
+    game_ui_settings_hook_install(
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_settings_count)),
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_settings_value_change)));
 
     uint32_t count = 0u;
     const int result = game_ui_settings_section_count(rows.data(), &count);
@@ -1232,8 +1236,11 @@ bool test_pause_parser_detour()
     put32(source.data(), 0x60u, 7u);
     putptr(source.data(), 0x48u, children[0].data());
 
-    game_ui_pause_hook_install(&fake_pause_parse_array, &fake_pause_attach, &fake_pause_send,
-                               &fake_pause_route);
+    game_ui_pause_hook_install(
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_parse_array)),
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_attach)),
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_send)),
+        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_route)));
     game_ui_pause_parse_array(nullptr, source.data(), nullptr);
     CHECK(g_ps.pause_parse_calls == 1);
     CHECK(g_ps.pause_copies == 1);
