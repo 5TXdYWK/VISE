@@ -334,13 +334,18 @@ local function build(g: NativeTable): any
             end
         end
         for id, entry in pairs(state.pages) do
-            local slot = call(g.page_poll, entry.handle)
+            local slot, why = call(g.page_poll, entry.handle)
             if type(slot) == "number" and slot >= 1 then
                 state.pages[id] = nil
                 call(g.page_close, entry.handle)
                 if type(entry.on_button) == "function" then
                     pcall(entry.on_button, slot)
                 end
+            elseif slot == false then
+                -- The bridge no longer tracks the handle (a hot reload reset
+                -- its page table). Close is idempotent, so take it down.
+                state.pages[id] = nil
+                call(g.page_close, entry.handle)
             end
         end
     end
