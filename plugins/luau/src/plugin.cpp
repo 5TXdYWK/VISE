@@ -4178,7 +4178,7 @@ int Script::gameui_page(lua_State* vm)
                           static_cast<uint32_t>(buttons.size()), priority, background, &handle);
     if (status != VISE_OK)
         return push_gameui_status(vm, status);
-    std::array<char, 18> text{};
+    std::array<char, 19> text{};
     std::snprintf(text.data(), text.size(), "0x%016llX",
                   static_cast<unsigned long long>(handle));
     lua_pushstring(vm, text.data());
@@ -4521,7 +4521,7 @@ int Script::gameui_picture_load(lua_State* vm)
     }
     if (status != VISE_OK)
         return push_gameui_status(vm, status);
-    std::array<char, 18> text{};
+    std::array<char, 19> text{};
     std::snprintf(text.data(), text.size(), "0x%016llX",
                   static_cast<unsigned long long>(key));
     lua_pushstring(vm, text.data());
