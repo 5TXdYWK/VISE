@@ -27,14 +27,12 @@ the script somewhere else, copy that folder next to it and keep the paths.
 
 ## Open it
 
-- Press **`F7`** to open the demo list (the title's own list menu). `F7` again
-  closes it.
-- The first page groups the surfaces; each sub-page runs one action.
+- With `menu_bridge` loaded, open the demo from the VISE menu:
+  **F4 → Extensions & Custom Menus → GameUI Demo**. `F7` shows that hint.
+- If the bridge is unavailable, `F7` opens the title's own list menu as a fallback.
 - Every action writes `game_ui_demo: ...` lines to `vise.log`.
-
-The demo deliberately does **not** use VISE's `menu_bridge` page, so it does not
-replace another mod's custom VISE-menu page. It uses the same title list menu
-the framework exposes.
+- The one-page demo registers under its own menu id, and the bridge now keeps
+  pages registered by other scripts instead of replacing them.
 
 ## Actions
 

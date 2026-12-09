@@ -88,6 +88,7 @@ local TOUR_CHUNK = 50
 local tour_active = false
 local tour_next = 1
 local tour_rows = 0
+local catalog_ok = 0
 local tour_x = 0.0
 local tour_y = 0.0
 local tour_z = 0.0
@@ -228,8 +229,11 @@ local function demo_phone_app()
     local id, err = GameUI.phone.app({ id = "game_ui_demo", label = "GameUI Demo", icon = "examples/game_ui_demo/icon.png" })
     result("phone app", id, err)
     -- The native add queues the app while the phone is closed or its grid is
-    -- full; it lands at the next grid clear.
-    GameUI.hint("GAMEUI DEMO", "Phone app queued. Close and reopen the phone to see it.")
+    -- full; it lands at the next grid clear. Only say so when the add was
+    -- accepted; a failure keeps its reason in the log.
+    if id ~= nil then
+        GameUI.hint("GAMEUI DEMO", "Phone app queued. Close and reopen the phone to see it.")
+    end
 end
 
 local function demo_phone_reminder()
@@ -303,7 +307,7 @@ local function demo_phone_probe()
 end
 
 local function demo_pause_row()
-    local id, err = GameUI.pause.row({ text = "GameUI Demo", on_select = function() result("pause select", true) end })
+    local id, err = GameUI.pause.row({ text = "GameUI Demo" })
     -- The boot registration already added the row; adding the same body again
     -- is refused, which is not a failure.
     if id == nil and type(err) == "string" and string.find(err, "invalid_arg", 1, true) then
@@ -390,6 +394,7 @@ local function spawn_tour_chunk()
         }, { style = STYLE_WAYPOINT, sprite = sprite })
         if id ~= nil then
             map_ids[#map_ids + 1] = id
+            catalog_ok += 1
         end
     end
     tour_next = last + 1
@@ -397,15 +402,15 @@ local function spawn_tour_chunk()
         tour_active = false
         local open_ok, open_err = GameUI.map.open()
         log(string.format("map sprites: %d of %d created; open: %s",
-            #map_ids, count, tostring(open_ok)))
+            catalog_ok, count, tostring(open_ok)))
         log("map open: " .. tostring(open_err))
-        if #map_ids == 0 then
+        if catalog_ok == 0 then
             GameUI.hud.show("toast", "GAMEUI MAP", "Map blips are not available in this build.")
             return
         end
         map_until = 60.0
         GameUI.hud.show("toast", "GAMEUI MAP", string.format(
-            "%d sprite icons, 25 m grid, for 60 s.", #map_ids))
+            "%d sprite icons, 25 m grid, for 60 s.", catalog_ok))
     end
 end
 
@@ -422,6 +427,7 @@ local function demo_map()
     tour_z = z
     tour_rows = math.ceil(#BLIP_SPRITES / TOUR_COLUMNS)
     tour_next = 1
+    catalog_ok = 0
     tour_active = true
     -- Reference: the game's own compass-east style+sprite pair.
     local ref = GameUI.map.blip({ x = tour_x, y = tour_y, z = tour_z },
@@ -653,7 +659,6 @@ vise.on_tick(function(_dt: number)
         log(string.format("boot phone app: id=%s err=%s", tostring(app_id), tostring(app_err)))
         local row_id, row_err = GameUI.pause.row({
             text = "GameUI Demo",
-            on_select = function() result("pause select", true) end,
         })
         log(string.format("boot pause row: id=%s err=%s", tostring(row_id), tostring(row_err)))
         -- Picture loading stays on the menu action for now: the last crash
@@ -681,8 +686,11 @@ vise.on_tick(function(_dt: number)
         if okBridge then
             log("GameUI Demo: open VISE Menu (F4) -> Extensions & Custom Menus -> GameUI Demo")
             GameUI.hint("GAMEUI DEMO", "Use F4 -> Extensions & Custom Menus -> GameUI Demo.")
+        elseif GameUI.is_menu_open() then
+            -- No VISE-menu bridge: keep the title-list demo reachable.
+            GameUI.close_menu()
         else
-            report_capabilities()
+            open_main()
         end
     end
 end)

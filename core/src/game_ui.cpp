@@ -3750,20 +3750,6 @@ void settings_build_thunk(void* user) noexcept
 
 std::atomic<GameUiRuntime*> g_phone_runtime{nullptr};
 
-using PhoneCellFn = void (*)(void*);
-
-struct PhoneCellCall {
-    PhoneCellFn fn = nullptr;
-    void* cell = nullptr;
-};
-
-void phone_cell_thunk(void* user)
-{
-    const auto& call = *static_cast<const PhoneCellCall*>(user);
-    if (call.fn)
-        call.fn(call.cell);
-}
-
 void disable_phone(GameUiRuntime& runtime, const char* what) noexcept
 {
     runtime.phone_disabled.store(true, std::memory_order_release);
@@ -3900,13 +3886,6 @@ bool phone_write_wallpaper(GameUiRuntime& runtime, uint64_t home, uint64_t key) 
     if (!phone_store_u64(runtime, field, key))
         return false;
     return phone_notify_field(runtime, field);
-}
-
-void phone_register_thunk(void* user)
-{
-    auto& runtime = *static_cast<GameUiRuntime*>(user);
-    if (runtime.phone_home.load(std::memory_order_acquire) != 0u)
-        return;
 }
 
 struct PhoneRegisterCall {

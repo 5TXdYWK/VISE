@@ -341,9 +341,11 @@ local function build(g: NativeTable): any
                 if type(entry.on_button) == "function" then
                     pcall(entry.on_button, slot)
                 end
-            elseif slot == false then
-                -- The bridge no longer tracks the handle (a hot reload reset
-                -- its page table). Close is idempotent, so take it down.
+            elseif slot == false and type(why) == "string" and
+                string.find(why, "not_found", 1, true) then
+                -- Only a genuinely missing handle closes; other poll errors
+                -- keep the entry so a later poll can recover and the callback
+                -- stays attached.
                 state.pages[id] = nil
                 call(g.page_close, entry.handle)
             end
@@ -435,8 +437,14 @@ local function build(g: NativeTable): any
         end
         local key, why = picture_key(g, opts.icon)
         if why ~= nil then
-            -- No picture path in this build: still add the app, without an icon.
-            key = nil
+            if string.find(why, "not installed", 1, true) then
+                -- No picture path in this build: add the app with the stock icon.
+                key = nil
+            else
+                -- A requested icon that failed to load is an error, not a cue
+                -- to silently use the template icon.
+                return nil, why
+            end
         end
         local id, err = call(g.phone.app_add, tostring(name), opts.label, key)
         if id == false or id == nil then
@@ -565,7 +573,10 @@ local function build(g: NativeTable): any
         if opts.enabled == false then
             return false, "native pause rows cannot be disabled"
         end
-        -- `on_select` has no native counterpart: the row opens an alert page.
+        if opts.on_select ~= nil then
+            -- The native row opens an alert page; it has no selection callback.
+            return false, "native pause rows do not report selection"
+        end
         local id, err = call(g.pause.row_add, opts.text)
         if id == false or id == nil then
             return false, err or "the native bridge refused the pause row"
