@@ -13,6 +13,7 @@ Copy:
 
 ```
 scripts\lib\game_ui.luau              -> <runner bin>\scripts\lib\
+scripts\lib\game_ui_sprites.luau      -> <runner bin>\scripts\lib\   (sprite catalog, demo)
 scripts\lib\game_ui_native.luau       -> <runner bin>\scripts\lib\   (optional native adapter)
 scripts\lib\prompt_helpers.luau       -> <runner bin>\scripts\lib\   (VISE ships it)
 scripts\lib\list_menu_helpers.luau    -> <runner bin>\scripts\lib\   (VISE ships it)
@@ -55,7 +56,7 @@ the framework exposes.
 | Radio: station | add a station and wheel tile | native bridge |
 | Radio: read | current station hash / genre | yes |
 | Minimap blip | `MAP::BLIP_ADD_FOR_COORDS` | yes |
-| Map POIs | one POI per built-in category near the player, list categories/POIs, try `map.open()`, clear all | yes (open returns its reason) |
+| Map blips | one blip per sprite hash observed on live game blips (`game_ui_sprites.luau`, 101 entries) on the waypoint style in a 25 m grid, try `map.open()`, keep them 60 s | yes (open returns its reason) |
 | Text label | `VISE::_SET_TEXT_LABEL` on `INTERACT_OPEN` | yes |
 | Overlay image | `vise.ui.draw_image` for 5 s | with the image patch |
 | Sound | `vise.audio.play` of the demo click | with the audio patch |
@@ -76,8 +77,14 @@ change is needed.
    **Radio: station** — the native integrations.
 6. **Own page** — the alert screen with our heading, body, two buttons and a
    background; **Own movie** is not installed yet.
-7. **Map** — adds one POI per category near the player, logs the category and
-   POI lists, tries `map.open()` (logs the reason), then clears all POIs.
+7. **Map blips** — adds one blip per sprite hash observed on live game blips
+   (`scripts/lib/game_ui_sprites.luau`, 101 entries for 1.0.2.1) in a 25 m grid
+   centered 3 km west of the player, on the waypoint style so the full map draws
+   them, logs the count and the `map.open()` answer, and removes them after 60 s.
+   The catalog comes from a runtime dump of the blip pool; the style alone often
+   draws only the generic circle, while `SET_BLIP_SPRITE` supplies the icon.
+   `map.open()` itself logs and returns its reason: there is no verified
+   Map-screen native.
 8. **Close everything**.
 
 For a bug report, copy the `game_ui_demo:` lines from

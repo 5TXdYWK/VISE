@@ -644,10 +644,11 @@ vise.on_tick(function(_dt: number)
         end
     end
     if vise.input.just_pressed("F7") then
-        if GameUI.is_menu_open() then
-            GameUI.close_menu()
+        if okBridge then
+            log("GameUI Demo: open VISE Menu (F4) -> Extensions & Custom Menus -> GameUI Demo")
+            GameUI.hint("GAMEUI DEMO", "Use F4 -> Extensions & Custom Menus -> GameUI Demo.")
         else
-            open_main()
+            report_capabilities()
         end
     end
 end)
