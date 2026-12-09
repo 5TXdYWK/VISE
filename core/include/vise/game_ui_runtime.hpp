@@ -244,6 +244,9 @@ struct GameUiRuntime {
     uint32_t status_pause_verified = 0u;
     uint32_t status_settings_verified = 0u;
     vise_gameui_api_v1 api{};
+
+    GameUiRuntime() = default;
+    ~GameUiRuntime() noexcept;
 };
 
 // The script command hashes the prompt path and notice_cancel use. They are

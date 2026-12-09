@@ -4580,8 +4580,15 @@ extern "C" void VISE_CALL game_ui_button_event(void* manager, void* payload) noe
     }
 }
 
+GameUiRuntime::~GameUiRuntime() noexcept
+{
+    GameUiRuntime* expected = this;
+    g_active_runtime.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+}
+
 const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
 {
+    g_active_runtime.store(&runtime, std::memory_order_release);
     auto& api = runtime.api;
     api = {};
     api.size = static_cast<uint32_t>(sizeof(vise_gameui_api_v1));

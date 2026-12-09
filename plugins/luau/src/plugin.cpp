@@ -13,12 +13,13 @@
 #include <lualib.h>
 
 #include <algorithm>
-#include <cstddef>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
