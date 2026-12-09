@@ -335,6 +335,20 @@ int fake_pause_route(void*, void*)
     return 7;
 }
 
+struct FakePauseAttribute {
+    uint8_t pad[8]{};
+    const char* text = nullptr;
+    uint8_t kind = 0; // 0 = string value, at attr+0x10
+};
+
+void* fake_pause_find_attribute(void*, const char* name)
+{
+    static const char stack_type[] = "rage__fwuiStackPanel";
+    static FakePauseAttribute attr{};
+    attr.text = stack_type;
+    return name && std::strcmp(name, "type") == 0 ? &attr : nullptr;
+}
+
 int fake_settings_count(void* rows, uint32_t* count)
 {
     ++g_ps.settings_count_calls;
@@ -497,6 +511,18 @@ GameUiGame fake_game()
     game.alert_push = &fake_alert_push;
     game.alert_remove = &fake_alert_remove;
     game.alert_update = &fake_alert_update;
+    game.pause_parse_array = &fake_pause_parse_array;
+    game.pause_copy_element = &fake_pause_copy_element;
+    game.pause_insert_after = &fake_pause_insert_after;
+    game.pause_attach = &fake_pause_attach;
+    game.pause_send = &fake_pause_send;
+    game.pause_route = &fake_pause_route;
+    game.pause_find_attribute = &fake_pause_find_attribute;
+    game.settings_section_count = &fake_settings_count;
+    game.settings_row_maker = &fake_settings_row_maker;
+    game.settings_growth = &fake_settings_growth;
+    game.settings_section_find = &fake_settings_section_find;
+    game.settings_value_change = &fake_settings_value_change;
     game.settings_row_refresh = &fake_settings_row_refresh;
     game.settings_row_labels = &fake_settings_row_labels;
     game.phone_lock_object = &g_fake.lock_object;

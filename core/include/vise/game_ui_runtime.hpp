@@ -90,6 +90,8 @@ struct GameUiGame {
     void (*pause_attach)(void* node, void* root, uint8_t first) = nullptr;
     void (*pause_send)(void* widget, void* message) = nullptr;
     int (*pause_route)(void* router, void* event) = nullptr;
+    // The title's source-element attribute lookup (the stack-panel type test).
+    void* (*pause_find_attribute)(void* element, const char* name) = nullptr;
     // The title's own panel test: returns the widget when it can hold children.
     void* (*pause_is_panel)(void* node) = nullptr;
 
@@ -285,6 +287,7 @@ struct GameUiRuntime {
     uint32_t status_picture_verified = 0u;
     uint32_t status_page_verified = 0u;
     uint32_t status_radio_verified = 0u;
+    uint32_t status_phone_verified = 0u;
     uint32_t status_pause_verified = 0u;
     uint32_t status_settings_verified = 0u;
     vise_gameui_api_v1 api{};

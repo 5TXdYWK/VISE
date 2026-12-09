@@ -1216,7 +1216,7 @@ void refresh_game_ui_status(GameUiRuntime& runtime) noexcept
         "hud=%s (types 0,1,3,4,6,7,8,11,12; verified %u of %u); "
         "prompt=%s (verified %u of %u); groups=prompts; "
         "pictures=%s (verified %u of %u, override=%s); pages=%s (verified %u of %u); "
-        "radio=%s (verified %u of %u); phone=not_supported; %s",
+        "radio=%s (verified %u of %u); phone=%s (verified %u of %u); %s",
         runtime.hud_ready ? "ready" : "unavailable", runtime.status_hud_verified,
         static_cast<unsigned>(hud_symbol_count),
         runtime.prompt_ready ? "ready" : "unavailable", runtime.status_prompt_verified,
@@ -1227,7 +1227,9 @@ void refresh_game_ui_status(GameUiRuntime& runtime) noexcept
         runtime.page_symbols_ok ? "symbols_ok" : "unavailable", runtime.status_page_verified,
         static_cast<unsigned>(page_symbol_count),
         runtime.radio_symbols_ok ? "symbols_ok" : "unavailable", runtime.status_radio_verified,
-        static_cast<unsigned>(radio_symbol_count), menu_status);
+        static_cast<unsigned>(radio_symbol_count),
+        runtime.phone_ready ? "ready" : (runtime.phone_symbols_ok ? "symbols_ok" : "unavailable"),
+        runtime.status_phone_verified, static_cast<unsigned>(phone_symbol_count), menu_status);
     runtime.status_text = status;
 }
 
@@ -3391,6 +3393,7 @@ void* source_child_at(void* node, uint32_t index) noexcept
 struct PauseAttrCall {
     GameUiRuntime* runtime = nullptr;
     void* element = nullptr;
+    bool entry_ok = false;
     bool is_stack = false;
 };
 
@@ -3398,8 +3401,21 @@ void pause_attr_thunk(void* user) noexcept
 {
     auto& call = *static_cast<PauseAttrCall*>(user);
     using FindAttribute = void* (*)(void*, const char*);
-    const auto find = reinterpret_cast<FindAttribute>(
-        static_cast<uintptr_t>(call.runtime->image_base) + pause_find_attribute_rva);
+    FindAttribute find = call.runtime->game.pause_find_attribute;
+    if (!find)
+        return;
+    // The production pointer is the profile's RVA; its entry bytes must match
+    // before any call. A test may inject its own lookup instead.
+    if (find == reinterpret_cast<FindAttribute>(static_cast<uintptr_t>(
+                     call.runtime->image_base) + pause_find_attribute_rva)) {
+        const auto* const bytes = static_cast<const uint8_t*>(
+            reinterpret_cast<const void*>(static_cast<uintptr_t>(call.runtime->image_base) +
+                                          pause_find_attribute_rva));
+        if (bytes[0] != 0x48u || bytes[1] != 0x83u || bytes[2] != 0xC1u ||
+            bytes[3] != 0x08u || bytes[4] != 0xE9u)
+            return;
+    }
+    call.entry_ok = true;
     void* const attr = find(call.element, "type");
     if (!attr)
         return;
@@ -3417,16 +3433,9 @@ bool pause_source_is_stack(GameUiRuntime& runtime, void* element) noexcept
     // source element and the attribute name. Its entry has the value at +8 and
     // the kind byte at +0x10 (0 string, 1 dword). The whole read runs under
     // the fault guard: a wrong element or a moved string must not crash.
-    const auto* const bytes = static_cast<const uint8_t*>(
-        reinterpret_cast<const void*>(static_cast<uintptr_t>(runtime.image_base) +
-                                      pause_find_attribute_rva));
-    if (bytes[0] != 0x48u || bytes[1] != 0x83u || bytes[2] != 0xC1u ||
-        bytes[3] != 0x08u || bytes[4] != 0xE9u)
-        return false;
-
-    PauseAttrCall call{&runtime, element, false};
+    PauseAttrCall call{&runtime, element};
     const auto report = invoke_guarded(pause_attr_thunk, &call);
-    return !report.faulted && call.is_stack;
+    return !report.faulted && call.entry_ok && call.is_stack;
 }
 
 bool is_pause_list_shape(GameUiRuntime& runtime, void* element) noexcept
@@ -5147,6 +5156,8 @@ void fill_pause_symbols(uint64_t image_base, GameUiGame& game) noexcept
         reinterpret_cast<void (*)(void*, void*, uint8_t)>(at(0x57E5AB0u));
     game.pause_send = reinterpret_cast<void (*)(void*, void*)>(at(0x591110u));
     game.pause_route = reinterpret_cast<int (*)(void*, void*)>(at(0x22BEE30u));
+    game.pause_find_attribute =
+        reinterpret_cast<void* (*)(void*, const char*)>(at(pause_find_attribute_rva));
     game.pause_is_panel = reinterpret_cast<void* (*)(void*)>(at(0x593240u));
 }
 
@@ -6382,6 +6393,7 @@ bool init_game_ui(
     runtime.status_picture_verified = picture_verified;
     runtime.status_page_verified = page_verified;
     runtime.status_radio_verified = radio_verified;
+    runtime.status_phone_verified = phone_verified;
     runtime.status_pause_verified = pause_verified;
     runtime.status_settings_verified = settings_verified;
     refresh_game_ui_status(runtime);
