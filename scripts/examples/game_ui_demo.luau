@@ -404,6 +404,7 @@ local function spawn_tour_chunk()
 end
 
 local function demo_map()
+    log("map action invoked")
     local x, y, z = player_pos()
     if x == nil then
         result("map sprites", false, "player position unavailable")
@@ -416,6 +417,12 @@ local function demo_map()
     tour_rows = math.ceil(#BLIP_SPRITES / TOUR_COLUMNS)
     tour_next = 1
     tour_active = true
+    -- Reference: the game's own compass-east style+sprite pair.
+    local ref = GameUI.map.blip({ x = tour_x, y = tour_y, z = tour_z },
+        { style = 0xD9819535, sprite = 0xB1974EAE })
+    if ref ~= nil then
+        map_ids[#map_ids + 1] = ref
+    end
 end
 
 local function demo_image()
@@ -628,6 +635,22 @@ vise.on_tick(function(_dt: number)
         else
             log("radio boot probe: vise.gameui.radio missing")
         end
+        -- The phone app, the pause row and the wallpaper live in the title's
+        -- own data, so they survive until the game restarts. Register them at
+        -- load: the menu actions keep working, but the demo surfaces should
+        -- already be there when the player opens the phone or the pause menu.
+        local app_id, app_err = GameUI.phone.app({
+            id = "game_ui_demo",
+            label = "GameUI Demo",
+            icon = "examples/game_ui_demo/icon.png",
+        })
+        log(string.format("boot phone app: id=%s err=%s", tostring(app_id), tostring(app_err)))
+        local row_id, row_err = GameUI.pause.row({
+            text = "GameUI Demo",
+            on_select = function() result("pause select", true) end,
+        })
+        log(string.format("boot pause row: id=%s err=%s", tostring(row_id), tostring(row_err)))
+        demo_phone_wallpaper()
     end
     GameUI.update()
     if bridge ~= nil then
