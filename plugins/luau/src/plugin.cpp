@@ -1873,6 +1873,17 @@ struct BufferCopies {
     std::array<Copy, VISE_NATIVE_MAX_ARGS> items{};
     std::size_t count = 0;
 
+    // The copy already made for this buffer, if it came before in the same call: one buffer
+    // passed twice must stay one address, or the second copy would undo writes to the first.
+    [[nodiscard]] const void* find(const void* luau) const noexcept
+    {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (items[i].luau == luau)
+                return items[i].passed;
+        }
+        return nullptr;
+    }
+
     void copy_back() const noexcept
     {
         for (std::size_t i = 0; i < count; ++i)
@@ -2002,7 +2013,9 @@ void pack_native_args(lua_State* vm, const ParsedSignature& sig, int first_arg,
             if (len == 0u || !bytes)
                 luaL_argerror(vm, arg_idx, "buf argument must not be empty");
             auto address = reinterpret_cast<std::uintptr_t>(bytes);
-            if (address % native_buffer_alignment != 0u) {
+            if (const void* copied = copies.find(bytes)) {
+                address = reinterpret_cast<std::uintptr_t>(copied);
+            } else if (address % native_buffer_alignment != 0u) {
                 // The copy is a Luau buffer left on the stack, like a str argument's copy: it
                 // stays alive and in place until the native returns, and it counts against
                 // the script's memory limit.

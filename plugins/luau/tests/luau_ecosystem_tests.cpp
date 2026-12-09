@@ -2356,11 +2356,14 @@ bool runtime_diagnostics_and_telemetry()
 
     // Part 3b2: game code reads and writes vector out-params with aligned 16-byte moves
     // (movaps), so every buf argument reaches the native 16-byte aligned, whatever the size of
-    // the Luau buffer, and what the native wrote there is in the Luau buffer afterwards.
+    // the Luau buffer, and what the native wrote there is in the Luau buffer afterwards. One
+    // buffer passed twice is one address, as it always was.
     {
         struct AlignSeen {
             unsigned calls = 0;
             unsigned misaligned = 0;
+            unsigned twice_calls = 0;
+            unsigned twice_apart = 0;
         } aligned_seen;
         auto mock_aligned = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
             auto& s = *static_cast<AlignSeen*>(u);
@@ -2380,10 +2383,22 @@ bool runtime_diagnostics_and_telemetry()
             *reinterpret_cast<uint32_t*>(word_addr) = 0xABCD1234u;
             return VISE_OK;
         };
+        // Writes through its first argument only.
+        auto mock_twice = [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+            auto& s = *static_cast<AlignSeen*>(u);
+            ++s.twice_calls;
+            const auto first = static_cast<std::uintptr_t>(ctx.arg_u64(0));
+            if (first != static_cast<std::uintptr_t>(ctx.arg_u64(1)))
+                ++s.twice_apart;
+            *reinterpret_cast<float*>(first) = 7.0f;
+            return VISE_OK;
+        };
 
         vise::core::NativeRegistry reg;
         CHECK(reg.register_native(0x3434343434343434ULL, mock_aligned, &aligned_seen,
                                   "TEST::ALIGNED_OUT") == VISE_OK);
+        CHECK(reg.register_native(0x3535353535353535ULL, mock_twice, &aligned_seen,
+                                  "TEST::SAME_TWICE") == VISE_OK);
 
         Host host;
         host.core.set_native_registry(&reg);
@@ -2404,6 +2419,11 @@ bool runtime_diagnostics_and_telemetry()
                         assert(buffer.readu8(v, 16) == 0x5A)
                     end
                 end
+                for _, size in { 16, 20, 24 } do
+                    local v = buffer.create(size)
+                    vise.native.call("TEST::SAME_TWICE", "buf,buf->", v, v)
+                    assert(buffer.readf32(v, 0) == 7)
+                end
                 vise.log("native_buf_aligned_ok")
             end)
         )") == VISE_OK);
@@ -2412,6 +2432,7 @@ bool runtime_diagnostics_and_telemetry()
         CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
         CHECK(host.logs.last_info() == "native_buf_aligned_ok");
         CHECK(aligned_seen.calls == 7u && aligned_seen.misaligned == 0u);
+        CHECK(aligned_seen.twice_calls == 3u && aligned_seen.twice_apart == 0u);
         host.plugin.stop();
     }
 
