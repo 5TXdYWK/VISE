@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Virtual pad merge mode on XInput slot 0 (`xinput1_4.dll` proxy, issue #78):** New `vise_xinput_set_virtual_pad_mode` / `vise_xinput_get_virtual_pad_mode` exports. In merge mode (`1`) a plugin's virtual pad is combined with a real controller on slot 0 (buttons ORed, the stronger of each trigger, sticks added and clamped) instead of being dropped while the controller is connected; the default (`0`) is unchanged. `XInputVirtualBridge` gains `set_virtual_pad_merge()` and a `get_raw_state()` wrapper for the existing `vise_xinput_get_raw_state` export. Documented in `docs/mnk-controls.md`; new `vise.adapter.xinput_pad_merge` and `vise.offline.mnk_xinput_bridge` CTest suites.
+
 ### Fixed
 - **Engine-Native Fast Run (`vise-menu.asi`, Issue #18 — credits `@ApolloVulpez` / `QuicksilverVI`):** Replaced coordinate micro-stepping with lazy, byte-verified GTA VI `1.0.2.1` physics integrator (`0x0023777B`), angular rotation undo (`0x04447440`), contact solver (`0x00399287`), collider speed-cap (`0x051EE9B0`), and anim-context timestep (`0x04EDEBB3`) hooks targeting only the local player ped's collider while grounded on foot, delivering smooth true `mult`x running speed with full native collision and clean byte/unwind restoration on shutdown.
 - **Native Catalog `IS_THIS_MODEL_A_HELI` / `IS_THIS_MODEL_A_CAR` / `_IS_THIS_MODEL_A_JETSKI` Swap (Issue #80):** Fixed upstream shifted names verified against `CVehicleModelInfo + 0x1DC` disassembly (`0x53852E42645E00E9` -> `VEHICLE::IS_THIS_MODEL_A_CAR` `[+0x1DC]==0`, `0x6241EB3F464A92E9` -> `VEHICLE::IS_THIS_MODEL_A_HELI` `[+0x1DC]==5`, `0xB9874E62FB539C94` -> `VEHICLE::_IS_THIS_MODEL_A_JETSKI` `[+0x1DC] in 9..11 && ([+0x408]>>7)`) across `profiles/natives.1.0.2.1.json`, `sdk/include/vise_natives.hpp`, `sdk/luau/vise.d.luau`, `scripts/sync-vi-natives.py`, and `site/data/`.
