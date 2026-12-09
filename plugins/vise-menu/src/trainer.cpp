@@ -552,6 +552,8 @@ struct TrainerRuntimeExt {
     vise::NativeHandle proofs_ped{};
     vise::NativeHandle fast_run_ped{};
     bool fast_run_scripted = false;
+    bool fast_run_has_prev = false;
+    vise::Vec3 fast_run_prev_pos{};
     vise::NativeHandle top_speed_veh{};
     vise::NativeHandle burnout_veh{};
     vise::NativeHandle inf_fuel_veh{};
@@ -2526,14 +2528,15 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     }
 
     // Faster run.
-    // 1) PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER(mult, false):
-    //    Disassembly at 0x140FDC766..0x140FDC812 shows bool=true multiplies BEFORE the
-    //    4.0f clamp and skips the post-clamp multiply, whereas bool=false applies
-    //    `vmulss xmm0, xmm3, mult` AFTER all clamps.
-    // 2) Write unclamped move-rate (up to 2.0x) so leg stride animation scales cleanly.
-    // 3) Self-regulating horizontal velocity assist ONLY while actively running/sprinting
-    //    on foot (never idle, ragdoll, falling, or swimming) so root-motion sprint caps
-    //    cannot hold actual ground speed back at ~6.8 m/s.
+    // RAGE 9 root-motion sprint clips overwrite m_vVelocity during the steady-state run cycle
+    // (leaving SET_ENTITY_VELOCITY only visible on blend-in/blend-out frames).
+    // 1) Keep PLAYER::_SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER(mult, false) + move-rate
+    //    so transitions and leg stride animation stay responsive.
+    // 2) Scale actual per-tick horizontal root-motion displacement `(cur_pos - prev_pos)` by
+    //    `(mult - 1.0f)` while actively running/sprinting on foot, guarded by a chest-height
+    //    LOS probe (zero wall/vehicle clipping) and uphill ground-Z clamp (zero floor sinking).
+    //    Saving `fast_run_prev_pos = next` prevents any feedback loop so speed is sustained
+    //    at a true `mult`x for the entire run and stops instantly when releasing movement.
     auto clear_move_rate = [&](vise::NativeHandle who) {
         if (who.valid() && inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, who)) {
             (void)scarlett::set_ped_move_rate_unclamped(who, 1.0f, false);
@@ -2542,38 +2545,85 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
     };
     const bool on_foot = !get_player_vehicle(ped).valid() && !st.noclip && !freecam;
     if (st.fast_run_mult > 1.01f && on_foot) {
-        if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped)) {
+        const bool same_ped = handles_equal(ext.fast_run_ped, ped);
+        if (ext.fast_run_ped.valid() && !same_ped) {
             clear_move_rate(ext.fast_run_ped);
+            ext.fast_run_has_prev = false;
         }
         inv_.call<void>(natives::hash::SET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER, st.fast_run_mult, false);
         if (!scarlett::set_ped_move_rate_unclamped(ped, std::min(st.fast_run_mult, 2.0f), true)) {
             inv_.call<void>(natives::hash::SET_PED_MOVE_RATE_OVERRIDE, ped, std::min(st.fast_run_mult, 1.15f));
         }
-        const bool sprinting = inv_.call<bool>(natives::hash::IS_PED_SPRINTING, ped);
-        const bool running = sprinting || inv_.call<bool>(natives::hash::IS_PED_RUNNING, ped);
-        if (running &&
-            !inv_.call<bool>(natives::hash::IS_PED_RAGDOLL, ped) &&
-            !inv_.call<bool>(natives::hash::IS_PED_FALLING, ped) &&
-            !inv_.call<bool>(natives::hash::IS_PED_SWIMMING, ped)) {
-            const auto vel = get_entity_root_velocity(inv_, ped);
-            if (finite_vec3(vel) && std::abs(vel.z) < 4.5f) {
-                const float hspeed = std::hypot(vel.x, vel.y);
-                const float target_speed = (sprinting ? 6.8f : 4.2f) * st.fast_run_mult;
-                if (hspeed > 0.75f && hspeed < target_speed) {
-                    const float inv_h = 1.0f / hspeed;
-                    const vise::Vec3 boosted{
-                        vel.x * inv_h * target_speed,
-                        vel.y * inv_h * target_speed,
-                        vel.z,
+        const auto cur_pos = inv_.call<vise::Vec3>(natives::hash::GET_ENTITY_COORDS, ped, true);
+        if (!ext.fast_run_has_prev || !same_ped || !finite_vec3(ext.fast_run_prev_pos)) {
+            if (finite_vec3(cur_pos)) {
+                ext.fast_run_prev_pos = cur_pos;
+                ext.fast_run_has_prev = true;
+            }
+        } else if (finite_vec3(cur_pos)) {
+            const float dx = cur_pos.x - ext.fast_run_prev_pos.x;
+            const float dy = cur_pos.y - ext.fast_run_prev_pos.y;
+            const float dz = cur_pos.z - ext.fast_run_prev_pos.z;
+            const float step = std::hypot(dx, dy);
+            const bool sprinting = inv_.call<bool>(natives::hash::IS_PED_SPRINTING, ped);
+            const bool running = sprinting || inv_.call<bool>(natives::hash::IS_PED_RUNNING, ped);
+            const bool grounded = running &&
+                                  !inv_.call<bool>(natives::hash::IS_PED_RAGDOLL, ped) &&
+                                  !inv_.call<bool>(natives::hash::IS_PED_FALLING, ped) &&
+                                  !inv_.call<bool>(natives::hash::IS_PED_SWIMMING, ped);
+            vise::Vec3 recorded_pos = cur_pos;
+            if (grounded && step > 0.015f && step < 1.5f && std::abs(dz) < 0.75f) {
+                const float extra_scale = std::clamp(st.fast_run_mult - 1.0f, 0.0f, 3.0f);
+                const float extra_dx = dx * extra_scale;
+                const float extra_dy = dy * extra_scale;
+                const float dir_x = dx / step;
+                const float dir_y = dy / step;
+                const vise::Vec3 ray_start{cur_pos.x, cur_pos.y, cur_pos.z + 0.35f};
+                const vise::Vec3 ray_end{
+                    cur_pos.x + extra_dx + dir_x * 0.55f,
+                    cur_pos.y + extra_dy + dir_y * 0.55f,
+                    cur_pos.z + 0.35f,
+                };
+                bool blocked = false;
+                const int32_t probe_h = inv_.call<int32_t>(
+                    natives::hash::START_EXPENSIVE_SYNC_LOS_PROBE,
+                    ray_start, ray_end, static_cast<int32_t>(-1), ped, static_cast<int32_t>(4));
+                if (probe_h != 0) {
+                    int32_t did_hit = 0;
+                    natives::AlignedVec3 hit_coords{};
+                    natives::AlignedVec3 hit_normal{};
+                    vise::NativeHandle hit_ent{};
+                    const int32_t status = inv_.call<int32_t>(
+                        natives::hash::GET_SHAPE_TEST_RESULT,
+                        probe_h, &did_hit, &hit_coords, &hit_normal, &hit_ent, false);
+                    if (status == 2 && did_hit != 0) {
+                        blocked = true;
+                    }
+                }
+                if (!blocked) {
+                    vise::Vec3 next{
+                        cur_pos.x + extra_dx,
+                        cur_pos.y + extra_dy,
+                        cur_pos.z + std::clamp(dz * extra_scale, -0.25f, 0.35f),
                     };
-                    inv_.call<void>(natives::hash::SET_ENTITY_VELOCITY, ped, boosted);
+                    float gz = 0.0f;
+                    natives::AlignedVec3 gnorm{};
+                    const vise::Vec3 gprobe{next.x, next.y, cur_pos.z + 1.2f};
+                    if (inv_.call<bool>(natives::hash::GET_GROUND_Z_AND_NORMAL, gprobe, &gz, &gnorm) &&
+                        std::isfinite(gz) && gz > next.z - 0.90f && gz < cur_pos.z + 0.85f) {
+                        next.z = gz + 0.95f;
+                    }
+                    inv_.call<void>(natives::hash::SET_ENTITY_COORDS_NO_OFFSET,
+                                    ped, next, false, false, false, 0.0f);
+                    recorded_pos = next;
                 }
             }
+            ext.fast_run_prev_pos = recorded_pos;
         }
         ext.fast_run_scripted = true;
         ext.fast_run_ped = ped;
         last_fast_run_mult_ = st.fast_run_mult;
-    } else if (last_fast_run_mult_ > 1.01f || ext.fast_run_ped.valid() || ext.fast_run_scripted) {
+    } else if (last_fast_run_mult_ > 1.01f || ext.fast_run_ped.valid() || ext.fast_run_scripted || ext.fast_run_has_prev) {
         if (ext.fast_run_ped.valid() && !handles_equal(ext.fast_run_ped, ped)) {
             clear_move_rate(ext.fast_run_ped);
         }
@@ -2582,6 +2632,7 @@ void Trainer::apply_self_tick(vise::NativeHandle ped, double dt) {
             inv_.call<void>(natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER);
             ext.fast_run_scripted = false;
         }
+        ext.fast_run_has_prev = false;
         ext.fast_run_ped = {};
         last_fast_run_mult_ = 1.0f;
     }
