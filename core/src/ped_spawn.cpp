@@ -10,6 +10,8 @@
 namespace vise::core {
 namespace {
 
+constexpr uint64_t kCreatePedOutfitVariantHash = 0x84FAC91ED5FE7B56ull;
+
 // GTA VI native handlers take a context of two qword arrays. The same shape is
 // in core_dll.cpp; keep this copy private so the core header stays C++-clean.
 struct GameNativeCallCtx {
@@ -152,6 +154,50 @@ vise_status_t ped_spawn_native(void* user, NativeCallContext& ctx) noexcept
                       request_args, 1u, nullptr)) {
         native.disabled.store(true, std::memory_order_release);
         return VISE_ERR_INTERNAL;
+    }
+
+    // Production path: go through the game's native dispatcher with the variant
+    // native and the current script program's ped task token. The direct
+    // handler below is kept for the offline tests; it returns a small task
+    // handle, not the pinned task object the variant returns.
+    if (native.natives && native.find_ped_task_token) {
+        const uint32_t token = native.find_ped_task_token();
+        if (token == 0u) {
+            // No task token means the dispatcher cannot bind the spawn; refuse
+            // it instead of submitting a call that corrupts the script heap.
+            ctx.set_return_i32(0);
+            return VISE_OK;
+        }
+        NativeCallContext inner{};
+        inner.push_u64(model);
+        inner.push_u64(pos_lo);
+        inner.push_u64(pos_hi);
+        inner.push_f32(heading);
+        inner.push_u64(1u);
+        inner.push_u64(0u);
+        inner.push_u64(1u);
+        inner.push_u64(0u);
+        inner.push_u64(0u);
+        inner.push_u64(static_cast<uint64_t>(static_cast<uint32_t>(-15793149)));
+        inner.push_u64(1u);
+        inner.push_u64(0u);
+        inner.push_u64(0u);
+        inner.push_u64(static_cast<uint64_t>(token));
+        const vise_status_t status =
+            native.natives->invoke(kCreatePedOutfitVariantHash, inner);
+        if (status != VISE_OK) {
+            ctx.set_return_i32(0);
+            return VISE_OK;
+        }
+        const uint64_t task = inner.return_count != 0u ? inner.returns[0] : 0u;
+        if (task >= 0x10000u &&
+            !pin_task_guarded(native, "pin_task",
+                              reinterpret_cast<void*>(static_cast<uintptr_t>(task)))) {
+            native.disabled.store(true, std::memory_order_release);
+            return VISE_ERR_INTERNAL;
+        }
+        ctx.set_return_i32(task != 0u ? 1 : 0);
+        return VISE_OK;
     }
 
     // PED::_CREATE_PED_OUTFIT (13 cells), the same call vise-menu's async

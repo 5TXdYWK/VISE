@@ -69,6 +69,25 @@ void fault_pin_task(void*, void*)
     *reinterpret_cast<volatile int*>(addr) = 1;
 }
 
+int g_variant_calls = 0;
+uint64_t g_variant_args[32]{};
+uint64_t g_variant_result = 0x28400000u;
+uint32_t g_fake_token = 0x1234u;
+
+vise_status_t fake_variant_native(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ++g_variant_calls;
+    for (uint32_t i = 0u; i < ctx.arg_count && i < 32u; ++i)
+        g_variant_args[i] = ctx.args[i];
+    ctx.set_return_u64(g_variant_result);
+    return VISE_OK;
+}
+
+uint32_t fake_find_token() noexcept
+{
+    return g_fake_token;
+}
+
 bool thread_ready() noexcept
 {
     return true;
@@ -90,6 +109,11 @@ void reset_fakes()
     g_pin_calls = 0;
     g_pinned_task = 0u;
     g_pin_holder = nullptr;
+    g_variant_calls = 0;
+    for (auto& arg : g_variant_args)
+        arg = 0u;
+    g_variant_result = 0x28400000u;
+    g_fake_token = 0x1234u;
 }
 
 vise::core::NativeCallContext valid_call(uint64_t model, float x, float y, float z, float heading)
@@ -251,6 +275,56 @@ void test_pin_fault_disables_the_native()
     CHECK(g_create_calls == 1);
 }
 
+void test_dispatches_variant_with_token_and_pins()
+{
+    reset_fakes();
+    vise::core::NativeRegistry registry;
+    CHECK(registry.register_native(0x84FAC91ED5FE7B56ull, &fake_variant_native) == VISE_OK);
+
+    vise::core::PedSpawnNative native{};
+    native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.natives = &registry;
+    native.find_ped_task_token = &fake_find_token;
+    native.pin_task = &fake_pin_task;
+    native.thread_ready = &thread_ready;
+
+    auto ctx = valid_call(0xAABBCCDDu, 12.5f, -4.25f, 30.0f, 1.5f);
+    CHECK(vise::core::ped_spawn_native(&native, ctx) == VISE_OK);
+    CHECK(ctx.return_i32() == 1);
+    CHECK(g_request_calls == 1);
+    CHECK(g_variant_calls == 1);
+    CHECK(g_variant_args[0] == 0xAABBCCDDu);
+    CHECK(g_variant_args[3] == static_cast<uint64_t>(std::bit_cast<uint32_t>(1.5f)));
+    CHECK(g_variant_args[4] == 1u);
+    CHECK(g_variant_args[5] == 0u);
+    CHECK(g_variant_args[6] == 1u);
+    CHECK(g_variant_args[9] == static_cast<uint64_t>(static_cast<uint32_t>(-15793149)));
+    CHECK(g_variant_args[13] == 0x1234u); // ped task token
+    CHECK(g_pin_calls == 1);
+    CHECK(g_pinned_task == 0x28400000u);
+}
+
+void test_refuses_without_a_task_token()
+{
+    reset_fakes();
+    g_fake_token = 0u;
+    vise::core::NativeRegistry registry;
+    CHECK(registry.register_native(0x84FAC91ED5FE7B56ull, &fake_variant_native) == VISE_OK);
+
+    vise::core::PedSpawnNative native{};
+    native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.natives = &registry;
+    native.find_ped_task_token = &fake_find_token;
+    native.pin_task = &fake_pin_task;
+    native.thread_ready = &thread_ready;
+
+    auto ctx = valid_call(1u, 0.0f, 0.0f, 30.0f, 0.0f);
+    CHECK(vise::core::ped_spawn_native(&native, ctx) == VISE_OK);
+    CHECK(ctx.return_i32() == 0);
+    CHECK(g_variant_calls == 0);
+    CHECK(g_pin_calls == 0);
+}
+
 } // namespace
 
 int main()
@@ -262,6 +336,8 @@ int main()
     test_refuses_off_thread();
     test_a_fault_disables_the_native();
     test_pin_fault_disables_the_native();
+    test_dispatches_variant_with_token_and_pins();
+    test_refuses_without_a_task_token();
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);
         return 1;

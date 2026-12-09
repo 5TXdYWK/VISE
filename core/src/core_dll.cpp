@@ -826,6 +826,174 @@ std::string offer_text_messages(const vise::core::TextMessagesHook& hook,
     return {};
 }
 
+// --- Ped spawn task token -------------------------------------------------
+// An async spawn is bound to the current script program's task record.
+// PED::_CREATE_PED_OUTFIT_VARIANT takes that record's token in its last cell;
+// without it the dispatcher cannot bind the task and the next heap scan
+// crashes. The token is found the same way vise-menu finds it: the current
+// program comes from the script thread in TLS, then its type-range table is
+// scanned for the ped task type hash.
+constexpr uint64_t kPedTaskTypeHash = 0x50C400F33D4A0D55ull;
+
+uintptr_t read_tls_block(int32_t slot) noexcept
+{
+    if (slot < 0 || slot >= 128)
+        return 0u;
+#if defined(_MSC_VER) && defined(_M_X64)
+    const uintptr_t tls_array = static_cast<uintptr_t>(__readgsqword(0x58u));
+    if (tls_array < 0x10000u)
+        return 0u;
+    uintptr_t block = 0u;
+    if (!is_readable_addr(tls_array + static_cast<uintptr_t>(slot) * sizeof(uintptr_t),
+                          sizeof(block)))
+        return 0u;
+    std::memcpy(&block,
+                reinterpret_cast<const void*>(tls_array +
+                                              static_cast<uintptr_t>(slot) * sizeof(uintptr_t)),
+                sizeof(block));
+    return block >= 0x10000u ? block : 0u;
+#else
+    return 0u;
+#endif
+}
+
+struct ProgramGetterCall {
+    uintptr_t fn = 0u;
+    uintptr_t ctx = 0u;
+    uintptr_t program = 0u;
+};
+
+void program_getter_thunk(void* user)
+{
+    auto& call = *static_cast<ProgramGetterCall*>(user);
+    call.program = reinterpret_cast<uintptr_t (*)(uintptr_t)>(call.fn)(call.ctx);
+}
+
+uintptr_t program_via_tls_slot(int32_t slot) noexcept
+{
+    const uintptr_t block = read_tls_block(slot);
+    if (block == 0u || !is_readable_addr(block + 0x1478u, sizeof(uintptr_t)))
+        return 0u;
+    uintptr_t ctx = 0u;
+    std::memcpy(&ctx, reinterpret_cast<const void*>(block + 0x1478u), sizeof(ctx));
+    if (ctx < 0x10000u || !is_readable_addr(ctx + 0x40u, 2u * sizeof(uintptr_t)))
+        return 0u;
+    uintptr_t frame_base = 0u;
+    uintptr_t cur_frame = 0u;
+    std::memcpy(&frame_base, reinterpret_cast<const void*>(ctx + 0x40u), sizeof(frame_base));
+    std::memcpy(&cur_frame, reinterpret_cast<const void*>(ctx + 0x48u), sizeof(cur_frame));
+    if (frame_base < 0x10000u || cur_frame < frame_base)
+        return 0u;
+    uintptr_t vtbl = 0u;
+    std::memcpy(&vtbl, reinterpret_cast<const void*>(ctx), sizeof(vtbl));
+    const uintptr_t image_base = g_script_bridge.image_base;
+    const uintptr_t image_size = g_script_bridge.image_size;
+    if (image_base == 0u || image_size == 0u || vtbl < image_base ||
+        vtbl >= image_base + image_size ||
+        !is_readable_addr(vtbl + 0x20u, sizeof(uintptr_t)))
+        return 0u;
+    uintptr_t get_program = 0u;
+    std::memcpy(&get_program, reinterpret_cast<const void*>(vtbl + 0x20u),
+                sizeof(get_program));
+    if (!is_exec_in_image_bounds(get_program, g_script_bridge.image_base,
+                                 g_script_bridge.image_size))
+        return 0u;
+    ProgramGetterCall call{get_program, ctx, 0u};
+    const auto report = vise::core::invoke_guarded(program_getter_thunk, &call);
+    return report.faulted ? 0u : call.program;
+}
+
+uintptr_t current_script_program() noexcept
+{
+    for (int32_t slot = 0; slot < 128; ++slot) {
+        if (const uintptr_t program = program_via_tls_slot(slot); program != 0u)
+            return program;
+    }
+    return 0u;
+}
+
+uint32_t find_ped_task_token_impl() noexcept
+{
+    static uintptr_t cached_program = 0u;
+    static uint32_t cached_token = 0u;
+    const uintptr_t program = current_script_program();
+    if (program == 0u)
+        return 0u;
+    if (program == cached_program)
+        return cached_token;
+
+    uint32_t range_count = 0u;
+    uintptr_t table = 0u;
+    if (!is_readable_addr(program + 0x144u, 12u))
+        return 0u;
+    std::memcpy(&range_count, reinterpret_cast<const void*>(program + 0x144u),
+                sizeof(range_count));
+    std::memcpy(&table, reinterpret_cast<const void*>(program + 0x148u), sizeof(table));
+    if (range_count == 0u || range_count > 64u ||
+        !is_readable_addr(table, static_cast<std::size_t>(range_count) * 24u))
+        return 0u;
+
+    struct TypeRangeEntry {
+        uintptr_t mod;
+        uint64_t reserved;
+        uint32_t base_token;
+        uint32_t end_token;
+    };
+    static_assert(sizeof(TypeRangeEntry) == 24u);
+    constexpr uint32_t kRecordStride = 136u;
+    constexpr uint32_t kBatch = 64u;
+    // One spawn scans a bounded number of blocks; a missing token refuses the
+    // spawn instead of stalling the script thread.
+    constexpr uint32_t kMaxBlocks = 8192u;
+    uint32_t blocks = 0u;
+
+    for (uint32_t i = 0u; i < range_count; ++i) {
+        if (blocks >= kMaxBlocks)
+            break;
+        TypeRangeEntry entry{};
+        std::memcpy(&entry,
+                    reinterpret_cast<const void*>(table +
+                                                  static_cast<uintptr_t>(i) * sizeof(entry)),
+                    sizeof(entry));
+        if (entry.mod < 0x10000u || entry.end_token <= entry.base_token ||
+            (entry.end_token - entry.base_token) > 200000u ||
+            !is_readable_addr(entry.mod + 0x30u, sizeof(uintptr_t)))
+            continue;
+        uintptr_t records = 0u;
+        std::memcpy(&records, reinterpret_cast<const void*>(entry.mod + 0x30u),
+                    sizeof(records));
+        if (records < 0x10000u)
+            continue;
+        for (uint32_t first = entry.base_token; first < entry.end_token; first += kBatch) {
+            if (blocks >= kMaxBlocks)
+                break;
+            ++blocks;
+            const uint32_t n = std::min<uint32_t>(kBatch, entry.end_token - first);
+            const uintptr_t block =
+                records + static_cast<uintptr_t>(first - entry.base_token) * kRecordStride;
+            const std::size_t bytes = static_cast<std::size_t>(n) * kRecordStride;
+            if (!is_readable_addr(block, bytes))
+                break;
+            for (uint32_t t = 0u; t < n; ++t) {
+                uint64_t hash = 0u;
+                std::memcpy(&hash,
+                            reinterpret_cast<const void*>(block +
+                                                          static_cast<uintptr_t>(t) *
+                                                              kRecordStride + 0x10u),
+                            sizeof(hash));
+                if (hash == kPedTaskTypeHash) {
+                    cached_program = program;
+                    cached_token = first + t;
+                    return cached_token;
+                }
+            }
+        }
+    }
+    cached_program = program;
+    cached_token = 0u;
+    return 0u;
+}
+
 // Registers VISE::_CREATE_PED when this profile's build has the two game
 // functions it calls at their verified addresses. Returns why the native is
 // not offered, or "" when it is.
@@ -852,6 +1020,8 @@ std::string offer_ped_spawn(uint64_t image_base,
     state.game.create_ped = reinterpret_cast<void*>(create_ped);
     state.game.request_model = reinterpret_cast<void*>(request_model);
     state.pin_task = reinterpret_cast<void (*)(void*, void*)>(pin_task);
+    state.natives = &registry;
+    state.find_ped_task_token = &find_ped_task_token_impl;
     state.thread_ready = &has_valid_title_thread_tls;
     state.on_fault = &log_ped_spawn_fault;
     if (registry.contains(vise::core::ped_spawn_native_hash) ||

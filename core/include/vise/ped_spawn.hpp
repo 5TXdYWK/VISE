@@ -48,6 +48,14 @@ struct PedSpawnGame {
 // What the native needs at run time; `user` of ped_spawn_native.
 struct PedSpawnNative {
     PedSpawnGame game{};
+    // Production path: the core's game-native dispatcher. The spawn must go
+    // through it with PED::_CREATE_PED_OUTFIT_VARIANT and the current script's
+    // ped task token; calling the handler directly returns a small task handle
+    // (not a pinned pointer) and the next heap scan crashes.
+    NativeRegistry* natives = nullptr;
+    // Returns the current script program's ped task token, or 0. A spawn with
+    // no token is refused rather than submitted.
+    uint32_t (*find_ped_task_token)() noexcept = nullptr;
     // True on a thread where the game's functions may be called (the game
     // script thread). Required.
     bool (*thread_ready)() noexcept = nullptr;
