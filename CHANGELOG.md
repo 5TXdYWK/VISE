@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- **`buf` arguments are 16-byte aligned:** game code reads and writes vector arguments (positions, out-vectors) with aligned 16-byte moves, which fault on the 8-byte alignment of a Luau buffer's bytes. A `buf` / `buffer` argument whose bytes are not 16-byte aligned now reaches the native as an aligned copy, and what the native wrote goes back into the buffer after the call, for `vise.native.call` and `vise.native.interface_call`. Covered by the `vise.offline.luau_ecosystem_diagnostics` test.
+
 ---
 
 ## [0.3.2] - 2026-12-09
