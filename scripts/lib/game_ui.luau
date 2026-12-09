@@ -889,11 +889,12 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
         return nil, "the game made no blip"
     end
 
-    if opts.color ~= nil then
-        pcall(vise.native.call, "MAP::_BLIP_OVERRIDE_COLOUR", "i32,b,u32->b", id, true, opts.color)
-    end
     if opts.sprite ~= nil then
         pcall(vise.native.call, "MAP::SET_BLIP_SPRITE", "i32,u32,b->", id, opts.sprite, true)
+    end
+    -- After the sprite: setting a sprite resets the colour override.
+    if opts.color ~= nil then
+        pcall(vise.native.call, "MAP::_BLIP_OVERRIDE_COLOUR", "i32,b,u32->b", id, true, opts.color)
     end
     if opts.scale ~= nil then
         pcall(vise.native.call, "HUD::SET_BLIP_SCALE", "i32,f32->b", id, opts.scale)
