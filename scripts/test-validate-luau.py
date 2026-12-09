@@ -77,11 +77,12 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             -- Text arguments take a Luau string through `str` in place of a `buf`.
             pcall(vise.native.call, "VISE::_SHOW_HINT", "str,string,f32,u32,u32,u32,u32->i32", "Title", "Body", 5, 0, 0, 0, 0)
             pcall(vise.native.call, "VISE::_SET_TEXT_LABEL", "u32,str->b", label, "Order")
+            pcall(vise.native.call, "VISE::_ADD_TEXT_MESSAGE", "u32->b", message)
         end)
         """
         diags, _, names_checked = self._validate(src)
         self.assertEqual(diags, [])
-        self.assertEqual(names_checked, 9)
+        self.assertEqual(names_checked, 10)
 
     def test_vise_natives_flag_wrong_signature_and_unknown_name(self) -> None:
         src = """

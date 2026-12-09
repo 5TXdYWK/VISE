@@ -13,6 +13,7 @@
 #include <vise/program_task_cache.hpp>
 #include <vise/script_tick_scheduler.hpp>
 #include <vise/text_labels.hpp>
+#include <vise/text_messages.hpp>
 #include <vise.hpp>
 #include <vise_luau.h>
 
@@ -170,6 +171,7 @@ struct ReadTitleTlsContext {
 };
 
 bool is_readable_addr(uintptr_t addr, std::size_t bytes) noexcept;
+std::size_t readable_run_from(uint64_t address, std::size_t max) noexcept;
 
 void read_title_tls_thunk(void* user)
 {
@@ -680,6 +682,78 @@ std::string offer_text_labels(const vise::core::TextLabelsHook& hook,
     return {};
 }
 
+// VISE::_ADD_TEXT_MESSAGE turns itself off after a fault, or when the game's
+// array or object function returns something that is not what was asked for;
+// this says where.
+void log_text_messages_fault(const char* step,
+                             const void* target,
+                             const vise::core::FaultReport& report) noexcept
+{
+    try {
+        if (report.faulted) {
+            log_runtime_fault(std::string(vise::core::text_message_add_native_name) + ": game " +
+                                  step + " faulted; it is off until the game restarts",
+                              target, report);
+        } else {
+            log_runtime_info(std::string(vise::core::text_message_add_native_name) + ": game " +
+                             step + " did not return the array or object asked for; it is off until the game restarts");
+        }
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state` and registers VISE::_ADD_TEXT_MESSAGE. Returns why it is not
+// offered, or "" when it is. The functions it calls must lie in executable
+// game code; the rest is data.
+std::string offer_text_messages(const vise::core::TextMessagesHook& hook,
+                                uint64_t image_base,
+                                uint32_t image_size,
+                                vise::core::TextMessagesNative& state,
+                                vise::core::NativeRegistry& registry)
+{
+    if (!vise::core::resolve_text_messages(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    const std::pair<const char*, const void*> functions[] = {
+        {"enter_heap", reinterpret_cast<const void*>(state.game.enter_heap)},
+        {"leave_heap", reinterpret_cast<const void*>(state.game.leave_heap)},
+        {"new_array", reinterpret_cast<const void*>(state.game.new_array)},
+        {"new_object", reinterpret_cast<const void*>(state.game.new_object)},
+        {"lock_heap", reinterpret_cast<const void*>(state.game.lock_heap)},
+        {"unlock_heap", reinterpret_cast<const void*>(state.game.unlock_heap)},
+    };
+    for (const auto& [name, address] : functions) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(address), image_base,
+                                     image_size)) {
+            state.game = {};
+            return std::string("its ") + name + " address is not executable game code";
+        }
+    }
+    const std::pair<const char*, const void*> data[] = {
+        {"tables", state.game.tables},         {"array_type", state.game.array_type},
+        {"heap_base", state.game.heap_base},   {"young_base", state.game.young_base},
+        {"card_table", state.game.card_table}, {"heaps", state.game.heaps},
+    };
+    for (const auto& [name, address] : data) {
+        if (is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(address), image_base, image_size) ||
+            !is_readable_addr(reinterpret_cast<uintptr_t>(address), sizeof(uint64_t))) {
+            state.game = {};
+            return std::string("its ") + name + " address is not readable game data";
+        }
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.readable_from = &readable_run_from;
+    state.on_fault = &log_text_messages_fault;
+    if (registry.contains(vise::core::text_message_add_native_hash) ||
+        registry.register_native(vise::core::text_message_add_native_hash,
+                                 &vise::core::text_message_add_native, &state,
+                                 vise::core::text_message_add_native_name) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
 vise_status_t live_gta6_native_trampoline(void* user,
                                           vise::core::NativeCallContext& ctx) noexcept
 {
@@ -758,6 +832,37 @@ bool is_readable_addr(uintptr_t addr, std::size_t bytes) noexcept
         return false;
     const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     return (addr + bytes) <= region_end;
+}
+
+// How far memory can be read from `address` on, `max` at most: the committed,
+// readable pages of the allocation `address` is in, up to the first gap. The
+// script heap is one such run; what the game maps after it is not searched.
+std::size_t readable_run_from(uint64_t address, std::size_t max) noexcept
+{
+    if (address < 0x10000u || address > kMaxUserAddress)
+        return 0u;
+    uint64_t at = address;
+    const uint64_t end = address + std::min<uint64_t>(max, kMaxUserAddress + 1u - address);
+    const void* allocation = nullptr;
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(static_cast<uintptr_t>(at)), &mbi,
+                          sizeof(mbi)))
+            break;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
+            (mbi.Protect & kReadProtectMask) == 0u)
+            break;
+        if (!allocation)
+            allocation = mbi.AllocationBase;
+        else if (mbi.AllocationBase != allocation)
+            break;
+        const uint64_t region_end =
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(mbi.BaseAddress)) + mbi.RegionSize;
+        if (region_end <= at)
+            break;
+        at = region_end;
+    }
+    return static_cast<std::size_t>(std::min(at, end) - address);
 }
 
 bool is_readable_addr_cached_locked(uintptr_t addr, std::size_t bytes) noexcept
@@ -2213,11 +2318,12 @@ private:
                     " coff_timestamp=" + format_hex_u32(match->identity.coff_timestamp));
 
             // Declared before the registry so they outlive it: VISE::_SHOW_HINT's,
-            // VISE::_SET_INTERACTION_PROMPT_TEXT's and VISE::_SET_TEXT_LABEL's
-            // registrations point here.
+            // VISE::_SET_INTERACTION_PROMPT_TEXT's, VISE::_SET_TEXT_LABEL's and
+            // VISE::_ADD_TEXT_MESSAGE's registrations point here.
             vise::core::HudHintNative hud_hint_state{};
             vise::core::InteractionTextNative interaction_text_state{};
             vise::core::TextLabelsNative text_labels_state{};
+            vise::core::TextMessagesNative text_messages_state{};
             bool text_labels_offered = false;
             vise::core::NativeRegistry native_registry{};
             std::unordered_map<uint64_t, std::string_view> known_native_names;
@@ -2288,13 +2394,16 @@ private:
             std::optional<vise::core::InteractionTextHook> interaction_text_cfg =
                 matched_profile->interaction_text;
             std::optional<vise::core::TextLabelsHook> text_labels_cfg = matched_profile->text_labels;
+            std::optional<vise::core::TextMessagesHook> text_messages_cfg =
+                matched_profile->text_messages;
             const bool locate_context = matched_profile->script_tick.has_value() &&
                                         script_context_cfg.has_value() &&
                                         !script_context_cfg->locate.empty();
             const bool locate_hint = hud_hint_cfg.has_value() && !hud_hint_cfg->locate.empty();
             const bool locate_text = interaction_text_cfg.has_value();
             const bool locate_labels = text_labels_cfg.has_value();
-            if (locate_context || locate_hint || locate_text || locate_labels) {
+            const bool locate_messages = text_messages_cfg.has_value();
+            if (locate_context || locate_hint || locate_text || locate_labels || locate_messages) {
                 const auto search_start = std::chrono::steady_clock::now();
                 std::string code_problem;
                 const auto code_ranges =
@@ -2303,11 +2412,13 @@ private:
                 vise::core::LocatorResult hint_located{};
                 vise::core::LocatorResult text_located{};
                 vise::core::LocatorResult labels_located{};
+                vise::core::LocatorResult messages_located{};
                 if (code_ranges.empty()) {
                     context_located.error = code_problem;
                     hint_located.error = code_problem;
                     text_located.error = code_problem;
                     labels_located.error = code_problem;
+                    messages_located.error = code_problem;
                 } else {
                     if (locate_context) {
                         context_located = locate_in_game(script_context_cfg->locate, matched_base,
@@ -2324,6 +2435,10 @@ private:
                     if (locate_labels) {
                         labels_located = locate_in_game(text_labels_cfg->locate, matched_base,
                                                         match->identity.image_size, code_ranges);
+                    }
+                    if (locate_messages) {
+                        messages_located = locate_in_game(text_messages_cfg->locate, matched_base,
+                                                          match->identity.image_size, code_ranges);
                     }
                 }
                 const auto search_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2402,6 +2517,22 @@ private:
                         text_labels_cfg.reset();
                     }
                 }
+                if (locate_messages) {
+                    vise::core::TextMessagesHook located_messages{};
+                    if (messages_located.ok &&
+                        vise::core::text_messages_from_located(messages_located,
+                                                               located_messages)) {
+                        text_messages_cfg = std::move(located_messages);
+                    } else {
+                        log(VISE_LOG_WARN, std::string(vise::core::text_message_add_native_name) +
+                                               " not offered: its game code was not found (" +
+                                               (messages_located.ok
+                                                    ? std::string("an address has no step")
+                                                    : messages_located.error) +
+                                               ")");
+                        text_messages_cfg.reset();
+                    }
+                }
             }
 
             // VISE::_SHOW_HINT, the game's own hint box: offered only when the
@@ -2457,6 +2588,23 @@ private:
                                            " ready (found by the profile's code patterns)");
                 } else {
                     log(VISE_LOG_WARN, std::string(vise::core::text_label_set_native_name) +
+                                           " not offered: " + refused);
+                }
+            }
+
+            // VISE::_ADD_TEXT_MESSAGE, a game text message in the phone: offered
+            // only when the profile's hooks.text_messages code patterns found the
+            // message tables and the script heap's functions.
+            if (text_messages_cfg.has_value()) {
+                const std::string refused =
+                    offer_text_messages(*text_messages_cfg, matched_base,
+                                        match->identity.image_size, text_messages_state,
+                                        native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO, std::string(vise::core::text_message_add_native_name) +
+                                           " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::text_message_add_native_name) +
                                            " not offered: " + refused);
                 }
             }

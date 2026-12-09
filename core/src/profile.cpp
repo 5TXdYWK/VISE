@@ -943,7 +943,8 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
 
         for (const auto& entry : hooks_val->object_val) {
             if (entry.first == "hud_hint" || entry.first == "interaction_text" ||
-                entry.first == "text_labels" || entry.first == "native_watch")
+                entry.first == "text_labels" || entry.first == "text_messages" ||
+                entry.first == "native_watch")
                 continue;
             if (entry.first != "script_tick" && entry.first != "script_context") {
                 return make_error(ProfileError::unknown_field,
@@ -1267,6 +1268,40 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                 }
             }
             profile.text_labels = std::move(labels);
+        }
+
+        if (const auto* tm_val = find_member(*hooks_val, "text_messages")) {
+            if (tm_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.text_messages' must be an object");
+            }
+            for (const auto& entry : tm_val->object_val) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.text_messages." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*tm_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field, "'hooks.text_messages' needs locate");
+            }
+            TextMessagesHook messages{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.text_messages.locate",
+                                                          messages.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"tables", "array_type", "heap_base", "young_base", "card_table",
+                                      "heaps", "enter_heap", "leave_heap", "new_array",
+                                      "new_object", "lock_heap", "unlock_heap"}) {
+                if (!locator_has_step(messages.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.text_messages.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.text_messages = std::move(messages);
         }
 
         if (const auto* nw_val = find_member(*hooks_val, "native_watch")) {
