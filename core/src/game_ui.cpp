@@ -3449,17 +3449,12 @@ bool is_pause_list_shape(GameUiRuntime& runtime, void* element) noexcept
     if (children != 7u)
         return false;
 
-    uint32_t row_children = 0u;
+    // Six row children; their own child counts vary between builds (5,4,5,5,
+    // 5,4,5 here), so only require a real row subtree. The stack-panel type
+    // below is the discriminator, not homogeneity.
     for (uint32_t i = 0; i < source_rows_before_settings + 1u; ++i) {
         void* const row = source_child_at(element, i);
-        if (!row)
-            return false;
-        const uint32_t count = source_child_count(row);
-        if (count < 3u)
-            return false;
-        if (i == 0u)
-            row_children = count;
-        else if (count != row_children)
+        if (!row || source_child_count(row) == 0u)
             return false;
     }
     void* const stack = source_child_at(element, children - 1u);
