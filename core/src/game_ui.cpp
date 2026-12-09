@@ -5317,6 +5317,22 @@ extern "C" void* VISE_CALL game_ui_asset_override(
     void* place) noexcept
 {
     GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire);
+    // The phone's full-size wallpaper is drawn through a different path than a
+    // 128x128 tile; the wrapped picture crashes the title's image code
+    // (larp-image+0x6ff06a). Keep the stock asset for these two keys until the
+    // wallpaper wrap is verified.
+    constexpr uint64_t phone_wallpaper_key = 0xC58E8A5D46542B25ull;
+    constexpr uint64_t phone_wallpaper_blurred_key = 0x54F160E4511CF7A3ull;
+    if (asset_key == phone_wallpaper_key || asset_key == phone_wallpaper_blurred_key) {
+        if (runtime) {
+            static std::atomic<uint64_t> last_skip{0u};
+            if (last_skip.exchange(asset_key) != asset_key)
+                report(*runtime, "game ui asset override: wallpaper kept on the stock asset");
+        }
+        const auto original = reinterpret_cast<AssetOverrideFn>(
+            g_asset_original.load(std::memory_order_acquire));
+        return original ? original(context, data, asset_key, place) : nullptr;
+    }
     uint64_t picture_key = 0u;
     uint32_t hash = 0u;
     uint32_t width = 0u;
