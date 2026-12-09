@@ -1,0 +1,112 @@
+# GameUI demo
+
+`scripts/examples/game_ui_demo.luau` is a capability-driven demo of the GameUI
+framework. It tries every surface, logs `PASS`, `SKIP/FAIL` and the reason, and
+never fakes a surface the build does not have.
+
+Use it to show what works today and to prove each native bridge surface as it
+lands.
+
+## Install
+
+Copy:
+
+```
+scripts\lib\game_ui.luau              -> <runner bin>\scripts\lib\
+scripts\lib\game_ui_native.luau       -> <runner bin>\scripts\lib\   (optional native adapter)
+scripts\lib\prompt_helpers.luau       -> <runner bin>\scripts\lib\   (VISE ships it)
+scripts\lib\list_menu_helpers.luau    -> <runner bin>\scripts\lib\   (VISE ships it)
+scripts\examples\game_ui_demo.luau    -> <runner bin>\scripts\
+scripts\examples\game_ui_demo\        -> <runner bin>\scripts\examples\game_ui_demo\
+```
+
+The demo's image/sound actions use `examples/game_ui_demo/icon.png` and
+`examples/game_ui_demo/click.wav` relative to the scripts folder. If you copy
+the script somewhere else, copy that folder next to it and keep the paths.
+
+## Open it
+
+- Press **`F7`** to open the demo list (the title's own list menu). `F7` again
+  closes it.
+- The first page groups the surfaces; each sub-page runs one action.
+- Every action writes `game_ui_demo: ...` lines to `vise.log`.
+
+The demo deliberately does **not** use VISE's `menu_bridge` page, so it does not
+replace another mod's custom VISE-menu page. It uses the same title list menu
+the framework exposes.
+
+## Actions
+
+| Action | What it exercises | Works today |
+| :--- | :--- | :--- |
+| Log capabilities | `GameUI.capabilities` for every surface | yes |
+| Run self-test | hint, prompt, blip, label, radio read, sound, image | Luau subset |
+| Hint box | `VISE::_SHOW_HINT` | yes |
+| List page / ask | the title's list menu + hint | yes |
+| Prompt on player | interaction prompt + press callback | yes |
+| Notice: tip / toast / banner / big / card / choice | HUD message types 4, 11, 0, 1, 12, 7 | native bridge |
+| HUD message | HUD message manager toast | native bridge |
+| Interaction group | the title's interaction menu | native bridge |
+| Own page | the title's alert screen: heading, body, buttons, background | native bridge (pages) |
+| Own movie | Scaleform movie page | not installed yet |
+| Phone: app / reminder / message / post / wallpaper / picture | phone surfaces | native bridge |
+| Pause row | a row in the pause menu | native bridge |
+| Settings row | a section + toggle in Settings | native bridge |
+| Radio: station | add a station and wheel tile | native bridge |
+| Radio: read | current station hash / genre | yes |
+| Minimap blip | `MAP::BLIP_ADD_FOR_COORDS` | yes |
+| Map POIs | one POI per built-in category near the player, list categories/POIs, try `map.open()`, clear all | yes (open returns its reason) |
+| Text label | `VISE::_SET_TEXT_LABEL` on `INTERACT_OPEN` | yes |
+| Overlay image | `vise.ui.draw_image` for 5 s | with the image patch |
+| Sound | `vise.audio.play` of the demo click | with the audio patch |
+| Close everything | removes prompts, menu, blips, label and image | yes |
+
+Native-only actions currently log `native ... not installed`. When the native
+GameUI bridge is in the build, the same actions call it and log `PASS`; no demo
+change is needed.
+
+## Suggested demo sequence
+
+1. Press **F7**, choose **Capabilities** — show the surface matrix in `vise.log`.
+2. **Hint box** and **Prompt on player** — the title's own UI, no overlay.
+3. **List page / ask** — pick rows, show the greyed row and cancel.
+4. **Notice: tip / toast / banner / big / card / choice** — the HUD message
+   family, once the native bridge is in.
+5. **Interaction group**, **Pause row**, **Settings row**, **Phone: app**,
+   **Radio: station** — the native integrations.
+6. **Own page** — the alert screen with our heading, body, two buttons and a
+   background; **Own movie** is not installed yet.
+7. **Map** — adds one POI per category near the player, logs the category and
+   POI lists, tries `map.open()` (logs the reason), then clears all POIs.
+8. **Close everything**.
+
+For a bug report, copy the `game_ui_demo:` lines from
+`<runner bin>\vise.log`, plus the VISE build (`vise-bundle.json`) and whether
+the native bridge is installed (`GameUI.capabilities`).
+
+## Expected log
+
+```
+game_ui_demo: capability hint             luau
+game_ui_demo: capability notice           false
+game_ui_demo: capability phone            false
+game_ui_demo: hint                PASS
+game_ui_demo: prompt              PASS
+game_ui_demo: notice tip          SKIP/FAIL - native notice types not installed
+game_ui_demo: phone app           SKIP/FAIL - native phone not installed
+```
+
+After the native bridge lands, the `SKIP/FAIL` lines become `PASS` as each
+surface is enabled. A surface that reports a fault is disabled until restart;
+that is deliberate.
+
+## Offline check
+
+The demo loads on the offline Luau host with no errors; `F7` reports
+`vise.native.available() == false` and the actions return their reasons. It does
+not draw a custom window.
+
+## See also
+
+- [`docs/game-ui-framework.md`](game-ui-framework.md) — API and native provider contract.
+- [`scripts/examples/game_ui_tour.luau`](../scripts/examples/game_ui_tour.luau) — the short tour.

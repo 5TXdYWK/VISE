@@ -356,6 +356,22 @@ bool test_reject_nul_and_oversized_configs()
     return true;
 }
 
+bool test_accept_luau_section_and_limits()
+{
+    const auto result = parse_core_config(
+        "[vise]\n"
+        "max_storage_bytes = 262144\n"
+        "tick_hz = 60\n"
+        "[luau]\n"
+        "max_scripts = 8\n"
+        "max_source_bytes = 65536\n"
+        "max_storage_bytes = 262144\n");
+    CHECK(result.ok);
+    CHECK(result.error.empty());
+    CHECK(result.config.tick_hz == 60u);
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -373,6 +389,8 @@ int main()
     if (!test_reject_syntax_and_unknown_entries())
         return 1;
     if (!test_reject_nul_and_oversized_configs())
+        return 1;
+    if (!test_accept_luau_section_and_limits())
         return 1;
 
     std::puts("VISE core config tests passed");

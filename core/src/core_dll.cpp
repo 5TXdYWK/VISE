@@ -2,6 +2,7 @@
 #include <vise/code_locator.hpp>
 #include <vise/core_runtime.h>
 #include <vise/fault_guard.hpp>
+#include <vise/game_ui_runtime.hpp>
 #include <vise/hud_hint.hpp>
 #include <vise/interaction_text.hpp>
 #include <vise/inline_hook.hpp>
@@ -129,6 +130,7 @@ struct LiveScriptBridge {
 };
 
 LiveScriptBridge g_script_bridge{};
+vise::core::GameUiRuntime g_game_ui{};
 
 using Gta6ScriptContainerFn = void* (*)();
 
@@ -207,6 +209,60 @@ bool has_valid_title_thread_tls() noexcept
     ReadTitleTlsContext ctx{};
     const auto report = vise::core::invoke_guarded(read_title_tls_thunk, &ctx);
     return !report.faulted && ctx.thread_id != 0xFFFFFFFFu;
+}
+
+// Stricter than the TLS check: the thread must also have a running script
+// record with a handler, which the title's prompt register native dereferences
+// unchecked. Used only before prompt-manager calls.
+void log_runtime_message(vise_log_level_t level, std::string_view message) noexcept;
+
+struct ScriptHandlerProbe {
+    bool ready = false;
+};
+
+void script_handler_probe_thunk(void* user)
+{
+    auto& probe = *static_cast<ScriptHandlerProbe*>(user);
+#if defined(_WIN64) && defined(_MSC_VER)
+    const auto* tls_array = reinterpret_cast<const uintptr_t*>(__readgsqword(0x58u));
+    if (!tls_array || tls_array[0] == 0u)
+        return;
+    const auto* const slot0 = reinterpret_cast<const uint8_t*>(tls_array[0]);
+    uintptr_t read_machine = 0u;
+    std::memcpy(&read_machine, slot0 + 0x1478u, sizeof(read_machine));
+    if (read_machine == 0u)
+        return;
+    const auto* const machine = reinterpret_cast<const uint8_t*>(read_machine);
+    uintptr_t read_record = 0u;
+    std::memcpy(&read_record, machine + 0x8u, sizeof(read_record));
+    if (read_record == 0u)
+        return;
+    const auto* const record = reinterpret_cast<const uint8_t*>(read_record);
+    uint32_t state = 0u;
+    std::memcpy(&state, record + 0x344u, sizeof(state));
+    if (state == 7u)
+        return;
+    uintptr_t read_handler = 0u;
+    std::memcpy(&read_handler, record + 0x378u, sizeof(read_handler));
+    probe.ready = read_handler != 0u;
+#else
+    (void)probe;
+#endif
+}
+
+bool has_valid_title_script() noexcept
+{
+    ScriptHandlerProbe probe{};
+    const auto report = vise::core::invoke_guarded(script_handler_probe_thunk, &probe);
+    return !report.faulted && probe.ready;
+}
+
+void log_game_ui_message(void*, const char* text) noexcept
+{
+    try {
+        log_runtime_message(VISE_LOG_WARN, text ? std::string_view(text) : std::string_view{});
+    } catch (...) {
+    }
 }
 
 bool extract_gta6_native_hash_from_stub(const uint8_t* entry,
@@ -2614,6 +2670,219 @@ private:
                     ", pdata_total=" + std::to_string(pdata_discovered.size()) +
                     ", total_registered=" + std::to_string(native_registry.count()));
 
+            uint32_t game_ui_hud_verified = 0u;
+            uint32_t game_ui_hud_missing = 0u;
+            const std::string game_ui_scripts_dir =
+                path_to_utf8(root_path / utf8_to_path(config.scripts_dir));
+            const bool game_ui_ready = vise::core::init_game_ui(
+                g_game_ui, matched_base, match->identity.image_size, matched_profile->build,
+                game_ui_scripts_dir, &native_registry, &has_valid_title_thread_tls,
+                &has_valid_title_script, &log_game_ui_message, nullptr, game_ui_hud_verified,
+                game_ui_hud_missing);
+
+            // Game UI detours: every entry pattern below is a complete, non-RIP-relative
+            // x86-64 prologue verified for 1.0.2.1. Picture asset override remains gated
+            // off (`enable_picture_path = false`) until its hooks are run-verified.
+            vise::core::InlineHook text_lookup_hook{};
+            vise::core::InlineHook button_event_hook{};
+            vise::core::InlineHook radio_parser_hook{};
+            vise::core::InlineHook pause_parse_hook{};
+            vise::core::InlineHook pause_attach_hook{};
+            vise::core::InlineHook pause_send_hook{};
+            vise::core::InlineHook pause_route_hook{};
+            vise::core::InlineHook settings_count_hook{};
+            vise::core::InlineHook settings_change_hook{};
+            bool text_hook_ok = false;
+            bool button_hook_ok = false;
+            bool radio_ok = false;
+            if (g_game_ui.page_symbols_ok) {
+                constexpr std::array<uint8_t, 16> text_prologue = {
+                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+                    0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x78,
+                };
+                constexpr std::array<uint8_t, 16> button_prologue = {
+                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+                    0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38,
+                };
+                std::string hook_error;
+                std::atomic<void*> text_trampoline{nullptr};
+                if (text_lookup_hook.install(
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(
+                            matched_base + 0x37580D0u)),
+                        reinterpret_cast<void*>(&vise::core::game_ui_text_lookup),
+                        text_prologue, text_prologue.size(), &hook_error, &text_trampoline)) {
+                    vise::core::game_ui_text_hook_install(text_trampoline.load());
+                    text_hook_ok = true;
+                    log(VISE_LOG_INFO, "game ui: text lookup hook installed");
+                } else {
+                    log(VISE_LOG_WARN, "game ui: text lookup hook not installed: " + hook_error);
+                }
+                hook_error.clear();
+                std::atomic<void*> button_trampoline{nullptr};
+                if (button_event_hook.install(
+                        reinterpret_cast<void*>(static_cast<uintptr_t>(
+                            matched_base + 0x2358620u)),
+                        reinterpret_cast<void*>(&vise::core::game_ui_button_event),
+                        button_prologue, button_prologue.size(), &hook_error,
+                        &button_trampoline)) {
+                    vise::core::game_ui_button_hook_install(button_trampoline.load());
+                    button_hook_ok = true;
+                    log(VISE_LOG_INFO, "game ui: alert button hook installed");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "game ui: alert button hook not installed: " + hook_error);
+                }
+            }
+            vise::core::game_ui_set_pages_ready(g_game_ui, text_hook_ok && button_hook_ok);
+            log(VISE_LOG_INFO,
+                std::string("game ui pages: ") +
+                    (g_game_ui.page_ready ? "ready (text and button hooks installed)"
+                                          : "unavailable"));
+
+            if (g_game_ui.pause_symbols_ok && g_game_ui.page_ready) {
+                constexpr std::array<uint8_t, 19> parse_prologue = {
+                    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56,
+                    0x57, 0x53, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00,
+                };
+                constexpr std::array<uint8_t, 18> attach_prologue = {
+                    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83,
+                    0xEC, 0x50, 0x80, 0xB9, 0x7E, 0x01, 0x00, 0x00, 0x00,
+                };
+                constexpr std::array<uint8_t, 15> send_prologue = {
+                    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B,
+                    0x01, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF,
+                };
+                constexpr std::array<uint8_t, 16> route_prologue = {
+                    0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48,
+                    0x89, 0xCF, 0x48, 0x89, 0xD6, 0x8B, 0x49, 0x1C,
+                };
+                std::string hook_error;
+                std::atomic<void*> parse_trampoline{nullptr};
+                std::atomic<void*> attach_trampoline{nullptr};
+                std::atomic<void*> send_trampoline{nullptr};
+                std::atomic<void*> route_trampoline{nullptr};
+                const auto at = [matched_base](uint32_t rva) {
+                    return reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + rva));
+                };
+                const bool parse_ok = pause_parse_hook.install(
+                    at(0x4062610u),
+                    reinterpret_cast<void*>(&vise::core::game_ui_pause_parse_array),
+                    parse_prologue, parse_prologue.size(), &hook_error, &parse_trampoline);
+                hook_error.clear();
+                const bool attach_ok = parse_ok && pause_attach_hook.install(
+                    at(0x57E5AB0u),
+                    reinterpret_cast<void*>(&vise::core::game_ui_pause_attach), attach_prologue,
+                    attach_prologue.size(), &hook_error, &attach_trampoline);
+                hook_error.clear();
+                const bool send_ok = attach_ok && pause_send_hook.install(
+                    at(0x591110u),
+                    reinterpret_cast<void*>(&vise::core::game_ui_pause_send), send_prologue,
+                    send_prologue.size(), &hook_error, &send_trampoline);
+                hook_error.clear();
+                const bool route_ok = send_ok && pause_route_hook.install(
+                    at(0x22BEE30u),
+                    reinterpret_cast<void*>(&vise::core::game_ui_pause_route), route_prologue,
+                    route_prologue.size(), &hook_error, &route_trampoline);
+                if (parse_ok && attach_ok && send_ok && route_ok) {
+                    vise::core::game_ui_pause_hook_install(
+                        parse_trampoline.load(), attach_trampoline.load(),
+                        send_trampoline.load(), route_trampoline.load());
+                    vise::core::game_ui_set_pause_ready(g_game_ui, true);
+                    log(VISE_LOG_INFO, "game ui pause rows: ready (four detours installed)");
+                } else {
+                    (void)pause_route_hook.uninstall();
+                    (void)pause_send_hook.uninstall();
+                    (void)pause_attach_hook.uninstall();
+                    (void)pause_parse_hook.uninstall();
+                    log(VISE_LOG_WARN,
+                        "game ui pause rows: not installed: " + hook_error);
+                }
+            }
+            log(VISE_LOG_INFO, std::string("game ui pause rows: ") +
+                                   (g_game_ui.pause_ready ? "ready" : "unavailable"));
+
+            if (g_game_ui.settings_symbols_ok && text_hook_ok) {
+                constexpr std::array<uint8_t, 19> count_prologue = {
+                    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x48,
+                    0x89, 0xCF, 0x48, 0x8B, 0x89, 0x20, 0x02, 0x00, 0x00,
+                };
+                constexpr std::array<uint8_t, 19> change_prologue = {
+                    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57,
+                    0x55, 0x53, 0x48, 0x81, 0xEC, 0x38, 0x07, 0x00, 0x00,
+                };
+                std::string hook_error;
+                std::atomic<void*> count_trampoline{nullptr};
+                std::atomic<void*> change_trampoline{nullptr};
+                const auto at = [matched_base](uint32_t rva) {
+                    return reinterpret_cast<void*>(
+                        static_cast<uintptr_t>(matched_base + rva));
+                };
+                const bool count_ok = settings_count_hook.install(
+                    at(0x239E0A0u),
+                    reinterpret_cast<void*>(&vise::core::game_ui_settings_section_count),
+                    count_prologue, count_prologue.size(), &hook_error, &count_trampoline);
+                hook_error.clear();
+                const bool change_ok = count_ok && settings_change_hook.install(
+                    at(0x23A7A20u),
+                    reinterpret_cast<void*>(&vise::core::game_ui_settings_value_change),
+                    change_prologue, change_prologue.size(), &hook_error, &change_trampoline);
+                if (count_ok && change_ok) {
+                    vise::core::game_ui_settings_hook_install(
+                        count_trampoline.load(), change_trampoline.load());
+                    vise::core::game_ui_set_settings_ready(g_game_ui, true);
+                    log(VISE_LOG_INFO, "game ui settings rows: ready (two detours installed)");
+                } else {
+                    (void)settings_change_hook.uninstall();
+                    (void)settings_count_hook.uninstall();
+                    log(VISE_LOG_WARN,
+                        "game ui settings rows: not installed: " + hook_error);
+                }
+            }
+            log(VISE_LOG_INFO, std::string("game ui settings rows: ") +
+                                   (g_game_ui.settings_ready ? "ready" : "unavailable"));
+
+            vise::core::game_ui_set_override_ready(g_game_ui, false);
+            log(VISE_LOG_INFO, "game ui picture override: unavailable");
+
+            if (g_game_ui.radio_symbols_ok) {
+                constexpr std::array<uint8_t, 18> radio_prologue = {
+                    0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00,
+                    0x00, 0x48, 0x8D, 0x5C, 0x24, 0x28, 0x48, 0x89, 0xCF,
+                };
+                std::string hook_error;
+                std::atomic<void*> radio_trampoline{nullptr};
+                if (radio_parser_hook.install(
+                        reinterpret_cast<void*>(
+                            static_cast<uintptr_t>(matched_base + 0x5B23F90u)),
+                        reinterpret_cast<void*>(&vise::core::game_ui_radio_parser),
+                        radio_prologue, radio_prologue.size(), &hook_error,
+                        &radio_trampoline)) {
+                    vise::core::game_ui_radio_hook_install(radio_trampoline.load());
+                    radio_ok = true;
+                    log(VISE_LOG_INFO, "game ui: radio station parser hook installed");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "game ui: radio station parser hook not installed: " + hook_error);
+                }
+            }
+            vise::core::game_ui_set_radio_ready(g_game_ui, radio_ok);
+            log(VISE_LOG_INFO,
+                std::string("game ui radio: ") +
+                    (g_game_ui.radio_ready ? "ready" : "unavailable"));
+            log(VISE_LOG_INFO,
+                "game ui address table: hud verified=" + std::to_string(game_ui_hud_verified) +
+                    " missing=" + std::to_string(game_ui_hud_missing) + "; pause verified=" +
+                    std::to_string(g_game_ui.status_pause_verified) + " of " +
+                    std::to_string(6u) + "; settings verified=" +
+                    std::to_string(g_game_ui.status_settings_verified) + " of " +
+                    std::to_string(7u) +
+                    " (no game call is made until every required byte matches); ready=" +
+                    std::string(game_ui_ready ? "yes" : "no"));
+            const vise_gameui_api_v1* game_ui_api = vise::core::make_game_ui_api(g_game_ui);
+            log(VISE_LOG_INFO,
+                std::string("game ui surfaces: ") + g_game_ui.status_text.data());
+
             vise::offline::Core core(&CoreRuntime::plugin_log_sink, this, config.enable_overlay);
             if (native_registry.count() > 0u) {
                 core.set_native_registry(&native_registry);
@@ -2641,6 +2910,24 @@ private:
             log(VISE_LOG_INFO,
                 "plugin directory load complete: loaded=" + std::to_string(report.loaded) +
                     ", failed=" + std::to_string(report.failures.size()));
+
+            const auto luau_set_gameui_bridge =
+                manager.find_loaded_symbol<vise_luau_set_gameui_bridge_fn>(
+                    "vise_luau_set_gameui_bridge");
+            bool luau_gameui_bound = false;
+            if (luau_set_gameui_bridge != nullptr) {
+                const vise_status_t bound = luau_set_gameui_bridge(game_ui_api);
+                if (bound == VISE_OK) {
+                    luau_gameui_bound = true;
+                    log(VISE_LOG_INFO,
+                        std::string("Luau game UI bridge bound (available=") +
+                            (g_game_ui.api.available != 0u ? "yes" : "no") + ")");
+                } else {
+                    log(VISE_LOG_WARN,
+                        std::string("Luau game UI bridge refused (status=") +
+                            vise_status_name(bound) + ")");
+                }
+            }
 
             std::filesystem::path scripts_dir =
                 root_path / utf8_to_path(config.scripts_dir);
@@ -2977,6 +3264,19 @@ private:
                 luau_ui_bound = false;
             }
 #endif
+            if (luau_gameui_bound && luau_set_gameui_bridge != nullptr) {
+                (void)luau_set_gameui_bridge(nullptr);
+                luau_gameui_bound = false;
+            }
+            (void)radio_parser_hook.uninstall();
+            (void)settings_change_hook.uninstall();
+            (void)settings_count_hook.uninstall();
+            (void)pause_route_hook.uninstall();
+            (void)pause_send_hook.uninstall();
+            (void)pause_attach_hook.uninstall();
+            (void)pause_parse_hook.uninstall();
+            (void)button_event_hook.uninstall();
+            (void)text_lookup_hook.uninstall();
 
             core.set_native_registry(nullptr);
             log(VISE_LOG_INFO, "tick loop stopped; total_ticks=" + std::to_string(total_ticks));

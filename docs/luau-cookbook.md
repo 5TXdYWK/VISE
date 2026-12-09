@@ -770,3 +770,42 @@ Before shipping your mod ZIP:
 2. **Watcher size cap:** Confirm every `.luau` file is strictly `<= 65,536` bytes (`64 KiB`, default `VISE_LUAU_MAX_SOURCE_BYTES`).
 3. **Offline runtime & 8 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
 4. **Never bundle VISE binaries or user configs:** Do not ship `xinput1_4.dll`, `vise_core.dll`, `vise.ini`, or `plugins/vise-menu-settings.json` inside a mod ZIP.
+
+---
+
+## 9. GameUI Framework
+
+[`scripts/lib/game_ui.luau`](../scripts/lib/game_ui.luau) puts the title's own hint box, HUD notices (tip, toast, banner, big banner, feed card, choice), interaction prompts, interaction groups, alert pages, list menu, pause/Settings rows, radio stations, text labels, minimap blips, and map points of interest behind one unified API, backed by the native `vise.gameui` bridge on `1.0.2.1`.
+
+```luau
+local GameUI = require("game_ui")
+
+vise.on_tick(function(_dt)
+    GameUI.update() -- prompts, list menu, and native-bridge objects
+end)
+
+GameUI.hint("CRATE", "Press A to open it.")
+
+GameUI.ask({
+    title = "CRATE",
+    body = "What do you want to do?",
+    options = { "Open", { text = "Locked", enabled = false }, "Leave" },
+    on_select = function(index, label)
+        GameUI.hint("CRATE", string.format("Picked %d: %s", index, tostring(label)))
+    end,
+})
+
+GameUI.prompt_at(120.5, -440.0, 14.2, "OPEN CRATE", function(handle)
+    handle:set_text("OPENED")
+end)
+
+-- A saved point of interest in a built-in category (shops, services,
+-- activities, collectibles, custom).
+local poi, poi_err = GameUI.map.poi("Crate", { x = 120.5, y = -440.0, z = 14.2 }, "activities")
+if poi == nil then
+    vise.log("map poi: " .. tostring(poi_err))
+end
+```
+
+`GameUI.capabilities` reports each surface as `"luau"`, `"native"`, or `false`.
+See [docs/game-ui-framework.md](game-ui-framework.md) and [docs/game-ui-native-bridge.md](game-ui-native-bridge.md) for the full API, provider contract, and surface status, [`scripts/examples/game_ui_tour.luau`](../scripts/examples/game_ui_tour.luau) for a compact F7 tour, and [`scripts/examples/game_ui_demo.luau`](../scripts/examples/game_ui_demo.luau) ([docs/game-ui-demo.md](game-ui-demo.md)) for the full capability demo.

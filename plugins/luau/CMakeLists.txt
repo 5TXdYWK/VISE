@@ -46,6 +46,7 @@ add_library(vise_luau_plugin SHARED
     src/linux_evdev_input.cpp
 )
 target_compile_features(vise_luau_plugin PRIVATE cxx_std_20)
+target_include_directories(vise_luau_plugin PRIVATE "${PROJECT_SOURCE_DIR}/core/include")
 target_link_libraries(vise_luau_plugin PRIVATE vise_luau_host_api Luau.Compiler Luau.VM)
 if(WIN32)
     set_target_properties(vise_luau_plugin PROPERTIES

@@ -2,6 +2,7 @@
 #define VISE_LUAU_H
 
 #include <vise.h>
+#include <vise/game_ui.hpp>
 
 #ifdef __cplusplus
 extern "C" {
@@ -169,6 +170,16 @@ typedef vise_status_t (VISE_CALL *vise_luau_set_ui_bridge_fn)(
 
 #define VISE_LUAU_SET_UI_BRIDGE \
     VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_luau_set_ui_bridge
+
+/* Bind or clear the native Game UI table (vise/game_ui.hpp). The core passes
+ * its table after it verified the game's code; NULL clears it. Until a table
+ * is bound, every vise.gameui call returns false and an error string. */
+typedef vise_status_t (VISE_CALL *vise_luau_set_gameui_bridge_fn)(
+    const vise_gameui_api_v1 *bridge);
+
+#define VISE_LUAU_SET_GAMEUI_BRIDGE \
+    VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT vise_status_t VISE_CALL \
+        vise_luau_set_gameui_bridge
 
 /* Invoke registered vise.ui.on_menu (when overlay_open != 0) and vise.ui.on_hud
  * (every frame) callbacks across all loaded scripts on the render thread.

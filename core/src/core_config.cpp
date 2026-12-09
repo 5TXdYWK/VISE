@@ -234,7 +234,10 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
                 return make_error(line_number, "malformed section header");
 
             const std::string_view section = trim_ascii(line.substr(1u, line.size() - 2u));
-            if (to_ascii_lower(section) != "vise")
+            const std::string section_name = to_ascii_lower(section);
+            // `[luau]` is the Luau plugin's section; the plugin parses it and the
+            // core ignores its keys.
+            if (section_name != "vise" && section_name != "luau")
                 return make_error(line_number, "unsupported section '[" + std::string(section) + "]'");
             continue;
         }
@@ -291,6 +294,9 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
             if (!is_safe_relative_subdir(value))
                 return make_error(line_number, "scripts_dir must be a safe relative subdirectory");
             parsed.scripts_dir.assign(value.data(), value.size());
+        } else if (key == "max_scripts" || key == "max_source_bytes" || key == "max_storage_bytes") {
+            // Luau plugin limits, validated by that plugin's own parser.
+            continue;
         } else {
             return make_error(line_number, "unknown key '" + std::string(raw_key) + "'");
         }
