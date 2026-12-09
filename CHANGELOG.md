@@ -34,7 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   drew. Allocator, constructor, initializer and lock are byte-checked 5/5; counts, table
   pointers, the slot's broadcast category and metadata class id are checked before the write; a
   mismatch is `NOT_SUPPORTED`.
-  Registry and parsing details are in `docs/game-ui-native-bridge.md`.
+  Registry and parsing details are in `docs/ui/radio.md`.
 - **Game UI phone app never reached the grid, and the pause walk faulted on leaf widgets:** the phone
   append required `count < storage length`, but the stock grid's length equals its used count (14 in
   room 16), so every append to the real grid was refused; the append now uses `count < room` and grows
@@ -66,7 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Native GameUI Bridge & Luau `GameUI` Framework (`vise.gameui`, PR #69 — `@5TXdYWK`):**
   - Added versioned C ABI (`core/include/vise/game_ui.hpp`, `vise_gameui_api_v1`) and Luau `vise.gameui` bridge letting mods invoke GTA VI `1.0.2.1`'s own native UI surfaces directly: HUD notices (`tip`, `toast`, `banner`, `big`, `card`, `choice` / types `0, 1, 3, 4, 6, 7, 8, 11, 12`), prompts, interaction groups, alert pages, pause-menu rows, Settings section/rows, and radio stations (picture asset override remains safely gated off until run-verified).
-  - Added the unified [`scripts/lib/game_ui.luau`](scripts/lib/game_ui.luau) + [`scripts/lib/game_ui_native.luau`](scripts/lib/game_ui_native.luau) facade (including `GameUI.map` categories, persistent POIs, and blips), F7 capability demo (`scripts/examples/game_ui_demo.luau`), F7 tour (`scripts/examples/game_ui_tour.luau`), documentation (`docs/game-ui-framework.md`, `docs/game-ui-native-bridge.md`, `docs/game-ui-demo.md`), and the `vise.offline.core.game_ui` CTest suite.
+  - Added the unified [`scripts/lib/game_ui.luau`](scripts/lib/game_ui.luau) + [`scripts/lib/game_ui_native.luau`](scripts/lib/game_ui_native.luau) facade (including `GameUI.map` categories, persistent POIs, and blips), F7 capability demo (`scripts/examples/game_ui_demo.luau`), F7 tour (`scripts/examples/game_ui_tour.luau`), documentation (`docs/ui/README.md`, `docs/game-ui-framework.md`, `docs/game-ui-demo.md`), and the `vise.offline.core.game_ui` CTest suite.
 - **2,757 English Leonida POIs & 742 Verified NPC Scenarios (`vise-menu.asi`):**
   - Added **Teleport -> World POIs & Shops** featuring **2,757** deduplicated, bounds-verified English Leonida locations across 16 `/` searchable categories (extracted from live `1.0.2.1` `en-US` text labels alongside [`shyncf-source/gta6-runtime-hashes`](https://github.com/shyncf-source/gta6-runtime-hashes)).
   - Added **Self -> Scenarios & Emotes** featuring **742** live-registry-verified, JOAAT32-checked NPC scenarios across 10 `/` searchable categories, executed via C++-safe `TASK::TASK_START_SCENARIO_IN_PLACE_HASH` (`0xEDD6EAB0ADB4ABC9`).

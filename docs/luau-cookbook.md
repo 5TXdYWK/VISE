@@ -808,7 +808,7 @@ end
 ```
 
 `GameUI.capabilities` reports each surface as `"luau"`, `"native"`, or `false`.
-See [docs/game-ui-framework.md](game-ui-framework.md) and [docs/game-ui-native-bridge.md](game-ui-native-bridge.md) for the full API, provider contract, and surface status, [`scripts/examples/game_ui_tour.luau`](../scripts/examples/game_ui_tour.luau) for a compact F7 tour, and [`scripts/examples/game_ui_demo.luau`](../scripts/examples/game_ui_demo.luau) ([docs/game-ui-demo.md](game-ui-demo.md)) for the full capability demo.
+See [docs/game-ui-framework.md](game-ui-framework.md) and [docs/ui/README.md](ui/README.md) for the full API, provider contract, and surface status, [`scripts/examples/game_ui_tour.luau`](../scripts/examples/game_ui_tour.luau) for a compact F7 tour, and [`scripts/examples/game_ui_demo.luau`](../scripts/examples/game_ui_demo.luau) ([docs/game-ui-demo.md](game-ui-demo.md)) for the full capability demo.
 
 ---
 
