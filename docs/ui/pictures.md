@@ -67,10 +67,10 @@ and radio tiles use.
 - `picture_bind(assetKey, pictureKey)` answers an existing title asset id with one of our loaded
   pictures (for a stock phone icon or radio tile); the alias goes away with the picture.
 - Status: byte-checked and run in game. A 128×128 tile (radio and phone icon) answers correctly.
-  The two full-size phone wallpaper keys (`0xC58E8A5D46542B25`, `0x54F160E4511CF7A3`) are
-  deliberately **skipped**: answering them with a wrapped picture crashes the title's image path
-  (`larp-image+0x6ff06a`), so those keys keep the stock asset until the wallpaper wrap is verified.
-  Card pictures use the `_txd`/`_txn` pair instead and do not need this override.
+  **Pictures larger than 512 px in either dimension are skipped** (stock asset kept): the full-size
+  phone wallpapers crash the title's image path (`larp-image+0x6ff06a`) when wrapped. The check is
+  size-based, so a wallpaper loaded under any name cannot reach the crashing path. Card pictures use
+  the `_txd`/`_txn` pair instead and do not need this override.
 
 Known keys for the 2x2 test picture (`scripts/examples/game_ui_quadrants.png`, red/green top,
 blue/white bottom) are reported by the example; the test host checks four known title keys against the

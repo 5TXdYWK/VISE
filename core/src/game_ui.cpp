@@ -5339,6 +5339,24 @@ extern "C" void* VISE_CALL game_ui_asset_override(
     uint32_t height = 0u;
     if (runtime && runtime->picture_override &&
         find_picture_by_key(*runtime, asset_key, picture_key, hash, width, height)) {
+        // Full-size pictures (wallpapers) do not survive the wrap: the title's
+        // image path crashes on the wrapped handle (larp-image+0x6ff06a). Only
+        // small tiles (radio/phone icons) use the override; larger pictures
+        // keep the title's own asset. Size-based so a renamed wallpaper file
+        // cannot reach the crashing path.
+        if (width > 512u || height > 512u) {
+            static std::atomic<uint64_t> last_large{0u};
+            if (last_large.exchange(asset_key) != asset_key) {
+                char line[200] = {};
+                std::snprintf(line, sizeof(line),
+                              "game ui asset override: %ux%u kept on the stock asset",
+                              width, height);
+                report(*runtime, line);
+            }
+            const auto original = reinterpret_cast<AssetOverrideFn>(
+                g_asset_original.load(std::memory_order_acquire));
+            return original ? original(context, data, asset_key, place) : nullptr;
+        }
         {
             static std::atomic<uint64_t> last_asset{0u};
             if (last_asset.exchange(asset_key) != asset_key) {
