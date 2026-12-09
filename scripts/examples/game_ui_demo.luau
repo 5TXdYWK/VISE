@@ -227,6 +227,9 @@ end
 local function demo_phone_app()
     local id, err = GameUI.phone.app({ id = "game_ui_demo", label = "GameUI Demo", icon = "examples/game_ui_demo/icon.png" })
     result("phone app", id, err)
+    -- The native add queues the app while the phone is closed or its grid is
+    -- full; it lands at the next grid clear.
+    GameUI.hint("GAMEUI DEMO", "Phone app queued. Close and reopen the phone to see it.")
 end
 
 local function demo_phone_reminder()
