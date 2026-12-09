@@ -1404,6 +1404,29 @@ bool test_phone_app_grid()
     CHECK(g_fake.phone_removed_index == 2u);
     CHECK(api->phone_app_remove(api->ctx, id) == VISE_ERR_NOT_FOUND);
 
+    // An app with no picture key clones the template's stock icon so it stays
+    // visible instead of drawing a blank cell (or a lone dot).
+    uint32_t stock = 0u;
+    CHECK(api->phone_app_add(api->ctx, "vise_stock", "Stock", 0u, &stock) == VISE_OK);
+    CHECK(stock != 0u);
+    uint64_t clear_stock[1] = {reinterpret_cast<uint64_t>(home) + 8u + 0x28u};
+    void* clear_stock_cell[1] = {clear_stock};
+    game_ui_phone_array_cleared(clear_stock_cell, nullptr);
+    uint64_t text_stock[3] = {0u, 0xA7853678ull, 0u};
+    void* text_stock_cell[1] = {text_stock};
+    game_ui_phone_text_created(text_stock_cell, nullptr);
+    CHECK(*reinterpret_cast<uint32_t*>(list + 0x10u) == 3u);
+    auto* const stock_wrapper =
+        *reinterpret_cast<uint8_t**>(array + 0x28u + 2u * 8u);
+    CHECK(stock_wrapper != nullptr);
+    auto* const stock_item = *reinterpret_cast<uint8_t**>(stock_wrapper + 8u);
+    CHECK(stock_item != nullptr);
+    CHECK(*reinterpret_cast<uint32_t*>(stock_item + 8u) == stock);
+    CHECK(*reinterpret_cast<uint64_t*>(stock_item + 0x10u) == 0x3001ull); // template icon
+    CHECK(stock_item[0x18u] == 0u);                                     // no dot
+    CHECK(api->phone_app_remove(api->ctx, stock) == VISE_OK);
+    CHECK(*reinterpret_cast<uint32_t*>(list + 0x10u) == 2u);
+
     // A full storage refuses the append and leaves the app tracked.
     *reinterpret_cast<uint32_t*>(array + 0xCu) = 2u;
     uint32_t second = 0u;
@@ -1425,6 +1448,64 @@ bool test_phone_app_grid()
     CHECK(api->phone_app_add(api->ctx, "vise_later", "Later", 0u, &third) ==
           VISE_ERR_UNAVAILABLE);
     CHECK(third != 0u);
+
+    // A fill opened by the clear survives a new home registering afterwards;
+    // the pending app from the closed phone lands in the new home's grid at
+    // the fill end. This is the reopen path the game uses.
+    alignas(8) uint8_t home2[0x100]{};
+    alignas(8) uint8_t list2[0x20]{};
+    alignas(8) uint8_t array2[0x100]{};
+    alignas(8) uint8_t home3[0x100]{};
+    alignas(8) uint8_t list3[0x20]{};
+    alignas(8) uint8_t array3[0x100]{};
+    for (uint8_t* h : {home2, home3})
+        *reinterpret_cast<void**>(h) = home_class;
+    *reinterpret_cast<void**>(home2 + 8u + 0x28u) = list2;
+    *reinterpret_cast<void**>(home3 + 8u + 0x28u) = list3;
+    for (uint8_t* l : {list2, list3}) {
+        *reinterpret_cast<void**>(l + 8u) =
+            l == list2 ? array2 : array3;
+        *reinterpret_cast<uint32_t*>(l + 0x10u) = 2u;
+        *reinterpret_cast<uint32_t*>(l + 0x14u) = 1u;
+    }
+    for (uint8_t* a : {array2, array3}) {
+        *reinterpret_cast<uint32_t*>(a + 0x8u) = 2u;
+        *reinterpret_cast<uint32_t*>(a + 0xCu) = 16u;
+        *reinterpret_cast<uint32_t*>(a + 0x10u) = 8u;
+        *reinterpret_cast<uint32_t*>(a + 0x14u) = 1u;
+        *reinterpret_cast<void**>(a + 0x20u) = wrapper_class;
+        for (uint32_t i = 0; i < 2u; ++i)
+            *reinterpret_cast<void**>(a + 0x28u + i * 8u) = wrappers[i];
+    }
+
+    uint64_t args2[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home2)};
+    void* cell2[1] = {args2};
+    game_ui_phone_register_object(cell2, nullptr);
+    uint32_t fourth = 0u;
+    CHECK(api->phone_app_add(api->ctx, "vise_home2", "Home2", 0u, &fourth) == VISE_OK);
+    uint64_t clear3[1] = {reinterpret_cast<uint64_t>(home2) + 8u + 0x28u};
+    void* clear3_cell[1] = {clear3};
+    game_ui_phone_array_cleared(clear3_cell, nullptr);
+    uint64_t args3[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home3)};
+    void* cell3[1] = {args3};
+    game_ui_phone_register_object(cell3, nullptr);
+    uint64_t text3[3] = {0u, 0xA7853678ull, 0u};
+    void* text3_cell[1] = {text3};
+    game_ui_phone_text_created(text3_cell, nullptr);
+    CHECK(*reinterpret_cast<uint32_t*>(list3 + 0x10u) == 4u);
+    auto* const landed_third =
+        *reinterpret_cast<uint8_t**>(array3 + 0x28u + 2u * 8u);
+    auto* const landed_fourth =
+        *reinterpret_cast<uint8_t**>(array3 + 0x28u + 3u * 8u);
+    CHECK(landed_third != nullptr && landed_fourth != nullptr);
+    CHECK(*reinterpret_cast<uint32_t*>(*reinterpret_cast<uint8_t**>(landed_third + 8u) + 8u) ==
+          third);
+    CHECK(*reinterpret_cast<uint32_t*>(*reinterpret_cast<uint8_t**>(landed_fourth + 8u) + 8u) ==
+          fourth);
+    CHECK(*reinterpret_cast<uint32_t*>(list2 + 0x10u) == 2u); // old grid untouched
+    uint64_t close3[1] = {reinterpret_cast<uint64_t>(home3)};
+    void* close3_cell[1] = {close3};
+    game_ui_phone_unregister_object(close3_cell, nullptr);
 
     game_ui_set_phone_ready(runtime, false);
     return true;

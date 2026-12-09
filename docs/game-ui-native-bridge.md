@@ -389,46 +389,64 @@ avoids relying on the runtime hash table and handle encoding. All phone symbols 
 The second milestone adds one icon of ours to the home grid. It allocates, so it does so **only inside
 the phone's own fill window**.
 
-- **Window.** The grid list is `home+0x28` (storage at `list+8`, count `list+0x10`, changes
-  `list+0x14`; storage length at `storage+0x8`, room at `storage+0xC`, elements from `storage+0x28`).
-  A `NearHook` (first 13 bytes) on `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` (handler `0x044CC860`) sees
-  `&home+0x28` and opens the window. A `NearHook` (first 14 bytes) on `_CREATE_LOCALIZED_TEXT`
-  (handler `0x037589B0`) sees the `0xA7853678` card text the script creates immediately after the
-  grid and closes it; the hash is accepted in any of the three arguments. Nothing is allocated at
-  any other time. Re-registering the same home object no longer closes a fill window that already
-  opened (only a new home resets tracking), so an open that registers after the clear still lands.
+- **Window and landing.** The grid list is `home+0x28` (storage at `list+8`, count `list+0x10`,
+  changes `list+0x14`; storage length at `storage+0x8`, room at `storage+0xC`, elements from
+  `storage+0x28`). A `NearHook` (first 13 bytes) on `_EVENTS_UI_NOTIFY_ARRAY_CLEARED` (handler
+  `0x044CC860`) sees `&home+0x28` and opens the window. A `NearHook` (first 14 bytes) on
+  `_CREATE_LOCALIZED_TEXT` (handler `0x037589B0`) sees the `0xA7853678` card text the script creates
+  immediately after the grid and closes it; the hash is accepted in any of the three arguments.
+  Nothing is allocated at any other time. A home registration never closes an open window: the script
+  can clear the grid before it registers the (new) home on a reopen, and that clear is the only fill
+  start available. A new home only marks every tracked app not-yet-added, so the pending app lands in
+  the new grid at the fill end. An app added while the phone is closed stays tracked until the next
+  clear + fill end. The unregister clears the window and the added flags.
 - **Grid length.** The stock grid's storage length equals its used count (14 slots in room 16), not
   its capacity. Appending must only require `count < room`; the old `count < length` test refused
   every append to a filled grid, so the app stayed tracked but never landed. The append also grows
-  `storage+0x8` to `max(length, count+1)` before the wrapper allocation, so the parked item stays in
+  `storage+0x8` to `max(length, count+1)` before the item allocation, so the parked element stays in
   the collector's scanned range.
 - **Diagnostics.** The fill logs `grid clear field=... home=...` (and a near-home mismatch when the
   clear is on another field), `fill end args=...`, one `text during fill args=...` line per distinct
-  call while the window is open, `app add id=... home=... pending`, `app add id=... landed`, and
-  `app add id=... write failed at <step>` (step names: `grid read`, `grid full`, `item alloc`,
-  `item park`, `array length`, `wrapper alloc`, `live item read`, `item fields`, `wrapper fields`,
-  `wrapper store`, `field notify`, `count write`, `append notify`).
-- **Write.** `new` is `0x1407CD470` (`new(out, class)`, whole prologue checked). The wrapper class
-  comes from `list.storage[count-1]` and must have type `0x3300F2B0`; its item class must have type
-  `0x5E564F80`. The item is allocated first and parked in `storage[count]` with the array store
-  `0x143DFDBB0` (past the count, invisible) so a collection during the next allocation keeps it; the
-  wrapper is allocated next (young, so its item reference needs no barrier), the last item's 0x20
-  field bytes are copied, the id (`+0x0`), label hash (`+0x4`), picture key (`+0x8`) and dot byte
-  (`+0x10`) are written, and the array store puts the wrapper in `storage[count]`. The wrapper class
+  call while the window is open, `app add id=... home=... pending fill=active|closed`,
+  `app add id=... landing count=... room=... length=... template_icon=0x...`, `app add id=... landed`,
+  and `app add id=... write failed at <step>` (step names: `grid read`, `grid full`, `wrapper alloc`,
+  `wrapper park`, `array length`, `item alloc`, `live wrapper read`, `item fields`,
+  `wrapper fields`, `field notify`, `item verify`, `count write`, `append notify`). The `landing` line
+  prints the counts the append is about to write and the stock icon it clones.
+- **Item layout (0x5E564F80, 0x20 bytes).** `+0x0` u32 app id (joaat of the name),
+  `+0x4` u32 label text hash, `+0x8` u64 icon asset key (TxdStore/asset-override key, not a
+  dictionary/texture pair or a text handle), `+0x10` u8 red-dot badge, `+0x11`/`+0x12` two bools not
+  read by the UI. The rest is copied from the template. The stock keys are answered by the title's
+  own asset table, so they need no gate. A picture of ours is the same kind of key and needs the
+  picture gate (ready test and natural size), which this build leaves off; until then a custom icon
+  may draw blank while the stock clone is visible.
+- **Template.** The wrapper class must be `0x3300F2B0` and the item class `0x5E564F80`. The template
+  is the last grid element that has a non-zero stock icon key (falling back to the last valid
+  element), so cloning a trailing blank/dot element cannot make our app invisible. The wrapper class
   flags at `+0x6C` must show no finalizer or value-class bits, which is what keeps `new` in the
-  nursery. Every address is re-read from the home object after each `new` because the heap may move.
+  nursery.
+- **Write.** `new` is `0x1407CD470` (`new(out, class)`, whole prologue checked). The wrapper (the
+  array's own element class) is allocated first and parked in `storage[count]` with the array store
+  `0x143DFDBB0` (past the count, invisible). The item is allocated next; storing the item there first
+  would make the collector scan it as a wrapper. Every address is re-read from the home object after
+  each `new` because the heap may move; the live wrapper and item are read back from
+  `storage[count]`. The template's 0x20 field bytes are copied, then the id (`+0x0`), label hash
+  (`+0x4`), icon key (`+0x8`) and dot byte (`+0x10`, 0 for ours) are written. The wrapper's `+0x8`
+  item and `+0x10` word (0 in the grid) are set, then the item is verified in the array by id before
+  the count is committed.
 - **Tell the UI.** Notifies in the script's order: item `+0x0`, `+0x8`, `+0x10`, `+0x4`, then count
   and changes +1, then `_EVENTS_UI_NOTIFY_ARRAY_APPENDED(&home+0x28)`. The four field notifies use
   `0x141517F10`; append uses `0x1444D1310`; all under the scripts' UI lock.
 - **Bounds.** The list is not grown: `count < room` (the title's grid is 14 in room 16) and room is at
-  most 64; the storage length is raised with the count, never used as a second capacity bound.
-  `new_array` `0x140AEB590` is byte-checked but not called. `_REGISTER_TYPE` is not called
-  (the script registers the type and fields at each open), and no GC handle is made (the notify makes
-  its own). At most 8 apps of ours are tracked.
+  most 64; the storage length is raised with the count, never used as a second capacity bound. The
+  template scan is bounded by count (at most 64). `new_array` `0x140AEB590` is byte-checked but not
+  called. `_REGISTER_TYPE` is not called (the script registers the type and fields at each open), and
+  no GC handle is made (the notify makes its own). At most 8 apps of ours are tracked.
 - **API.** `phone.app_add(name, label?, icon?)` returns a stable synthetic id (`0x4C415001..`) and
-  deduplicates by `joaat(name)`. The label is a text-hook hash; the icon is a `picture_load` key the
-  asset override answers (0 draws no icon). The dot is 0. While the phone is open it returns `OK`
-  (the app is queued and lands at the next grid clear); while the phone is closed it returns
+  deduplicates by `joaat(name)`. The label is a text-hook hash. The icon is a `picture_load` key the
+  asset override answers; when it is 0 the template's stock icon key is kept, so the app draws a stock
+  icon instead of an empty cell or a lone badge. The dot is 0. While the phone is open it returns
+  `OK` (the app is queued and lands at the next grid clear); while the phone is closed it returns
   `UNAVAILABLE` and keeps the app for the next open. `phone.app_remove(id)` untracks it and, when the
   live list still holds that id, moves later elements down, nulls the last slot, decrements
   count/increments changes and calls `_EVENTS_UI_NOTIFY_ARRAY_REMOVED_AT` (`0x145E526E0`). It only

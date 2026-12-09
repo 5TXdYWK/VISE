@@ -43,6 +43,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   stack panel, and logs each 6..9-child candidate shape. New `picture_load`/asset-override/wallpaper
   diagnostics print the first decoded pixel, checksum, asset key and override size. Test host covers
   the length-equals-count append and the walk-shaped pause source.
+- **Game UI phone app cloned the wrong item and could land invisible:** the grid template is now the
+  last stock element that actually has an icon key, and an `app_add` with no picture keeps that stock
+  key instead of writing 0, so the icon is visible without the picture gate (a caller picture still
+  replaces it). The wrapper element is allocated and parked in `storage[count]` before the item, so
+  the collector never scans an item as a wrapper; the item is verified in the array by id before the
+  count is committed. A home registration no longer cancels a fill window opened by the grid clear
+  (the reopen path clears before it registers), so an app added while the phone was closed lands at
+  the next fill end. New `landing count/room/length/template_icon` and `pending fill=active|closed`
+  lines make the next run say where it stopped. Docs record the item field layout
+  (`+0x0` id, `+0x4` label, `+0x8` u64 icon asset key, `+0x10` badge byte) and the landing rule.
 
 ---
 

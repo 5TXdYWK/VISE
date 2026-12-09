@@ -3892,10 +3892,10 @@ void phone_register_checked(void* user)
     const uint64_t home = object + 8u;
     const uint64_t previous = call.runtime->phone_home.exchange(home, std::memory_order_acq_rel);
     if (previous != home) {
-        // A new home object resets tracking. Re-registering the same home (the
-        // script does this per open on some paths) must not close a fill
-        // window that already opened.
-        call.runtime->phone_fill_active.store(false, std::memory_order_release);
+        // A new home starts a new grid, so every app must be appended again.
+        // Do not close an already-open fill window here: the script can clear
+        // the grid before it registers the object, and that clear is the only
+        // fill start we get.
         std::lock_guard<std::mutex> guard(call.runtime->phone_mutex);
         for (auto& app : call.runtime->phone_apps)
             app.added = false;
@@ -4101,6 +4101,11 @@ constexpr uint64_t phone_array_length = 0x8u;
 constexpr uint64_t phone_array_elements = 0x28u;
 constexpr uint64_t phone_wrapper_item = 0x8u;
 constexpr uint64_t phone_wrapper_word = 0x10u;
+// Grid item 0x5E564F80 (0x20 bytes): id, label hash, icon asset key, dot.
+constexpr uint64_t phone_item_id = 0x0u;
+constexpr uint64_t phone_item_label = 0x4u;
+constexpr uint64_t phone_item_icon = 0x8u;
+constexpr uint64_t phone_item_dot = 0x10u;
 constexpr uint64_t phone_item_fields = 0x20u;
 constexpr uint32_t phone_grid_max_items = 64u;
 
@@ -4116,6 +4121,7 @@ struct PhoneGrid {
     uint64_t wrapper = 0u;
     uint64_t item = 0u;
     uint64_t word = 0u;
+    uint64_t template_icon = 0u; // stock icon key of the chosen template
 };
 
 template <typename T>
@@ -4153,34 +4159,68 @@ bool read_phone_grid(uint64_t home, PhoneGrid& grid) noexcept
         grid.length < grid.count || grid.length > phone_grid_max_items)
         return false;
 
-    if (!phone_read(grid.storage + phone_array_elements +
-                        static_cast<uint64_t>(grid.count - 1u) * 8u,
-                    grid.wrapper) ||
-        grid.wrapper == 0u)
-        return false;
-    if (!phone_read(grid.wrapper, grid.wrapper_class) || !grid.wrapper_class)
-        return false;
-    uint32_t wrapper_type = 0u;
-    if (!phone_read(reinterpret_cast<uint64_t>(grid.wrapper_class) + 0x18u, wrapper_type) ||
-        wrapper_type != phone_class_wrapper)
-        return false;
-    // A finalizer flag sends `new` to old-space pools; then the wrapper could
-    // be old when it takes the young item. The plain wrapper class has none.
-    uint32_t wrapper_flags = 0u;
-    if (!phone_read(reinterpret_cast<uint64_t>(grid.wrapper_class) + 0x6Cu, wrapper_flags) ||
-        (wrapper_flags & 0x405Cu) != 0u)
-        return false;
-    if (!phone_read(grid.wrapper + phone_wrapper_item, grid.item) || grid.item == 0u)
-        return false;
-    if (!phone_read(grid.item, grid.item_class) || !grid.item_class)
-        return false;
-    uint32_t item_type = 0u;
-    if (!phone_read(reinterpret_cast<uint64_t>(grid.item_class) + 0x18u, item_type) ||
-        item_type != phone_class_grid_item)
-        return false;
-    if (!phone_read(grid.wrapper + phone_wrapper_word, grid.word))
-        return false;
-    return true;
+    // Use a real stock item as the template. Scan from the end so the layout
+    // matches the title's last icon, but prefer the last item that actually has
+    // a stock icon key: the final element of a grid can be a blank/dot item,
+    // and cloning that makes our app draw as nothing (or a lone dot).
+    bool have_template = false;
+    for (uint32_t index = grid.count; index > 0u; --index) {
+        uint64_t wrapper = 0u;
+        if (!phone_read(grid.storage + phone_array_elements +
+                            static_cast<uint64_t>(index - 1u) * 8u,
+                        wrapper) ||
+            wrapper == 0u)
+            continue;
+        uint64_t wrapper_class = 0u;
+        if (!phone_read(wrapper, wrapper_class) || !wrapper_class)
+            continue;
+        uint32_t wrapper_type = 0u;
+        if (!phone_read(wrapper_class + 0x18u, wrapper_type) ||
+            wrapper_type != phone_class_wrapper)
+            continue;
+        // A finalizer flag sends `new` to old-space pools; then the wrapper
+        // could be old when it takes the young item. The plain wrapper class
+        // has none.
+        uint32_t wrapper_flags = 0u;
+        if (!phone_read(wrapper_class + 0x6Cu, wrapper_flags) ||
+            (wrapper_flags & 0x405Cu) != 0u)
+            continue;
+        uint64_t item = 0u;
+        if (!phone_read(wrapper + phone_wrapper_item, item) || item == 0u)
+            continue;
+        uint64_t item_class = 0u;
+        if (!phone_read(item, item_class) || !item_class)
+            continue;
+        uint32_t item_type = 0u;
+        if (!phone_read(item_class + 0x18u, item_type) ||
+            item_type != phone_class_grid_item)
+            continue;
+        uint64_t word = 0u;
+        if (!phone_read(wrapper + phone_wrapper_word, word))
+            continue;
+        uint64_t icon = 0u;
+        if (!phone_read(item + 8u + phone_item_icon, icon))
+            continue;
+        if (!have_template) {
+            have_template = true;
+            grid.wrapper_class = reinterpret_cast<void*>(static_cast<uintptr_t>(wrapper_class));
+            grid.item_class = reinterpret_cast<void*>(static_cast<uintptr_t>(item_class));
+            grid.wrapper = wrapper;
+            grid.item = item;
+            grid.word = word;
+            grid.template_icon = icon;
+        }
+        if (icon != 0u) {
+            grid.wrapper_class = reinterpret_cast<void*>(static_cast<uintptr_t>(wrapper_class));
+            grid.item_class = reinterpret_cast<void*>(static_cast<uintptr_t>(item_class));
+            grid.wrapper = wrapper;
+            grid.item = item;
+            grid.word = word;
+            grid.template_icon = icon;
+            return true;
+        }
+    }
+    return have_template;
 }
 
 struct PhoneNewCall {
@@ -4263,42 +4303,56 @@ const char* append_phone_app(
     if (!phone_grid_can_append(grid))
         return "grid full";
 
-    // Allocate the item first and park it in the slot just past the count so a
-    // collection during the wrapper allocation keeps it (and the array store
-    // performs the only old->young barrier we need). The wrapper is then young
-    // when it takes the item, so its reference needs no barrier.
-    void* item = nullptr;
-    if (!phone_new_object(runtime, grid.item_class, item))
-        return "item alloc";
-    if (!read_phone_grid(home, grid))
-        return "grid reread after item";
-    if (!phone_grid_can_append(grid))
-        return "grid full after item";
-    if (!phone_store_item(runtime, grid.storage, grid.count, item))
-        return "item park";
-    // The array length is the slots the collector scans. The stock grid's
-    // length equals its count, so extend it before the next allocation or the
-    // parked item sits outside the scanned range.
-    if (!phone_write(grid.storage + phone_array_length,
-                     std::max(grid.length, grid.count + 1u)))
-        return "array length";
+    {
+        char line[240] = {};
+        std::snprintf(line, sizeof(line),
+                      "game ui phone: app add id=0x%08X landing count=%u room=%u length=%u "
+                      "template_icon=0x%016llX",
+                      app.id, grid.count, grid.room, grid.length,
+                      static_cast<unsigned long long>(grid.template_icon));
+        report(runtime, line);
+    }
 
+    // Allocate the wrapper element first (the array's own element class) and
+    // park it just past the count, invisible. The item is allocated next;
+    // storing the item there instead would make the collector scan it as a
+    // wrapper. The array store performs the old->young barrier for us.
     void* wrapper = nullptr;
     if (!phone_new_object(runtime, grid.wrapper_class, wrapper))
         return "wrapper alloc";
-    // Re-read: the second allocation may have moved the list, the template and
-    // our item (the array slot and the list hold it, so the GC updates both).
     if (!read_phone_grid(home, grid))
         return "grid reread after wrapper";
     if (!phone_grid_can_append(grid))
         return "grid full after wrapper";
+    if (!phone_store_item(runtime, grid.storage, grid.count, wrapper))
+        return "wrapper park";
+    // The array length is the slots the collector scans. The stock grid's
+    // length equals its count, so extend it before the next allocation.
+    if (!phone_write(grid.storage + phone_array_length,
+                     std::max(grid.length, grid.count + 1u)))
+        return "array length";
 
-    uint64_t live_item = 0u;
+    void* item = nullptr;
+    if (!phone_new_object(runtime, grid.item_class, item))
+        return "item alloc";
+    // Re-read: the allocation may have moved the list, the template, our
+    // wrapper and its item (the array and the wrapper hold them, so the GC
+    // updates both).
+    if (!read_phone_grid(home, grid))
+        return "grid reread after item";
+    if (!phone_grid_can_append(grid))
+        return "grid full after item";
+
+    uint64_t live_wrapper = 0u;
     if (!phone_read(grid.storage + phone_array_elements +
                         static_cast<uint64_t>(grid.count) * 8u,
-                    live_item) ||
-        live_item == 0u)
-        return "live item read";
+                    live_wrapper) ||
+        live_wrapper == 0u)
+        return "live wrapper read";
+    // The item was just allocated and nothing has allocated since, so its
+    // pointer is current; the wrapper takes it before the field notifies can
+    // collect.
+    const uint64_t live_item = reinterpret_cast<uint64_t>(item);
 
     std::array<uint8_t, phone_item_fields> fields{};
     std::memcpy(fields.data(),
@@ -4306,24 +4360,24 @@ const char* append_phone_app(
                 fields.size());
     auto* const item_bytes = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(live_item)) + 8u;
     std::memcpy(item_bytes, fields.data(), fields.size());
-    if (!phone_write(reinterpret_cast<uint64_t>(item_bytes) + 0u, app.id) ||
-        !phone_write(reinterpret_cast<uint64_t>(item_bytes) + 4u, app.label_hash) ||
-        !phone_write(reinterpret_cast<uint64_t>(item_bytes) + 8u, app.icon_key))
+    // A picture key of 0 would draw nothing. Keep the stock icon from the
+    // template so the app is visible; a caller picture replaces it.
+    const uint64_t icon = app.icon_key != 0u ? app.icon_key : grid.template_icon;
+    if (!phone_write(reinterpret_cast<uint64_t>(item_bytes) + phone_item_id, app.id) ||
+        !phone_write(reinterpret_cast<uint64_t>(item_bytes) + phone_item_label, app.label_hash) ||
+        !phone_write(reinterpret_cast<uint64_t>(item_bytes) + phone_item_icon, icon))
         return "item fields";
-    item_bytes[0x10u] = 0u; // dot
+    item_bytes[phone_item_dot] = 0u; // no notification badge of ours
 
-    if (!phone_write(reinterpret_cast<uint64_t>(wrapper) + phone_wrapper_item,
-                     live_item) ||
-        !phone_write(reinterpret_cast<uint64_t>(wrapper) + phone_wrapper_word, grid.word))
+    if (!phone_write(live_wrapper + phone_wrapper_item, live_item) ||
+        !phone_write(live_wrapper + phone_wrapper_word, grid.word))
         return "wrapper fields";
-    if (!phone_store_item(runtime, grid.storage, grid.count, wrapper))
-        return "wrapper store";
 
     const uint64_t field = reinterpret_cast<uint64_t>(item_bytes);
-    if (!phone_notify_field(runtime, field + 0x0u) ||
-        !phone_notify_field(runtime, field + 0x8u) ||
-        !phone_notify_field(runtime, field + 0x10u) ||
-        !phone_notify_field(runtime, field + 0x4u))
+    if (!phone_notify_field(runtime, field + phone_item_id) ||
+        !phone_notify_field(runtime, field + phone_item_icon) ||
+        !phone_notify_field(runtime, field + phone_item_dot) ||
+        !phone_notify_field(runtime, field + phone_item_label))
         return "field notify";
 
     // The notifies allocate handles, so re-read the list before committing the
@@ -4331,6 +4385,17 @@ const char* append_phone_app(
     PhoneGrid fresh{};
     if (!read_phone_grid(home, fresh) || fresh.count != grid.count)
         return "grid reread before count";
+    uint64_t appended = 0u;
+    uint64_t appended_item = 0u;
+    uint32_t appended_id = 0u;
+    if (!phone_read(fresh.storage + phone_array_elements +
+                        static_cast<uint64_t>(fresh.count) * 8u,
+                    appended) ||
+        appended == 0u || !phone_read(appended + phone_wrapper_item, appended_item) ||
+        appended_item == 0u ||
+        !phone_read(appended_item + 8u + phone_item_id, appended_id) ||
+        appended_id != app.id)
+        return "item verify";
     const uint32_t new_count = fresh.count + 1u;
     const uint32_t new_length = std::max(fresh.length, new_count);
     if (!phone_write(fresh.storage + phone_array_length, new_length) ||
@@ -4448,14 +4513,16 @@ vise_status_t phone_app_add_impl(
 
     *out_id = id;
     const uint64_t home = runtime.phone_home.load(std::memory_order_acquire);
+    const bool fill_active = runtime.phone_fill_active.load(std::memory_order_acquire);
     {
-        char line[160] = {};
+        char line[200] = {};
         std::snprintf(line, sizeof(line),
-                      "game ui phone: app add id=0x%08X home=%p pending",
-                      id, reinterpret_cast<void*>(static_cast<uintptr_t>(home)));
+                      "game ui phone: app add id=0x%08X home=%p pending fill=%s",
+                      id, reinterpret_cast<void*>(static_cast<uintptr_t>(home)),
+                      fill_active ? "active" : "closed");
         report(runtime, line);
     }
-    if (runtime.phone_fill_active.load(std::memory_order_acquire) && home != 0u) {
+    if (fill_active && home != 0u) {
         PhoneFlushCall flush{&runtime, home, false};
         const auto flush_report = invoke_guarded(phone_flush_thunk, &flush);
         if (flush_report.faulted)
