@@ -2802,16 +2802,6 @@ vise_status_t pause_row_remove_impl(GameUiRuntime& runtime, uint32_t id) noexcep
     return VISE_OK;
 }
 
-bool pause_any_page_open(GameUiRuntime& runtime) noexcept
-{
-    std::lock_guard<std::mutex> guard(runtime.pause_mutex);
-    for (const auto& row : runtime.pause_rows) {
-        if (row.active && row.page != 0u)
-            return true;
-    }
-    return false;
-}
-
 void pause_open_page(GameUiRuntime& runtime, int32_t index) noexcept
 {
     if (!runtime.page_ready || index < 0 ||
