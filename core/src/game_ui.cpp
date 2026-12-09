@@ -1090,6 +1090,17 @@ public:
         }
     }
 
+    std::size_t snapshot(uint64_t* out, std::size_t max) noexcept
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        std::size_t count = 0u;
+        for (const auto& entry : pages_) {
+            if (entry.handle != 0u && count < max)
+                out[count++] = entry.handle;
+        }
+        return count;
+    }
+
     void reset() noexcept
     {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -5891,6 +5902,20 @@ extern "C" void VISE_CALL game_ui_settings_value_change(void* page, void* addres
 
 void game_ui_page_events_reset() noexcept
 {
+    // A hot reload clears the page table; take down any page still on screen
+    // first, or it stays up with no handle left to close it.
+    GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire);
+    if (runtime && runtime->page_ready && runtime->thread_ready && runtime->thread_ready()) {
+        std::array<uint64_t, page_max_handles> handles{};
+        const std::size_t count =
+            PageEvents::instance().snapshot(handles.data(), handles.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            PageHandleCall call{};
+            call.game = &runtime->game;
+            call.handle = handles[i];
+            (void)invoke_guarded(page_handle_thunk, &call);
+        }
+    }
     PageEvents::instance().reset();
 }
 
