@@ -650,7 +650,9 @@ vise.on_tick(function(_dt: number)
             on_select = function() result("pause select", true) end,
         })
         log(string.format("boot pause row: id=%s err=%s", tostring(row_id), tostring(row_err)))
-        demo_phone_wallpaper()
+        -- Picture loading stays on the menu action for now: the last crash
+        -- happened right after three boot-time texture inserts, so the boot
+        -- path is the one to rule out first.
     end
     GameUI.update()
     if bridge ~= nil then
