@@ -279,6 +279,7 @@ constexpr DataPointerCheck settings_data_checks[] = {
 };
 
 constexpr uint32_t pause_settings_label = 0x2226FB22u; // the stock Settings row label
+constexpr uint32_t pause_find_attribute_rva = 0x44FDF0u; // element+8 attribute lookup
 constexpr uint32_t pause_row_vtable_rva = 0x6310470u;
 constexpr uint32_t pause_screen_vtable_rva = 0x61A1AC0u;
 constexpr uint32_t pause_panel_vtable_rva = 0x631AD00u;
@@ -3387,35 +3388,76 @@ void* source_child_at(void* node, uint32_t index) noexcept
     return array ? static_cast<void* const*>(array)[index] : nullptr;
 }
 
-bool is_pause_list_shape(void* element) noexcept
+struct PauseAttrCall {
+    GameUiRuntime* runtime = nullptr;
+    void* element = nullptr;
+    bool is_stack = false;
+};
+
+void pause_attr_thunk(void* user) noexcept
 {
-    // The pause list is six row children (Settings is the sixth) followed by
-    // the hidden stack panel. The stock rows need not have identical child
-    // counts on every build, so require six row-like children and a trailing
-    // stack panel with up to four text children (plus an optional extra child).
-    const uint32_t children = source_child_count(element);
-    if (children < 6u || children > pause_source_children_max)
+    auto& call = *static_cast<PauseAttrCall*>(user);
+    using FindAttribute = void* (*)(void*, const char*);
+    const auto find = reinterpret_cast<FindAttribute>(
+        static_cast<uintptr_t>(call.runtime->image_base) + pause_find_attribute_rva);
+    void* const attr = find(call.element, "type");
+    if (!attr)
+        return;
+    if (read_u8(attr, 0x10u) != 0u) // 0 = string value, 1 = dword
+        return;
+    const char* const value =
+        static_cast<const char*>(read_pointer(attr, 0x8u));
+    if (value && std::strcmp(value, "rage__fwuiStackPanel") == 0)
+        call.is_stack = true;
+}
+
+bool pause_source_is_stack(GameUiRuntime& runtime, void* element) noexcept
+{
+    // The title's own attribute lookup at 0x44FDF0 (add rcx,8; jmp) takes the
+    // source element and the attribute name. Its entry has the value at +8 and
+    // the kind byte at +0x10 (0 string, 1 dword). The whole read runs under
+    // the fault guard: a wrong element or a moved string must not crash.
+    const auto* const bytes = static_cast<const uint8_t*>(
+        reinterpret_cast<const void*>(static_cast<uintptr_t>(runtime.image_base) +
+                                      pause_find_attribute_rva));
+    if (bytes[0] != 0x48u || bytes[1] != 0x83u || bytes[2] != 0xC1u ||
+        bytes[3] != 0x08u || bytes[4] != 0xE9u)
         return false;
 
-    void* const first_row = source_child_at(element, 0u);
-    if (!first_row || source_child_count(first_row) < 3u)
+    PauseAttrCall call{&runtime, element, false};
+    const auto report = invoke_guarded(pause_attr_thunk, &call);
+    return !report.faulted && call.is_stack;
+}
+
+bool is_pause_list_shape(GameUiRuntime& runtime, void* element) noexcept
+{    // The pause list is six row items followed by the hidden stack panel. The
+    // six rows are all copied from the Settings row, so they have the same
+    // source child count; that homogeneity is a cheap first filter. The real
+    // discriminator is the seventh child's `type` attribute: every other
+    // seven-child list during boot is seven rows, this one ends in a
+    // rage__fwuiStackPanel.
+    const uint32_t children = source_child_count(element);
+    if (children != 7u)
         return false;
-    for (uint32_t i = 1u; i < source_rows_before_settings; ++i) {
+
+    uint32_t row_children = 0u;
+    for (uint32_t i = 0; i < source_rows_before_settings + 1u; ++i) {
         void* const row = source_child_at(element, i);
-        if (!row || source_child_count(row) < 3u)
+        if (!row)
+            return false;
+        const uint32_t count = source_child_count(row);
+        if (count < 3u)
+            return false;
+        if (i == 0u)
+            row_children = count;
+        else if (count != row_children)
             return false;
     }
-    void* const settings = source_child_at(element, source_rows_before_settings);
-    if (!settings || source_child_count(settings) < 3u)
-        return false;
-    for (uint32_t i = source_rows_before_settings + 1u; i < children; ++i) {
-        void* const extra = source_child_at(element, i);
-        if (!extra || source_child_count(extra) > 4u)
-            return false;
-    }
-    // A stack panel is the last child and has at least one text child.
     void* const stack = source_child_at(element, children - 1u);
-    return stack && source_child_count(stack) != 0u;
+    if (!stack || source_child_count(stack) == 0u)
+        return false;
+
+    return pause_source_is_stack(runtime, stack);
 }
 
 bool widget_class_is(GameUiRuntime& runtime, void* widget, uint32_t rva) noexcept
@@ -5648,6 +5690,32 @@ std::atomic<void*> g_pause_route_original{nullptr};
 std::atomic<void*> g_settings_count_original{nullptr};
 std::atomic<void*> g_settings_change_original{nullptr};
 
+// The array parser is called twice for the same source element per page
+// build (a sizing pass and a fill pass). Inserting a copy on both passes
+// adds two rows per opening, so remember which source elements already got
+// their copies for this attach.
+std::mutex g_pause_source_mutex;
+std::array<void*, 8> g_pause_sources{};
+std::size_t g_pause_source_next = 0u;
+
+bool pause_source_first_visit(void* element) noexcept
+{
+    std::lock_guard<std::mutex> guard(g_pause_source_mutex);
+    for (void* seen : g_pause_sources) {
+        if (seen == element)
+            return false;
+    }
+    g_pause_sources[g_pause_source_next % g_pause_sources.size()] = element;
+    ++g_pause_source_next;
+    return true;
+}
+
+void pause_sources_forget() noexcept
+{
+    std::lock_guard<std::mutex> guard(g_pause_source_mutex);
+    g_pause_sources.fill(nullptr);
+}
+
 } // namespace
 
 void game_ui_pause_hook_install(
@@ -5679,7 +5747,7 @@ struct PauseShapeLog {
 void pause_shape_log_thunk(void* user) noexcept
 {
     auto& call = *static_cast<PauseShapeLog*>(user);
-    char line[768] = {};
+    char line[1024] = {};
     int used = std::snprintf(line, sizeof(line),
                              "game ui pause parser: element=%p children=%u",
                              call.element, call.children);
@@ -5692,6 +5760,13 @@ void pause_shape_log_thunk(void* user) noexcept
         used += std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used),
                               " [%u class=%p type=0x%08X n=%u]", i, klass, type,
                               child ? source_child_count(child) : 0u);
+    }
+    if (call.children != 0u && used > 0 &&
+        static_cast<std::size_t>(used) < sizeof(line)) {
+        void* const last = source_child_at(call.element, call.children - 1u);
+        const bool stack = last && pause_source_is_stack(*call.runtime, last);
+        used += std::snprintf(line + used, sizeof(line) - static_cast<std::size_t>(used),
+                              " stack=%d", stack ? 1 : 0);
     }
     report(*call.runtime, line);
 }
@@ -5748,7 +5823,11 @@ extern "C" void VISE_CALL game_ui_pause_parse_array(
             log_pause_candidate(*runtime, element, children);
     }
     if (!runtime || !runtime->pause_ready || !element || active == 0u ||
-        !is_pause_list_shape(element)) {
+        !is_pause_list_shape(*runtime, element)) {
+        original(parser, element, destination);
+        return;
+    }
+    if (!pause_source_first_visit(element)) {
         original(parser, element, destination);
         return;
     }
@@ -5798,6 +5877,7 @@ extern "C" void VISE_CALL game_ui_pause_attach(
 
     AttachWalk walk{};
     walk.runtime = runtime;
+    pause_sources_forget();
     {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         for (const auto& row : runtime->pause_rows) {
